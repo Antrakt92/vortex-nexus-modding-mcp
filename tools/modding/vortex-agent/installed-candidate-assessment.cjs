@@ -37,9 +37,10 @@ function cloner(maxBytes = LIMITS.cloneBytes, ledger) {
     bytes += n; need(bytes <= maxBytes, 'READ_LIMIT');
     if (ledger) {ledger.bytes += n; need(ledger.bytes <= LIMITS.nativeCloneBytes, 'READ_LIMIT');}
   };
-  function clone(v, depth = 0) {
+  function clone(v, depth = 0, optionalProperty = false) {
     need(++nodes <= LIMITS.cloneNodes && depth <= LIMITS.cloneDepth, 'READ_LIMIT');
     if (ledger) need(++ledger.nodes <= LIMITS.nativeCloneNodes, 'READ_LIMIT');
+    if (v === undefined && optionalProperty) {charge(9); return v;}
     if (v === null || typeof v === 'boolean') {charge(5); return v;}
     if (typeof v === 'number') {need(Number.isFinite(v), 'STATE_INVALID'); charge(24); return v;}
     if (typeof v === 'string') {
@@ -59,9 +60,9 @@ function cloner(maxBytes = LIMITS.cloneBytes, ledger) {
       }
     } else for (const key of keys.sort()) {
       const d = Object.getOwnPropertyDescriptor(v, key);
-      need(d && own(d, 'value') && d.enumerable && d.value !== undefined, 'STATE_INVALID');
+      need(d && own(d, 'value') && d.enumerable, 'STATE_INVALID');
       charge(Buffer.byteLength(key) + 3);
-      Object.defineProperty(result, key, {value: clone(d.value, depth + 1), enumerable: true, writable: true, configurable: true});
+      Object.defineProperty(result, key, {value: clone(d.value, depth + 1, true), enumerable: true, writable: true, configurable: true});
     }
     chain.delete(v); return result;
   }
@@ -210,7 +211,16 @@ function runAssessment(api, selectors, util, args) {
   const nativeLedger = {bytes: 0, nodes: 0}, detached = value => cloner(LIMITS.cloneBytes, nativeLedger)(value);
   let hashedBytes = 0;
   const fingerprintOf = value => {
-    const bytes = JSON.stringify(value);
+    // Stock rule references can retain explicit undefined fields. Native
+    // matching can distinguish their presence, while JSON omits them.
+    let position = 0;
+    const omitted = [];
+    const json = JSON.stringify(value, (key, item) => {
+      if (item === undefined) omitted.push([position, key]);
+      position++;
+      return item;
+    });
+    const bytes = omitted.length ? json + '\n' + JSON.stringify(omitted) : json;
     hashedBytes += Buffer.byteLength(bytes); need(hashedBytes <= LIMITS.fingerprintBytes, 'READ_LIMIT');
     return createHash('sha256').update(bytes).digest('hex');
   };

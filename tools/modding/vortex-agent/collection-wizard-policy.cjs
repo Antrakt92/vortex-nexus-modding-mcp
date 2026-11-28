@@ -33,8 +33,8 @@ function validate(input) {
   need(field(binding, 'gameId') === gameId && field(binding, 'profileId') === profileId
     && field(binding, 'modId') === modId && field(binding, 'archiveId') === archiveId, 'BINDING_IDENTITY_CHANGED');
   const kind = field(binding, 'kind'), absent = field(binding, 'ownerAbsentAtEpoch');
-  need(typeof absent === 'boolean' && (kind === 'new-owner-installed' || kind === 'resume'), 'BINDING_KIND_INVALID');
-  need(kind !== 'new-owner-installed' || absent === true, 'NEW_OWNER_PROVENANCE_REQUIRED');
+  need(typeof absent === 'boolean' && kind === 'new-owner-installed', 'BINDING_KIND_INVALID');
+  need(absent === true, 'NEW_OWNER_PROVENANCE_REQUIRED');
   const owner = field(native, 'owner'), download = field(native, 'download');
   need(field(owner, 'id') === modId && field(owner, 'archiveId') === archiveId
     && field(owner, 'state') === 'installed' && field(owner, 'type') === 'collection', 'OWNER_IDENTITY_CHANGED');
@@ -59,7 +59,6 @@ function validate(input) {
   need(footer.find(button => button.action === action)?.enabled === true, 'DOM_ACTION_DISABLED');
   const session = field(native, 'session');
   if (action === 'install_now') {
-    need(kind === 'new-owner-installed' && absent === true, 'NEW_OWNER_PROVENANCE_REQUIRED');
     need(session === null, 'PREEXISTING_SESSION');
     const label = field(native, 'profileLabel');
     need(text(label) && field(native, 'profileLabelMatches') === 1, 'PROFILE_LABEL_AMBIGUOUS');

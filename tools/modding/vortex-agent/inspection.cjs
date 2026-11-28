@@ -53,19 +53,27 @@ function nativeConflictState(state) {
     conflictsCalculated: deps?.conflicts != null && typeof deps.conflicts === 'object' && !Array.isArray(deps.conflicts) };
 }
 function collectionHealth(api, selectors) {
-  const state = api.getState(), gameId = selectors.activeGameId(state);
+  const state = api.getState(), gameId = selectors.activeGameId(state), profileId = selectors.activeProfileId(state);
   insist(typeof gameId === 'string' && gameId.length > 0
-    && state.persistent?.profiles?.[selectors.activeProfileId(state)]?.gameId === gameId, 'CONFLICT_READ_REQUIRES_ACTIVE_GAME');
+    && state.persistent?.profiles?.[profileId]?.gameId === gameId, 'CONFLICT_READ_REQUIRES_ACTIVE_GAME');
   const collections = state.session?.collections;
-  const session = collections?.activeSession;
+  const raw = collections?.activeSession;
+  const record = value => value != null && typeof value === 'object' && !Array.isArray(value);
+  const session = record(raw) && raw.gameId === gameId && raw.profileId === profileId ? raw : null;
+  // The stock session is global. Counters from a previous profile cannot
+  // describe this one, and their presence is different from an idle session.
+  const available = record(collections) && (raw == null || session !== null);
   const counters = {};
   for (const key of ['totalRequired', 'totalOptional', 'downloadedCount', 'installedCount', 'failedCount', 'ignoredCount']) {
     counters[key] = Number.isSafeInteger(session?.[key]) && session[key] >= 0 ? session[key] : null;
   }
   return { nativeConflicts: nativeConflictState(state), collectionSession: {
-    available: collections != null && typeof collections === 'object' && !Array.isArray(collections),
-    present: collections != null && typeof collections === 'object' && !Array.isArray(collections) ? session != null : null,
-    stalled: typeof session?.stalled === 'boolean' ? session.stalled : null, counters,
+    available,
+    present: available ? session !== null : null,
+    // The stock reducer omits stalled until the first explicit stall.
+    stalled: session && session.stalled === undefined ? false
+      : typeof session?.stalled === 'boolean' ? session.stalled : null,
+    counters,
   }, recalculationVerified: false, diskDeploymentVerified: false };
 }
 const CONFLICT_DETAIL_LIMITS = Object.freeze({

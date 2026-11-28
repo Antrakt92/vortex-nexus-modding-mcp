@@ -450,6 +450,15 @@ if (input.wizardProbe) {
     assert.deepEqual(proof.reconciliation.completion, completion);
     assert.equal(fs.existsSync(path.join(root, stem + '.failed.json')), false);
   }
+  // Retained fixtures from the initial wizard qualification lack this probe.
+  assert.ok(probe.collectionHealthRequired === undefined || probe.collectionHealthRequired === true);
+  if (probe.collectionHealthRequired) {
+    const { collectionSession } = event('required-wizard-collection-health');
+    assert.equal(collectionSession.available, true); assert.equal(collectionSession.present, true);
+    assert.equal(collectionSession.stalled, false);
+    assert.equal(collectionSession.counters.totalRequired, 1);
+    assert.equal(collectionSession.counters.installedCount, 1);
+  }
   const member = event('required-wizard-member-verified');
   assert.equal(member.rootModId, installed.modId); assert.notEqual(member.memberModId, installed.modId);
   assert.equal(member.historyVerified, true); assert.ok(member.sessionId);

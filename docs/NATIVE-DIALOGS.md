@@ -20,7 +20,10 @@ The observed question survives separate MCP HTTP requests within the same Vortex
 process and receipts workspace. Each request still uses fresh source/context
 checks and its current mutation guard. Concurrent reads/responses refuse while a
 dialog action is pending. Restarting Vortex requires a new observation; existing
-attempts and control receipts still prevent replay.
+attempts and control receipts still prevent replay. The retained control
+history has a 15-second scan budget checked between filesystem reads. If the
+scan exceeds that budget, the response holds. Each running renderer also
+retains up to 4,096 attempted dialog keys in memory.
 
 Cancel is an abort-only control. It uses its own control journal and can answer a
 question while an earlier operation's global interlock is retained. It does not

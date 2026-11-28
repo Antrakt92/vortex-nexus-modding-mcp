@@ -101,6 +101,12 @@ exclusive `upstream` directory and interrupted work can remain there. An existin
 packaging recheck source, dependency and workspace pins. The package is under
 `<workspace>/local-state/vortex-agent-build/plugin/vortex-agent`.
 
+If the vendored source snapshot is absent, `--prepare` can recover the pinned
+upstream Git checkout for source inspection. That checkout lacks the reviewed
+`THIRD-PARTY-NOTICES.md` and uses the original dependency lock. Restore the
+complete distributed source snapshot, including `dependencies/vortex-mcp`,
+before building a distributable adapter.
+
 The build phases share an exclusive `build-phase.lock` in the build directory.
 An interrupted process can leave this lock. Inspect the old attempt before
 clearing it or running another phase. Packaging writes and verifies all files

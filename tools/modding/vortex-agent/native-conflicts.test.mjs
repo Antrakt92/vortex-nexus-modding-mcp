@@ -162,7 +162,7 @@ test('malformed state, wrong context or absent native matcher cannot produce a s
   assert.throws(() => unresolvedConflicts(f.api, f.selectors, f.util), /CONFLICT_READ_REQUIRES_ACTIVE_GAME/);
 });
 test('health only projects safe numeric/boolean session observations, never infers completion', () => {
-  const f = fixture(); f.state.session.collections.activeSession = { stalled: false, totalRequired: 2,
+  const f = fixture(); f.state.session.collections.activeSession = { gameId: 'game', profileId: 'p', stalled: false, totalRequired: 2,
     installedCount: 2, failedCount: '0', mods: { private: 'never-copy' }, token: 'never-copy', status: 'private://value' };
   const result = collectionHealth(f.api, f.selectors);
   assert.equal(result.collectionSession.present, true);
@@ -173,6 +173,28 @@ test('health only projects safe numeric/boolean session observations, never infe
   assert.equal('isComplete' in result.collectionSession, false);
   delete f.state.session.collections;
   assert.equal(collectionHealth(f.api, f.selectors).collectionSession.present, null);
+});
+test('collection health attributes native counters to the active profile only', () => {
+  const f = fixture(), collections = f.state.session.collections;
+  const observe = () => collectionHealth(f.api, f.selectors).collectionSession;
+  assert.equal(observe().present, false);
+  const active = {gameId: 'game', profileId: 'p', totalRequired: 2, installedCount: 1};
+  collections.activeSession = active;
+  assert.equal(observe().present, true);
+  assert.equal(observe().stalled, false);
+  assert.equal(observe().counters.installedCount, 1);
+  for (const invalid of [{...active, profileId: 'previous'}, {...active, gameId: 'other'}, []]) {
+    collections.activeSession = invalid;
+    const result = observe();
+    assert.equal(result.available, false);
+    assert.equal(result.present, null);
+    assert.equal(result.stalled, null);
+    assert.ok(Object.values(result.counters).every(value => value === null));
+  }
+  collections.activeSession = {...active, stalled: true};
+  assert.equal(observe().stalled, true);
+  collections.activeSession = {...active, stalled: 'unknown'};
+  assert.equal(observe().stalled, null);
 });
 test('existing serializer still redacts credentials, account strings and URI display fields', () => {
   const f = fixture(1); f.addon.rules = [];

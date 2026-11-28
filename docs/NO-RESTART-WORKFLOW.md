@@ -138,8 +138,8 @@ An own-local install step has this shape:
 Replace the example size/hash with the reviewed archive values. The same
 [stock installation limits](STOCK-LOCAL-INSTALL.md) apply: a new ordinary own ZIP,
 exact context/size/SHA-256 pins and installation disabled. All install steps must
-precede activation steps. Each installed basename must be unique ignoring case;
-plans containing installs also require case-insensitive request-ID uniqueness.
+precede activation steps. Installed basenames and request IDs must be unique
+ignoring case. The request-ID rule applies to every new plan.
 The client checks `read_local_install_readiness` before any plan effect.
 Use the expected ZIP basename without `.zip` as the explicit activation mod ID;
 the installer acknowledgement and original durable receipt must confirm that ID

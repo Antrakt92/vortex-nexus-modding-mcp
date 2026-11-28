@@ -66,7 +66,8 @@ const doneMutations = [
   ['finish selected profile unexpectedly present',f=>f.dom.selectedProfileLabel='Profile A (Current)']
 ];
 for(const [name,mutate]of doneMutations)test('done refuses '+name,()=>{const f=fixture('done');mutate(f);assert.throws(()=>validate(f),/^Error: COLLECTION_WIZARD_[A-Z_]+$/);});
-test('done supports an exact separately observed resume binding',()=>{const f=fixture('done');f.binding.kind='resume';f.binding.ownerAbsentAtEpoch=false;assert.equal(validate(f).action,'done');});
+test('done refuses a resumed owner even if its displayed session completed',()=>{const f=fixture('done');f.binding.kind='resume';f.binding.ownerAbsentAtEpoch=false;assert.throws(()=>validate(f),/COLLECTION_WIZARD_BINDING_KIND_INVALID/);});
+test('done refuses a collection owner already present when observation began',()=>{const f=fixture('done');f.binding.ownerAbsentAtEpoch=false;assert.throws(()=>validate(f),/COLLECTION_WIZARD_NEW_OWNER_PROVENANCE_REQUIRED/);});
 test('DOM candidate is ignored without reading an accessor',()=>{const f=fixture();Object.defineProperty(f.dom,'candidate',{get(){throw Error('MUST_NOT_READ');}});assert.equal(validate(f).action,'install_now');});
 test('required field accessors refuse without invoking them',()=>{const f=fixture();let reads=0;Object.defineProperty(f.native,'sourceAdmitted',{get(){reads++;return true;}});assert.throws(()=>validate(f),/COLLECTION_WIZARD_FIELD_UNAVAILABLE/);assert.equal(reads,0);});
 test('input proxy failures become stable codes without exposing details',()=>{assert.throws(()=>validate(new Proxy({},{getOwnPropertyDescriptor(){throw Error('SENSITIVE');}})),/^Error: COLLECTION_WIZARD_INPUT_INVALID$/);});
