@@ -89,6 +89,57 @@ test('uncertain dismissal leaves durable held and refuses same target through a 
   const q=await f.read();await assert.rejects(f.ops.respond_native_dialog(f.args(q,'cancel','request_0002')),/DIALOG_ALREADY_ATTEMPTED/);assert.equal(f.calls.length,1);
   const ledger=await f.ops.read_native_dialog_operation({requestId:'request_0001'});assert.equal(ledger.status,'held');assert.equal(ledger.globalInterlockChanged,false);
 });
+test('a large control history still admits a new dialog and retains the durable replay hold',async t=>{
+  const f=await fixture(t,{close(state){
+    if(state.session.notifications.dialogs[0]?.id==='second') state.session.notifications.dialogs=[];
+  }});
+  const first=await f.read();
+  await assert.rejects(f.ops.respond_native_dialog(f.args(first)),/EFFECT_UNCERTAIN/);
+  const control=path.join(f.receipts,'native-dialog-control');
+  const older=Array.from({length:4100},(_,i)=>({name:'unrelated_'+i+'.completion.json'}));
+  const readdir=fs.readdir,opendir=fs.opendir;
+  t.mock.method(fs,'readdir',async (dir,...args)=>{
+    const entries=await readdir(dir,...args);
+    return dir===control?[...older.map(entry=>entry.name),...entries]:entries;
+  });
+  t.mock.method(fs,'opendir',async (dir,...args)=>{
+    if(dir!==control)return opendir(dir,...args);
+    const entries=await readdir(dir);
+    return (async function*(){
+      yield* older;
+      for(const name of entries)yield {name};
+    })();
+  });
+  const restarted=createOperations({...f.api},{},f.selectors,{receipts:f.receipts,stopped(){},nativeDialogOptions:{assertHost(){}}});
+  const next=dialog();next.id='second';f.state.session.notifications.dialogs=[next];
+  const read=()=>restarted.read_native_dialog({gameId:'game',profileId:'profile'});
+  const result=await restarted.respond_native_dialog(f.args(await read(),'cancel','request_0002'));
+  assert.equal(result.operationCompleted,true);
+  f.state.session.notifications.dialogs=[dialog()];
+  await assert.rejects(restarted.respond_native_dialog(f.args(await read(),'cancel','request_0003')),/DIALOG_ALREADY_ATTEMPTED/);
+  assert.deepEqual(f.calls.map(call=>call.id),['front','second']);
+});
+test('an elapsed control ledger scan holds before a native callback',async t=>{
+  const f=await fixture(t),r=await f.read();
+  const control=path.join(f.receipts,'native-dialog-control');
+  const opendir=fs.opendir;
+  const {performance}=require('node:perf_hooks');
+  let elapsed=0,closed=false;
+  t.mock.method(performance,'now',()=>elapsed);
+  t.mock.method(fs,'opendir',async (dir,...args)=>{
+    if(dir!==control)return opendir(dir,...args);
+    return (async function*(){
+      try {
+        elapsed+=60000;
+        yield {name:'older_request.completion.json'};
+      } finally {closed=true;}
+    })();
+  });
+  await assert.rejects(f.ops.respond_native_dialog(f.args(r)),/LEDGER_SCAN_TIMEOUT/);
+  assert.equal(closed,true);
+  assert.equal(f.calls.length,0);
+  assert.equal((await f.ops.read_native_dialog_operation({requestId:'request_0001'})).status,'absent');
+});
 test('completion write failure after dismissal never claims a no-effect retry',async t=>{
   const f=await fixture(t,{commit:async(file,...args)=>{if(file.endsWith('.completion.json'))throw Error('DISK_FAILURE');return commitCompletion(file,...args);}}),r=await f.read();
   await assert.rejects(f.ops.respond_native_dialog(f.args(r)),/DISK_FAILURE/);assert.equal(f.calls.length,1);assert.equal((await f.record('request_0001','held')).effectsMayHaveOccurred,true);

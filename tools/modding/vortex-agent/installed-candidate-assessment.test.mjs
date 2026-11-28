@@ -59,6 +59,39 @@ test('simple installed candidate checks all incoming metadata without migration 
   assert(STATUSES.includes(row.status)); assert(row.reasons.every(r => REASONS.includes(r)));
 });
 
+test('fresh collection rules keep optional undefined fields in detached native inputs', () => {
+  const f = fixture();
+  const selected = f.mods.collection.rules[0];
+  selected.reference.fileMD5 = undefined;
+  selected.reference.fileSize = undefined;
+  selected.extra = {author: undefined, category: undefined, version: '1.0.0'};
+  const before = structuredClone(f.state);
+  const checked = f.row();
+  assert.equal(checked.status, 'compatible_installed_variant');
+  const nativeRule = f.calls.find(([name]) => name === 'ruleId')[1];
+  assert.deepEqual(nativeRule.reference, selected.reference);
+  assert.deepEqual(nativeRule.extra, selected.extra);
+  assert.notEqual(nativeRule.reference, selected.reference);
+  assert.notEqual(nativeRule.extra, selected.extra);
+  assert.deepEqual(f.state, before);
+  delete selected.reference.fileMD5;
+  const reloaded = f.row();
+  assert.equal(reloaded.status, 'compatible_installed_variant');
+  assert.notEqual(reloaded.selectedRule.fingerprint, checked.selectedRule.fingerprint);
+});
+
+test('removing an explicit optional field during matching discards the observation', () => {
+  const f = fixture();
+  const reference = f.mods.collection.rules[0].reference;
+  reference.fileMD5 = undefined;
+  const nativeMatch = f.util.testModReference;
+  f.util.testModReference = (...args) => {
+    delete reference.fileMD5;
+    return nativeMatch(...args);
+  };
+  assert.throws(() => f.run(), /ASSESSMENT_STATE_CHANGED/);
+});
+
 test('explicit pending profile switches hold assessment before and during matching', () => {
   const pending = fixture();
   pending.state.settings = {profiles: {nextProfileId: 'second'}};

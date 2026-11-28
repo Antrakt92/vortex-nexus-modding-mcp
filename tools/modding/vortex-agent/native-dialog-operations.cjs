@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const disk = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {performance} = require('node:perf_hooks');
 const {isProxy} = require('node:util/types');
 const {VERIFICATION} = require('./receipts.cjs');
 const {createNativeDialogController} = require('./native-dialog-controller.cjs');
@@ -115,12 +116,24 @@ function createNativeDialogSession(api, selectors, {receipts,controllerOptions={
     return {status:completion?'complete':held?'held':attempt?'pending':'absent',attempt,completion,held};
   }
   async function noPriorDialog(key) {
-    const entries=await fs.readdir(control); need(entries.length<=4096,'LEDGER_LIMIT');
-    for(const name of entries) if(name.endsWith('.attempt.json')) {
-      const prior=await readRecord(path.join(control,name)); need(prior,'LEDGER_CHANGED');
+    const deadline=performance.now()+15000;
+    const withinBudget=()=>need(performance.now()<deadline,'LEDGER_SCAN_TIMEOUT');
+    // The retained receipt count grows across renderer restarts. Bound the scan
+    // time without ignoring old attempts or abandoning an in-flight file read.
+    for await(const {name} of await fs.opendir(control,{bufferSize:128})) {
+      withinBudget();
+      if(!name.endsWith('.attempt.json'))continue;
+      const prior=await readRecord(path.join(control,name));
+      withinBudget();
+      need(prior,'LEDGER_CHANGED');
       need(name===path.basename(file(prior.requestId,'attempt')),'LEDGER_JOIN_INVALID');
-      if(prior.dialogKey===key) { const result=await inspect(prior.requestId); need(result.held?.effectsMayHaveOccurred===false,'DIALOG_ALREADY_ATTEMPTED'); }
+      if(prior.dialogKey===key) {
+        const result=await inspect(prior.requestId);
+        withinBudget();
+        need(result.held?.effectsMayHaveOccurred===false,'DIALOG_ALREADY_ATTEMPTED');
+      }
     }
+    withinBudget();
   }
   async function inControl(fn) {
     plainParents(control); await fs.mkdir(control,{recursive:true}); plainParents(control);

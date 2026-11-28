@@ -450,6 +450,44 @@ test('audit: receipt publication is no-overwrite and pending crash phases are in
   const reconciled = await f.ops.reconcile_operation({ requestId: args.requestId }); assert.equal(reconciled.terminalOperationVerified, false);
   assert.ok(reconciled.receiptIssues.includes('INCOMPLETE_COMPLETION_COMMIT'));
 });
+test('audit: a backwards wall-clock correction preserves the exact completion receipt', async t => {
+  const f = await fixture(t);
+  const attemptTime = Date.parse('2026-11-28T13:00:00.000Z');
+  t.mock.timers.enable({ apis: ['Date'], now: attemptTime });
+  const setModsEnabled = f.actions.setModsEnabled;
+  f.actions.setModsEnabled = async (...args) => {
+    await setModsEnabled(...args);
+    t.mock.timers.setTime(attemptTime - 1000);
+  };
+  const args = { ...f.args, modIds: ['m'], enabled: true };
+  const result = await f.ops.set_mods_enabled(args);
+
+  assert.equal(f.calls(), 1);
+  assert.equal(result.enabledFlagsVerified, true);
+  const receipts = await f.ops.reconcile_operation({ requestId: args.requestId });
+  assert.equal(receipts.failure, null);
+  assert.equal(receipts.interlock, null);
+  assert.equal(receipts.terminalOperationVerified, true);
+  assert.equal(receipts.attempt.at, new Date(attemptTime).toISOString());
+  assert.equal(receipts.completion.at, receipts.attempt.at);
+  assert.deepEqual(receipts.receiptIssues, []);
+});
+test('audit: repeated mod IDs produce one native enable while preserving the exact receipt', async t => {
+  const f = await fixture(t), batches = [];
+  const nativeEnable = f.actions.setModsEnabled;
+  f.actions.setModsEnabled = async (api, profileId, modIds, enabled, options) => {
+    batches.push(modIds);
+    await nativeEnable(api, profileId, modIds, enabled, options);
+  };
+  const args = { ...f.args, modIds: ['m', 'm'], enabled: true };
+  const result = await f.ops.set_mods_enabled(args);
+  assert.deepEqual(batches, [['m']]);
+  assert.deepEqual(result.modIds, args.modIds);
+  const receipt = await f.ops.reconcile_operation({ requestId: args.requestId });
+  assert.equal(receipt.terminalOperationVerified, true);
+  assert.deepEqual(receipt.attempt.parameters.modIds, args.modIds);
+  assert.deepEqual(receipt.completion.modIds, args.modIds);
+});
 test('audit: a disable flag is only observed for an installed mod in the recorded profile', async t => {
   const f = await fixture(t);
   f.actions.setModsEnabled = async () => {

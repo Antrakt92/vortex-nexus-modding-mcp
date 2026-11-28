@@ -230,22 +230,25 @@ async function publishPackage(plugin, packageFiles, hash) {
 }
 
 async function preservePreviousBuild(plugin) {
-  let previous;
-  try { previous = JSON.parse(await fs.readFile(path.join(plugin, 'provenance.json'), 'utf8')); }
+  let provenance;
+  try { provenance = await fs.readFile(path.join(plugin, 'provenance.json')); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  const previous = JSON.parse(provenance.toString('utf8'));
   if (previous?.version === '1.1.0') return;
   if (!['1.0.3', '1.0.4'].includes(previous?.version) || !previous.sources
       || typeof previous.sources !== 'object' || Array.isArray(previous.sources))
     throw Error('Unsupported previous package provenance');
-  await checkPackageOutput(plugin);
+  const original = await packageGeneration(plugin);
+  if (original?.files['provenance.json'] !== crypto.createHash('sha256').update(provenance).digest('hex'))
+    throw Error('Previous package provenance changed while being verified');
   const allowedSources = new Set(maintainedSources);
   const sourceEntries = Object.entries(previous.sources);
   if (!sourceEntries.length || sourceEntries.some(([name, pin]) =>
     !allowedSources.has(name) || typeof pin !== 'string' || !/^[a-f0-9]{64}$/.test(pin)))
     throw Error('Invalid previous package source provenance');
   const retainedSources = sourceEntries.filter(([name]) => name.endsWith('.cjs'));
-  const digest = await sha(path.join(plugin, 'index.js'));
-  if (digest !== previous.pluginSha256) throw Error('Previous package provenance mismatch');
+  const digest = original.files['index.js'];
+  if (!digest || digest !== previous.pluginSha256) throw Error('Previous package provenance mismatch');
   const archive = path.join(BUILD, 'archives', previous.version + '-' + digest);
   const verifyArchiveInputs = async (sources, compiled) => {
     const pins = [[path.join(compiled, 'index.js'), digest],
@@ -259,15 +262,19 @@ async function preservePreviousBuild(plugin) {
   let existing;
   try { existing = await fs.lstat(archive); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (existing) {
+  const verifyArchive = async () => {
     try {
-      const archivedPlugin = path.join(archive, 'plugin/index.js');
-      await noReparsePaths(archivedPlugin);
-      if (!existing.isDirectory() || await sha(archivedPlugin) !== digest) throw Error('Previous archived bundle differs');
+      const archived = await packageGeneration(path.join(archive, 'plugin'));
+      if (!samePackage(archived?.files, original.files)) throw Error('Previous archived package differs');
       await verifyArchiveInputs(path.join(archive, 'src'), path.join(archive, 'adapted-dist'));
-    } catch {
-      throw Error('Previous archive incomplete or mismatched; inspect before rebuilding');
+      if (!samePackage(await packageGeneration(plugin), original)) throw Error('Previous package changed');
+    } catch (error) {
+      throw Error('Previous archive incomplete or mismatched; inspect before rebuilding', { cause: error });
     }
+  };
+  if (existing) {
+    if (!existing.isDirectory()) throw Error('Previous archive incomplete or mismatched; inspect before rebuilding');
+    await verifyArchive();
     return;
   }
   const copiedSources = path.join(BUILD, 'upstream/src');
@@ -280,6 +287,7 @@ async function preservePreviousBuild(plugin) {
   await fs.mkdir(path.join(archive, 'src'));
   for (const [name] of retainedSources)
     await fs.copyFile(path.join(copiedSources, name), path.join(archive, 'src', name), fs.constants.COPYFILE_EXCL);
+  await verifyArchive();
 }
 const run = (cmd, args, cwd = BUILD) => execFileSync(cmd, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' && cmd.endsWith('.cmd') });
 async function directoryIdentity(directory) {

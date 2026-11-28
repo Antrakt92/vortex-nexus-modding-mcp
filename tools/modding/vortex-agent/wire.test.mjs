@@ -370,7 +370,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.deepEqual((await read('list_file_conflicts', {nameFilter: 'absent'})).conflicts, []);
 
     state.session.dependencies = {unsolvedConflictsCount: 0, hasUnsolvedConflicts: false, conflicts: {}};
-    state.session.collections = {activeSession: {installedCount: 2, stalled: false}};
+    state.session.collections = {activeSession: {gameId: 'cyberpunk2077', profileId: 'p', installedCount: 2}};
     state.session.mods = {changes: [{filePath: path.join(modelDir, 'changed.txt'), type: 'changed', ignoredField: 'unpublished detail'}]};
     assert.deepEqual(await read('list_unsolved_conflicts'), []);
     assert.deepEqual(await read('list_external_changes'), [{filePath: path.join(modelDir, 'changed.txt'), type: 'changed'}]);
@@ -379,6 +379,11 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(inspected.result?.structuredContent.status, 'ok', JSON.stringify(inspected));
     assert.equal(inspected.result.structuredContent.results.read_collection_health.collectionSession.counters.installedCount, 2);
     assert.equal(inspected.result.structuredContent.results.read_collection_health.diskDeploymentVerified, false);
+    assert.equal(inspected.result.structuredContent.results.read_collection_health.collectionSession.stalled, false);
+    state.session.collections.activeSession.profileId = 'other';
+    const foreign = (await read('read_collection_health')).collectionSession;
+    assert.equal(foreign.available, false); assert.equal(foreign.present, null);
+    assert.equal(foreign.counters.installedCount, null);
     const lookup = await handle({jsonrpc: '2.0', id: 'lookup', method: 'tools/call',
       params: {name: 'find_collection_downloads', arguments: {gameId: 'cyberpunk2077',
         files: [{nexusModId: 42, nexusFileId: 43}, {nexusModId: 42, nexusFileId: 44}]}}});

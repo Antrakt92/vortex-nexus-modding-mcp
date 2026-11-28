@@ -292,6 +292,8 @@ function createOperations(api, actions, selectors, options = {}) {
         parameters: args, at: new Date().toISOString() }, 'receipt');
       insist(receipts.validAttempt(receipt), 'INVALID_ATTEMPT_RECEIPT');
       await durable(attempt, receipt);
+      // Clock synchronization can move wall time backwards while a native operation runs.
+      const terminalTime = () => new Date(Math.max(Date.now(), Date.parse(receipt.at))).toISOString();
       const key = diagnosticKey(dir, args.requestId);
       if (diagnostics) liveInstallDiagnostics.set(key, {attemptAt: receipt.at, diagnostics});
       let effects = false, armed = false, completionPublished = false, diagnosticFinished = false;
@@ -315,7 +317,7 @@ function createOperations(api, actions, selectors, options = {}) {
           operationCompleted: true, diskDeploymentVerified: false,
           verificationRequired: receipts.VERIFICATION, ...result };
         const publicStatus = sanitize(status, 'operation_status');
-        const completion = sanitize({ ...status, receiptVersion: receipts.VERSION, gameId: args.gameId, profileId: args.profileId, at: new Date().toISOString() }, 'receipt');
+        const completion = sanitize({ ...status, receiptVersion: receipts.VERSION, gameId: args.gameId, profileId: args.profileId, at: terminalTime() }, 'receipt');
         insist(receipts.validCompletion(completion, receipt), 'INVALID_COMPLETION_RECEIPT');
         diagnostics?.finalizing();
         const commit = async () => {
@@ -346,7 +348,7 @@ function createOperations(api, actions, selectors, options = {}) {
           protocol: PROTOCOL, receiptVersion: receipts.VERSION, requestId: args.requestId, operation: name, gameId: args.gameId, profileId: args.profileId,
           operationCompleted: false, effectsMayHaveOccurred: effects, inspectBeforeRetry: effects,
           errorCode: /^[A-Z][A-Z0-9_]+$/.test(error?.message || '') ? error.message : 'UPSTREAM_FAILURE',
-          at: new Date().toISOString(),
+          at: terminalTime(),
         }, 'receipt'));
         if (diagnostics) await diagnostics.measure('receipt_commit', fail); else await fail();
         if (armed && !effects) await fs.unlink(path.join(dir, 'unresolved.json'));
@@ -449,14 +451,15 @@ function createOperations(api, actions, selectors, options = {}) {
       installLocalArchive(api, args, { check: measuredCheck, checkContext: measuredContextCheck, effect, beforeCompletion, admitHost: options.admitLocalInstallHost, diagnostics })),
     set_mods_enabled: args => mutate('set_mods_enabled', args, async (effect, beforeCompletion) => {
       const before = flags(args);
-      const identities = args.modIds.map(id => modIdentity(api.getState(), args.gameId, id));
-      const eligible = () => insist(args.modIds.every((id, index) => modIdentity(api.getState(), args.gameId, id) === identities[index]), 'MOD_RECORD_CHANGED');
-      const changed = args.modIds.filter(id => effectiveEnabled(api.getState(), args.profileId, id) !== args.enabled);
+      const modIds = [...new Set(args.modIds)];
+      const identities = modIds.map(id => modIdentity(api.getState(), args.gameId, id));
+      const eligible = () => insist(modIds.every((id, index) => modIdentity(api.getState(), args.gameId, id) === identities[index]), 'MOD_RECORD_CHANGED');
+      const changed = modIds.filter(id => effectiveEnabled(api.getState(), args.profileId, id) !== args.enabled);
       if (changed.length) await effect(() => actions.setModsEnabled(api, args.profileId, changed, args.enabled,
         { allowAutoDeploy: false, reason: 'user_manual', installed: true }), eligible);
       beforeCompletion(() => {
         eligible();
-        insist(args.modIds.every(id => effectiveEnabled(api.getState(), args.profileId, id) === args.enabled), 'ENABLED_FLAGS_UNVERIFIED');
+        insist(modIds.every(id => effectiveEnabled(api.getState(), args.profileId, id) === args.enabled), 'ENABLED_FLAGS_UNVERIFIED');
         unchangedFlags(args, before, args.modIds);
       });
       return { modIds: args.modIds, enabled: args.enabled, enabledFlagsVerified: true };

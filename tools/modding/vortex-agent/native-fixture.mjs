@@ -344,7 +344,7 @@ async function main() {
     const collectionArchive = zipFiles([['collection.json', recipe], ['bundled/' + member, zip(payloadPath, payload)]]);
     const collectionPath = path.join(path.dirname(input.archive), 'native-required-collection.zip');
     fs.writeFileSync(collectionPath, collectionArchive, { flag: 'wx' });
-    input.wizardProbe = { collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(recipe),
+    input.wizardProbe = { collectionHealthRequired: true, collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(recipe),
       payloadPath, payloadSha256: sha(payload), versionSource: wizardVersion.source, versionSha256: wizardVersion.sha256 };
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });

@@ -450,9 +450,53 @@ test('legacy archive preserves exact build inputs and refuses reuse if the archi
   }
   assert.equal(await sha(path.join(archive, 'src/guard.cjs')), guard);
   assert.equal(await sha(path.join(archive, 'adapted-dist/index.js')), pluginSha256);
+  const archivedProvenance = path.join(archive, 'plugin/provenance.json');
+  const savedProvenance = await fs.readFile(archivedProvenance);
+  await fs.unlink(archivedProvenance);
+  const missingProvenance = run('--patch');
+  assert.notEqual(missingProvenance.status, 0);
+  assert.match(missingProvenance.stderr, /Previous archive incomplete or mismatched/);
+  assert.deepEqual(await fs.readFile(path.join(plugin, 'provenance.json')), savedProvenance);
+  await fs.writeFile(archivedProvenance, savedProvenance, {flag: 'wx'});
   await fs.unlink(path.join(archive, 'src/guard.cjs'));
   const result = run('--patch');
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Previous archive incomplete or mismatched/);
+  assert.equal(await sha(path.join(plugin, 'index.js')), pluginSha256);
+});
+
+test('legacy archive validates fresh copies before changing adapted build sources', async t => {
+  const {build, run, runIntercepted} = await buildFixture(t);
+  for (const flag of ['--prepare', '--patch']) {
+    const phase = run(flag);
+    assert.equal(phase.status, 0, phase.stderr);
+  }
+  const plugin = path.join(build, 'plugin/vortex-agent');
+  const compiled = path.join(build, 'upstream/adapted-dist');
+  for (const directory of [plugin, compiled]) {
+    await fs.mkdir(directory, {recursive: true});
+    await fs.writeFile(path.join(directory, 'index.js'), 'prior usable bundle');
+  }
+  const pluginSha256 = await sha(path.join(plugin, 'index.js'));
+  const guard = path.join(build, 'upstream/src/guard.cjs');
+  const oldGuard = Buffer.from('previous guard implementation');
+  await fs.writeFile(guard, oldGuard);
+  await fs.writeFile(path.join(plugin, 'provenance.json'), JSON.stringify({
+    version: '1.0.4', pluginSha256, sources: {'guard.cjs': await sha(guard)},
+  }));
+  const aborted = await runIntercepted(`
+    import fs from 'node:fs/promises';
+    import path from 'node:path';
+    const copy = fs.cp;
+    fs.cp = async (source, destination, options) => {
+      await copy(source, destination, options);
+      if (path.basename(destination) === 'plugin') {
+        await fs.writeFile(path.join(destination, 'provenance.json'), 'incomplete copy');
+      }
+    };
+  `, '--patch');
+  assert.notEqual(aborted.status, 0);
+  assert.match(aborted.stderr, /Previous archive incomplete or mismatched/);
+  assert.deepEqual(await fs.readFile(guard), oldGuard);
   assert.equal(await sha(path.join(plugin, 'index.js')), pluginSha256);
 });

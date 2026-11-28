@@ -267,6 +267,11 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
   }
   await click('install_now', 'started');
   await readReady('done');
+  const { collectionSession } = await rpc(token, 'read_collection_health');
+  must(collectionSession?.available === true && collectionSession.present === true
+    && collectionSession.stalled === false && collectionSession.counters?.totalRequired === 1
+    && collectionSession.counters.installedCount === 1, 'WIZARD_PROBE_COLLECTION_HEALTH_UNVERIFIED');
+  note('required-wizard-collection-health', { collectionSession });
   const session = state().session.collections.activeSession;
   const members = Object.values(session?.mods ?? {});
   const member = state().persistent.mods[G]?.[members[0]?.modId];
