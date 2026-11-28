@@ -216,7 +216,7 @@
     },
     {
       "path": "docs/BACKGROUND-COLLECTION-WIZARD.md",
-      "sha256_lf": "67f9566cfd825daf331aae6dd6a51cdbff1fd37669276ee391e05bbaec221934"
+      "sha256_lf": "e3ffea4964056f79db800928ea69b1dddce06b8d361d022adb95b9efbaed745a"
     },
     {
       "path": "docs/CHILD-TERMINAL-OBSERVER.md",
@@ -856,11 +856,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/collection-update-prompt.cjs",
-      "sha256_lf": "1df7c7ca1dd546ecf9e95ced7854f4463cf987730f75c6e67afa9377487c1399"
+      "sha256_lf": "9416cf65f53477eee528caecb43866083148892916993b0059c0f130359c516f"
     },
     {
       "path": "tools/modding/vortex-agent/collection-update-prompt.test.cjs",
-      "sha256_lf": "9626046f7838375b64eae73a19fa99c6c31467bed4b34db62df1d6aa06c8fe28"
+      "sha256_lf": "158591270b17843aede50ce151491f595bc374ae27783dc5b90fc9738476f0da"
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-bundles.cjs",

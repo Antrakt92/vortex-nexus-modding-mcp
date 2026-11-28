@@ -219,4 +219,7 @@ Stock 2.11.0 fixture tests observed Later exit before acquisition and Download
 Update reach a fixture-owned loopback server with the expected revision. The
 server refused transfer deliberately. A separate guarded test in the hidden
 renderer held the click because the stock prompt had computed opacity zero.
-The 2.11.0 prompt remains outside the production update admission.
+The changelog uses the Bootstrap modal directly, while the start and finish
+wizard controls use Vortex's overlay wrapper. The readiness response can report
+`COLLECTION_UPDATE_PROMPT_MODAL_NOT_VISIBLE` for a bound prompt. Support for
+the stock 2.11.0 update prompt remains pending.
