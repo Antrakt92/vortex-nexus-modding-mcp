@@ -36,7 +36,7 @@ function inspectPrompt(doc, expected, t) {
       return { status: 'idle', candidate: null };
     }
     need(roots.length === 1 && expected, 'PROMPT_UNBOUND');
-    const modal = roots[0]; need(visible(modal, doc), 'PROMPT_NOT_VISIBLE');
+    const modal = roots[0]; need(visible(modal, doc), 'MODAL_NOT_VISIBLE');
     need(!all(doc, '.modal,[role="dialog"]').some(node => node !== modal && !modal.contains(node)
       && !node.contains(modal) && visible(node, doc)), 'OTHER_MODAL');
     const single = (root, selector) => { const nodes = all(root, selector); need(nodes.length === 1 && visible(nodes[0], doc), 'MARKUP_CHANGED'); return nodes[0]; };
@@ -88,6 +88,12 @@ function createCollectionUpdatePromptController(api, options) {
       && fingerprint(m.rules ?? []) === binding.rulesFingerprint, 'OLD_OWNER_CHANGED');
   }
   const inspect = () => inspectPrompt(doc(), binding?.display, t);
+  function requireObservedPrompt() {
+    const current = inspect();
+    need(current.status === 'observed', current.reason === 'COLLECTION_UPDATE_PROMPT_MODAL_NOT_VISIBLE'
+      ? 'MODAL_NOT_VISIBLE' : 'DOM_UNAVAILABLE');
+    return current;
+  }
   const initialized = bounded(Promise.resolve().then(() => api.awaitUI()), 180000).then(() => {
     need(inspect().status === 'idle', 'PREEXISTING_PROMPT'); ready = true;
   }).catch(() => { invalidated = true; });
@@ -180,7 +186,7 @@ function createCollectionUpdatePromptController(api, options) {
           contextCheck(); checkOwner();
           need(!prepared?.consumed, 'ACTION_CONSUMED');
           requireUnblockedPrompt();
-          need(inspect().status === 'observed', 'DOM_UNAVAILABLE');
+          requireObservedPrompt();
           return { ...out, status: 'ready', sourceAdmitted: true, ...Object.fromEntries(['gameId', 'profileId', 'oldModId', 'collectionId', 'collectionSlug', 'revisionNumber'].map(key => [key, binding[key]])) };
         } catch (error) {
           const reason = error?.message;
@@ -195,7 +201,7 @@ function createCollectionUpdatePromptController(api, options) {
       await initialized; argsMatch(args); need(!prepared?.consumed, 'ACTION_CONSUMED');
       need(typeof args.requestId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(args.requestId), 'REQUEST_INVALID');
       proof = await admit(); argsMatch(args); contextCheck(); checkOwner();
-      const current = inspect(); need(current.status === 'observed', 'DOM_UNAVAILABLE');
+      const current = requireObservedPrompt();
       prepared = { requestId: args.requestId, ...current.candidate, consumed: false, downloadRequested: false }; validate(args);
     },
     validate,

@@ -264,3 +264,17 @@ test('two matching acquisition requests leave the clicked update uncertain', asy
   await assert.rejects(f.controller.waitForTransition(f.args), /BINDING_UNAVAILABLE/);
   assert.equal(f.clicks, 1);
 });
+
+test('transparent stock prompt gives a distinct hold and becomes ready only after it is visible', async () => {
+  const f = await fixture(); f.bind();
+  f.ui.modal.style.opacity = '0';
+  const held = await f.controller.readiness();
+  assert.equal(held.status, 'held');
+  assert.equal(held.reason, 'COLLECTION_UPDATE_PROMPT_MODAL_NOT_VISIBLE');
+  await assert.rejects(f.controller.prepare(f.args), /COLLECTION_UPDATE_PROMPT_MODAL_NOT_VISIBLE/);
+  assert.equal(f.clicks, 0);
+  f.ui.modal.style.opacity = '1';
+  assert.equal((await f.controller.readiness()).status, 'ready');
+  await f.controller.prepare(f.args);
+  assert.equal(f.clicks, 0);
+});
