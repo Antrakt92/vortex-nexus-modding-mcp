@@ -92,9 +92,11 @@ function createCollectionUpdatePromptController(api, options) {
     need(inspect().status === 'idle', 'PREEXISTING_PROMPT'); ready = true;
   }).catch(() => { invalidated = true; });
   api.events.on('collection-update', (gameId, slug, revisionNumber, source, oldModId) => {
+    // The stock handler returns before queuing these events.
+    if (source !== 'nexus' || slug === undefined || revisionNumber === undefined) return;
     try {
       need(ready && !invalidated && !binding && inspect().status === 'idle', 'EVENT_QUEUE_UNBOUND');
-      need(gameId === 'cyberpunk2077' && source === 'nexus' && id(oldModId)
+      need(gameId === 'cyberpunk2077' && id(oldModId)
         && typeof slug === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(slug), 'EVENT_UNRELATED');
       const c = context(); need(c.gameId === gameId && id(c.profileId) && c.nextProfileId === c.profileId, 'CONTEXT_CHANGED');
       need(state().session?.collections && state().session.collections.activeSession === undefined, 'SESSION_ACTIVE');
@@ -112,6 +114,26 @@ function createCollectionUpdatePromptController(api, options) {
           title: text(t('{{collectionName}} update', { replace: { collectionName: util.renderModName(m) } })),
           heading: text(t('Revision {{revNum}} Changelog', { replace: { revNum: target } })) } };
       contextCheck();
+    } catch (_) { invalidated = true; }
+  });
+  api.events.on('start-download', (_urls, info, _fileName, _callback, redownload, options) => {
+    if (!binding || !prepared?.consumed || invalidated) return;
+    // Stock Download Update emits this exact acquisition request after the
+    // changelog and URL resolver. Observe only metadata, never URLs or callbacks.
+    const ids = info?.nexus?.ids, revision = info?.nexus?.revisionInfo, collection = revision?.collection;
+    if (redownload !== 'never' || options?.allowInstall !== false || info?.source !== 'nexus'
+      || info.game !== binding.gameId || ids?.gameId !== binding.gameId
+      || ids.collectionId !== binding.collectionId || ids.collectionSlug !== binding.collectionSlug
+      || ids.revisionNumber !== binding.revisionNumber || revision?.id !== ids.revisionId
+      || !Number.isSafeInteger(ids.revisionId) || ids.revisionId <= 0
+      || revision.revisionNumber !== binding.revisionNumber
+      || !revision.collectionChangelog?.description
+      || collection?.id !== binding.collectionId || collection.slug !== binding.collectionSlug
+      || collection.game?.domainName !== binding.gameId) return;
+    try {
+      contextCheck();
+      need(!prepared.downloadRequested, 'DOWNLOAD_REQUEST_AMBIGUOUS');
+      prepared.downloadRequested = true;
     } catch (_) { invalidated = true; }
   });
   function argsMatch(args) {
@@ -141,7 +163,7 @@ function createCollectionUpdatePromptController(api, options) {
     // Neither is a condition on the narrowly claimed prompt dismissal.
     const roots = all(doc(), '#install-changelog-dialog');
     need(roots.length <= 1, 'PROMPT_QUEUE_CHANGED');
-    if (!roots.length) return true;
+    if (!roots.length) return prepared.downloadRequested;
     need(roots[0] === prepared.modal, 'PROMPT_REPLACED'); return false;
   }
   return {
@@ -174,7 +196,7 @@ function createCollectionUpdatePromptController(api, options) {
       need(typeof args.requestId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(args.requestId), 'REQUEST_INVALID');
       proof = await admit(); argsMatch(args); contextCheck(); checkOwner();
       const current = inspect(); need(current.status === 'observed', 'DOM_UNAVAILABLE');
-      prepared = { requestId: args.requestId, ...current.candidate, consumed: false }; validate(args);
+      prepared = { requestId: args.requestId, ...current.candidate, consumed: false, downloadRequested: false }; validate(args);
     },
     validate,
     click(args) { validate(args); prepared.consumed = true; prepared.element.click(); return true; },

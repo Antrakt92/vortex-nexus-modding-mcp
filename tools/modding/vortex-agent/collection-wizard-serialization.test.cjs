@@ -25,6 +25,16 @@ test('flat readiness retains finite schema, phase, reason and identities', () =>
     assert.deepEqual(safe(held, api(), 'read_collection_wizard'), held);
   }
 });
+test('explicit No Thanks remains distinct from Done in readiness, receipts and reconciliation', () => {
+  const action = 'finish_without_optionals';
+  const read = { ...readiness(), action, phase: 'finish' };
+  const receipt = { ...completion(), action, transition: 'finished', parameters: { ...identity(), action } };
+  assert.deepEqual(safe(read, api(), 'read_collection_wizard'), read);
+  assert.deepEqual(safe(receipt, api(), 'receipt'), receipt);
+  assert.deepEqual(safe({ completion: receipt }, api(), 'reconcile_operation'), { completion: receipt });
+  assert.throws(() => safe({ action }, api(), 'read_collection_dialog'), /OPERATIONAL_VALUE_NOT_CURATED/);
+  assert.throws(() => safe({ action }, api(), 'read_collection_update_prompt'), /OPERATIONAL_VALUE_NOT_CURATED/);
+});
 test('operational secrets reject rather than silently corrupting wizard identities', () => {
   for (const secret of ['collection-owner', 'collection-archive', 'install_now', 'started', 'advance_collection_wizard', '123']) {
     assert.throws(() => safe(completion(), api(secret), 'receipt'), /OPERATIONAL_SECRET_OVERLAP/);

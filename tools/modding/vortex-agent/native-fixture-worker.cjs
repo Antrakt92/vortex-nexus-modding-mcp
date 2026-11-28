@@ -143,7 +143,8 @@ function contained(p) {
   let current = root;
   for (const part of rel.split(path.sep)) {
     current = path.join(current, part);
-    if (fs.existsSync(current)) must(!fs.lstatSync(current).isSymbolicLink(), 'FIXTURE_REPARSE_POINT');
+    try { must(!fs.lstatSync(current).isSymbolicLink(), 'FIXTURE_REPARSE_POINT'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   return p;
 }
@@ -214,7 +215,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
   must(typeof version === 'string' && version !== '0.0.0' && version.length > 0, 'WIZARD_PROBE_VERSION_UNAVAILABLE');
   const ids = { collectionId: 1000000001, revisionId: 1000000002, revisionNumber: 1,
     collectionSlug: 'offline-required-vortex-fixture' };
-  const collectionInfo = { id: ids.collectionId, slug: ids.collectionSlug, name: 'Private Required Wizard Fixture',
+  const collectionInfo = { id: ids.collectionId, slug: ids.collectionSlug, name: probe.collectionName ?? 'Private Required Wizard Fixture',
     game: { domainName: G }, user, summary: 'Private offline fixture', description: 'Private offline fixture' };
   const revisionInfo = { id: ids.revisionId, revisionNumber: ids.revisionNumber, collection: collectionInfo,
     modFiles: [], gameVersions: [{ reference: version }] };
@@ -229,12 +230,39 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     archiveId, { allowAutoEnable: false, profileId: P }, cb,
   ]);
   const owner = state().persistent.mods[G]?.[modId];
-  must(owner?.archiveId === archiveId && owner.type === 'collection' && owner.rules?.length === 1
-    && owner.rules[0].type === 'requires', 'WIZARD_PROBE_NATIVE_OWNER_UNVERIFIED');
+  must(owner?.archiveId === archiveId && owner.type === 'collection', 'WIZARD_PROBE_NATIVE_OWNER_UNVERIFIED');
   const recipe = diskProof(path.join(input.stage, owner.installationPath, 'collection.json'));
   must(recipe.sha256 === probe.recipeSha256, 'WIZARD_PROBE_RECIPE_CHANGED');
   note('required-wizard-root-installed', { archiveId, modId, version, imported: diskProof(imported), recipe,
     collectionId: ids.collectionId, revisionId: ids.revisionId, revisionNumber: ids.revisionNumber });
+  if (probe.binaryPatchOnly) {
+    // The public stock wizard role continues to refuse patched rules.
+    const deadline = Date.now() + 20000;
+    let held;
+    for (;;) {
+      held = await rpc(token, 'read_collection_wizard');
+      must(held.status !== 'ready', 'WIZARD_PROBE_BINARY_PATH_UNEXPECTEDLY_READY');
+      if (held.status === 'held' && held.reason === 'COLLECTION_WIZARD_REQUIRED_BUNDLE_NOT_REVIEWED') break;
+      if (Date.now() >= deadline) {
+        note('owned-native-patch-readiness-unverified', { held });
+        throw Error('WIZARD_PROBE_BINARY_PATH_NOT_HELD');
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    note('owned-native-patch-agent-refused', { reason: held.reason });
+    const { runOwnedPatchProbe } = require('./native-collection-patch-probe.cjs');
+    const { inspect } = require('./collection-wizard-dom.cjs');
+    await runOwnedPatchProbe({ api, input, probe, owner, modId, archiveId, boundary, contained, inspect, note });
+    return;
+  }
+  const optional = probe.optionalMember;
+  const expectedRules = probe.members.map(member => ({ ...member, type: 'requires' }));
+  if (optional) expectedRules.push({ ...optional, type: 'recommends' });
+  const matchesRule = (rule, member) => rule.type === member.type && member.tag === rule.reference.tag
+    && member.archiveName === rule.reference.fileExpression;
+  must(owner.rules?.length === expectedRules.length
+    && expectedRules.every(member => owner.rules.filter(rule => matchesRule(rule, member)).length === 1),
+    'WIZARD_PROBE_NATIVE_OWNER_UNVERIFIED');
 
   async function readReady(action) {
     const deadline = Date.now() + 20000;
@@ -264,30 +292,75 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       && reconciliation.terminalOperationVerified === true && !reconciliation.interlock
       && reconciliation.completion?.requestId === requestId, 'WIZARD_PROBE_TRANSITION_UNVERIFIED');
     note('required-wizard-' + action, { observed, acknowledgement, reconciliation });
+    return reconciliation.completion;
   }
   await click('install_now', 'started');
-  await readReady('done');
+  const finishAction = optional ? 'finish_without_optionals' : 'done';
+  await readReady(finishAction);
   const { collectionSession } = await rpc(token, 'read_collection_health');
   must(collectionSession?.available === true && collectionSession.present === true
-    && collectionSession.stalled === false && collectionSession.counters?.totalRequired === 1
-    && collectionSession.counters.installedCount === 1, 'WIZARD_PROBE_COLLECTION_HEALTH_UNVERIFIED');
+    && collectionSession.stalled === false && collectionSession.counters?.totalRequired === probe.members.length
+    && collectionSession.counters.installedCount === probe.members.length
+    && (!optional || collectionSession.counters.totalOptional === 1 && collectionSession.counters.ignoredCount === 1),
+    'WIZARD_PROBE_COLLECTION_HEALTH_UNVERIFIED');
   note('required-wizard-collection-health', { collectionSession });
   const session = state().session.collections.activeSession;
   const members = Object.values(session?.mods ?? {});
-  const member = state().persistent.mods[G]?.[members[0]?.modId];
-  must(session?.collectionId === modId && session.profileId === P && members.length === 1
-    && members[0].status === 'installed' && member?.state === 'installed', 'WIZARD_PROBE_MEMBER_UNVERIFIED');
-  const staged = diskProof(path.join(input.stage, member.installationPath, probe.payloadPath));
-  must(staged.sha256 === probe.payloadSha256, 'WIZARD_PROBE_MEMBER_BYTES_CHANGED');
-  await click('done', 'finished');
+  must(session?.collectionId === modId && session.profileId === P && members.length === expectedRules.length,
+    'WIZARD_PROBE_SESSION_MEMBERS_UNVERIFIED');
+  const verifiedMembers = probe.members.map(expected => {
+    const rows = members.filter(row => row.rule?.reference?.tag === expected.tag
+      && row.rule.reference.fileExpression === expected.archiveName);
+    const member = state().persistent.mods[G]?.[rows[0]?.modId];
+    must(rows.length === 1 && rows[0].status === 'installed' && member?.state === 'installed',
+      'WIZARD_PROBE_MEMBER_UNVERIFIED');
+    const staged = diskProof(path.join(input.stage, member.installationPath, expected.payloadPath));
+    must(staged.sha256 === expected.payloadSha256, 'WIZARD_PROBE_MEMBER_BYTES_CHANGED');
+    return { tag: expected.tag, memberModId: member.id, installationPath: member.installationPath, staged };
+  });
+  must(new Set(verifiedMembers.map(member => member.memberModId)).size === verifiedMembers.length,
+    'WIZARD_PROBE_MEMBER_IDS_AMBIGUOUS');
+  if (optional) {
+    const [expected] = expectedRules.filter(rule => rule.type === 'recommends');
+    const [skipped] = members.filter(row => matchesRule(row.rule, expected));
+    const writtenRules = state().persistent.mods[G]?.[modId]?.rules;
+    const absent = typeof util.findModByRef === 'function'
+      && util.findModByRef(skipped?.rule?.reference, state().persistent.mods[G]) === undefined;
+    must(skipped?.status === 'ignored' && skipped.modId === undefined && absent
+      && writtenRules?.filter(rule => matchesRule(rule, expected) && rule.ignored === true).length === 1,
+      'WIZARD_PROBE_OPTIONAL_WRONG_STATE');
+    note('required-wizard-optional-skipped', { tag: optional.tag, status: skipped.status, absent });
+  }
+  const finished = await click(finishAction, 'finished');
   const collections = state().session.collections;
   const historical = collections.sessionHistory?.[session.sessionId];
   must(collections.activeSession === undefined && collections.lastActiveSessionId === session.sessionId
     && historical?.collectionId === modId && historical.profileId === P
     && isDeepStrictEqual(Object.values(historical.mods ?? {}), members)
-    && isDeepStrictEqual(diskProof(staged.path), staged), 'WIZARD_PROBE_HISTORY_UNVERIFIED');
+    && verifiedMembers.every(({ staged }) => isDeepStrictEqual(diskProof(staged.path), staged)),
+    'WIZARD_PROBE_HISTORY_UNVERIFIED');
   note('required-wizard-member-verified', { sessionId: session.sessionId, rootModId: modId,
-    memberModId: member.id, historyVerified: true, staged });
+    historyVerified: true, members: verifiedMembers });
+  if (probe.manualOptional) {
+    const { runOwnedOptionalMemberProbe } = require('./native-collection-optional-probe.cjs');
+    const verifyDeployment = async evidence => {
+      const requestId = input.runId + '_manual_optional_deploy';
+      const completion = await rpc(token, 'deploy_mods', { ...context, requestId });
+      const reconciliation = await rpc(token, 'reconcile_operation', { requestId });
+      must(completion.deploymentPromiseResolved === true && reconciliation.terminalOperationVerified === true,
+        'MANUAL_OPTIONAL_DEPLOY_RECEIPT');
+      const manifest = JSON.parse(fs.readFileSync(contained(path.join(input.game, 'vortex.deployment.json')), 'utf8'));
+      must(manifest.gameId === G && norm(manifest.stagingPath) === norm(input.stage)
+        && norm(manifest.targetPath) === norm(input.game) && manifest.deploymentMethod === 'hardlink_activator',
+      'MANUAL_OPTIONAL_MANIFEST');
+      const matches = manifest.files.filter(row => row.relPath.replaceAll('\\', '/') === evidence.payloadPath);
+      must(matches.length === 1 && matches[0].source === evidence.installationPath && matches[0].target === '',
+        'MANUAL_OPTIONAL_OWNER');
+      return { deployed: diskProof(evidence.target), manifestSource: matches[0].source };
+    };
+    await runOwnedOptionalMemberProbe({ api, actions, util, input, probe, root, modId, archiveId, session,
+      finished, boundary, contained, diskProof, bounded, wait, verifyDeployment, note });
+  }
 }
 async function run(api) {
   const receiptPath = contained(path.join(root, 'native-receipt.json'));

@@ -299,7 +299,7 @@ function validOperational(type, value) {
   if (type === 'wizardDialogStatus') return ['held','ready'].includes(value);
   if (type === 'wizardDialogReason') return typeof value === 'string' && /^COLLECTION_(?:DIALOG|WIZARD)_[A-Z0-9_]{1,100}$/.test(value);
   if (type === 'wizardDialogAction') return value === 'update_current_profile';
-  if (type === 'wizardWriteAction') return ['install_now','done','update_current_profile','download_update'].includes(value);
+  if (type === 'wizardWriteAction') return ['install_now','done','finish_without_optionals','update_current_profile','download_update'].includes(value);
   if (type === 'wizardPositive') return Number.isSafeInteger(value) && value > 0;
   if (type === 'wizardOptionalPositive') return value === null || (Number.isSafeInteger(value) && value > 0);
   if (type === 'wizardBoolean') return typeof value === 'boolean';
@@ -307,8 +307,8 @@ function validOperational(type, value) {
   if (type === 'wizardFalse') return value === false;
   if (type === 'wizardReadSchema') return value === 'collection-wizard-readiness/1';
   if (type === 'wizardReadStatus') return ['ready', 'held', 'idle', 'ambiguous'].includes(value);
-  if (type === 'wizardAction') return ['install_now', 'done'].includes(value);
-  if (type === 'wizardOptionalAction') return value === null || ['install_now', 'done'].includes(value);
+  if (type === 'wizardAction') return ['install_now', 'done', 'finish_without_optionals'].includes(value);
+  if (type === 'wizardOptionalAction') return value === null || ['install_now', 'done', 'finish_without_optionals'].includes(value);
   if (type === 'wizardTransition') return ['started', 'finished'].includes(value);
   if (type === 'wizardPhase') return value === null || ['start', 'finish'].includes(value);
   if (type === 'wizardReason') return value === null || (typeof value === 'string' && /^COLLECTION_WIZARD_[A-Z0-9_]{1,100}$/.test(value));

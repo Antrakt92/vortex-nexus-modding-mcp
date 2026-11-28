@@ -36,7 +36,7 @@ function validParameters(a, operation) {
     && ['ignore_dependencies','update_current_profile'].includes(a.action))) return false;
   if (operation === 'advance_collection_wizard' && !(a.gameId === 'cyberpunk2077' && id(a.modId) && id(a.archiveId)
     && ['collectionId', 'revisionId', 'revisionNumber'].every(key => Number.isSafeInteger(a[key]) && a[key] > 0)
-    && ['install_now', 'done'].includes(a.action))) return false;
+    && ['install_now', 'done', 'finish_without_optionals'].includes(a.action))) return false;
   if (operation === 'respond_collection_dialog' && !(a.gameId === 'cyberpunk2077' && id(a.modId) && id(a.archiveId) && id(a.dialogId)
     && ['collectionId', 'revisionId', 'revisionNumber'].every(key => Number.isSafeInteger(a[key]) && a[key] > 0)
     && a.action === 'update_current_profile')) return false;

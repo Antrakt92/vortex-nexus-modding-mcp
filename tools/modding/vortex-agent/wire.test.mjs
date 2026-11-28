@@ -192,6 +192,9 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(localInstallTool.annotations.readOnlyHint, false);
     assert.equal(localInstallTool.annotations.destructiveHint, true);
     assert.equal(list.tools.find(tool => tool.name === 'read_local_install_readiness').annotations.readOnlyHint, true);
+    const wizardTool=list.tools.find(tool=>tool.name==='advance_collection_wizard');
+    assert.equal(wizardTool.annotations.destructiveHint,true);
+    assert.deepEqual(wizardTool.inputSchema.properties.action.enum,['install_now','done','finish_without_optionals']);
     const promptTool=list.tools.find(tool=>tool.name==='advance_collection_update_prompt');
     assert.equal(promptTool.annotations.destructiveHint,true);
     assert.equal(promptTool.inputSchema.properties.revisionId,undefined);

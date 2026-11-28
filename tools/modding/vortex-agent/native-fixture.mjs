@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { remote } from './bridge.mjs';
 import paths from './paths.cjs';
 import credential from './credential.cjs';
+import { makeOwnedBinaryPatchCollection } from './native-collection-patch-fixture.mjs';
 import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeFixtureTerminal,
   observeOrdinaryHold, ordinaryProcessesPreserved, pinOrdinaryFile, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
@@ -213,6 +214,18 @@ async function main() {
   const hostVersion = option('--host-version');
   const curated = process.argv.includes('--mcp-local-archive');
   const wizardProbe = process.argv.includes('--required-wizard-probe');
+  const countArg = option('--wizard-member-count');
+  must(!process.argv.includes('--wizard-member-count') || wizardProbe && ['1', '2'].includes(countArg),
+    'WIZARD_MEMBER_COUNT_INVALID');
+  const memberCount = countArg === '2' ? 2 : 1;
+  const skipOptional = process.argv.includes('--wizard-skip-one-optional');
+  const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
+  must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
+  const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
+  const crcMismatch = process.argv.includes('--wizard-binary-patch-crc-mismatch');
+  must(!crcMismatch || patchProbe, 'WIZARD_CRC_MISMATCH_REQUIRES_BINARY_PROBE');
+  must(!patchProbe || wizardProbe && memberCount === 1 && !skipOptional, 'WIZARD_BINARY_PROBE_REQUIRES_ONE_OWNED_BUNDLE');
+  must(!skipOptional || wizardProbe, 'WIZARD_OPTIONAL_PROBE_REQUIRES_WIZARD');
   must(!wizardProbe || (hostVersion === '2.11.0' && curated && !stopped
     && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
       '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'WIZARD_PROBE_REQUIRES_PAIRED_STOCK_211');
@@ -333,19 +346,49 @@ async function main() {
     // Use a Windows DLL for metadata only, with no execution or access to the actual game.
     fs.copyFileSync(wizardVersion.source, exe, fs.constants.COPYFILE_EXCL);
     must(sha(fs.readFileSync(exe)) === wizardVersion.sha256, 'WIZARD_FIXTURE_VERSION_RESOURCE_CHANGED');
-    const member = 'native-required.zip', payloadPath = 'archive/pc/mod/native_required_probe.archive';
-    const payload = Buffer.from('OWN REQUIRED COLLECTION MEMBER\n');
+    const packages = Array.from({length: memberCount}, (_, index) => {
+      const suffix = index + 1, archiveName = 'native-required-' + suffix + '.zip';
+      const payloadPath = 'archive/pc/mod/native_required_probe_' + suffix + '.archive';
+      const payload = Buffer.from('OWN REQUIRED COLLECTION MEMBER ' + suffix + '\n');
+      return { archiveName, payloadPath, payloadSha256: sha(payload),
+        archive: zip(payloadPath, payload), tag: 'private-required-wizard-fixture-' + suffix };
+    });
+    const optionalPath = 'archive/pc/mod/native_optional_probe.archive';
+    const optionalPayload = Buffer.from('OWN OPTIONAL COLLECTION MEMBER\n');
+    const optional = skipOptional ? {
+      archiveName: 'native-optional.zip', payloadPath: optionalPath, payloadSha256: sha(optionalPayload),
+      archive: zip(optionalPath, optionalPayload), tag: 'private-optional-wizard-fixture',
+    } : null;
+    const members = optional ? [...packages, optional] : packages;
     const recipe = Buffer.from(JSON.stringify({
       info: { name: 'Private Required Wizard Fixture', description: 'Private offline test', author: 'Fixture' },
-      mods: [{ name: 'Private Required Member', domainName: 'cyberpunk2077', version: '1.0.0', optional: false,
-        source: { type: 'bundle', fileExpression: member, tag: 'private-required-wizard-fixture', updatePolicy: 'exact' } }],
+      mods: members.map(({ archiveName, tag }, index) => ({
+        name: optional?.tag === tag ? 'Private Optional Member' : 'Private Required Member ' + (index + 1),
+        domainName: 'cyberpunk2077', version: '1.0.0', optional: optional?.tag === tag,
+        source: { type: 'bundle', fileExpression: archiveName, tag, updatePolicy: 'exact' } })),
       modRules: [],
     }));
-    const collectionArchive = zipFiles([['collection.json', recipe], ['bundled/' + member, zip(payloadPath, payload)]]);
+    const patched = patchProbe ? makeOwnedBinaryPatchCollection(zipFiles, { crcMismatch }) : null;
+    if (patched) {
+      // Stock Windows WASI rejects long physical file paths.
+      must(patched.binaryPatchFiles.every(file =>
+        path.join(input.stage, 'native-required-collection', file.patchPath).length < 240
+        && path.join(input.stage, 'native-required-patch', file.relativePath + '.patched').length < 240),
+      'WIZARD_BINARY_PROBE_REQUIRES_SHORT_WORKSPACE');
+    }
+    const collectionArchive = patched?.collection ?? zipFiles([['collection.json', recipe], ...members.map(({ archiveName, archive }) =>
+      ['bundled/' + archiveName, archive])]);
     const collectionPath = path.join(path.dirname(input.archive), 'native-required-collection.zip');
+    const memberData = ({ archive, ...member }) => member;
     fs.writeFileSync(collectionPath, collectionArchive, { flag: 'wx' });
-    input.wizardProbe = { collectionHealthRequired: true, collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(recipe),
-      payloadPath, payloadSha256: sha(payload), versionSource: wizardVersion.source, versionSha256: wizardVersion.sha256 };
+    const probeData = patched
+      ? { binaryPatchOnly: true, collectionName: patched.collectionName, binaryPatchFiles: patched.binaryPatchFiles,
+        memberArchiveSha256: patched.memberArchiveSha256, crcMismatch: patched.crcMismatch }
+      : { collectionHealthRequired: true, members: packages.map(memberData),
+        ...(optional ? { optionalMember: { ...memberData(optional), archiveSha256: sha(optional.archive) } } : {}),
+        ...(manualOptional ? { manualOptional: true } : {}) };
+    input.wizardProbe = { ...probeData, collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(patched?.recipe ?? recipe),
+      versionSource: wizardVersion.source, versionSha256: wizardVersion.sha256 };
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });
   const runtimePath = path.join(paths.build, 'plugin/vortex-agent/index.js');
@@ -372,6 +415,18 @@ async function main() {
   input.installedReadbackRequired = input.installRoute === 'mcp-local-archive';
   fs.writeFileSync(path.join(driver, 'index.js'), fixtureWorker, { flag: 'wx' });
   must(sha(fs.readFileSync(path.join(driver, 'index.js'))) === input.fixtureWorkerSha256, 'FIXTURE_WORKER_COPY_CHANGED');
+  const helperFiles = ['index.js', 'input.json'];
+  if (patchProbe || manualOptional) {
+    const probeSources = patchProbe ? ['native-collection-patch-probe.cjs', 'collection-wizard-dom.cjs']
+      : ['native-collection-optional-probe.cjs'];
+    for (const name of probeSources) {
+      const source = path.join(here, name), target = path.join(driver, name);
+      const pin = pinOrdinaryFile(source, 256 * 1024);
+      fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+      must(sha(fs.readFileSync(target)) === pin.sha256, 'FIXTURE_PATCH_PROBE_COPY_CHANGED');
+      helperFiles.push(name);
+    }
+  }
   if (input.ownLocalPlan) {
     must(JSON.stringify(planClientSources()) === JSON.stringify(input.planClientSources), 'FIXTURE_CLIENT_SOURCE_CHANGED');
   }
@@ -401,7 +456,7 @@ async function main() {
     write(path.join(driver, 'input.json'), input);
     write(path.join(buildRoot, 'collection-wizard-reviewed-helpers-2.11.0.json'), {
       schema: 'collection-wizard-reviewed-helpers/1', reviewed: true, appAsarSha256: input.appAsarSha256,
-      helpers: [{ folder: path.basename(driver), files: ['index.js', 'input.json'].map(file =>
+      helpers: [{ folder: path.basename(driver), files: helperFiles.map(file =>
         ({ path: file, sha256: sha(fs.readFileSync(path.join(driver, file))) })) }],
     });
   }

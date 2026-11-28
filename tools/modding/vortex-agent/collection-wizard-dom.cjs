@@ -71,9 +71,9 @@ function inspect(doc, { t, profileLabel } = {}) {
       'no_thanks,view_optionals,install_optionals', 'view_failed,no_thanks,view_optionals,install_optionals',
       'done', 'view_failed,done'];
     if (!accepted.includes(actions)) return refuse('unexpected_footer_shape');
-    const action = phase === 'start' ? 'install_now' : 'done';
-    const index = phase === 'finish' && actions !== 'done' ? -1
-      : buttons.findIndex(button => button.action === action && button.enabled);
+    const action = phase === 'start' ? 'install_now' : actions === 'done' ? 'done'
+      : actions === 'no_thanks,view_optionals,install_optionals' ? 'no_thanks' : null;
+    const index = buttons.findIndex(button => button.action === action && button.enabled);
     return { status: 'observed', phase, name: text(names[0]), revisionLabel: text(revisions[0]),
       selectedProfileLabel, buttons, candidate: index < 0 ? null : { element: elements[index], modal } };
   } catch (_) { return refuse('dom_read_failed'); }

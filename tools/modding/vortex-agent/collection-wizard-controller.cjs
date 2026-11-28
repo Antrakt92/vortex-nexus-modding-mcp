@@ -3,6 +3,7 @@ const {performance}=require('node:perf_hooks');
 const {inspect}=require('./collection-wizard-dom.cjs');
 const {observeNative,completedSessionProof}=require('./collection-wizard-native.cjs');
 const {validateCollectionWizard}=require('./collection-wizard-policy.cjs');
+const {prepareBundleRules,verifyBundleSession}=require('./collection-wizard-bundles.cjs');
 const {createWizardHostAdmission}=require('./collection-wizard-host.cjs');
 const controllers=new WeakMap();
 const need=(v,code)=>{if(!v)throw Error('COLLECTION_WIZARD_'+code);};
@@ -11,21 +12,14 @@ const stable=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.i
 const positive=v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 function checkStartRules(rules,hostVersion){
  if(hostVersion==='2.11.0'){
-  // This stock build is qualified for one required bundled member. Fresh
-  // optionals can rewrite the rules after the click, before we observe start.
-  const rule=rules[0];
-  need(rules.length===1&&rule.type==='requires'&&rule.ignored!==true&&!rule.reference.repo
-   &&rule.installerChoices===undefined&&rule.fileList===undefined&&rule.patches===undefined
-   &&rule.extra?.patches===undefined&&rule.extra?.fileOverrides===undefined
-   &&(rule.phase===undefined||rule.phase===0)
-   &&typeof rule.extra?.localPath==='string'
-   &&/^bundled[\\/][^\\/:]+\.zip$/i.test(rule.extra.localPath)
-   &&rule.extra.localPath.split(/[\\/]/)[1]===rule.reference.fileExpression,
-  'REQUIRED_BUNDLE_NOT_REVIEWED');
+  const plan=prepareBundleRules(rules);
+  need(plan,'REQUIRED_BUNDLE_NOT_REVIEWED');
+  return plan;
  }
  // Stock Vortex can persist ignored:true while starting a collection. A
  // pending optional choice is outside the reviewed rule-change projection.
  need(!rules.some(rule=>rule.type==='recommends'&&rule.ignored===undefined),'OPTIONAL_DECISIONS_UNREVIEWED');
+ return null;
 }
 function uniqueReferences(rules){
  need(Array.isArray(rules)&&rules.length<=10000,'RULES_UNAVAILABLE');
@@ -80,6 +74,19 @@ function createCollectionWizardController(api,options){
  // Resume starts immediately in stock Vortex; it is not an Install Now query.
  // Refuse an unrelated resume instead of using it to authorize a different view.
  api.events.on('resume-collection',(gameId,modId)=>event('resume',gameId,rawOwner(modId)?.archiveId,modId));
+ api.events.on('did-install-collection',(gameId,modId)=>{
+  if(!binding||!prepared?.consumed||!prepared.bundlePlan||prepared.action==='install_now'
+   ||binding.gameId!==gameId||binding.modId!==modId)return;
+  try{
+   const {n}=observe();
+   const raw=state().session.collections.activeSession;
+   if(n.profileId===binding.profileId&&n.nextProfileId===binding.profileId&&raw?.sessionId===prepared.sessionId
+    &&completedSessionProof(raw)===prepared.completedSession){
+    verifyReviewedSession(raw,prepared.bundlePlan);
+    prepared.closeEvents++;
+   }
+  }catch(_){invalidate();}
+ });
  const initialized=bounded(Promise.resolve().then(()=>api.awaitUI()),180000,'UI_TIMEOUT').then(()=>{
   const s=state();
   need(s.session?.collections&&s.session.collections.activeSession===undefined,'PREEXISTING_SESSION');
@@ -97,24 +104,47 @@ function createCollectionWizardController(api,options){
   need(typeof sessionId==='string'&&sessionId.length>0
    &&sessionId===state().session.collections.activeSession?.sessionId,'SESSION_NOT_OBSERVED');
  }
+ function requireMissingOptional(plan){
+  if(plan.optionalId===undefined)return;
+  const optional=plan.rules.find(rule=>rule.type==='recommends');
+  need(typeof util.findModByRef==='function','OPTIONAL_MATCHER_UNAVAILABLE');
+  const mods=state().persistent?.mods?.[binding.gameId];
+  need(mods&&util.findModByRef(optional.reference,mods)===undefined,'OPTIONAL_MEMBER_ALREADY_PRESENT');
+ }
  function validateActionRules(args,hostVersion){
-  if(args.action==='done')requireObservedSession();
+  const starting=args.action==='install_now';
+  if(!starting)requireObservedSession();
   const rules=rawOwner(args.modId).rules??[];
   uniqueReferences(rules);
-  if(args.action==='install_now')checkStartRules(rules,hostVersion);
+  const bundlePlan=starting?checkStartRules(rules,hostVersion):binding.bundlePlan;
   const ruleKey=stable(rules);
-  need(ruleKey===binding.rules||(args.action==='done'&&ruleKey===binding.augmentedRules),'RULES_CHANGED');
-  return {rules,ruleKey};
+  if(bundlePlan){
+   requireMissingOptional(bundlePlan);
+   if(!starting){
+    const action=bundlePlan.optionalId===undefined?'done':'finish_without_optionals';
+    need(args.action===action,'BUNDLE_FINISH_ACTION_CHANGED');
+    need(ruleKey===binding.augmentedRules,'RULES_CHANGED');
+    verifyReviewedSession(state().session.collections.activeSession,bundlePlan);
+   }
+  }else need(args.action!=='finish_without_optionals','OPTIONAL_PLAN_UNAVAILABLE');
+  need(ruleKey===binding.rules||(!starting&&ruleKey===binding.augmentedRules),'RULES_CHANGED');
+  return {rules,ruleKey,bundlePlan};
+ }
+ function verifyReviewedSession(raw,plan){
+  if(plan)need(verifyBundleSession(raw,plan,{complete:true}),'BUNDLE_SESSION_UNVERIFIED');
  }
  function validate(args){
   need(prepared&&prepared.requestId===args.requestId&&!prepared.consumed,'PREPARATION_REQUIRED');
   admit.revalidate(proof);
   const {n,d}=observe();
   validateCollectionWizard({expected:args,native:n,dom:d,binding});
-  if(args.action==='done'){
+  if(args.action!=='install_now'){
    requireObservedSession();
-   need(completedSessionProof(state().session.collections.activeSession)===prepared.completedSession,'SESSION_MEMBERS_CHANGED');
+   const raw=state().session.collections.activeSession;
+   need(completedSessionProof(raw)===prepared.completedSession,'SESSION_MEMBERS_CHANGED');
+   verifyReviewedSession(raw,prepared.bundlePlan);
   }
+  if(prepared.bundlePlan)requireMissingOptional(prepared.bundlePlan);
   need(stable(rawOwner(args.modId).rules??[])===prepared.rules,'RULES_CHANGED');
   need(stable(state().persistent.downloads.files[args.archiveId].modInfo)===prepared.downloadInfo,'DOWNLOAD_METADATA_CHANGED');
   need(d.candidate&&d.candidate.element===prepared.element&&d.candidate.modal===prepared.modal,'DOM_REPLACED');
@@ -169,16 +199,26 @@ function createCollectionWizardController(api,options){
    need(typeof raw.sessionId==='string'&&raw.sessionId.length>0&&!prepared.oldSessions.has(raw.sessionId),'SESSION_PREEXISTED');
    need(binding.sessionId===undefined||binding.sessionId===raw.sessionId,'SESSION_IDENTITY_CHANGED');
    binding.sessionId=raw.sessionId;
+   if(prepared.bundlePlan){
+    requireMissingOptional(prepared.bundlePlan);
+    return rules===prepared.augmentedRules&&verifyBundleSession(raw,prepared.bundlePlan);
+   }
    return true;
   }
   need(n.pendingDialogCount===0,'NATIVE_DIALOG_PENDING');
   if(raw!==undefined){
    need(raw.sessionId===prepared.sessionId,'SESSION_IDENTITY_CHANGED');
    need(completedSessionProof(raw)===prepared.completedSession,'SESSION_MEMBERS_CHANGED');
+   verifyReviewedSession(raw,prepared.bundlePlan);
    return false;
+  }
+  if(prepared.bundlePlan){
+   requireMissingOptional(prepared.bundlePlan);
+   need(prepared.closeEvents===1,'BUNDLE_NATIVE_CLOSE_UNVERIFIED');
   }
   const c=state().session.collections,h=c.sessionHistory?.[prepared.sessionId];
   need(c.lastActiveSessionId===prepared.sessionId&&h&&completedSessionProof(h)===prepared.completedSession,'FINISH_HISTORY_UNVERIFIED');
+  verifyReviewedSession(h,prepared.bundlePlan);
   // Redux history can update before React removes the closing modal.
   // Keep polling the same verified session until its native view is gone.
   return dom(n).status==='idle';
@@ -219,7 +259,8 @@ function createCollectionWizardController(api,options){
     const {n,d}=observe(true);
     Object.assign(out,{gameId:n.gameId,profileId:n.profileId,modId:n.owner.id,archiveId:n.owner.archiveId,
      collectionId:n.owner.collectionId,revisionId:n.owner.revisionId,revisionNumber:n.owner.revisionNumber,
-     phase:d.phase??null,action:d.phase==='start'?'install_now':d.phase==='finish'?'done':null,sourceAdmitted:true,bindingReady:true});
+     phase:d.phase??null,action:d.phase==='start'?'install_now'
+      :d.phase==='finish'?(binding.bundlePlan?.optionalId===undefined?'done':'finish_without_optionals'):null,sourceAdmitted:true,bindingReady:true});
     validateCollectionWizard({expected:out,native:n,dom:d,binding});
     validateActionRules(out,readProof.hostVersion);
     out.status='ready';out.reason='COLLECTION_WIZARD_PREFLIGHT_REQUIRED';
@@ -235,16 +276,20 @@ function createCollectionWizardController(api,options){
    need(positive(args.collectionId)&&positive(args.revisionId)&&positive(args.revisionNumber),'REMOTE_IDENTITY_INVALID');
    proof=await admit();const {n,d}=observe();validateCollectionWizard({expected:args,native:n,dom:d,binding});
    need(d.candidate,'DOM_ACTION_UNAVAILABLE');
-   const {rules,ruleKey}=validateActionRules(args,proof.hostVersion);
+   const {rules,ruleKey,bundlePlan}=validateActionRules(args,proof.hostVersion);
    const downloadInfo=stable(state().persistent.downloads.files[args.archiveId].modInfo);
    const revision=args.action==='install_now'?await versionPreflight(args):null;
    const raw=state().session.collections.activeSession;
    prepared={requestId:args.requestId,action:args.action,consumed:false,completed:false,element:d.candidate.element,modal:d.candidate.modal,
-    rules:ruleKey,downloadInfo,augmentedRules:revision?stable(rulesAfterStart(rules,revision)):ruleKey,
+    rules:ruleKey,downloadInfo,augmentedRules:revision?stable(rulesAfterStart(bundlePlan?.rules??rules,revision)):ruleKey,
     oldSessions:new Set(Object.keys(state().session.collections.sessionHistory??{})),sessionId:raw?.sessionId,
-    completedSession:args.action==='done'?completedSessionProof(raw):null};
+    bundlePlan:bundlePlan?structuredClone(bundlePlan):null,closeEvents:0,
+    completedSession:args.action==='install_now'?null:completedSessionProof(raw)};
    validate(args);
-   if(args.action==='install_now')binding.augmentedRules=prepared.augmentedRules;
+   if(args.action==='install_now'){
+    binding.augmentedRules=prepared.augmentedRules;
+    binding.bundlePlan=prepared.bundlePlan;
+   }
   },
   validate,
   click(args){validate(args);prepared.consumed=true;prepared.element.click();return true;},
@@ -263,7 +308,7 @@ function createCollectionWizardController(api,options){
   committed(args){
    // A new epoch starts only AFTER the shared guard published its receipt and
    // released the mutation lock. Never clear an uncertain action in memory.
-   if(args.action!=='done')return;
+   if(args.action==='install_now')return;
    try{
     need(prepared?.completed&&prepared.requestId===args.requestId,'COMMIT_UNVERIFIED');
     need(state().session.collections.activeSession===undefined&&dom().status==='idle','EPOCH_NOT_IDLE');
