@@ -32,47 +32,58 @@ Implementation checklist:
 - [ ] Accept Done through MCP in the same uninterrupted collection flow.
 
 Scope: Cyberpunk 2077, reviewed official Vortex 2.9.1, 2.10.1 or the bounded 2.11.0 route below, a newly observed
-collection owner, and unambiguous Install Now/Done branches in that same flow.
-Existing owners without an observed lifecycle event, profile-creation/switch
-confirmation, optional/failure footers, unknown dialogs and incomplete sessions
-must refuse. A matching display name/revision label alone is never identity proof.
+collection owner, and the reviewed controls in the same flow. Existing owners
+without an observed lifecycle event, profile creation or switching, failure
+footers, unknown dialogs and incomplete sessions hold. A matching display
+name and revision label alone cannot establish the collection identity.
 Resume is not supported: stock Vortex resumes immediately rather than presenting
 the Install Now query. A completed Done receipt arms a fresh idle epoch without
 restarting Vortex; uncertain operations keep the shared interlock.
 
 ## Official Vortex 2.11.0
 
-The wizard supports one required bundled ZIP under the stock 2.11.0 source
-pin. The rule must use its matching path under `bundled/`, have no Nexus
-repository reference, and start in the default phase with no optional member,
-binary patch, file override or custom installer selection. Other 2.11.0
-collection configurations hold before Install Now. Collection-version
-questions and Download update retain their separate source admission.
+The wizard supports one or two required ZIPs bundled under matching paths in the
+collection archive. It can also skip one missing bundled optional member when
+the caller explicitly chooses `finish_without_optionals`. All bundle filenames
+and rule tags must be distinct. The reviewed route uses the default phase and
+simple bundle rules. Nexus downloads, binary patches, file overrides and custom
+installer selections require separate qualification. Collection version warnings
+and Download Update also have separate source admission.
 
 The paired fixture loads the candidate adapter with the same controller and
 a fixture-owned port/token. It embeds synthetic revision metadata in its own
 collection archive's download record and exercises the actual stock driver
-and dependency installer. It verifies both transition receipts, the exact
-native session in history and the member's byte identity, manifest ownership
-and hardlink after stock deployment. The ordinary Vortex profile, process
-cohort and deployment manifest are checked before and after. The fixture never
-launches the game.
+and dependency installer. The independent verifier checks the transition
+receipts, the exact native session in history, and each required member's SHA-256,
+manifest owner and hardlink after stock deployment. In the optional case it also
+checks that the skipped member has no installed or deployed payload. The runner
+checks the ordinary Vortex profile, process cohort and deployment manifest before
+and after the test. It never launches the game.
 
 Use the paired 2.11.0 fixture command in [Stock local installation](STOCK-LOCAL-INSTALL.md#verify-official-vortex-2110)
 and add `--required-wizard-probe --fixture-version-dll PATH --fixture-version-dll-sha256 SHA256`.
-Supply a reviewed local DLL with Windows version resources, such as the
-PowerShell `pwsh.dll`. Only its metadata is read by Cyberpunk Support in the
-fixture's placeholder game directory. The test runner verifies the clean
-fixture shutdown. Then run `native-fixture-verify.mjs FIXTURE_ROOT` for the
-independent checks.
+Add `--wizard-member-count 2` to exercise two required bundles, and
+`--wizard-skip-one-optional` to exercise No Thanks. Supply a reviewed local DLL with
+Windows version resources, such as PowerShell's `pwsh.dll`. Cyberpunk Support
+only reads its metadata in the fixture's placeholder game directory. After the
+fixture exits cleanly, run `native-fixture-verify.mjs FIXTURE_ROOT` with the same
+workspace for independent checks.
 
-Qualification for broader lists needs separate native evidence. On 2.11.0
-a fresh start can skip selected but uninstalled optional members and augment
-the resulting live rules. Verify patch output bytes independently for
-collections with binary patches because the stock driver starts patch
-application asynchronously. Qualify Download update separately with a pinned
-revision response. Later and Download update remove the same modal, so its
-disappearance alone cannot establish which action happened.
+The Vortex 2.11.0 source check for Install optional mods covers a fresh bundled
+member that has no imported archive. The button can return to review without
+installing that member. A scoped, separately verified install of one selected
+member after the wizard closes remains a distinct workflow.
+
+The binary patch fixture drives the stock renderer separately from the MCP
+wizard, which holds patched rules. For the two owned files, it records the
+original bytes, the deployment observations and the final staging and deployed
+hashes, manifest owners and hardlinks. Run with `--wizard-binary-patch-probe`
+using a short physical fixture workspace. Add
+`--wizard-binary-patch-crc-mismatch` for the independent CRC refusal control.
+Stock Windows WASI failed to open a known existing diff at 260 characters in
+the observed length test and succeeded at 259. The fixture requires paths
+shorter than 240 characters. Successful Done and a postprocess event still
+require independent disk verification.
 
 ## Agent entrypoints
 
@@ -85,7 +96,7 @@ admission cache. Concurrent reads cannot replace a prepared action's source proo
 
 Call `advance_collection_wizard` with the normal live game/profile/path and
 filesystem pins, a unique request ID, exact `modId`, `archiveId`, positive numeric
-`collectionId`, `revisionId`, `revisionNumber`, and `action: install_now|done`.
+`collectionId`, `revisionId`, `revisionNumber`, and `action: install_now|done|finish_without_optionals`.
 Only the fixed native wizard button is clicked. No arbitrary selector, script,
 event, pointer/keyboard input or window activation is exposed.
 
@@ -94,9 +105,12 @@ consumed by stock InstallDriver, Nexus authentication and a matching installed
 game version. Missing embedded metadata holds; a new network response would not
 prove what the driver's private cache consumes. Rules with equivalent references
 hold because stock replacement semantics would make augmentation ambiguous.
-Install Now holds when a recommendation has no recorded include or skip decision.
-Done requires the exact session observed after Install Now and a fully installed
-member set. An optional selection or failure footer still needs separate handling.
+Outside the reviewed 2.11.0 bundle case, unresolved recommendation decisions
+hold before Install Now. Done requires the exact session observed after Install
+Now and a fully installed member set. For `finish_without_optionals`, the session
+must show one skipped optional, the required members must all be installed, and
+Vortex must emit the completion event for that same session. The optional action
+selects only No Thanks.
 The controller rechecks native context, DOM element identity and source/file
 generations immediately before clicking. Waiting polls native session metadata;
 it does not repeatedly hash the host or scan staging/game files.
@@ -187,8 +201,17 @@ and only `action: download_update`. It clicks the captured fixed Download update
 control after independent source admission and immediate native/DOM revalidation.
 It exposes no arbitrary selector or generic dispatch.
 
-The shared mutation lock and durable interlock apply. A successful receipt proves
-`nativePromptDismissalVerified: true` and retains `installationCompleted: false`.
-The prompt provides no target `revisionId` or archive identity; dismissal does not
-prove download success or installation. The prelude has local model coverage;
-its actual R13 UI automation observation is not live acceptance of these MCP tools.
+The shared mutation lock and durable interlock apply. Current code waits for
+both prompt dismissal and the matching stock `start-download` event. The
+observer checks collection and revision metadata without retaining URLs or
+using the download callback. The receipt keeps `installationCompleted: false`.
+The requested revision number comes from the UI and live binding. Archive
+identity, transfer, replacement of the previous revision and final installation
+need separate verification. Existing v2 receipts record dismissal only. A read of an
+old receipt cannot establish that a native download request was observed.
+
+Stock 2.11.0 fixture tests observed Later exit before acquisition and Download
+Update reach a fixture-owned loopback server with the expected revision. The
+server refused transfer deliberately. A separate guarded test in the hidden
+renderer held the click because the stock prompt had computed opacity zero.
+The 2.11.0 prompt remains outside the production update admission.

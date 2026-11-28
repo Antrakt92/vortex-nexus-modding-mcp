@@ -59,7 +59,7 @@ function register(server, api, options = {}) {
     archiveId: id.optional(), collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     revisionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-    action: z.enum(['install_now', 'done', 'update_current_profile', 'download_update', 'cancel', 'ignore_dependencies']).optional(), transition: z.enum(['started', 'finished']).optional(),
+    action: z.enum(['install_now', 'done', 'finish_without_optionals', 'update_current_profile', 'download_update', 'cancel', 'ignore_dependencies']).optional(), transition: z.enum(['started', 'finished']).optional(),
     nativeTransitionVerified: z.literal(true).optional(),
     gameId: id.optional(), profileId: id.optional(), dialogId: id.optional(), sessionId: z.string().min(1).max(512).optional(),
     memberKey: z.string().min(1).max(512).optional(), oldModIds: z.array(z.string().min(1).max(512)).min(1).max(100).optional(), nativeDialogDismissalVerified: z.literal(true).optional(), installationCompleted: z.literal(false).optional(),
@@ -136,14 +136,14 @@ function register(server, api, options = {}) {
     collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     revisionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    action: z.enum(['install_now', 'done']) }, operations.advance_collection_wizard, true,
-    'Advance one exact source-admitted collection wizard through Install Now or Done. Requires active context, filesystem pins and a unique requestId. Native transition only; not installation or disk deployment proof. Reconcile uncertain effects before retry.');
+    action: z.enum(['install_now', 'done', 'finish_without_optionals']) }, operations.advance_collection_wizard, true,
+    'Advance a source-admitted collection wizard through Install Now, Done or explicit No Thanks on the reviewed bundle route. Requires active context, filesystem pins and a unique requestId. Confirms the native transition. Verify installed files and deployment separately. Reconcile uncertain effects before retry.');
   add('read_collection_update_prompt', {}, () => updatePrompt.readiness(), false,
     'Read one source-admitted stock collection Download update prompt observed from its genuine collection-update epoch. No download, revision archive or installation proof.');
   add('advance_collection_update_prompt', { ...write, oldModId: id, collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     collectionSlug: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/), revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     action: z.literal('download_update') }, operations.advance_collection_update_prompt, true,
-    'Click only the exact stock Download update control for an observed collection-update prompt. Requires live context and unique requestId; verifies prompt dismissal only, not target revisionId/archive identity, download or installation success. Reconcile uncertain effects before retry.');
+    'Click the exact stock Download Update control for the observed collection and revision. Requires live context and a unique requestId. Confirms prompt dismissal and the matching native download request. Verify archive identity, transfer and installation separately. Reconcile uncertain effects before retry.');
   add('read_collection_dialog', {}, () => dialog.readiness(), false,
     'Read one stock previous-version question joined to the retained collection session and observed install epoch. Metadata only; callback origin and target archive identity remain unverified.');
   add('respond_collection_dialog', { ...write, modId: id, archiveId: id, dialogId: id,

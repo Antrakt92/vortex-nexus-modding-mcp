@@ -52,9 +52,20 @@ async function fixture() {
       archiveId: 'old-archive', rules: [{ type: 'requires', reference: { id: 'member' } }],
       attributes: { collectionId: 123, collectionSlug: 'ours', version: '12', customFileName: 'Our Collection' } } } } },
     session: { collections: {}, notifications: { dialogs: [] } } };
-  let clicks = 0, sourceValid = true, ui = null, prepareHook = () => {}, clickHook = () => { doc.children = []; };
+  let clicks = 0, sourceValid = true, ui = null, prepareHook = () => {};
   const api = { events: new EventEmitter(), getState: () => state, awaitUI: async () => {},
     translate: (key, opts) => key.replace(/\{\{(\w+)\}\}/g, (_, k) => opts.replace[k]) };
+  const signalContinuation = ({ mutate = () => {}, options = { allowInstall: false }, redownload = 'never' } = {}) => {
+    const info = { game: gameId, source: 'nexus', nexus: {
+      ids: { gameId, collectionId: 123, collectionSlug: 'ours', revisionId: 456, revisionNumber: 13 },
+      revisionInfo: { id: 456, revisionNumber: 13, collectionChangelog: { description: 'Changes' },
+        collection: { id: 123, slug: 'ours', game: { domainName: gameId } } },
+    } };
+    mutate(info);
+    api.events.emit('start-download', undefined, info, 'fixture.7z', () => assert.fail('Observer called native callback'),
+      redownload, options);
+  };
+  let clickHook = () => { doc.children = []; signalContinuation(); };
   const makeAdmission = () => {
     let retained;
     const admit = async () => { await prepareHook(); assert.equal(sourceValid, true); retained = {}; return retained; };
@@ -68,7 +79,7 @@ async function fixture() {
     requestId: 'update_prompt_request', action: 'download_update' };
   const emit = (...values) => api.events.emit('collection-update', ...values);
   function bind() { emit(gameId, 'ours', 13, 'nexus', 'old', () => {}); ui = prompt(doc); ui.button.click = () => { clicks++; clickHook(); }; }
-  return { doc, state, api, options, controller, args, emit, bind, get ui() { return ui; }, get clicks() { return clicks; },
+  return { doc, state, api, options, controller, args, emit, bind, signalContinuation, get ui() { return ui; }, get clicks() { return clicks; },
     set sourceValid(v) { sourceValid = v; }, set prepareHook(v) { prepareHook = v; }, set clickHook(v) { clickHook = v; } };
 }
 
@@ -139,7 +150,7 @@ test('event-bound old-to-new prompt clicks once and reports only dismissal, repe
 });
 test('old owner may be removed and next dialog shown after click without claiming its outcome', async () => {
   const f = await fixture(); f.bind(); await f.controller.prepare(f.args);
-  f.clickHook = () => { f.doc.children = []; delete f.state.persistent.mods.cyberpunk2077.old;
+  f.clickHook = () => { f.doc.children = []; f.signalContinuation(); delete f.state.persistent.mods.cyberpunk2077.old;
     f.doc.add(new Element('div', { class: 'modal' }, 'Another stock continuation')); };
   f.controller.click(f.args); const result = await f.controller.waitForTransition(f.args);
   assert.equal(f.controller.verifyTransition(f.args, result), true); assert.equal(result.installationCompleted, false);
@@ -200,4 +211,56 @@ test('read admission cannot replace write proof generation', async () => {
 test('controller getter retains per-api event observer', async () => {
   const f = await fixture(); const a = getCollectionUpdatePromptController(f.api, f.options), b = getCollectionUpdatePromptController(f.api, f.options);
   assert.equal(a,b); await a.initialized;
+});
+
+test('dismissal alone after an owned click cannot certify a stock continuation', async () => {
+  const f = await fixture(); f.bind();
+  // A resolver event that predates the owned click cannot prove this action.
+  f.signalContinuation();
+  await f.controller.prepare(f.args);
+  f.clickHook = () => { f.doc.children = []; };
+  f.controller.click(f.args);
+  await assert.rejects(f.controller.waitForTransition(f.args), /DISMISSAL_TIMEOUT/);
+  assert.equal(f.clicks, 1);
+});
+
+test('events ignored by the stock update handler do not consume an idle or bound epoch', async () => {
+  const ignored = [
+    ['cyberpunk2077', 'ours', 13, 'local', 'old'],
+    ['cyberpunk2077', undefined, 13, 'nexus', 'old'],
+    ['cyberpunk2077', 'ours', undefined, 'nexus', 'old'],
+  ];
+  const f = await fixture();
+  for (const args of ignored) f.emit(...args);
+  assert.equal((await f.controller.readiness()).status, 'idle');
+  f.bind();
+  for (const args of ignored) f.emit(...args);
+  assert.equal((await f.controller.readiness()).status, 'ready');
+  await f.controller.prepare(f.args);
+  f.controller.click(f.args);
+  assert.equal((await f.controller.waitForTransition(f.args)).nativePromptDismissalVerified, true);
+});
+
+test('download from another tool or revision does not certify the update prompt', async () => {
+  const f = await fixture(); f.bind(); await f.controller.prepare(f.args);
+  f.clickHook = () => {
+    f.doc.children = [];
+    for (const signal of [
+      { mutate: info => { info.nexus.ids.revisionNumber = 14; info.nexus.revisionInfo.revisionNumber = 14; } },
+      { mutate: info => { info.nexus.revisionInfo.id = 999; } },
+      { mutate: info => { info.nexus.revisionInfo.collection.game.domainName = 'other'; } },
+      { mutate: info => { delete info.nexus.revisionInfo.collectionChangelog; } },
+      { options: { allowInstall: 'force' } },
+      { redownload: 'always' },
+    ]) f.signalContinuation(signal);
+  };
+  f.controller.click(f.args);
+  await assert.rejects(f.controller.waitForTransition(f.args), /DISMISSAL_TIMEOUT/);
+});
+test('two matching acquisition requests leave the clicked update uncertain', async () => {
+  const f = await fixture(); f.bind(); await f.controller.prepare(f.args);
+  f.clickHook = () => { f.doc.children = []; f.signalContinuation(); f.signalContinuation(); };
+  f.controller.click(f.args);
+  await assert.rejects(f.controller.waitForTransition(f.args), /BINDING_UNAVAILABLE/);
+  assert.equal(f.clicks, 1);
 });

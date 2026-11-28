@@ -10,21 +10,41 @@ function fixture(hostVersion){
  let mode='idle',clicks=0,version='2.31',source=true,changeDuringFetch=()=>{};
  const api={events:new EventEmitter(),getState:()=>s,awaitUI:async()=>{},translate:(key,opts)=>key.replace(/\{\{(\w+)\}\}/g,(_,k)=>opts.replace[k]),
  ext:{nexusGetCollectionRevision:async()=>{changeDuringFetch();return revision;}}};
- const session=()=>({sessionId:'session-new',collectionId:'owner',profileId,gameId,totalRequired:1,totalOptional:0,mods:{r:{type:'requires',status:'installed'}}});
- const element={click(){clicks++;if(mode==='start'){s.session.collections.activeSession=session();mode='working';}
- else if(mode==='finish'){const c=s.session.collections;c.sessionHistory[c.activeSession.sessionId]=c.activeSession;c.lastActiveSessionId=c.activeSession.sessionId;c.activeSession=undefined;mode='idle';}}};
+ let emitClose=true;
+ const session=()=>{
+  const rules=hostVersion==='2.11.0'?owner.rules:[];
+  const mods=hostVersion==='2.11.0'?Object.fromEntries(rules.map(rule=>[
+   rule.type+'_'+rule.reference.tag, rule.type==='requires'
+    ?{type:rule.type,status:'installed',modId:rule.reference.tag,rule:structuredClone(rule)}
+    :{type:rule.type,status:'ignored',rule:structuredClone(rule)},
+  ])):{r:{type:'requires',status:'installed'}};
+  return {sessionId:'session-new',collectionId:'owner',profileId,gameId,
+   totalRequired:Object.values(mods).filter(row=>row.type==='requires').length,
+   totalOptional:Object.values(mods).filter(row=>row.type==='recommends').length,mods};
+ };
+ const element={click(){clicks++;if(mode==='start'){
+  s.session.collections.activeSession=session();
+  if(hostVersion==='2.11.0')owner.rules=owner.rules.map(rule=>rule.type==='recommends'?{...rule,ignored:true}:rule);
+  mode='working';
+ }else if(mode==='finish'||mode==='optionalFinish'){
+  const c=s.session.collections;
+  if(hostVersion==='2.11.0'&&emitClose)api.events.emit('did-install-collection',gameId,'owner');
+  c.sessionHistory[c.activeSession.sessionId]=c.activeSession;c.lastActiveSessionId=c.activeSession.sessionId;c.activeSession=undefined;mode='idle';
+ }}};
  const modal={};
  const admit=async()=>{assert.equal(source,true);return {sourceAdmitted:true,hostVersion};};admit.revalidate=()=>{assert.equal(source,true);};
  const admitRead=async()=>({hostVersion});admitRead.revalidate=()=>true;
  const options={admitRead,selectors:{activeGameId:()=>gameId,activeProfileId:()=>profileId,discoveryByGame:()=>({path:'game'})},
- util:{renderModName:m=>m.attributes.customFileName,getGame:()=>({getInstalledVersion:async()=>{changeDuringFetch();return version;}})},admit,pollMs:1,transitionTimeoutMs:5,
+ util:{findModByRef:()=>undefined,renderModName:m=>m.attributes.customFileName,getGame:()=>({getInstalledVersion:async()=>{changeDuringFetch();return version;}})},admit,pollMs:1,transitionTimeoutMs:5,
  inspectDOM:()=>mode==='idle'?{status:'idle',candidate:null}:mode==='working'?{status:'idle',candidate:null}:
  {status:'observed',phase:mode==='start'?'start':'finish',name:'Our Collection',revisionLabel:'Revision 13',selectedProfileLabel:mode==='start'?'DEV (Current)':null,
- buttons:mode==='start'?[{action:'later',enabled:true},{action:'install_now',enabled:true}]:[{action:'done',enabled:true}],candidate:{element,modal}}};
+ buttons:mode==='start'?[{action:'later',enabled:true},{action:'install_now',enabled:true}]:mode==='optionalFinish'
+ ?['no_thanks','view_optionals','install_optionals'].map(action=>({action,enabled:true}))
+ :[{action:'done',enabled:true}],candidate:{element,modal}}};
  const args={requestId:'wizard_request_1',gameId,profileId,modId:'owner',archiveId:'archive',collectionId:123,revisionId:456,revisionNumber:13,action:'install_now'};
  const c=createCollectionWizardController(api,options);
  function install(){s.persistent.mods[gameId].owner=owner;s.persistent.downloads.files.archive={state:'finished',modInfo:{nexus:{revisionInfo:revision,ids:{collectionId:123,revisionId:456,revisionNumber:13,collectionSlug:'ours'}}}};mode='start';api.events.emit('did-install-mod',gameId,'archive','owner');}
- return {s,api,options,c,args,owner,revision,element,install,session,get clicks(){return clicks;},set mode(v){mode=v;},set version(v){version=v;},set source(v){source=v;},set changeDuringFetch(v){changeDuringFetch=v;}};
+ return {s,api,options,c,args,owner,revision,element,install,session,get clicks(){return clicks;},set mode(v){mode=v;},set emitClose(v){emitClose=v;},set version(v){version=v;},set source(v){source=v;},set changeDuringFetch(v){changeDuringFetch=v;}};
 }
 test('observed new owner starts and finishes via exact native session, one click each',async()=>{
  const f=fixture();await f.c.initialized;assert.equal((await f.c.readiness()).status,'idle');f.install();
@@ -182,7 +202,7 @@ test('source reads during the game-version await preserve the prepared writer pr
  const preparing=c.prepare(f.args);await inVersion;await Promise.all([c.readiness(),c.readiness()]);release('2.31');await preparing;c.click(f.args);assert.equal(f.clicks,1);
 });
 
-test('stock 2.11 requires exactly one reviewed bundled dependency before any click',async()=>{
+test('stock 2.11 holds empty, optional and customized bundled dependencies before any click',async()=>{
  const bundled={type:'requires',reference:{fileExpression:'own.zip',tag:'owned'},extra:{localPath:'bundled\\own.zip'}};
  for(const rules of [[],[{...bundled,type:'recommends',ignored:false}],[{...bundled,type:'recommends',ignored:true}],
   [{...bundled,reference:{repo:{modId:1,fileId:2}}}],[bundled,{type:'recommends',ignored:true,reference:{id:'other'}}],
@@ -199,6 +219,95 @@ test('stock 2.11 requires exactly one reviewed bundled dependency before any cli
  const started=await f.c.waitForTransition(f.args);assert.equal(started.transition,'started');assert.equal(f.clicks,1);
 });
 
+test('stock 2.11 admits two distinct required bundled ZIPs',async()=>{
+ const f=fixture('2.11.0');
+ const bundled=(file,tag)=>({type:'requires',reference:{fileExpression:file,tag},extra:{localPath:'bundled/'+file}});
+ f.owner.rules=[bundled('one.zip','first'),bundled('two.zip','second')];
+ await f.c.initialized;f.install();
+ assert.equal((await f.c.readiness()).status,'ready');await f.c.prepare(f.args);
+ f.c.click(f.args);assert.equal((await f.c.waitForTransition(f.args)).transition,'started');
+ assert.equal(f.clicks,1);
+});
+test('stock 2.11 holds case aliases and duplicate tags before starting multiple required bundles',async()=>{
+ const bundled=(file,tag)=>({type:'requires',reference:{fileExpression:file,tag},extra:{localPath:'bundled/'+file}});
+ for(const second of [bundled('ONE.zip','second'),bundled('two.zip','first')]){
+  const f=fixture('2.11.0');f.owner.rules=[bundled('one.zip','first'),second];
+  await f.c.initialized;f.install();
+  assert.equal((await f.c.readiness()).reason,'COLLECTION_WIZARD_REQUIRED_BUNDLE_NOT_REVIEWED');
+  await assert.rejects(f.c.prepare(f.args),/REQUIRED_BUNDLE_NOT_REVIEWED/);assert.equal(f.clicks,0);
+ }
+});
+
+const stockBundle=(type,tag)=>({type,reference:{fileExpression:tag+'.zip',tag},
+ extra:{localPath:'bundled/'+tag+'.zip'}});
+async function stockOptionalFixture(){
+ const f=fixture('2.11.0');
+ f.owner.rules=[stockBundle('requires','required'),stockBundle('recommends','extra')];
+ await f.c.initialized;f.install();await f.c.prepare(f.args);f.c.click(f.args);
+ f.c.verifyTransition(f.args,await f.c.waitForTransition(f.args));
+ assert.equal(f.owner.rules[1].ignored,true);
+ f.mode='optionalFinish';
+ return {f,finish:{...f.args,action:'finish_without_optionals',requestId:'wizard_finish_optional'}};
+}
+test('stock 2.11 acknowledges explicit No Thanks only after exact native close',async()=>{
+ const {f,finish}=await stockOptionalFixture();
+ assert.equal((await f.c.readiness()).action,'finish_without_optionals');
+ await assert.rejects(f.c.prepare({...finish,action:'done'}),/DOM_FOOTER_UNREVIEWED/);
+ await f.c.prepare(finish);f.c.click(finish);
+ const outcome=await f.c.waitForTransition(finish);
+ assert.equal(outcome.transition,'finished');
+ assert.equal(f.c.verifyTransition(finish,outcome),true);
+ f.c.committed(finish);
+ assert.equal((await f.c.readiness()).status,'idle');
+ assert.equal(f.clicks,2);
+});
+test('optional skip rejects native history without the positive close event',async()=>{
+ const {f,finish}=await stockOptionalFixture();
+ f.emitClose=false;await f.c.prepare(finish);f.c.click(finish);
+ await assert.rejects(f.c.waitForTransition(finish),/BUNDLE_NATIVE_CLOSE_UNVERIFIED/);
+});
+test('optional finish revalidates the session member archive immediately before click',async()=>{
+ const {f,finish}=await stockOptionalFixture();
+ await f.c.prepare(finish);
+ const row=f.s.session.collections.activeSession.mods.recommends_extra;
+ row.rule.reference.fileExpression='replacement.zip';row.rule.extra.localPath='bundled/replacement.zip';
+ assert.throws(()=>f.c.click(finish),/BUNDLE_SESSION_UNVERIFIED/);assert.equal(f.clicks,1);
+});
+test('optional finish revalidates the final history member archive',async()=>{
+ const {f,finish}=await stockOptionalFixture();
+ await f.c.prepare(finish);f.c.click(finish);
+ const c=f.s.session.collections,row=c.sessionHistory[c.lastActiveSessionId].mods.recommends_extra;
+ row.rule.reference.fileExpression='replacement.zip';row.rule.extra.localPath='bundled/replacement.zip';
+ await assert.rejects(f.c.waitForTransition(finish),/BUNDLE_SESSION_UNVERIFIED/);
+});
+test('missing optional matcher and a newly present optional hold before Install Now',async()=>{
+ for(const findMod of [undefined,()=>({id:'preexisting'})]){
+  const f=fixture('2.11.0');f.options.util.findModByRef=findMod;
+  f.owner.rules=[stockBundle('requires','required'),stockBundle('recommends','extra')];
+  await f.c.initialized;f.install();
+  await assert.rejects(f.c.prepare(f.args),/OPTIONAL_(MATCHER_UNAVAILABLE|MEMBER_ALREADY_PRESENT)/);
+  assert.equal(f.clicks,0);
+ }
+});
+test('stock 2.11 does not accept a partial or differently identified required session',async()=>{
+ const f=fixture('2.11.0');
+ f.owner.rules=[stockBundle('requires','one'),stockBundle('requires','two')];
+ await f.c.initialized;f.install();await f.c.prepare(f.args);f.c.click(f.args);
+ const active=f.s.session.collections.activeSession;
+ delete active.mods.requires_two;active.totalRequired=1;
+ await assert.rejects(f.c.waitForTransition(f.args),/TRANSITION_TIMEOUT/);
+});
+
+test('stock 2.11 required-only Done also requires the positive close event',async()=>{
+ const f=fixture('2.11.0');
+ f.owner.rules=[stockBundle('requires','one')];
+ await f.c.initialized;f.install();await f.c.prepare(f.args);f.c.click(f.args);
+ f.c.verifyTransition(f.args,await f.c.waitForTransition(f.args));
+ f.mode='finish';f.emitClose=false;
+ const done={...f.args,action:'done',requestId:'stock_done_without_close'};
+ await f.c.prepare(done);f.c.click(done);
+ await assert.rejects(f.c.waitForTransition(done),/BUNDLE_NATIVE_CLOSE_UNVERIFIED/);
+});
 test('Done waits for the renderer to remove the finish modal after native history updates',async()=>{
  const f=fixture();f.options.transitionTimeoutMs=300;
  await f.c.initialized;f.install();await f.c.prepare(f.args);f.c.click(f.args);

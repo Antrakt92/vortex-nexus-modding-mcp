@@ -406,6 +406,128 @@ if (before.mode === 'stopped') {
 const log = fs.readFileSync(path.join(root, 'userdata/vortex.log'), 'utf8');
 assert.match(log, /clean application end/);
 const nativeDialogObserved = receipt.events.some(row => row.phase === 'authenticated-native-dialog-readiness');
+let patchEvidence;
+function verifyOwnedPatchProbe(probe, installed, fixtureFile) {
+  const held = event('owned-native-patch-agent-refused');
+  assert.equal(held.reason, 'COLLECTION_WIZARD_REQUIRED_BUNDLE_NOT_REVIEWED');
+  const wizardIntent = event('owned-native-patch-install-intent');
+  assert.equal(wizardIntent.modId, installed.modId); assert.equal(wizardIntent.archiveId, installed.archiveId);
+  const proof = event('owned-native-patch-observed'), doneIntent = event('owned-native-patch-done-intent');
+  assert.equal(proof.modId, installed.modId); assert.equal(proof.archiveId, installed.archiveId);
+  assert.equal(doneIntent.sessionId, proof.sessionId); assert.equal(doneIntent.memberId, proof.memberId);
+  assert.equal(doneIntent.modId, proof.modId);
+  assert.ok(proof.memberId && proof.downloadId && proof.sessionId && proof.memberId !== proof.modId);
+  const crcMismatch = probe.crcMismatch === true;
+  if (probe.crcMismatch !== undefined) {
+    assert.equal(proof.crcMismatch, crcMismatch);
+    assert.deepEqual(proof.nativeEvents.map(row => row.event), ['did-install-mod', 'deploy-mods', 'collection-postprocess-complete']);
+    const [memberEvent, deployEvent] = proof.nativeEvents;
+    assert.equal(memberEvent.memberId, proof.memberId);
+    assert.equal(memberEvent.downloadId, proof.downloadId);
+    assert.equal(deployEvent.collectionPostprocessCall, true);
+    let previous = Date.parse(wizardIntent.at);
+    for (const row of proof.nativeEvents) {
+      const at = Date.parse(row.at);
+      assert.ok(at >= previous && at <= Date.parse(doneIntent.at));
+      assert.equal(row.gameId, 'cyberpunk2077');
+      assert.equal(row.sessionId, proof.sessionId);
+      assert.equal(row.profileId, 'native-agent-fixture');
+      assert.equal(row.rootModId, proof.modId);
+      previous = at;
+    }
+  }
+  assert.match(proof.installationPath, /^[A-Za-z0-9_.-]+$/);
+  assert.ok(!['.', '..'].includes(proof.installationPath));
+  const helperRoot = path.join(root, 'userdata', 'plugins', 'native-agent-fixture');
+  const reviewed = read('local-state/vortex-agent-build/collection-wizard-reviewed-helpers-2.11.0.json');
+  const helper = reviewed.helpers.find(row => row.folder === 'native-agent-fixture');
+  for (const name of ['input.json', 'native-collection-patch-probe.cjs', 'collection-wizard-dom.cjs'])
+    assert.equal(fixtureFile(path.join(helperRoot, name)), helper.files.find(file => file.path === name)?.sha256);
+  assert.deepEqual(read('userdata/plugins/native-agent-fixture/input.json').wizardProbe, probe);
+
+  const manifest = read('game/vortex.deployment.json');
+  assert.equal(manifest.deploymentMethod, 'hardlink_activator');
+  assert.equal(manifest.gameId, input.gameId ?? 'cyberpunk2077');
+  assert.equal(path.relative(input.stage, manifest.stagingPath), '');
+  assert.equal(path.relative(input.game, manifest.targetPath), '');
+  const manifestMembers = manifest.files.filter(row => row.source === proof.installationPath);
+  assert.ok(manifestMembers.every(row => probe.binaryPatchFiles.some(
+    file => row.relPath.split(path.sep).join('/') === file.relativePath)));
+  const fileProof = (file, observed) => {
+    if (!observed) { assert.equal(fs.lstatSync(file, { throwIfNoEntry: false }), undefined); return null; }
+    const fileSha = fixtureFile(file), stat = fs.statSync(file, { bigint: true });
+    assert.deepEqual({ sha256: fileSha, size: Number(stat.size), id: [stat.dev, stat.ino].join(':'), links: Number(stat.nlink) },
+      observed);
+    return fileSha;
+  };
+  assert.deepEqual(probe.binaryPatchFiles.map(row => row.relativePath),
+    ['alpha', 'beta'].map(name => 'archive/pc/mod/native_patch_' + name + '.archive'));
+  for (const sample of [proof.stagedOriginal, proof.beforeNativeDeploy, proof.afterNativePostprocess,
+    doneIntent.beforeDone, proof.firstAfterDoneAndPostprocess, proof.settled]) {
+    assert.equal(sample.length, 2);
+    for (const [index, reading] of sample.entries()) {
+      assert.deepEqual(Object.keys(reading).sort(), ['deployed', 'staged']);
+      const file = probe.binaryPatchFiles[index];
+      for (const value of Object.values(reading)) {
+        if (value === null) continue;
+        assert.deepEqual(Object.keys(value).sort(), ['id', 'links', 'sha256', 'size']);
+        assert.match(value.id, /^[0-9]+:[0-9]+$/);
+        assert.ok(Number.isSafeInteger(value.links) && value.links > 0);
+        assert.equal(value.size, file.sourceSize);
+        assert.ok([file.sourceSha256, file.expectedSha256].includes(value.sha256));
+      }
+    }
+  }
+  const rows = [];
+  for (const [index, file] of probe.binaryPatchFiles.entries()) {
+    assert.equal(proof.stagedOriginal[index].staged.sha256, file.sourceSha256);
+    assert.equal(proof.stagedOriginal[index].staged.size, file.sourceSize);
+    assert.equal(proof.stagedOriginal[index].deployed, null);
+    assert.notEqual(file.sourceSha256, file.expectedSha256);
+    const ownerRoot = path.dirname(installed.recipe.path);
+    assert.equal(fixtureFile(path.join(ownerRoot, file.patchPath)), file.patchSha256);
+    assert.equal(fixtureFile(path.join(ownerRoot, 'bundled', 'native-required-patch.zip')), probe.memberArchiveSha256);
+    const { staged, deployed } = proof.settled[index];
+    const stagePath = path.join(root, 'staging', proof.installationPath, file.relativePath);
+    const gamePath = path.join(root, 'game', file.relativePath);
+    const shouldPatch = !crcMismatch || index === 0;
+    assert.equal(file.expectPatched ?? true, shouldPatch);
+    if (file.recipeCrc32 !== undefined) assert.equal(file.recipeCrc32 === file.sourceCrc32, shouldPatch);
+    assert.equal(fileProof(stagePath, staged), shouldPatch ? file.expectedSha256 : file.sourceSha256);
+    const gameSha = fileProof(gamePath, deployed);
+    for (const target of [stagePath, gamePath])
+      assert.equal(fs.lstatSync(target + '.patched', { throwIfNoEntry: false }), undefined);
+    assert.ok(gameSha === null || [file.sourceSha256, file.expectedSha256].includes(gameSha));
+    const matches = manifest.files.filter(row => row.relPath.split(path.sep).join('/') === file.relativePath);
+    assert.equal(matches.length, deployed ? 1 : 0);
+    if (deployed) {
+      assert.equal(matches[0].source, proof.installationPath);
+      assert.equal(matches[0].target, '');
+    }
+    const hardlinked = Boolean(deployed && staged.id === deployed.id && staged.links >= 2 && deployed.links >= 2);
+    rows.push({ relativePath: file.relativePath, staged: shouldPatch ? 'expected' : 'original',
+      deployed: gameSha === null ? 'absent' : gameSha === file.expectedSha256 ? 'expected' : 'original', hardlinked });
+  }
+  assert.deepEqual(proof.summary, rows);
+  const deployedAndHardlinked = rows.every(file => file.deployed === 'expected' && file.hardlinked);
+  assert.equal(proof.expectedHardlinksObserved, deployedAndHardlinked);
+  assert.ok(!receipt.events.some(row => /^required-wizard-(install_now|done|finish_without_optionals)$/.test(row.phase)));
+  if (crcMismatch) {
+    const logFile = path.join(root, 'userdata', 'vortex.log');
+    const logStat = fs.lstatSync(logFile);
+    assert.ok(logStat.isFile() && !logStat.isSymbolicLink() && logStat.size <= 16 * 1024 * 1024);
+    const skipped = fs.readFileSync(logFile, 'utf8').split(/\r?\n/)
+      .filter(line => line.includes('patch not applied because reference CRC differs'));
+    const [, beta] = probe.binaryPatchFiles;
+    assert.equal(skipped.length, 1);
+    const warning = JSON.parse(skipped[0].slice(skipped[0].indexOf('{')));
+    assert.equal(warning.filePath.split(/[\\/]/).join('/'), beta.relativePath);
+    assert.equal(warning.srcCRC, beta.sourceCrc32);
+    const mixed = rows.every(file => file.staged === file.deployed && file.hardlinked);
+    return { outcome: mixed ? 'crc_mismatch_kept_original' : 'crc_mismatch_detected_deployment_unverified', files: rows };
+  }
+  return { outcome: deployedAndHardlinked ? 'expected_bytes_deployed' : 'expected_staging_deployment_unverified', files: rows };
+}
 if (input.wizardProbe) {
   assert.equal(stock211, true);
   const probe = input.wizardProbe;
@@ -432,52 +554,89 @@ if (input.wizardProbe) {
   const provenance = read('userdata/plugins/vortex-agent/provenance.json');
   assert.equal(provenance.pluginSha256, input.fixtureRuntimeSha256);
 
-  for (const [action, transition] of [['install_now', 'started'], ['done', 'finished']]) {
-    const proof = event('required-wizard-' + action);
-    const requestId = input.runId + '_wizard_' + action;
-    const stem = 'local-state/vortex-agent-build/receipts/' + requestId;
-    const attempt = read(stem + '.attempt.json'), completion = read(stem + '.completion.json');
-    assert.equal(receipts.validAttempt(attempt), true);
-    assert.equal(receipts.validCompletion(completion, attempt), true);
-    assert.equal(completion.requestId, requestId);
-    assert.equal(completion.action, action); assert.equal(completion.transition, transition);
-    assert.equal(completion.nativeTransitionVerified, true); assert.equal(completion.diskDeploymentVerified, false);
-    for (const key of ['modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber']) {
-      assert.equal(completion[key], installed[key]);
-      assert.equal(proof.observed[key], installed[key]);
+  if (probe.binaryPatchOnly) patchEvidence = verifyOwnedPatchProbe(probe, installed, fixtureFile);
+  else {
+    const optional = probe.optionalMember;
+    const finishAction = optional ? 'finish_without_optionals' : 'done';
+    for (const [action, transition] of [['install_now', 'started'], [finishAction, 'finished']]) {
+      const proof = event('required-wizard-' + action);
+      const requestId = input.runId + '_wizard_' + action;
+      const stem = 'local-state/vortex-agent-build/receipts/' + requestId;
+      const attempt = read(stem + '.attempt.json'), completion = read(stem + '.completion.json');
+      assert.equal(receipts.validAttempt(attempt), true);
+      assert.equal(receipts.validCompletion(completion, attempt), true);
+      assert.equal(completion.requestId, requestId);
+      assert.equal(completion.action, action); assert.equal(completion.transition, transition);
+      assert.equal(completion.nativeTransitionVerified, true); assert.equal(completion.diskDeploymentVerified, false);
+      for (const key of ['modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber']) {
+        assert.equal(completion[key], installed[key]);
+        assert.equal(proof.observed[key], installed[key]);
+      }
+      assert.equal(proof.reconciliation.terminalOperationVerified, true);
+      assert.deepEqual(proof.reconciliation.completion, completion);
+      assert.equal(fs.existsSync(path.join(root, stem + '.failed.json')), false);
     }
-    assert.equal(proof.reconciliation.terminalOperationVerified, true);
-    assert.deepEqual(proof.reconciliation.completion, completion);
-    assert.equal(fs.existsSync(path.join(root, stem + '.failed.json')), false);
+    // Retained runs used a single payload instead of a tagged member list.
+    const expectedMembers = probe.members ?? [{ payloadPath: probe.payloadPath, payloadSha256: probe.payloadSha256 }];
+    assert.ok([1, 2].includes(expectedMembers.length));
+    assert.ok(probe.collectionHealthRequired === undefined || probe.collectionHealthRequired === true);
+    if (probe.collectionHealthRequired) {
+      const { collectionSession } = event('required-wizard-collection-health');
+      assert.equal(collectionSession.available, true); assert.equal(collectionSession.present, true);
+      assert.equal(collectionSession.stalled, false);
+      assert.equal(collectionSession.counters.totalRequired, expectedMembers.length);
+      assert.equal(collectionSession.counters.installedCount, expectedMembers.length);
+      if (optional) {
+        assert.equal(collectionSession.counters.totalOptional, 1);
+        assert.equal(collectionSession.counters.ignoredCount, 1);
+      }
+    }
+    const memberProof = event('required-wizard-member-verified');
+    assert.equal(memberProof.rootModId, installed.modId);
+    assert.equal(memberProof.historyVerified, true); assert.ok(memberProof.sessionId);
+    const observedMembers = probe.members ? memberProof.members : [memberProof];
+    assert.equal(observedMembers.length, expectedMembers.length);
+    assert.equal(new Set(observedMembers.map(member => member.memberModId)).size, expectedMembers.length);
+    const manifest = read('game/vortex.deployment.json');
+    assert.equal(manifest.deploymentMethod, 'hardlink_activator');
+    assert.equal(manifest.files.length, expectedMembers.length);
+    assert.equal(manifest.gameId, 'cyberpunk2077');
+    assert.equal(path.relative(input.stage, manifest.stagingPath), '');
+    assert.equal(path.relative(input.game, manifest.targetPath), '');
+    if (optional) {
+      const skipped = event('required-wizard-optional-skipped');
+      assert.equal(skipped.tag, optional.tag);
+      assert.equal(skipped.status, 'ignored'); assert.equal(skipped.absent, true);
+      assert.equal(fs.existsSync(path.join(root, 'game', optional.payloadPath)), false);
+      const stageRoot = path.join(root, 'staging');
+      for (const entry of fs.readdirSync(stageRoot, { withFileTypes: true })) {
+        assert.equal(entry.isSymbolicLink(), false);
+        if (entry.isDirectory()) assert.equal(fs.existsSync(path.join(stageRoot, entry.name, optional.payloadPath)), false);
+      }
+    }
+    for (const expected of expectedMembers) {
+      const matches = observedMembers.filter(member => member.tag === expected.tag);
+      assert.equal(matches.length, 1);
+      const [member] = matches;
+      assert.notEqual(member.memberModId, installed.modId);
+      const staged = path.relative(path.join(root, 'staging'), member.staged.path);
+      const [folder, ...elements] = staged.split(path.sep);
+      assert.ok(folder && !staged.startsWith('..') && !path.isAbsolute(staged));
+      assert.equal(elements.join('/'), expected.payloadPath);
+      assert.equal(member.installationPath ?? folder, folder);
+      assert.equal(fixtureFile(member.staged.path), expected.payloadSha256);
+      const target = path.join(root, 'game', expected.payloadPath);
+      assert.equal(fixtureFile(target), expected.payloadSha256);
+      const gameFile = fs.statSync(target, { bigint: true });
+      const stagedFile = fs.statSync(member.staged.path, { bigint: true });
+      assert.equal(stagedFile.dev, gameFile.dev); assert.equal(stagedFile.ino, gameFile.ino);
+      assert.ok(gameFile.nlink >= 2n);
+      const files = manifest.files.filter(file => file.relPath.split(path.sep).join('/') === expected.payloadPath);
+      assert.equal(files.length, 1);
+      assert.equal(files[0].source, folder);
+      assert.equal(files[0].target, '');
+    }
   }
-  // Retained fixtures from the initial wizard qualification lack this probe.
-  assert.ok(probe.collectionHealthRequired === undefined || probe.collectionHealthRequired === true);
-  if (probe.collectionHealthRequired) {
-    const { collectionSession } = event('required-wizard-collection-health');
-    assert.equal(collectionSession.available, true); assert.equal(collectionSession.present, true);
-    assert.equal(collectionSession.stalled, false);
-    assert.equal(collectionSession.counters.totalRequired, 1);
-    assert.equal(collectionSession.counters.installedCount, 1);
-  }
-  const member = event('required-wizard-member-verified');
-  assert.equal(member.rootModId, installed.modId); assert.notEqual(member.memberModId, installed.modId);
-  assert.equal(member.historyVerified, true); assert.ok(member.sessionId);
-  const staged = path.relative(path.join(root, 'staging'), member.staged.path);
-  assert.ok(staged.endsWith(path.sep + probe.payloadPath.split('/').join(path.sep)));
-  assert.ok(!staged.startsWith('..') && !path.isAbsolute(staged));
-  assert.equal(fixtureFile(member.staged.path), probe.payloadSha256);
-  const target = path.join(root, 'game', probe.payloadPath);
-  assert.equal(fixtureFile(target), probe.payloadSha256);
-  const gameFile = fs.statSync(target, { bigint: true });
-  const stagedFile = fs.statSync(member.staged.path, { bigint: true });
-  assert.equal(stagedFile.dev, gameFile.dev); assert.equal(stagedFile.ino, gameFile.ino);
-  assert.ok(gameFile.nlink >= 2n);
-  const manifest = read('game/vortex.deployment.json');
-  assert.equal(manifest.deploymentMethod, 'hardlink_activator');
-  assert.equal(manifest.files.length, 1);
-  assert.equal(manifest.files[0].source, member.memberModId);
-  assert.equal(manifest.files[0].relPath.split(path.sep).join('/'), probe.payloadPath);
-  assert.equal(manifest.files[0].target, '');
 }
 const allNativeDialogActions = input.nativeDialogProbeMode === 'all-actions/1';
 assert.ok(input.nativeDialogProbeMode === undefined || allNativeDialogActions && stock211 && input.nativeDialogProbe === true);
@@ -607,9 +766,11 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
       ...(input.hostVersion ? ['reviewed host files and operation-marker state preserved',
         'authenticated local install readiness and inactive fixture collection session'] : [])]),
   ...(nativeDialogObserved ? ['authenticated native dialog queue read'] : []),
-  ...(input.wizardProbe ? ['stock required bundle: authenticated Install Now and Done receipts, native history, staged/deployed bytes, manifest and hardlink'] : []),
+  ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
+    : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',
+      ...(input.wizardProbe.optionalMember ? ['stock No Thanks: exact ignored member and no installed or deployed optional payload'] : [])] : []),
   ...(input.nativeDialogProbe ? ['authenticated Cancel reached the stock renderer callback with remember=false'] : []),
   ...(allNativeDialogActions ? ['authenticated Ignore and Update current profile reached synthetic stock renderer callbacks with remember=false, exact control and ordinary receipts, and unchanged fixture profiles/mods'] : []),
-  'clean native shutdown'], nexusReuse: receipt.nexusReuse, at: new Date().toISOString() };
+  'clean native shutdown'], nexusReuse: receipt.nexusReuse, ...(patchEvidence ? { patchEvidence } : {}), at: new Date().toISOString() };
 if (mode !== '--check-only') fs.writeFileSync(path.join(root, 'independent-verification.json'), JSON.stringify(proof, null, 2), { flag: 'wx' });
 console.log(JSON.stringify(proof));

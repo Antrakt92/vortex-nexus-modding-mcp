@@ -105,10 +105,18 @@ for (const [label, mutate] of [
   ['hidden target', f => { f.buttons[1].style.visibility = 'hidden'; }],
   ['absent card revision', f => { f.revision.attrs.class = 'instructions'; }],
 ]) test(`refuses ${label}`, () => { const f = fixture(); mutate(f); assert.equal(read(f).status, 'ambiguous'); });
-test('known failure and optional footers cannot produce Done target', () => {
-  for (const labels of [['View failed mods', 'Close'], ['View failed mods', 'Done'], ['No Thanks', 'View optional mods', 'Install optional mods']]) {
+test('known failure footers cannot produce any finish target', () => {
+  for (const labels of [['View failed mods', 'Close'], ['View failed mods', 'Done']]) {
     const result = read(fixture('finish', labels)); assert.equal(result.status, 'observed'); assert.equal(result.candidate, null);
   }
+});
+test('the exact optional footer selects only No Thanks', () => {
+  const f = fixture('finish', ['No Thanks', 'View optional mods', 'Install optional mods']);
+  const result = read(f);
+  assert.equal(result.status, 'observed');
+  assert.equal(result.candidate.element, f.buttons[0]);
+  f.buttons[0].disabled = true;
+  assert.equal(read(f).candidate, null);
 });
 test('translation resolves exact footer labels without English fallback', () => {
   const f = fixture(); f.buttons[0].value = 'Later translated'; f.buttons[1].value = 'Install translated';

@@ -26,6 +26,7 @@
     "collection-wizard-controller.cjs",
     "collection-wizard-dom.cjs",
     "collection-wizard-native.cjs",
+    "collection-wizard-bundles.cjs",
     "collection-wizard-policy.cjs",
     "collection-wizard-host.cjs",
     "collection-dialog-controller.cjs",

@@ -19,7 +19,7 @@ function validate(input) {
   const expected = field(input, 'expected'), native = field(input, 'native');
   const dom = field(input, 'dom'), binding = field(input, 'binding');
   const action = field(expected, 'action');
-  need(action === 'install_now' || action === 'done', 'ACTION_UNSUPPORTED');
+  need(['install_now', 'done', 'finish_without_optionals'].includes(action), 'ACTION_UNSUPPORTED');
   const gameId = field(expected, 'gameId'), profileId = field(expected, 'profileId');
   const modId = field(expected, 'modId'), archiveId = field(expected, 'archiveId');
   need(gameId === 'cyberpunk2077', 'GAME_UNSUPPORTED');
@@ -54,9 +54,12 @@ function validate(input) {
   const footer = buttons.map(button => ({ action: field(button, 'action'), enabled: field(button, 'enabled') }));
   need(footer.every(button => typeof button.enabled === 'boolean'), 'DOM_BUTTON_STATE_UNAVAILABLE');
   const actions = footer.map(button => button.action).sort();
-  need(JSON.stringify(actions) === JSON.stringify(action === 'install_now' ? ['install_now', 'later'] : ['done']),
-    'DOM_FOOTER_UNREVIEWED');
-  need(footer.find(button => button.action === action)?.enabled === true, 'DOM_ACTION_DISABLED');
+  const optionalFinish = action === 'finish_without_optionals';
+  const expectedFooter = action === 'install_now' ? ['install_now', 'later'] : optionalFinish
+    ? ['install_optionals', 'no_thanks', 'view_optionals'] : ['done'];
+  need(JSON.stringify(actions) === JSON.stringify(expectedFooter), 'DOM_FOOTER_UNREVIEWED');
+  need(footer.find(button => button.action === (optionalFinish ? 'no_thanks' : action))?.enabled === true,
+    'DOM_ACTION_DISABLED');
   const session = field(native, 'session');
   if (action === 'install_now') {
     need(session === null, 'PREEXISTING_SESSION');
@@ -75,8 +78,9 @@ function validate(input) {
     need(record(statuses) && Object.keys(statuses).sort().join(',') === 'failed,ignored,installed,pending', 'SESSION_STATUS_SHAPE_CHANGED');
     const values = Object.fromEntries(['installed', 'failed', 'ignored', 'pending'].map(key => [key, field(statuses, key)]));
     need(positive(total) && Object.values(values).every(count), 'SESSION_COUNTS_UNAVAILABLE');
-    need(values.installed === total && values.failed === 0 && values.ignored === 0 && values.pending === 0,
-      'SESSION_INCOMPLETE');
+    const ignored = optionalFinish ? 1 : 0;
+    need(values.installed > 0 && values.installed + ignored === total
+      && values.failed === 0 && values.ignored === ignored && values.pending === 0, 'SESSION_INCOMPLETE');
   }
   // DOM candidates/element handles never supply identity and are not read here.
   return { action, modId, archiveId, ...ids, profileId };

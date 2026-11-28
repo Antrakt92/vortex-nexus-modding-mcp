@@ -82,7 +82,7 @@ test('advance keeps full guarded context and fixed wizard identities/actions', a
     assert.equal(fields[key].kind,'number'); assert.equal(fields[key].constraints.int,true);
     assert.equal(fields[key].constraints.positive,true); assert.equal(fields[key].constraints.max,Number.MAX_SAFE_INTEGER);
   }
-  assert.deepEqual(Array.from(fields.action.value),['install_now','done']);
+  assert.deepEqual(Array.from(fields.action.value),['install_now','done','finish_without_optionals']);
   assert.equal(fields.modId.kind,'string'); assert.equal(fields.archiveId.kind,'string');
   assert.equal(fields.requestId.constraints.regex.test('request_123'),true);
   assert.equal(fields.requestId.constraints.regex.test('bad'),false);

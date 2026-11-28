@@ -138,7 +138,7 @@ test('compile proof binds the selected runtime and refuses an override changed a
     'lifecycle-inspection.cjs', 'native-preflight.cjs', 'serialization.cjs', 'download-identity.cjs', 'receipts.cjs', 'http-ingress.cjs',
     'own-zip.cjs', 'local-archive-policy.cjs', 'local-archive-install.cjs', 'local-install-host.cjs', 'local-install-binding.cjs',
     'official-vortex-hosts.cjs', 'stock-vortex-2.9.1-admission.json', 'stock-vortex-2.10.1-admission.json', 'stock-vortex-2.11.0-admission.json', 'install-diagnostics.cjs', 'installed-candidate-assessment.cjs',
-    'collection-wizard-controller.cjs', 'collection-wizard-dom.cjs', 'collection-wizard-native.cjs',
+    'collection-wizard-controller.cjs', 'collection-wizard-bundles.cjs', 'collection-wizard-dom.cjs', 'collection-wizard-native.cjs',
     'collection-wizard-policy.cjs', 'collection-wizard-host.cjs', 'collection-dialog-controller.cjs', 'collection-dialog-policy.cjs', 'collection-update-prompt.cjs',
     'native-dialog-controller.cjs', 'native-dialog-host-admission.cjs', 'native-dialog-operations.cjs',
     'mod-record-fingerprints.cjs', 'strict-json.cjs', 'adapted.cjs', 'vortexControl.ts'];
