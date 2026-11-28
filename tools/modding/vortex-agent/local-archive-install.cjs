@@ -44,7 +44,8 @@ function packageProof(args) {
     const proof = inspectOwnZip(bytes);
     need(proof.sha256 === args.sha256, 'LOCAL_ARCHIVE_HASH_MISMATCH');
     // This first installer handles ordinary own Cyberpunk files, never installer code.
-    need(Object.keys(proof.payload).every(p => /^(?:archive\/pc\/mod\/|r6\/scripts\/|r6\/tweaks\/|red4ext\/plugins\/|bin\/x64\/plugins\/cyber_engine_tweaks\/mods\/)/.test(p)),
+    need(Object.keys(proof.payload).every(p => /^(?:archive\/pc\/mod\/|r6\/scripts\/|r6\/tweaks\/|red4ext\/plugins\/|bin\/x64\/plugins\/cyber_engine_tweaks\/mods\/)/.test(p)
+      || /^r6\/input\/[^/]+\.xml$/.test(p)),
       'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
     verify(); return { ...proof, verify, close: () => fs.closeSync(fd) };
   } catch (error) { fs.closeSync(fd); throw error; }

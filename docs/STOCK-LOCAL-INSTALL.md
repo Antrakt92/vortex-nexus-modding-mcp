@@ -30,6 +30,7 @@ without extracting files. Limits are 64 MiB compressed, 256 MiB uncompressed and
 - `archive/pc/mod/`
 - `r6/scripts/`
 - `r6/tweaks/`
+- `r6/input/*.xml` for Input Loader XML files directly under that directory
 - `red4ext/plugins/`
 - `bin/x64/plugins/cyber_engine_tweaks/mods/`
 
@@ -232,6 +233,13 @@ artifact and prepared vendor tree. This test exercises modeled Cancel, Ignore
 and Update current profile callbacks through the compiled MCP and its receipts.
 
 ## Verify official Vortex 2.11.0
+
+To check an owned Input Loader package with the paired fixture below, add
+`--input-loader-archive PATH --input-loader-archive-sha256 SHA256`. This
+uses a pinned copy in the isolated fixture, verifies installation with the mod
+disabled, and checks the imported ZIP, every staged file and absence from the
+fixture game directory. The test does not launch the game.
+
 
 The [2.11.0 admission manifest](../tools/modding/vortex-agent/stock-vortex-2.11.0-admission.json)
 applies to own-local Cyberpunk ZIP installation. It pins the signed Windows
