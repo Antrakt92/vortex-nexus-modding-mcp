@@ -9,7 +9,20 @@ const need=(v,code)=>{if(!v)throw Error('COLLECTION_WIZARD_'+code);};
 const stable=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)
  ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const positive=v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
-function checkStartRules(rules){
+function checkStartRules(rules,hostVersion){
+ if(hostVersion==='2.11.0'){
+  // This stock build is qualified for one required bundled member. Fresh
+  // optionals can rewrite the rules after the click, before we observe start.
+  const rule=rules[0];
+  need(rules.length===1&&rule.type==='requires'&&rule.ignored!==true&&!rule.reference.repo
+   &&rule.installerChoices===undefined&&rule.fileList===undefined&&rule.patches===undefined
+   &&rule.extra?.patches===undefined&&rule.extra?.fileOverrides===undefined
+   &&(rule.phase===undefined||rule.phase===0)
+   &&typeof rule.extra?.localPath==='string'
+   &&/^bundled[\\/][^\\/:]+\.zip$/i.test(rule.extra.localPath)
+   &&rule.extra.localPath.split(/[\\/]/)[1]===rule.reference.fileExpression,
+  'REQUIRED_BUNDLE_NOT_REVIEWED');
+ }
  // Stock Vortex can persist ignored:true while starting a collection. A
  // pending optional choice is outside the reviewed rule-change projection.
  need(!rules.some(rule=>rule.type==='recommends'&&rule.ignored===undefined),'OPTIONAL_DECISIONS_UNREVIEWED');
@@ -38,8 +51,9 @@ function createCollectionWizardController(api,options){
  const {selectors,util}=options;
  const doc=()=>options.getDocument?options.getDocument():typeof document==='object'?document:null;
  const t=(...args)=>api.translate(...args);
- const admit=options.admit||createWizardHostAdmission(api,util);
- const admitRead=options.admitRead||createWizardHostAdmission(api,util);
+ const hostAdmission={requiredBundledWizard:true};
+ const admit=options.admit||createWizardHostAdmission(api,util,hostAdmission);
+ const admitRead=options.admitRead||createWizardHostAdmission(api,util,hostAdmission);
  const inspectDOM=options.inspectDOM||inspect;
  let ready=false,invalidated=false,binding=null,epochIds=new Set(),prepared=null,proof=null;
  let readQueue=Promise.resolve();
@@ -83,11 +97,11 @@ function createCollectionWizardController(api,options){
   need(typeof sessionId==='string'&&sessionId.length>0
    &&sessionId===state().session.collections.activeSession?.sessionId,'SESSION_NOT_OBSERVED');
  }
- function validateActionRules(args){
+ function validateActionRules(args,hostVersion){
   if(args.action==='done')requireObservedSession();
   const rules=rawOwner(args.modId).rules??[];
   uniqueReferences(rules);
-  if(args.action==='install_now')checkStartRules(rules);
+  if(args.action==='install_now')checkStartRules(rules,hostVersion);
   const ruleKey=stable(rules);
   need(ruleKey===binding.rules||(args.action==='done'&&ruleKey===binding.augmentedRules),'RULES_CHANGED');
   return {rules,ruleKey};
@@ -165,8 +179,9 @@ function createCollectionWizardController(api,options){
   }
   const c=state().session.collections,h=c.sessionHistory?.[prepared.sessionId];
   need(c.lastActiveSessionId===prepared.sessionId&&h&&completedSessionProof(h)===prepared.completedSession,'FINISH_HISTORY_UNVERIFIED');
-  need(dom(n).status==='idle','FINISH_MODAL_PRESENT');
-  return true;
+  // Redux history can update before React removes the closing modal.
+  // Keep polling the same verified session until its native view is gone.
+  return dom(n).status==='idle';
  }
  return {
   initialized,
@@ -206,7 +221,7 @@ function createCollectionWizardController(api,options){
      collectionId:n.owner.collectionId,revisionId:n.owner.revisionId,revisionNumber:n.owner.revisionNumber,
      phase:d.phase??null,action:d.phase==='start'?'install_now':d.phase==='finish'?'done':null,sourceAdmitted:true,bindingReady:true});
     validateCollectionWizard({expected:out,native:n,dom:d,binding});
-    validateActionRules(out);
+    validateActionRules(out,readProof.hostVersion);
     out.status='ready';out.reason='COLLECTION_WIZARD_PREFLIGHT_REQUIRED';
     // Readiness never substitutes for asynchronous metadata/source preparation.
    }catch(e){out.reason=/^COLLECTION_WIZARD_[A-Z0-9_]+$/.test(e.message)?e.message:
@@ -220,7 +235,7 @@ function createCollectionWizardController(api,options){
    need(positive(args.collectionId)&&positive(args.revisionId)&&positive(args.revisionNumber),'REMOTE_IDENTITY_INVALID');
    proof=await admit();const {n,d}=observe();validateCollectionWizard({expected:args,native:n,dom:d,binding});
    need(d.candidate,'DOM_ACTION_UNAVAILABLE');
-   const {rules,ruleKey}=validateActionRules(args);
+   const {rules,ruleKey}=validateActionRules(args,proof.hostVersion);
    const downloadInfo=stable(state().persistent.downloads.files[args.archiveId].modInfo);
    const revision=args.action==='install_now'?await versionPreflight(args):null;
    const raw=state().session.collections.activeSession;

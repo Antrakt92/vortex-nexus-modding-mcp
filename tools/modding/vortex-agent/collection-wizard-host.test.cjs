@@ -30,8 +30,8 @@ function fixture(version='2.9.1'){
  const load=vm.runInThisContext('(function(require,module,exports,__dirname,process){'+source+'\n})');
  load(requireModel,module,module.exports,own,{execPath:path.join(root,'Vortex.exe')});
  const helpers=rows=>put(manifest,JSON.stringify({schema:'collection-wizard-reviewed-helpers/1',reviewed:true,appAsarSha256:OFFICIAL,helpers:rows}));
- const make=(reviewedHelpersPath=manifest)=>module.exports.createWizardHostAdmission(api,{getVortexPath:()=>user},
-  reviewedHelpersPath===null?{}:{reviewedHelpersPath});
+ const make=(reviewedHelpersPath=manifest,options={})=>module.exports.createWizardHostAdmission(api,{getVortexPath:()=>user},
+  reviewedHelpersPath===null?options:{...options,reviewedHelpersPath});
  const addHelper=(folder='helper')=>{const p=path.join(user,'plugins',folder);put(path.join(p,'index.js'),'reviewed helper');put(path.join(p,'worker.cjs'),'reviewed worker');extensions.push({dynamic:true,path:p,name:folder});helpers([{folder,files:[{path:'index.js',sha256:sha('reviewed helper')},{path:'worker.cjs',sha256:sha('reviewed worker')}]}]);return p;};
  return {root,own,pkg,manifest,disk,make,put,helpers,addHelper,api,symlinks,stat,files,key,stamp,exports:module.exports,
   get extensions(){return extensions;},set extensions(v){extensions=v;},set afterRead(v){afterRead=v;},set beforeReturn(v){beforeReturn=v;},counters:()=>({reads,factories,proves})};
@@ -148,4 +148,13 @@ test('default helper ledger path is scoped to the admitted 2.10.1 host',async()=
    appAsarSha256:OFFICIAL,helpers:[]}));
  assert.throws(()=>admit.revalidate(proof),/METADATA_CHANGED/);
  await assert.rejects(admit(),/ADMISSION_INVALID/);
+});
+
+test('2.11 authorizes only the scoped wizard host and leaves other collection adapters held',async()=>{
+ const f=fixture('2.11.0');
+ await assert.rejects(f.make()(),/COLLECTION_WIZARD_UNREVIEWED_HOST/);
+ const admit=f.make(null,{requiredBundledWizard:true}),proof=await admit();
+ assert.equal(proof.hostVersion,'2.11.0');
+ assert.equal(proof.appAsarSha256,require('./stock-vortex-2.11.0-admission.json').appAsarSha256);
+ assert.equal(admit.revalidate(proof),proof);
 });

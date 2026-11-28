@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
 const {createCollectionWizardController,getCollectionWizardController}=require('./collection-wizard-controller.cjs');
-function fixture(){
+function fixture(hostVersion){
  const gameId='cyberpunk2077',profileId='profile';
  const s={persistent:{profiles:{profile:{gameId,name:'DEV'}},mods:{[gameId]:{}},downloads:{files:{}},nexus:{userInfo:{userId:1}}},
  settings:{profiles:{nextProfileId:profileId}},session:{collections:{sessionHistory:{}},notifications:{dialogs:[]}}};
@@ -14,8 +14,8 @@ function fixture(){
  const element={click(){clicks++;if(mode==='start'){s.session.collections.activeSession=session();mode='working';}
  else if(mode==='finish'){const c=s.session.collections;c.sessionHistory[c.activeSession.sessionId]=c.activeSession;c.lastActiveSessionId=c.activeSession.sessionId;c.activeSession=undefined;mode='idle';}}};
  const modal={};
- const admit=async()=>{assert.equal(source,true);return {sourceAdmitted:true};};admit.revalidate=()=>{assert.equal(source,true);};
- const admitRead=async()=>({});admitRead.revalidate=()=>true;
+ const admit=async()=>{assert.equal(source,true);return {sourceAdmitted:true,hostVersion};};admit.revalidate=()=>{assert.equal(source,true);};
+ const admitRead=async()=>({hostVersion});admitRead.revalidate=()=>true;
  const options={admitRead,selectors:{activeGameId:()=>gameId,activeProfileId:()=>profileId,discoveryByGame:()=>({path:'game'})},
  util:{renderModName:m=>m.attributes.customFileName,getGame:()=>({getInstalledVersion:async()=>{changeDuringFetch();return version;}})},admit,pollMs:1,transitionTimeoutMs:5,
  inspectDOM:()=>mode==='idle'?{status:'idle',candidate:null}:mode==='working'?{status:'idle',candidate:null}:
@@ -180,4 +180,55 @@ test('source reads during the game-version await preserve the prepared writer pr
  f.options.util.getGame=()=>({getInstalledVersion:()=>{entered();return new Promise(resolve=>{release=resolve;});}});
  const c=createCollectionWizardController(f.api,f.options);await c.initialized;f.install();
  const preparing=c.prepare(f.args);await inVersion;await Promise.all([c.readiness(),c.readiness()]);release('2.31');await preparing;c.click(f.args);assert.equal(f.clicks,1);
+});
+
+test('stock 2.11 requires exactly one reviewed bundled dependency before any click',async()=>{
+ const bundled={type:'requires',reference:{fileExpression:'own.zip',tag:'owned'},extra:{localPath:'bundled\\own.zip'}};
+ for(const rules of [[],[{...bundled,type:'recommends',ignored:false}],[{...bundled,type:'recommends',ignored:true}],
+  [{...bundled,reference:{repo:{modId:1,fileId:2}}}],[bundled,{type:'recommends',ignored:true,reference:{id:'other'}}],
+  [{...bundled,patches:{}}],[{...bundled,extra:{...bundled.extra,patches:{}}}],
+  [{...bundled,installerChoices:[]}],[{...bundled,fileList:[]}],
+  [{...bundled,extra:{...bundled.extra,fileOverrides:[]}}],[{...bundled,phase:1}]]){
+  const f=fixture('2.11.0');f.owner.rules=rules;
+  await f.c.initialized;f.install();
+  assert.equal((await f.c.readiness()).reason,'COLLECTION_WIZARD_REQUIRED_BUNDLE_NOT_REVIEWED');
+  await assert.rejects(f.c.prepare(f.args),/REQUIRED_BUNDLE_NOT_REVIEWED/);assert.equal(f.clicks,0);
+ }
+ const f=fixture('2.11.0');f.owner.rules=[bundled];await f.c.initialized;f.install();
+ assert.equal((await f.c.readiness()).status,'ready');await f.c.prepare(f.args);f.c.click(f.args);
+ const started=await f.c.waitForTransition(f.args);assert.equal(started.transition,'started');assert.equal(f.clicks,1);
+});
+
+test('Done waits for the renderer to remove the finish modal after native history updates',async()=>{
+ const f=fixture();f.options.transitionTimeoutMs=300;
+ await f.c.initialized;f.install();await f.c.prepare(f.args);f.c.click(f.args);
+ f.c.verifyTransition(f.args,await f.c.waitForTransition(f.args));
+ const done={...f.args,requestId:'done_delayed_renderer',action:'done'};
+ f.mode='finish';await f.c.prepare(done);
+ const click=f.element.click;
+ f.element.click=()=>{click();f.mode='finish';};
+ f.c.click(done);
+ let settled=false;
+ const pending=f.c.waitForTransition(done).then(result=>{settled=true;return result;});
+ // Promise handlers settle before the next immediate on the old controller.
+ const check=Promise.all([pending,new Promise(resolve=>setImmediate(()=>{
+  assert.equal(settled,false);f.mode='idle';resolve();
+ }))]);
+ const [result]=await check;
+ assert.equal(result.transition,'finished');assert.equal(f.c.verifyTransition(done,result),true);
+ assert.equal(f.clicks,2);
+});
+
+test('Done stays uncertain when native history updates but the finish modal never leaves',async()=>{
+ const f=fixture();f.options.transitionTimeoutMs=25;
+ await f.c.initialized;f.install();await f.c.prepare(f.args);f.c.click(f.args);
+ f.c.verifyTransition(f.args,await f.c.waitForTransition(f.args));
+ const done={...f.args,requestId:'done_stuck_renderer',action:'done'};
+ f.mode='finish';await f.c.prepare(done);
+ const click=f.element.click;
+ f.element.click=()=>{click();f.mode='finish';};
+ f.c.click(done);
+ await assert.rejects(f.c.waitForTransition(done),/TRANSITION_TIMEOUT/);
+ assert.throws(()=>f.c.verifyTransition(done,{nativeTransitionVerified:true}),/TRANSITION_UNVERIFIED/);
+ assert.equal(f.clicks,2);
 });

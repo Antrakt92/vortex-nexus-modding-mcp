@@ -216,7 +216,7 @@
     },
     {
       "path": "docs/BACKGROUND-COLLECTION-WIZARD.md",
-      "sha256_lf": "378e15844b4508a07dc6b3f42dea3005c99a5c6631b981881f6f61d2edb92123"
+      "sha256_lf": "222f96dd169214c99e86eb06a40f743f0fd78242476c643d3309ef233d1dd573"
     },
     {
       "path": "docs/CHILD-TERMINAL-OBSERVER.md",
@@ -856,11 +856,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-controller.cjs",
-      "sha256_lf": "658b8fba9c1e8efec5b21880e72df0d8b1f58c9bebe5a87ca862c070c3aa3d95"
+      "sha256_lf": "1dec0de49273f72879954b564f25580c1631ac5029815d23a3945b016e9bb0de"
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-controller.test.cjs",
-      "sha256_lf": "4bea8ca42c87d5bc6cd1265d415376e1f04f1f42caa863ca4a7a6d9a019dfe16"
+      "sha256_lf": "b415d9e03b3e37e01341c387161b836213cf18f61687314177101f03717c72e2"
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-dom.cjs",
@@ -876,11 +876,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-host.cjs",
-      "sha256_lf": "0c611f2c7e3000b572ab159e30fea6d17fb51ea75daa24955053d78ad2b15821"
+      "sha256_lf": "75632e5df6b33c5bee522340d61167675901b07fef29a84950f88863bec0ae11"
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-host.test.cjs",
-      "sha256_lf": "966abd2756efc58a0921afee49c2cc7830e9422dc064d171abcbb8c233ae42b9"
+      "sha256_lf": "6fc427636ce74ee2e7953c1f630eb76901a2aa72ec5320f9dfa17618238fd4a9"
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-native.cjs",
@@ -1424,15 +1424,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-verify.mjs",
-      "sha256_lf": "166b4e1836d7c768c7c21b5b3d2db3f5df406bd703456687abca9c3ea99ddeac"
+      "sha256_lf": "630bad44fc4e1c92ceeeea88fc1b4c0c0a4005016af03f6bb5521675e879ab4e"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-worker.cjs",
-      "sha256_lf": "522b832963a4f21430631f427b3006328c66a1c0156987f350fe6dd4908f24f9"
+      "sha256_lf": "76f016aefbc9e9b479d5e1c5369b090ca70069cc60d4edb7d7936287b91e44ad"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture.mjs",
-      "sha256_lf": "0b0cefb4fe59dac6d06e76ee1970f6bb3ab2b82a97e29e604f225ab4075ab2bd"
+      "sha256_lf": "5eddd483443fb9fe7785e0f588aac29ef97cb1bbe3c0f81b3699e6a87d466e80"
     },
     {
       "path": "tools/modding/vortex-agent/native-game-activation-readiness.test.mjs",
