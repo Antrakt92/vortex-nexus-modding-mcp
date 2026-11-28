@@ -138,11 +138,48 @@ test('deadline and nested hook leave cannot restore phase after poison', async (
   assert.throws(() => d.assertWork(), { code: 'LOCAL_ARCHIVE_DEADLINE_EXCEEDED' });
 });
 
-test('event-loop delay cannot accept a callback beyond either cutoff', async () => {
-  for (const [cap, elapsed, code] of [[30, 31, 'LOCAL_ARCHIVE_STAGE_TIMEOUT'], [100, 101, 'LOCAL_ARCHIVE_DEADLINE_EXCEEDED']]) {
-    const f = fixture();
-    await assert.rejects(f.d.wait('native_install', () => { f.advance(elapsed, false); return 'late'; }, cap), { code });
-    assert.equal(f.queue.size, 0);
+test('event-loop delay enforces both cutoffs on values, rejections and synchronous throws', async () => {
+  const upstream = new Error('provider failure');
+  const outcomes = [
+    ['value', () => 'late'],
+    ['rejection', () => Promise.reject(upstream)],
+    ['throw', () => { throw upstream; }],
+  ];
+  const cutoffs = [
+    [30, 31, 'LOCAL_ARCHIVE_STAGE_TIMEOUT', 'stage_timeout'],
+    [100, 101, 'LOCAL_ARCHIVE_DEADLINE_EXCEEDED', 'deadline'],
+  ];
+  for (const [name, outcome] of outcomes) {
+    for (const [cap, elapsed, code, reason] of cutoffs) {
+      const f = fixture(), timeouts = [];
+      const description = `${name} past ${reason}`;
+      await assert.rejects(f.d.wait('native_install', () => {
+        f.advance(elapsed, false);
+        return outcome();
+      }, cap, { onTimeout: error => timeouts.push(error.code) }), { code }, description);
+      assert.deepEqual(timeouts, [code], description);
+      assert.equal(f.d.snapshot().reason, reason, description);
+      assert.equal(f.queue.size, 0, description);
+    }
+  }
+});
+
+test('rejections and synchronous throws before cutoff preserve the original reason', async () => {
+  const upstream = new Error('provider failure');
+  for (const failure of [upstream, undefined]) {
+    for (const outcome of [() => Promise.reject(failure), () => { throw failure; }]) {
+      const f = fixture(), timeouts = [];
+      await f.d.wait('native_install', () => {
+        f.advance(29, false);
+        return outcome();
+      }, 30, { onTimeout: error => timeouts.push(error) }).then(
+        () => assert.fail('Expected the original rejection'),
+        error => assert.equal(error, failure),
+      );
+      assert.deepEqual(timeouts, []);
+      assert.equal(f.d.snapshot().reason, 'none');
+      assert.equal(f.queue.size, 0);
+    }
   }
 });
 

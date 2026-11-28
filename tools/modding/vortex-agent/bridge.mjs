@@ -83,6 +83,12 @@ function isLocalArchiveInstall(method, params) {
   return method === 'tools/call' && params?.name === 'install_local_archive';
 }
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function requireToolInventory(result) {
+  if (!isObject(result) || !Array.isArray(result.tools)
+    || result.tools.some(tool => !isObject(tool) || typeof tool.name !== 'string' || tool.name.length === 0)
+    || (result.nextCursor !== undefined && typeof result.nextCursor !== 'string'))
+    throw new Error('Invalid Vortex tool inventory');
+}
 const isToolResult = value => isObject(value) && Array.isArray(value.content)
   && (!Object.hasOwn(value, 'isError') || typeof value.isError === 'boolean');
 function requireHealth(result) {
@@ -131,9 +137,9 @@ async function isLocalInstallResult(result, args) {
   validateLocalInstallAcknowledgement(structuredContent, args);
   return true;
 }
-export async function remote(method, params = {}, fetcher = fetch, tokenProvider = credential.readToken) {
+export async function remote(method, params = {}, fetcher = fetch, tokenProvider = credential.readToken, readSignal) {
   let dispatched = false;
-  try { return await remoteRequest(method, params, fetcher, tokenProvider, () => { dispatched = true; }); }
+  try { return await remoteRequest(method, params, fetcher, tokenProvider, () => { dispatched = true; }, readSignal); }
   catch (error) {
     if (dispatched && isLocalArchiveInstall(method, params)
       && (error?.message === UNAVAILABLE || error instanceof UnusableResponse)) throw new Error(LOCAL_INSTALL_TRANSPORT_LOST);
@@ -141,18 +147,21 @@ export async function remote(method, params = {}, fetcher = fetch, tokenProvider
     throw error;
   }
 }
-async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch) {
+async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch, readSignal) {
   if (method === 'tools/call' && params.name === 'install_download') {
     throw new Error('Native installation is unsupported by this adapter. Use the inspected native workflow in vortex-mod-lifecycle; do not retry install_download.');
   }
+  readSignal?.throwIfAborted();
   let response;
   let token;
   try { token = await tokenProvider(); }
   catch { throw new Error('Vortex Agent credential unavailable. Run node "' + fileURLToPath(new URL('./credential.cjs', import.meta.url)) + '" --initialize once as the Windows user running Vortex.'); }
+  readSignal?.throwIfAborted();
   try {
+    const deadline = AbortSignal.timeout(300000);
     const request = { method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer ' + token },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(300000) };
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: readSignal ? AbortSignal.any([deadline, readSignal]) : deadline };
     // HTTP abort ends this transport only; it never cancels or replays native work.
     onDispatch(); response = await fetcher(ENDPOINT, request);
   }
@@ -251,7 +260,8 @@ async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch)
       if (!await isLocalInstallResult(message.result, params.arguments)) throw new UnusableResponse();
     } catch { throw new UnusableResponse(); }
   }
-  if (method === 'tools/list' && Array.isArray(message.result?.tools)) {
+  if (method === 'tools/list') {
+    requireToolInventory(message.result);
     return { ...message.result, tools: message.result.tools.filter(tool => tool.name !== 'install_download').map(maintainedToolMetadata) };
   }
   return message.result;
@@ -280,11 +290,29 @@ function localToolResult(result) {
   return {content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(['partial', 'stopped'].includes(result.status) ? {isError: true} : {})};
 }
 
+const CANCELLABLE_READS = new Set([INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, INSPECT_PLAN_TOOL.name]);
+async function cancellableRead(transport, method, params, signal) {
+  signal.throwIfAborted();
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, {once: true});
+  });
+  try {
+    const request = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return transport === remote ? remote(method, params, undefined, undefined, signal) : transport(method, params);
+    });
+    return await Promise.race([request, cancelled]);
+  } finally { signal.removeEventListener('abort', abort); }
+}
+
 // Compose existing guarded operations; their native eligibility/receipt guards remain authoritative.
-export async function clientRemote(method, params = {}, transport = remote, {signal, journal} = {}) {
+export async function clientRemote(method, params = {}, transport = remote, {signal, readSignal, journal} = {}) {
+  const read = readSignal ? (method, params) => cancellableRead(transport, method, params, readSignal) : transport;
   if (method === 'tools/list') {
-    const result = await transport(method, params);
-    if (!Array.isArray(result?.tools)) throw new Error('Invalid Vortex tool inventory');
+    const result = await read(method, params);
+    requireToolInventory(result);
     const tools = result.tools
       .filter(tool => tool.name !== 'install_download' && !LOCAL_TOOLS.some(local => local.name === tool.name))
       .map(maintainedToolMetadata);
@@ -299,13 +327,13 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       return {isError: true, content: [{type: 'text', text: '{"error":"INVALID_INSPECTION_OPTIONS"}'}]};
     // Dynamic import avoids initializing session.mjs through its bridge import.
     const {inspectSession, createToolCaller} = await import('./session.mjs');
-    const result = await inspectSession({call: createToolCaller(transport), diagnostics: args.diagnostics ?? false});
+    const result = await inspectSession({call: createToolCaller(read), diagnostics: args.diagnostics ?? false});
     return localToolResult(result);
   }
   if (method === 'tools/call' && params.name === 'find_collection_downloads') {
     const {findCollectionDownloads} = await import('./collection-downloads.mjs');
     const {createToolCaller} = await import('./session.mjs');
-    try { return localToolResult(await findCollectionDownloads(params.arguments, {call: createToolCaller(transport)})); }
+    try { return localToolResult(await findCollectionDownloads(params.arguments, {call: createToolCaller(read)})); }
     catch (error) {
       if (error.message !== 'INVALID_COLLECTION_REQUEST') throw error;
       return {isError: true, content: [{type: 'text', text: '{"error":"INVALID_COLLECTION_REQUEST"}'}]};
@@ -331,7 +359,7 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       || !Object.hasOwn(args, 'planId') || typeof args.planId !== 'string' || !/^[a-f0-9]{64}$/.test(args.planId))
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_ID', diskDeploymentVerified: false});
     const {inspectPlan, createToolCaller} = await import('./session.mjs');
-    return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(transport), journal}));
+    return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
   }
   return transport(method, params);
 }
@@ -354,6 +382,8 @@ export function handler(call = remote, {journal} = {}) {
     // A collision cannot be attributed to the original pending response.
     if (existing) return {jsonrpc: '2.0', id: null, error: {code: -32600,
       message: isPlan && existing.isPlan ? 'DUPLICATE_ACTIVE_PLAN_REQUEST' : 'DUPLICATE_ACTIVE_REQUEST'}};
+    const cancellable = request.method === 'tools/list'
+      || request.method === 'tools/call' && CANCELLABLE_READS.has(request.params?.name);
     const entry = {isPlan, controller: undefined};
     active.set(request.id, entry);
     const release = () => active.delete(request.id);
@@ -375,6 +405,12 @@ export function handler(call = remote, {journal} = {}) {
           const controller = new AbortController(); entry.controller = controller;
           try {result = await clientRemote(request.method, request.params, call, {signal: controller.signal, journal});}
           finally {entry.controller = undefined;}
+        } else if (cancellable) {
+          const controller = new AbortController(); entry.controller = controller;
+          try {result = await clientRemote(request.method, request.params || {}, call, {readSignal: controller.signal, journal});}
+          catch (error) { if (!controller.signal.aborted) throw error; }
+          finally {entry.controller = undefined;}
+          if (controller.signal.aborted) return undefined;
         } else result = await clientRemote(request.method, request.params || {}, call, {journal});
         if (request.method === 'tools/call' && !isToolResult(result)) throw new Error('Invalid Vortex tool result');
       } else return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
@@ -382,7 +418,8 @@ export function handler(call = remote, {journal} = {}) {
     } catch (error) { return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: error.message } }; }
     finally { if (!retainResponseId) release(); }
   };
-  handle.cancelPendingPlans = () => {for (const entry of active.values()) entry.controller?.abort();};
+  handle.cancelPendingPlans = () => {for (const entry of active.values()) if (entry.isPlan) entry.controller?.abort();};
+  handle.cancelPendingReads = () => {for (const entry of active.values()) if (!entry.isPlan) entry.controller?.abort();};
   return handle;
 }
 async function readArgumentFile(filename) {
@@ -467,6 +504,7 @@ export async function runStdio(input, output, handle, maxPending = 100) {
     failure = error instanceof Error ? error : new Error('MCP request failed');
     writes.abort(failure);
     cancelPlans();
+    handle.cancelPendingReads?.();
     input.destroy?.();
   };
   const onOutputClose = () => failBridge(new Error('MCP output closed'));

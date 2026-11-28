@@ -450,6 +450,97 @@ test('audit: receipt publication is no-overwrite and pending crash phases are in
   const reconciled = await f.ops.reconcile_operation({ requestId: args.requestId }); assert.equal(reconciled.terminalOperationVerified, false);
   assert.ok(reconciled.receiptIssues.includes('INCOMPLETE_COMPLETION_COMMIT'));
 });
+test('audit: a disable flag is only observed for an installed mod in the recorded profile', async t => {
+  const f = await fixture(t);
+  f.actions.setModsEnabled = async () => {
+    f.state.persistent.profiles.p.modState.m = { enabled: false };
+  };
+  const args = { ...f.args, modIds: ['m'], enabled: false };
+  await f.ops.set_mods_enabled(args);
+  const read = async () => (await f.ops.reconcile_operation({ requestId: args.requestId })).enabledFlags[0];
+  assert.equal((await read()).requestedFlagObserved, true);
+
+  const profile = f.state.persistent.profiles.p;
+  delete f.state.persistent.profiles.p;
+  assert.equal((await read()).requestedFlagObserved, false);
+  f.state.persistent.profiles.p = { ...profile, gameId: 'skyrimse' };
+  assert.equal((await read()).requestedFlagObserved, false);
+  f.state.persistent.profiles.p = profile;
+  f.state.persistent.mods.cyberpunk2077.m.state = 'downloaded';
+  assert.equal((await read()).requestedFlagObserved, false);
+});
+test('audit: reconciliation inspects a request after a large unrelated receipt history', async t => {
+  const f = await fixture(t);
+  const args = {...f.args, modIds: ['m'], enabled: true};
+  await f.ops.set_mods_enabled(args);
+  const receiptDir = path.join(f.dir, 'receipts');
+  const requestId = args.requestId;
+  const final = path.join(receiptDir, requestId + '.completion.json');
+  const read = guard.createOperations(f.api, f.actions, f.selectors, f.options).reconcile_operation;
+  const openDir = fs.opendir;
+  t.mock.method(fs, 'opendir', async (dir, options) => {
+    const entries = await openDir(dir, options);
+    return (async function* () {
+      try {
+        // Model the listing order of an accumulated receipt directory without creating thousands of files.
+        for (let i = 0; i < 10001; i++) yield {name: 'older-request-' + i + '.completion.json'};
+        yield* entries;
+      } finally {
+        try { await entries.close(); } catch (error) { if (error.code !== 'ERR_DIR_CLOSED') throw error; }
+      }
+    })();
+  });
+  const completed = await read({requestId});
+  assert.equal(completed.terminalOperationVerified, true);
+  assert.deepEqual(completed.receiptIssues, []);
+  const unused = await read({requestId: 'unused-new-request'});
+  assert.equal(unused.attempt, null);
+  assert.deepEqual(unused.receiptIssues, []);
+
+  // A fully written pending receipt linked to final still requires cleanup when found late in the listing.
+  const pending = final + '.pending-7c6adf51-24f9-478b-bd01-665d0053850d';
+  await fs.link(final, pending);
+  const linked = await read({requestId});
+  assert.equal(linked.completion?.requestId, requestId);
+  assert.equal(linked.terminalOperationVerified, false);
+  assert.deepEqual(linked.receiptIssues, ['INCOMPLETE_COMPLETION_COMMIT']);
+
+  // If the final link was never published, pending is the only evidence of the incomplete commit.
+  await fs.unlink(final);
+  const incomplete = await read({requestId});
+  assert.equal(incomplete.completion, null);
+  assert.equal(incomplete.terminalOperationVerified, false);
+  assert.deepEqual(incomplete.receiptIssues, ['INCOMPLETE_COMPLETION_COMMIT']);
+});
+test('audit: exhausted receipt scan budget never proves a clean history', async t => {
+  const f = await fixture(t);
+  const args = {...f.args, modIds: ['m'], enabled: true};
+  await f.ops.set_mods_enabled(args);
+  const read = guard.createOperations(f.api, f.actions, f.selectors, f.options).reconcile_operation;
+  const {performance} = require('node:perf_hooks');
+  const openDir = fs.opendir;
+  let elapsed = 0, listingClosed = false;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(fs, 'opendir', async (dir, options) => {
+    const entries = await openDir(dir, options);
+    return (async function* () {
+      try {
+        yield {name: 'older-request.completion.json'};
+        elapsed = 60_000;
+        yield {name: 'another-request.completion.json'};
+        yield* entries;
+      } finally {
+        await entries.close();
+        listingClosed = true;
+      }
+    })();
+  });
+  const result = await read({requestId: args.requestId});
+  assert.equal(result.completion?.requestId, args.requestId);
+  assert.equal(result.terminalOperationVerified, false);
+  assert.deepEqual(result.receiptIssues, ['RECEIPT_DIRECTORY_UNVERIFIABLE']);
+  assert.equal(listingClosed, true);
+});
 test('audit: stalled auth and ingress timeout release process-wide admission', async t => {
   const s = await server(t, { tokenProvider: () => new Promise(() => {}), bodyTimeoutMs: 50 });
   try {

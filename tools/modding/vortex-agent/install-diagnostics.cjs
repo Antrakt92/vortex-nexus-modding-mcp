@@ -100,31 +100,35 @@ function createInstallDiagnostics({ budgetMs = 240000, now = () => performance.n
     waitReason = WAIT_FOR[metric] || 'source_proof';
     return new Promise((resolve, reject) => {
       let settled = false, timer;
-      const settle = (error, value) => {
+      const settle = (fulfilled, result) => {
         if (settled) return;
         settled = true; timers.clearTimeout(timer); end();
         if (!poison && state === 'running') waitReason = previous;
-        if (error) reject(error); else resolve(value);
+        if (fulfilled) resolve(result); else reject(result);
       };
       const timeout = () => {
         if (settled) return;
-        if (state !== 'running') { settle(Object.assign(new Error('LOCAL_ARCHIVE_WORK_CLOSED'), { code: 'LOCAL_ARCHIVE_WORK_CLOSED' })); return; }
+        if (state !== 'running') {
+          settle(false, Object.assign(new Error('LOCAL_ARCHIVE_WORK_CLOSED'), { code: 'LOCAL_ARCHIVE_WORK_CLOSED' }));
+          return;
+        }
         const error = trip(elapsed() >= budgetMs ? 'deadline' : 'stage_timeout');
         try { if (onTimeout) onTimeout(error); } catch { /* Keep original timeout. */ }
-        settle(error);
+        settle(false, error);
+      };
+      const finishWait = (fulfilled, result) => {
+        if (settled) return;
+        if (elapsed() - waitStart >= limit) { timeout(); return; }
+        try { assertWork(); } catch (error) { settle(false, error); return; }
+        settle(fulfilled, result);
       };
       if (limit === 0) { timeout(); return; }
       timer = timers.setTimeout(timeout, limit);
       let result;
       try { assertWork(); result = thunk(); } catch (error) {
-        try { assertWork(); } catch (closed) { error = closed; }
-        settle(error); return;
+        finishWait(false, error); return;
       }
-      Promise.resolve(result).then(value => {
-        if (settled) return;
-        if (elapsed() - waitStart >= limit) { timeout(); return; }
-        try { assertWork(); settle(null, value); } catch (error) { settle(error); }
-      }, error => { if (!settled) { try { assertWork(); } catch (closed) { error = closed; } settle(error); } });
+      Promise.resolve(result).then(value => finishWait(true, value), error => finishWait(false, error));
     });
   }
   function snapshot() {

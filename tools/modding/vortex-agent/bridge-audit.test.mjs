@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import credential from './credential.cjs';
-import {handler, main, runStdio} from './bridge.mjs';
+import {handler, main, remote, runStdio} from './bridge.mjs';
 import {createPlanJournal} from './plan-journal.mjs';
 
 const deferred = () => {let resolve; const promise = new Promise(r => {resolve = r;}); return {promise, resolve};};
@@ -204,4 +204,60 @@ test('ordinary overload is bounded, cancels pending plans and never dispatches t
   assert.equal(cancelledBeforeSettlement, true);
   assert.equal(calls, 1);
   assert.match(error?.message || '', /MCP request capacity exceeded/);
+});
+
+test('cancelling a composed read drops its response and stops further probes only for that request', {timeout: 2000}, async () => {
+  const entered = deferred(), release = deferred(), calls = [];
+  const handle = handler(async (_method, {name}) => {
+    calls.push(name);
+    if (name === 'health' && calls.length === 2) {
+      entered.resolve();
+      return release.promise.then(() => {throw new Error('late read failure');});
+    }
+    return reply({protocol: 'vortex-agent/1', ...context});
+  });
+  await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});
+  const read = handle({jsonrpc: '2.0', id: 'inspection', method: 'tools/call', params: {name: 'inspect_session'}});
+  await entered.promise;
+  await handle({jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: 'inspection'}});
+  assert.equal(await read, undefined);
+  release.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  const unrelated = await handle({jsonrpc: '2.0', id: 'health', method: 'tools/call', params: {name: 'health'}});
+  assert.equal(unrelated.result.content[0].type, 'text');
+  assert.deepEqual(calls, ['health', 'health', 'health']);
+});
+
+test('cancelled read transport does not dispatch after credential lookup and aborts an active fetch', {timeout: 2000}, async () => {
+  const token = deferred(), controller = new AbortController();
+  const reading = remote('tools/list', {}, async () => assert.fail('request dispatched after cancellation'),
+    () => token.promise, controller.signal);
+  controller.abort();
+  token.resolve('fixture-token');
+  await assert.rejects(reading, {name: 'AbortError'});
+
+  const entered = deferred(), active = new AbortController();
+  const dispatched = remote('tools/list', {}, (_url, {signal}) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+    entered.resolve();
+  }), async () => 'fixture-token', active.signal);
+  await entered.promise;
+  active.abort();
+  await assert.rejects(dispatched);
+});
+
+test('broken output cancels outstanding allowlisted reads without waiting for their transport', {timeout: 2000}, async () => {
+  const entered = deferred(), release = deferred(), input = new PassThrough(), output = new PassThrough();
+  const handle = handler(async method => {
+    if (method !== 'tools/list') return reply({protocol: 'vortex-agent/1'});
+    entered.resolve();
+    return release.promise;
+  });
+  await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});
+  const work = runStdio(input, output, handle);
+  input.write(JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'}) + '\n');
+  await entered.promise;
+  output.destroy();
+  try {await assert.rejects(work, /MCP output closed/);}
+  finally {release.resolve({tools: []});}
 });

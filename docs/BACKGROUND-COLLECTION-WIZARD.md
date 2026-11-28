@@ -39,6 +39,31 @@ Resume is not supported: stock Vortex resumes immediately rather than presenting
 the Install Now query. A completed Done receipt arms a fresh idle epoch without
 restarting Vortex; uncertain operations keep the shared interlock.
 
+## Qualification for official Vortex 2.11.0
+
+Stock 2.11.0 supports the reviewed local ZIP and native question routes. The
+collection wizard, its version questions and the Download update prompt remain
+outside their collection-specific source admission.
+
+The 2.11.0 collection driver skips some selected but uninstalled optional
+members on a fresh start. It augments the resulting live rules. Qualification
+requires observing those changes and binding the exact post-start rule set
+before considering the resulting session owned.
+
+Start with a disposable stock 2.11.0 profile and a collection archive with one
+required member. Use the production adapter layout and the genuine
+collection-driver query. Verify Install Now and Done receipts, native session
+and history, the member's staged bytes and preservation of the ordinary
+profile. For collections with binary patches, wait for and verify the final
+patched bytes independently. The stock driver starts patch application
+asynchronously. Then exercise optional, failed and cancelled members before
+enabling the corresponding transitions.
+
+Qualify Download update separately with a pinned revision response. Verify the
+archive identity and native outcome after dismissal. The Later and Download
+update buttons remove the same modal. Modal disappearance alone cannot prove
+which action happened or release its binding.
+
 ## Agent entrypoints
 
 Call `read_collection_wizard` with no arguments. It returns only curated identity,
