@@ -219,6 +219,8 @@ async function main() {
     'WIZARD_MEMBER_COUNT_INVALID');
   const memberCount = countArg === '2' ? 2 : 1;
   const skipOptional = process.argv.includes('--wizard-skip-one-optional');
+  const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
+  must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
   const crcMismatch = process.argv.includes('--wizard-binary-patch-crc-mismatch');
   must(!crcMismatch || patchProbe, 'WIZARD_CRC_MISMATCH_REQUIRES_BINARY_PROBE');
@@ -383,7 +385,8 @@ async function main() {
       ? { binaryPatchOnly: true, collectionName: patched.collectionName, binaryPatchFiles: patched.binaryPatchFiles,
         memberArchiveSha256: patched.memberArchiveSha256, crcMismatch: patched.crcMismatch }
       : { collectionHealthRequired: true, members: packages.map(memberData),
-        ...(optional ? { optionalMember: memberData(optional) } : {}) };
+        ...(optional ? { optionalMember: { ...memberData(optional), archiveSha256: sha(optional.archive) } } : {}),
+        ...(manualOptional ? { manualOptional: true } : {}) };
     input.wizardProbe = { ...probeData, collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(patched?.recipe ?? recipe),
       versionSource: wizardVersion.source, versionSha256: wizardVersion.sha256 };
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
@@ -413,8 +416,10 @@ async function main() {
   fs.writeFileSync(path.join(driver, 'index.js'), fixtureWorker, { flag: 'wx' });
   must(sha(fs.readFileSync(path.join(driver, 'index.js'))) === input.fixtureWorkerSha256, 'FIXTURE_WORKER_COPY_CHANGED');
   const helperFiles = ['index.js', 'input.json'];
-  if (patchProbe) {
-    for (const name of ['native-collection-patch-probe.cjs', 'collection-wizard-dom.cjs']) {
+  if (patchProbe || manualOptional) {
+    const probeSources = patchProbe ? ['native-collection-patch-probe.cjs', 'collection-wizard-dom.cjs']
+      : ['native-collection-optional-probe.cjs'];
+    for (const name of probeSources) {
       const source = path.join(here, name), target = path.join(driver, name);
       const pin = pinOrdinaryFile(source, 256 * 1024);
       fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);

@@ -292,6 +292,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       && reconciliation.terminalOperationVerified === true && !reconciliation.interlock
       && reconciliation.completion?.requestId === requestId, 'WIZARD_PROBE_TRANSITION_UNVERIFIED');
     note('required-wizard-' + action, { observed, acknowledgement, reconciliation });
+    return reconciliation.completion;
   }
   await click('install_now', 'started');
   const finishAction = optional ? 'finish_without_optionals' : 'done';
@@ -330,7 +331,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       'WIZARD_PROBE_OPTIONAL_WRONG_STATE');
     note('required-wizard-optional-skipped', { tag: optional.tag, status: skipped.status, absent });
   }
-  await click(finishAction, 'finished');
+  const finished = await click(finishAction, 'finished');
   const collections = state().session.collections;
   const historical = collections.sessionHistory?.[session.sessionId];
   must(collections.activeSession === undefined && collections.lastActiveSessionId === session.sessionId
@@ -340,6 +341,26 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     'WIZARD_PROBE_HISTORY_UNVERIFIED');
   note('required-wizard-member-verified', { sessionId: session.sessionId, rootModId: modId,
     historyVerified: true, members: verifiedMembers });
+  if (probe.manualOptional) {
+    const { runOwnedOptionalMemberProbe } = require('./native-collection-optional-probe.cjs');
+    const verifyDeployment = async evidence => {
+      const requestId = input.runId + '_manual_optional_deploy';
+      const completion = await rpc(token, 'deploy_mods', { ...context, requestId });
+      const reconciliation = await rpc(token, 'reconcile_operation', { requestId });
+      must(completion.deploymentPromiseResolved === true && reconciliation.terminalOperationVerified === true,
+        'MANUAL_OPTIONAL_DEPLOY_RECEIPT');
+      const manifest = JSON.parse(fs.readFileSync(contained(path.join(input.game, 'vortex.deployment.json')), 'utf8'));
+      must(manifest.gameId === G && norm(manifest.stagingPath) === norm(input.stage)
+        && norm(manifest.targetPath) === norm(input.game) && manifest.deploymentMethod === 'hardlink_activator',
+      'MANUAL_OPTIONAL_MANIFEST');
+      const matches = manifest.files.filter(row => row.relPath.replaceAll('\\', '/') === evidence.payloadPath);
+      must(matches.length === 1 && matches[0].source === evidence.installationPath && matches[0].target === '',
+        'MANUAL_OPTIONAL_OWNER');
+      return { deployed: diskProof(evidence.target), manifestSource: matches[0].source };
+    };
+    await runOwnedOptionalMemberProbe({ api, actions, util, input, probe, root, modId, archiveId, session,
+      finished, boundary, contained, diskProof, bounded, wait, verifyDeployment, note });
+  }
 }
 async function run(api) {
   const receiptPath = contained(path.join(root, 'native-receipt.json'));

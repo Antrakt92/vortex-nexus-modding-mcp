@@ -71,8 +71,13 @@ workspace for independent checks.
 
 The Vortex 2.11.0 source check for Install optional mods covers a fresh bundled
 member that has no imported archive. The button can return to review without
-installing that member. A scoped, separately verified install of one selected
-member after the wizard closes remains a distinct workflow.
+installing that member. The stock Collection Mods route installed one exact
+selected bundle after the wizard closed in a separate native fixture. It used
+the source and imported ZIP hashes, preserved the wizard history and other
+profiles, and proved deploy ownership, staging and deployed hashes and hardlink
+identity. To run that test, add `--wizard-verify-selected-optional` alongside
+`--wizard-skip-one-optional`. This separate fixture route has no production MCP
+entrypoint.
 
 The binary patch fixture drives the stock renderer separately from the MCP
 wizard, which holds patched rules. For the two owned files, it records the
