@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.12.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.12.0) | 2026-11-28 | Scoped Vortex 2.11 collection wizard, stronger update and patch verification, and operation recovery fixes |
 | [0.11.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.11.0) | 2026-11-25 | Official Vortex 2.11.0 for scoped ZIP installation and native dialogs, with safer operation and recovery checks |
 | [0.10.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.10.1) | 2026-11-18 | Vortex operation receipts, MCP error handling and ZIP validation fixes |
 | [0.10.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.10.0) | 2026-11-16 | Official Vortex 2.10.1, local collection assessment and queued installation questions |
@@ -22,6 +23,36 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.12.0 — 2026-11-28
+
+### Added
+
+- Run the stock Vortex 2.11.0 collection wizard for one or two required bundled
+  ZIPs. An explicit No Thanks action can skip one missing bundled optional
+  member. The adapter verifies the exact native session and completion history.
+- Verify owned binary patches and a separately selected optional member in
+  isolated stock Vortex fixtures. Disk verification checks hashes, manifest
+  ownership and hardlinks. A CRC mismatch fixture confirms that Done can leave
+  a file unpatched.
+
+### Fixed
+
+- Correlate Download Update dismissal with the stock download request for the
+  exact collection revision. Report an invisible bound modal separately. The
+  Vortex 2.11.0 update prompt and full Nexus collection updates still require
+  guarded native acceptance.
+- Improve cancellation and operation reporting, validate reconciled operation
+  history, correct collection-related reads and retain legacy build inputs for
+  recovery.
+- Refuse long physical paths in the binary patch fixture after confirming the
+  installed Windows WASI path limit.
+
+### Upgrade
+
+Build the adapter from this source release and follow the pinned upgrade in
+[Restoration](docs/RESTORE.md#4-initialize-local-credentials-and-review-installation).
+The embedded adapter compatibility label remains 1.1.0.
 
 ## 0.11.0 — 2026-11-25
 
