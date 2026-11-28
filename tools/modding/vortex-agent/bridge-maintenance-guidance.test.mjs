@@ -71,3 +71,23 @@ test('health and other safe reads are forwarded unchanged; refused installation 
  await assert.rejects(remote('tools/call',{name:'install_download',arguments:{}},async()=>{invoked=true;},async()=>{invoked=true;}),/unsupported/);
  assert.equal(invoked,false);
 });
+
+test('rejects an invalid resident tool inventory before exposing discovery metadata', async () => {
+  const malformed = [
+    {},
+    {tools: [health(), null]},
+    {tools: [health(), {}]},
+    {tools: [health(), {name: 4}]},
+    {tools: [health(), {name: ''}]},
+    {tools: [health()], nextCursor: 4},
+  ];
+  for (const source of malformed) {
+    const transport = (method, params) => remote(method, params, async () =>
+      new Response(JSON.stringify({jsonrpc: '2.0', id: 1, result: source}),
+        {headers: {'content-type': 'application/json'}}), async () => 'fixture-token');
+
+    await assert.rejects(transport('tools/list', {}), {message: 'Invalid Vortex tool inventory'});
+    await assert.rejects(clientRemote('tools/list', {}, async () => source),
+      {message: 'Invalid Vortex tool inventory'});
+  }
+});

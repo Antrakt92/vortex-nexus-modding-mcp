@@ -587,18 +587,26 @@ function createOperations(api, actions, selectors, options = {}) {
         finally { if (handle) await handle.close(); }
       };
       const a = await read(args.requestId + '.attempt.json'), c = await read(completionName), f = await read(args.requestId + '.failed.json'), u = await read('unresolved.json');
-      let incomplete = false, pendingMatches = false, entries = 0;
+      let incomplete = false, pendingMatches = false;
       const pendingPrefix = completionName + '.pending-';
-      try { if (originalDirectory !== null) for await (const entry of await fs.opendir(dir)) {
-        insist(++entries <= 10000, 'RECEIPT_DIRECTORY_LIMIT');
-        if (!entry.name.startsWith(pendingPrefix)) continue;
-        incomplete = true;
-        // commitCompletion publishes through exactly two names until the
-        // pending link is cleaned up. Keep its diagnostic completion visible.
-        if (!c.pendingPin || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(entry.name.slice(pendingPrefix.length))) continue;
-        const pending = await fs.lstat(path.join(dir, entry.name), { bigint: true });
-        pendingMatches ||= pending.isFile() && generation(pending) === c.pendingPin;
-      } }
+      // Legacy pending names contain a UUID. Stream the directory with a time
+      // budget so unrelated retained receipts never consume a fixed entry quota.
+      const scanDeadline = performance.now() + 5000;
+      try {
+        if (originalDirectory !== null) {
+          for await (const entry of await fs.opendir(dir, { bufferSize: 256 })) {
+            insist(performance.now() < scanDeadline, 'RECEIPT_DIRECTORY_UNVERIFIABLE');
+            if (!entry.name.startsWith(pendingPrefix)) continue;
+            incomplete = true;
+            // commitCompletion publishes through exactly two names until the
+            // pending link is cleaned up. Keep its diagnostic completion visible.
+            if (!c.pendingPin || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(entry.name.slice(pendingPrefix.length))) continue;
+            const pending = await fs.lstat(path.join(dir, entry.name), { bigint: true });
+            pendingMatches ||= pending.isFile() && generation(pending) === c.pendingPin;
+          }
+          insist(performance.now() < scanDeadline, 'RECEIPT_DIRECTORY_UNVERIFIABLE');
+        }
+      }
       catch (error) { if (error.code !== 'ENOENT') issues.push('RECEIPT_DIRECTORY_UNVERIFIABLE'); }
       if (c.pendingPin && !pendingMatches) { c.value = null; issues.push('INVALID_RECEIPT'); }
       if (incomplete) issues.push('INCOMPLETE_COMPLETION_COMMIT');
@@ -609,12 +617,14 @@ function createOperations(api, actions, selectors, options = {}) {
       if (a.observed && !attempt || c.observed && !completion || f.observed && !failure || u.observed && !interlock) issues.push('RECEIPT_SCHEMA_OR_IDENTITY_INVALID');
       if (c.observed && f.observed) issues.push('CONFLICTING_TERMINAL_RECEIPTS');
       const state = api.getState();
-      const enabledFlags = attempt?.operation === 'set_mods_enabled' ? (attempt.parameters.modIds || []).map(modId => ({
-        modId, installed: state.persistent?.mods?.[attempt.gameId]?.[modId]?.state === 'installed',
-        enabled: effectiveEnabled(state, attempt.profileId, modId),
-        requested: attempt.parameters.enabled,
-        requestedFlagObserved: effectiveEnabled(state, attempt.profileId, modId) === attempt.parameters.enabled,
-      })) : [];
+      const enabledFlags = attempt?.operation === 'set_mods_enabled' ? (attempt.parameters.modIds || []).map(modId => {
+        const installed = state.persistent?.mods?.[attempt.gameId]?.[modId]?.state === 'installed';
+        const profileMatches = state.persistent?.profiles?.[attempt.profileId]?.gameId === attempt.gameId;
+        const enabled = effectiveEnabled(state, attempt.profileId, modId);
+        const requested = attempt.parameters.enabled;
+        return { modId, installed, enabled, requested,
+          requestedFlagObserved: installed && profileMatches && enabled === requested };
+      }) : [];
       const deployment = attempt?.operation === 'deploy_mods' ? {
         needToDeploy: state.persistent?.deployment?.needToDeploy?.[attempt.gameId] ?? null,
         diskDeploymentVerified: false,
