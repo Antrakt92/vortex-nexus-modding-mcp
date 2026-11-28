@@ -3,8 +3,9 @@
 Install Now has passed an authorized live collection test on official Vortex 2.9.1.
 The 2.10.1 controls have source and regression coverage. A live collection
 transition on 2.10.1 still requires separate acceptance.
-Done still needs live acceptance through MCP. Closing a resumed installation through
-Windows UI Automation does not establish that gate.
+Done for a full Nexus collection still needs live acceptance through MCP.
+Closing a resumed installation through Windows UI Automation does not establish
+that gate. The isolated stock 2.11.0 bundled case is covered below.
 
 The official Vortex 2.9.1 collection extension exposes session inspection, but
 not its exact Install Now/Done transitions as extension APIs. A renderer extension
@@ -30,7 +31,7 @@ Implementation checklist:
 - [x] Accept Install Now against a real authorized collection flow.
 - [ ] Accept Done through MCP in the same uninterrupted collection flow.
 
-Scope: Cyberpunk 2077, reviewed official Vortex 2.9.1 or 2.10.1 sources, a newly observed
+Scope: Cyberpunk 2077, reviewed official Vortex 2.9.1, 2.10.1 or the bounded 2.11.0 route below, a newly observed
 collection owner, and unambiguous Install Now/Done branches in that same flow.
 Existing owners without an observed lifecycle event, profile-creation/switch
 confirmation, optional/failure footers, unknown dialogs and incomplete sessions
@@ -39,30 +40,39 @@ Resume is not supported: stock Vortex resumes immediately rather than presenting
 the Install Now query. A completed Done receipt arms a fresh idle epoch without
 restarting Vortex; uncertain operations keep the shared interlock.
 
-## Qualification for official Vortex 2.11.0
+## Official Vortex 2.11.0
 
-Stock 2.11.0 supports the reviewed local ZIP and native question routes. The
-collection wizard, its version questions and the Download update prompt remain
-outside their collection-specific source admission.
+The wizard supports one required bundled ZIP under the stock 2.11.0 source
+pin. The rule must use its matching path under `bundled/`, have no Nexus
+repository reference, and start in the default phase with no optional member,
+binary patch, file override or custom installer selection. Other 2.11.0
+collection configurations hold before Install Now. Collection-version
+questions and Download update retain their separate source admission.
 
-The 2.11.0 collection driver skips some selected but uninstalled optional
-members on a fresh start. It augments the resulting live rules. Qualification
-requires observing those changes and binding the exact post-start rule set
-before considering the resulting session owned.
+The paired fixture loads the candidate adapter with the same controller and
+a fixture-owned port/token. It embeds synthetic revision metadata in its own
+collection archive's download record and exercises the actual stock driver
+and dependency installer. It verifies both transition receipts, the exact
+native session in history and the member's byte identity, manifest ownership
+and hardlink after stock deployment. The ordinary Vortex profile, process
+cohort and deployment manifest are checked before and after. The fixture never
+launches the game.
 
-Start with a disposable stock 2.11.0 profile and a collection archive with one
-required member. Use the production adapter layout and the genuine
-collection-driver query. Verify Install Now and Done receipts, native session
-and history, the member's staged bytes and preservation of the ordinary
-profile. For collections with binary patches, wait for and verify the final
-patched bytes independently. The stock driver starts patch application
-asynchronously. Then exercise optional, failed and cancelled members before
-enabling the corresponding transitions.
+Use the paired 2.11.0 fixture command in [Stock local installation](STOCK-LOCAL-INSTALL.md#verify-official-vortex-2110)
+and add `--required-wizard-probe --fixture-version-dll PATH --fixture-version-dll-sha256 SHA256`.
+Supply a reviewed local DLL with Windows version resources, such as the
+PowerShell `pwsh.dll`. Only its metadata is read by Cyberpunk Support in the
+fixture's placeholder game directory. The test runner verifies the clean
+fixture shutdown. Then run `native-fixture-verify.mjs FIXTURE_ROOT` for the
+independent checks.
 
-Qualify Download update separately with a pinned revision response. Verify the
-archive identity and native outcome after dismissal. The Later and Download
-update buttons remove the same modal. Modal disappearance alone cannot prove
-which action happened or release its binding.
+Qualification for broader lists needs separate native evidence. On 2.11.0
+a fresh start can skip selected but uninstalled optional members and augment
+the resulting live rules. Verify patch output bytes independently for
+collections with binary patches because the stock driver starts patch
+application asynchronously. Qualify Download update separately with a pinned
+revision response. Later and Download update remove the same modal, so its
+disappearance alone cannot establish which action happened.
 
 ## Agent entrypoints
 

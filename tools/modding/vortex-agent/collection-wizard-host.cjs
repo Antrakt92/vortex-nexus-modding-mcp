@@ -2,7 +2,7 @@
 const fs=(()=>{try{return require('original-fs');}catch(_){return require('node:fs');}})();
 const path=require('node:path'),crypto=require('node:crypto');
 const {createLocalInstallHostAdmission,normalizeAdditionalSources}=require('./local-install-host.cjs');
-const {officialVortexHost}=require('./official-vortex-hosts.cjs');
+const {officialVortexHost,officialLocalInstallHost}=require('./official-vortex-hosts.cjs');
 const {receipts}=require('./paths.cjs');
 const OFFICIAL_HOST='ec3a29d58ea65a1ca84e456742c894a19efe96920a6710063d221d451a26d59a';
 const need=(v,c)=>{if(!v)throw Error(c);};
@@ -98,7 +98,9 @@ function createWizardHostAdmission(api,util,options={}){
  const admit=async()=>{
   current=null;
   try{
-   const version=hostVersion(),stock=officialVortexHost(version);
+   const version=hostVersion();
+   const stock=options.requiredBundledWizard===true&&version==='2.11.0'
+    ? officialLocalInstallHost(version) : officialVortexHost(version);
    need(stock,'COLLECTION_WIZARD_UNREVIEWED_HOST');
    const {appAsarSha256}=stock,manifestPath=manifestPathFor(version);
    need(typeof manifestPath==='string'&&path.isAbsolute(manifestPath),'COLLECTION_WIZARD_ADMISSION_PATH');

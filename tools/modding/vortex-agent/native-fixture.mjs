@@ -100,12 +100,24 @@ function crc32(data) {
   return (c ^ 0xffffffff) >>> 0;
 }
 function zip(name, data) {
-  const n = Buffer.from(name), crc = crc32(data), local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22);
-  local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(n.length, 26);
-  central.writeUInt32LE(0x02014b50); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(n.length, 28);
-  const first = Buffer.concat([local, n, data]), second = Buffer.concat([central, n]);
-  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(second.length, 12); end.writeUInt32LE(first.length, 16);
-  return Buffer.concat([first, second, end]);
+  return zipFiles([[name, data]]);
+}
+function zipFiles(files) {
+  const locals = [], entries = [];
+  let offset = 0;
+  for (const [name, data] of files) {
+    const n = Buffer.from(name), crc = crc32(data), local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(n.length, 26);
+    central.writeUInt32LE(0x02014b50); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(n.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, n, data);
+    entries.push(central, n);
+    offset += local.length + n.length + data.length;
+  }
+  const end = Buffer.alloc(22), directory = Buffer.concat(entries);
+  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
 }
 function absentOrdinaryListener() {
   return new Promise((resolve, reject) => {
@@ -200,6 +212,18 @@ async function main() {
   };
   const hostVersion = option('--host-version');
   const curated = process.argv.includes('--mcp-local-archive');
+  const wizardProbe = process.argv.includes('--required-wizard-probe');
+  must(!wizardProbe || (hostVersion === '2.11.0' && curated && !stopped
+    && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
+      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'WIZARD_PROBE_REQUIRES_PAIRED_STOCK_211');
+  let wizardVersion;
+  if (wizardProbe) {
+    const source = paths.absolute(option('--fixture-version-dll'), 'FIXTURE_VERSION_DLL');
+    const pin = pinOrdinaryFile(source, 4 * 1024 * 1024);
+    must(path.extname(source).toLowerCase() === '.dll'
+      && pin.sha256 === option('--fixture-version-dll-sha256'), 'FIXTURE_VERSION_RESOURCE_PIN_REQUIRED');
+    wizardVersion = { source, sha256: pin.sha256 };
+  }
   const nativeDialogProbeAll = process.argv.includes('--native-dialog-probe-all');
   const nativeDialogProbe = nativeDialogProbeAll || process.argv.includes('--native-dialog-probe');
   must(!nativeDialogProbe || (hostVersion === '2.11.0' && curated), 'NATIVE_DIALOG_PROBE_REQUIRES_STOCK_211');
@@ -302,7 +326,27 @@ async function main() {
   }
   input.archiveSha256 = sha(archive); input.archiveSize = archive.length; input.payloadSha256 = sha(payload); input.sentinelSha256 = sha(sentinel); input.zipCRC32 = crc32(payload).toString(16);
   const target = path.join(input.game, input.payloadPath); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, sentinel, { flag: 'wx' });
-  const exe = path.join(input.game, 'bin/x64/Cyberpunk2077.exe'); fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
+  const exe = path.join(input.game, 'bin/x64/Cyberpunk2077.exe');
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  if (wizardProbe) {
+    // The Cyberpunk support extension reads version resources from this path.
+    // Use a Windows DLL for metadata only, with no execution or access to the actual game.
+    fs.copyFileSync(wizardVersion.source, exe, fs.constants.COPYFILE_EXCL);
+    must(sha(fs.readFileSync(exe)) === wizardVersion.sha256, 'WIZARD_FIXTURE_VERSION_RESOURCE_CHANGED');
+    const member = 'native-required.zip', payloadPath = 'archive/pc/mod/native_required_probe.archive';
+    const payload = Buffer.from('OWN REQUIRED COLLECTION MEMBER\n');
+    const recipe = Buffer.from(JSON.stringify({
+      info: { name: 'Private Required Wizard Fixture', description: 'Private offline test', author: 'Fixture' },
+      mods: [{ name: 'Private Required Member', domainName: 'cyberpunk2077', version: '1.0.0', optional: false,
+        source: { type: 'bundle', fileExpression: member, tag: 'private-required-wizard-fixture', updatePolicy: 'exact' } }],
+      modRules: [],
+    }));
+    const collectionArchive = zipFiles([['collection.json', recipe], ['bundled/' + member, zip(payloadPath, payload)]]);
+    const collectionPath = path.join(path.dirname(input.archive), 'native-required-collection.zip');
+    fs.writeFileSync(collectionPath, collectionArchive, { flag: 'wx' });
+    input.wizardProbe = { collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(recipe),
+      payloadPath, payloadSha256: sha(payload), versionSource: wizardVersion.source, versionSha256: wizardVersion.sha256 };
+  } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });
   const runtimePath = path.join(paths.build, 'plugin/vortex-agent/index.js');
   const original = fs.readFileSync(runtimePath, 'utf8');
@@ -310,8 +354,19 @@ async function main() {
   must(provenance.version === '1.1.0' && provenance.pluginSha256 === sha(Buffer.from(original)), 'FIXTURE_SOURCE_PROVENANCE_MISMATCH');
   input.runtimeVersion = provenance.version; input.runtimeSourceSha256 = provenance.pluginSha256;
   must(provenance.sources?.['paths.cjs'] && original.includes('module.exports.start = start;'), 'UNEXPECTED_RUNTIME_BUNDLE');
-  const runtime = original;
-  fs.writeFileSync(path.join(driver, 'runtime.cjs'), runtime, { flag: 'wx' });
+  let runtime = original;
+  if (wizardProbe) {
+    // Load the candidate in the stock extension layout. The paired worker owns
+    // its loopback listener and token so the ordinary port is never contested.
+    const startup = 'context.once(() => start(context.api));';
+    must(original.split(startup).length === 2, 'WIZARD_FIXTURE_BOOTSTRAP_CHANGED');
+    runtime = original.replace(startup, '/* Paired fixture calls the same exported start on port 3702. */');
+    const adapter = path.join(plugins, 'vortex-agent');
+    fs.mkdirSync(adapter);
+    fs.writeFileSync(path.join(adapter, 'index.js'), runtime, { flag: 'wx' });
+    fs.copyFileSync(path.join(path.dirname(runtimePath), 'info.json'), path.join(adapter, 'info.json'), fs.constants.COPYFILE_EXCL);
+    write(path.join(adapter, 'provenance.json'), { ...provenance, pluginSha256: sha(Buffer.from(runtime)) });
+  } else fs.writeFileSync(path.join(driver, 'runtime.cjs'), runtime, { flag: 'wx' });
   const fixtureWorker = fs.readFileSync(path.join(here, 'native-fixture-worker.cjs'));
   input.fixtureWorkerSha256 = sha(fixtureWorker);
   input.installedReadbackRequired = input.installRoute === 'mcp-local-archive';
@@ -326,9 +381,11 @@ async function main() {
       && input.candidateAssessmentSourceSha256 === sha(fs.readFileSync(path.join(here, 'installed-candidate-assessment.cjs'))),
     'ASSESSMENT_SOURCE_PROVENANCE_MISMATCH');
   }
-  write(path.join(driver, 'input.json'), input);
+  if (!wizardProbe) write(path.join(driver, 'input.json'), input);
   write(path.join(driver, 'info.json'), { name: 'Private Native Agent Fixture', author: 'Local fixture', version: '1.0.0', description: 'Synthetic native lifecycle; never load in ordinary Vortex.' });
-  const supportDest = path.join(plugins, 'fixture-cyberpunk-support'); fs.mkdirSync(supportDest);
+  const supportDest = path.join(plugins, wizardProbe ? path.basename(support) : 'fixture-cyberpunk-support');
+  if (wizardProbe) input.wizardProbe.supportFolder = supportDest;
+  fs.mkdirSync(supportDest);
   const supportHashes = {};
   for (const name of ['index.js', 'info.json', 'LICENSE', 'gameart.png', 'gameicon.jpg', 'REDdeploy.png', 'REDLauncher.png', 'SaveEditor.jpg']) { const src = path.join(support, name); must(!fs.lstatSync(src).isSymbolicLink(), 'SUPPORT_REPARSE_POINT'); fs.copyFileSync(src, path.join(supportDest, name), fs.constants.COPYFILE_EXCL); supportHashes[name] = sha(fs.readFileSync(src)); must(sha(fs.readFileSync(path.join(supportDest, name))) === supportHashes[name], 'SUPPORT_COPY_CHANGED'); }
   must(supportHashes['index.js'] === process.argv[hashIndex + 1], 'SUPPORT_SOURCE_CHANGED_DURING_COPY');
@@ -337,7 +394,20 @@ async function main() {
   const sourcePin = stockReview?.admission.provenance?.vortexSourceCommit
     || '41be6d4556568a605d6131b8c5ca90ff26dec6ac';
   must(/^[a-f0-9]{40}$/.test(sourcePin), 'FIXTURE_SOURCE_COMMIT_INVALID');
-  write(path.join(root, 'prepared.json'), { ...input, runtimeSourceSha256: sha(Buffer.from(original)), fixtureRuntimeSha256: sha(Buffer.from(runtime)), runtimeModification: 'None; fixture-only NEXUS_WORKSPACE isolates receipts; public start(api,3702).', supportHashes, sourcePin });
+  if (wizardProbe) {
+    const buildRoot = path.dirname(input.adapterReceipts);
+    fs.mkdirSync(buildRoot, { recursive: true });
+    // input.json is itself in the reviewed executable closure.
+    write(path.join(driver, 'input.json'), input);
+    write(path.join(buildRoot, 'collection-wizard-reviewed-helpers-2.11.0.json'), {
+      schema: 'collection-wizard-reviewed-helpers/1', reviewed: true, appAsarSha256: input.appAsarSha256,
+      helpers: [{ folder: path.basename(driver), files: ['index.js', 'input.json'].map(file =>
+        ({ path: file, sha256: sha(fs.readFileSync(path.join(driver, file))) })) }],
+    });
+  }
+  write(path.join(root, 'prepared.json'), { ...input, runtimeSourceSha256: sha(Buffer.from(original)), fixtureRuntimeSha256: sha(Buffer.from(runtime)),
+    runtimeModification: wizardProbe ? 'Stock loaded index.js with automatic listener disabled; worker calls the same exported start on 3702.'
+      : 'None; fixture-only NEXUS_WORKSPACE isolates receipts; public start(api,3702).', supportHashes, sourcePin });
   const env = { ...process.env, NEXUS_WORKSPACE: root, VORTEX_E2E: '1', VORTEX_E2E_HEADLESS: '1', VORTEX_ENABLE_LOGGING: '1', ELECTRON_USERDATA: input.earlyData, ELECTRON_APPDATA: path.join(root, 'appdata'), APPDATA: path.join(root, 'appdata'), LOCALAPPDATA: path.join(root, 'localappdata'), TEMP: path.join(root, 'temp'), TMP: path.join(root, 'temp'), ProgramData: path.join(root, 'programdata'), VORTEX_AGENT_NATIVE_FIXTURE: root };
   delete env.ELECTRON_RUN_AS_NODE;
   const args = ['--user-data', input.userData, '--start-minimized'];

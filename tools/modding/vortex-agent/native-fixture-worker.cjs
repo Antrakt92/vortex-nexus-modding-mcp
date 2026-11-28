@@ -196,6 +196,94 @@ module.exports = context => {
   context.once(() => { setTimeout(() => { void run(context.api); }, 3000); });
   return true;
 };
+async function requiredWizardProbe(api, token, health, boundary, note) {
+  boundary();
+  const probe = input.wizardProbe, state = () => api.getState();
+  must(input.hostVersion === '2.11.0' && sha(contained(probe.collectionPath)) === probe.sha256,
+    'WIZARD_PROBE_INPUT_CHANGED');
+  const readiness = await rpc(token, 'read_collection_wizard');
+  note('required-wizard-idle', { readiness });
+  must(readiness.status === 'idle' && readiness.sourceAdmitted === true, 'WIZARD_PROBE_NOT_SOURCE_ADMITTED');
+
+  // The stock driver uses the metadata embedded in this fixture download.
+  // This fixture account has no credentials and no real account identity.
+  const user = { memberId: 1000000000, name: 'Private Fixture' };
+  must(state().persistent.nexus?.userInfo == null, 'FIXTURE_NEXUS_ACCOUNT_PRESENT');
+  api.store.dispatch({ type: 'SET_USER_INFO', payload: { userId: user.memberId, name: user.name } });
+  const version = await util.getGame(G).getInstalledVersion(selectors.discoveryByGame(state(), G));
+  must(typeof version === 'string' && version !== '0.0.0' && version.length > 0, 'WIZARD_PROBE_VERSION_UNAVAILABLE');
+  const ids = { collectionId: 1000000001, revisionId: 1000000002, revisionNumber: 1,
+    collectionSlug: 'offline-required-vortex-fixture' };
+  const collectionInfo = { id: ids.collectionId, slug: ids.collectionSlug, name: 'Private Required Wizard Fixture',
+    game: { domainName: G }, user, summary: 'Private offline fixture', description: 'Private offline fixture' };
+  const revisionInfo = { id: ids.revisionId, revisionNumber: ids.revisionNumber, collection: collectionInfo,
+    modFiles: [], gameVersions: [{ reference: version }] };
+  const [archiveId] = await native(api, 'import-downloads', cb => [[probe.collectionPath], values => cb(null, values), true]);
+  await wait(() => state().persistent.downloads.files[archiveId]?.state === 'finished', 'WIZARD_PROBE_ROOT_IMPORT_TIMEOUT');
+  const imported = contained(path.join(input.downloads, state().persistent.downloads.files[archiveId].localPath));
+  must(sha(imported) === probe.sha256, 'WIZARD_PROBE_IMPORTED_BYTES_CHANGED');
+  for (const [key, value] of Object.entries({ name: collectionInfo.name, version: '1',
+    'nexus.ids': ids, 'nexus.collectionInfo': collectionInfo, 'nexus.revisionInfo': revisionInfo }))
+    api.store.dispatch(actions.setDownloadModInfo(archiveId, key, value));
+  const modId = await native(api, 'start-install-download', cb => [
+    archiveId, { allowAutoEnable: false, profileId: P }, cb,
+  ]);
+  const owner = state().persistent.mods[G]?.[modId];
+  must(owner?.archiveId === archiveId && owner.type === 'collection' && owner.rules?.length === 1
+    && owner.rules[0].type === 'requires', 'WIZARD_PROBE_NATIVE_OWNER_UNVERIFIED');
+  const recipe = diskProof(path.join(input.stage, owner.installationPath, 'collection.json'));
+  must(recipe.sha256 === probe.recipeSha256, 'WIZARD_PROBE_RECIPE_CHANGED');
+  note('required-wizard-root-installed', { archiveId, modId, version, imported: diskProof(imported), recipe,
+    collectionId: ids.collectionId, revisionId: ids.revisionId, revisionNumber: ids.revisionNumber });
+
+  async function readReady(action) {
+    const deadline = Date.now() + 20000;
+    for (;;) {
+      const observed = await rpc(token, 'read_collection_wizard');
+      if (observed.status === 'ready' && observed.action === action) return observed;
+      if (Date.now() >= deadline) {
+        note('required-wizard-readiness-held', { action, observed });
+        throw Error('WIZARD_PROBE_READINESS_' + observed.reason);
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+  const context = Object.fromEntries(['gameId', 'profileId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds']
+    .map(key => [key, health[key]]));
+  const args = { ...context, modId, archiveId, collectionId: ids.collectionId, revisionId: ids.revisionId,
+    revisionNumber: ids.revisionNumber };
+  async function click(action, transition) {
+    const observed = await readReady(action);
+    for (const key of ['modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber'])
+      must(observed[key] === args[key], 'WIZARD_PROBE_OBSERVED_IDENTITY_CHANGED');
+    boundary();
+    const requestId = input.runId + '_wizard_' + action;
+    const acknowledgement = await rpc(token, 'advance_collection_wizard', { ...args, action, requestId });
+    const reconciliation = await rpc(token, 'reconcile_operation', { requestId });
+    must(acknowledgement.transition === transition && acknowledgement.nativeTransitionVerified === true
+      && reconciliation.terminalOperationVerified === true && !reconciliation.interlock
+      && reconciliation.completion?.requestId === requestId, 'WIZARD_PROBE_TRANSITION_UNVERIFIED');
+    note('required-wizard-' + action, { observed, acknowledgement, reconciliation });
+  }
+  await click('install_now', 'started');
+  await readReady('done');
+  const session = state().session.collections.activeSession;
+  const members = Object.values(session?.mods ?? {});
+  const member = state().persistent.mods[G]?.[members[0]?.modId];
+  must(session?.collectionId === modId && session.profileId === P && members.length === 1
+    && members[0].status === 'installed' && member?.state === 'installed', 'WIZARD_PROBE_MEMBER_UNVERIFIED');
+  const staged = diskProof(path.join(input.stage, member.installationPath, probe.payloadPath));
+  must(staged.sha256 === probe.payloadSha256, 'WIZARD_PROBE_MEMBER_BYTES_CHANGED');
+  await click('done', 'finished');
+  const collections = state().session.collections;
+  const historical = collections.sessionHistory?.[session.sessionId];
+  must(collections.activeSession === undefined && collections.lastActiveSessionId === session.sessionId
+    && historical?.collectionId === modId && historical.profileId === P
+    && isDeepStrictEqual(Object.values(historical.mods ?? {}), members)
+    && isDeepStrictEqual(diskProof(staged.path), staged), 'WIZARD_PROBE_HISTORY_UNVERIFIED');
+  note('required-wizard-member-verified', { sessionId: session.sessionId, rootModId: modId,
+    memberModId: member.id, historyVerified: true, staged });
+}
 async function run(api) {
   const receiptPath = contained(path.join(root, 'native-receipt.json'));
   must(!fs.existsSync(receiptPath), 'FIXTURE_ALREADY_ATTEMPTED');
@@ -246,7 +334,7 @@ async function run(api) {
     await wait(() => util.getGames().filter(g => g.id === G).length === 1 && typeof api.ext.awaitModsDeployment === 'function', 'PROVIDER_TIMEOUT');
     must(Object.keys(api.getState().persistent.profiles || {}).length === 0, 'NONEMPTY_FIXTURE_PROFILES');
     must(Object.keys(api.getState().persistent.mods?.[G] || {}).length === 0, 'NONEMPTY_FIXTURE_MODS');
-    if (input.nativeDialogProbe) {
+    if (input.nativeDialogProbe || input.wizardProbe) {
       // Stock Vortex checks both tags during activation, before the dialog probe.
       // Initialize markers only in fresh synthetic fixture directories.
       const instance = api.getState().app.instanceId;
@@ -265,16 +353,21 @@ async function run(api) {
     api.store.dispatch(actions.setNextProfile(P));
     await wait(() => selectors.activeProfileId(api.getState()) === P, 'PROFILE_ACTIVATION_TIMEOUT');
     boundary();
-    const bundle = require('./runtime.cjs');
+    const adapter = path.join(input.userData, 'plugins/vortex-agent');
+    const supportFolder = input.wizardProbe?.supportFolder || path.join(input.userData, 'plugins/fixture-cyberpunk-support');
+    const bundle = require(input.wizardProbe ? contained(path.join(adapter, 'index.js')) : './runtime.cjs');
     const token = crypto.randomBytes(32).toString('hex');
     note('native-source-inventory', { loaded: api.getLoadedExtensions().map(e => ({ name: e.name, path: e.path, dynamic: e.dynamic })) });
     const sourceBinding = { packagePath: path.join(path.dirname(process.execPath), 'resources/app.asar'), expected: {
       ...(input.hostVersion ? { appVersion: input.hostVersion } : {}),
       appAsarSha256: input.appAsarSha256 || 'ec3a29d58ea65a1ca84e456742c894a19efe96920a6710063d221d451a26d59a',
       dynamic: [
-        ...(input.dynamicSources || []).filter(e => ![__dirname, path.join(input.userData, 'plugins/fixture-cyberpunk-support')].includes(e.path)),
-        { path: __dirname, files: [{ path: 'index.js', sha256: sha(__filename) }, { path: 'runtime.cjs', sha256: input.runtimeSourceSha256 }] },
-        { path: path.join(input.userData, 'plugins/fixture-cyberpunk-support'), files: input.supportSources || [{ path: 'index.js', sha256: '59d7d12179f30b2e77cab28bb5d417479e5f39269e9ce71e49ea5fac5782269a' }] },
+        ...(input.dynamicSources || []).filter(e => ![__dirname, supportFolder].includes(e.path)),
+        { path: __dirname, files: [{ path: 'index.js', sha256: sha(__filename) }, ...(input.wizardProbe
+          ? [{ path: 'input.json', sha256: sha(path.join(__dirname, 'input.json')) }]
+          : [{ path: 'runtime.cjs', sha256: input.runtimeSourceSha256 }])] },
+        ...(input.wizardProbe ? [{ path: adapter, files: [{ path: 'index.js', sha256: sha(path.join(adapter, 'index.js')) }] }] : []),
+        { path: supportFolder, files: input.supportSources || [{ path: 'index.js', sha256: '59d7d12179f30b2e77cab28bb5d417479e5f39269e9ce71e49ea5fac5782269a' }] },
       ],
     } };
     listener = bundle.start(api, 3702, { tokenProvider: async () => token, localInstallHostBinding: sourceBinding });
@@ -949,6 +1042,7 @@ async function run(api) {
         records: records.map(value => structuredClone(state.persistent.mods[G][value.id])),
         secondProfile: structuredClone(state.persistent.profiles[secondProfileId]), preserved });
     }
+    if (input.wizardProbe) await requiredWizardProbe(api, token, health, boundary, note);
     receipt.status = 'passed';
   } catch (err) {
     receipt.status = 'failed'; receipt.error = String(err.message).slice(0, 1000);
