@@ -18,8 +18,8 @@ const payloadPath = 'archive/pc/mod/own_test.archive';
 const payload = Buffer.from('own bounded synthetic mod payload\n');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
-function zip() {
-  const name = Buffer.from(payloadPath), packed = deflateRawSync(payload);
+function zip(entryPath) {
+  const name = Buffer.from(entryPath), packed = deflateRawSync(payload);
   const local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22);
   local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
   local.writeUInt32LE(crc32(payload), 14); local.writeUInt32LE(packed.length, 18);
@@ -40,7 +40,8 @@ function fixture(t, options = {}) {
   const archivePath = path.join(root, ID + '.zip'), stagingPath = path.join(root, 'staging');
   const downloadPath = path.join(root, 'downloads'), gamePath = path.join(root, 'game');
   for (const dir of [stagingPath, downloadPath, gamePath]) fs.mkdirSync(dir);
-  const bytes = zip(); fs.writeFileSync(archivePath, bytes);
+  const entryPath = options.payloadPath ?? payloadPath;
+  const bytes = zip(entryPath); fs.writeFileSync(archivePath, bytes);
   const oldPath = path.join(stagingPath, 'previous', 'old.txt');
   fs.mkdirSync(path.dirname(oldPath)); fs.writeFileSync(oldPath, 'preserved staging');
   const gameFile = path.join(gamePath, 'old.txt'); fs.writeFileSync(gameFile, 'preserved game');
@@ -94,7 +95,7 @@ function fixture(t, options = {}) {
             state.persistent.profiles[P].modState.previous.enabled = false;
             fs.writeFileSync(oldPath, 'replacement reached');
           }
-          const staged = path.join(stagingPath, ID, payloadPath);
+          const staged = path.join(stagingPath, ID, entryPath);
           fs.mkdirSync(path.dirname(staged), { recursive: true }); fs.writeFileSync(staged, payload);
           if (options.extraStagedFile) fs.writeFileSync(path.join(path.dirname(staged), 'unexpected.txt'), 'fixture extra');
           state.persistent.mods[G][ID] = { id: ID, state: 'installed', installationPath: ID, archiveId: downloadId };
@@ -553,4 +554,26 @@ test('real operation guard retains one durable intent across import and install,
   fs.renameSync(dir, relocated);
   fs.symlinkSync(relocated, dir, 'junction');
   await assert.rejects(inspect(), /RECEIPT_DIRECTORY_UNVERIFIABLE/);
+});
+
+for (const entry of ['r6/input/NearbyAutoLoot.xml', 'r6/input/Controller bindings.xml']) {
+  test('installs a direct Input Loader XML disabled: ' + entry, async t => {
+    const f = fixture(t, {payloadPath: entry});
+    const result = await installLocalArchive(f.api, f.args, f.services);
+    assert.equal(result.enabled, false);
+    assert.equal(result.payloadFilesVerified, 1);
+    assert.deepEqual(f.calls.map(call => call.name), ['import-downloads','start-install-download']);
+    assert.deepEqual(fs.readFileSync(path.join(f.args.stagingPath, ID, entry)), payload);
+    assert.equal(fs.existsSync(path.join(f.args.gamePath, entry)), false);
+  });
+}
+for (const [entry, why] of [
+  ['r6/input/guide.txt', /LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED/],
+  ['r6/input/nested/bindings.xml', /LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED/],
+  ['r6/config/bindings.xml', /LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED/],
+  ['r6/input/../bindings.xml', /OWN_BINDER_UNSAFE_PAYLOAD_PATH/],
+]) test('rejects unsupported input archive path before any import: ' + entry, async t => {
+  const f = fixture(t, {payloadPath: entry});
+  await assert.rejects(installLocalArchive(f.api, f.args, f.services), why);
+  assert.deepEqual(f.calls, []);
 });

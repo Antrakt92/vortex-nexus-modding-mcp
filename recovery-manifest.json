@@ -488,7 +488,7 @@
     },
     {
       "path": "docs/STOCK-LOCAL-INSTALL.md",
-      "sha256_lf": "0416001db7f2f9a3c624443ee993c4f64a5f5c1ba34065b873b75569aa7670fb"
+      "sha256_lf": "a1ccbee4ca0468947ae8e961c6a774ed9b51df1027102a7428cbc20660aa606e"
     },
     {
       "path": "docs/TECHNICAL-SETTINGS.md",
@@ -944,7 +944,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/extension.cjs",
-      "sha256_lf": "f4645c6f1eed320cc09350e681f3c1dc7fce73fcf191991960954168ee1a5f1d"
+      "sha256_lf": "582fc9643e5a1a8fd92bdceaf7fc3ebf500933229100693f0c7f357de2f3755d"
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-backend.cjs",
@@ -1116,11 +1116,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/local-archive-install.cjs",
-      "sha256_lf": "10fb7cb01714ebcfa08a468ffb954933db3875bb0660f6b324a644abef672cfd"
+      "sha256_lf": "1ff92d170a1552d64a6d538fa8bbd23b2de5cd97a1524e3eaadaffd739fd36c7"
     },
     {
       "path": "tools/modding/vortex-agent/local-archive-install.test.mjs",
-      "sha256_lf": "cad2392789c488a65d862daac06a1f4835f4429ccee7a60776736b0276ccc0fd"
+      "sha256_lf": "a908bc8ba6395f55199b7050735a696b5404c955743d9146efad73359be47765"
     },
     {
       "path": "tools/modding/vortex-agent/local-archive-policy.cjs",
@@ -1460,15 +1460,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-verify.mjs",
-      "sha256_lf": "6c1ca0dbab044e09216e4cd47ab0d555cb9c305d85d6ec020d0d13e6d2c33382"
+      "sha256_lf": "3feb0f5c01b1aaf0e0d945536005e7f252ec447d0f7a8c3dfbf93ee76ef33d98"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-worker.cjs",
-      "sha256_lf": "6eff260c88b10f737a26355e8b8bc19bf06f4d292e7da6333dadc0b8430539ab"
+      "sha256_lf": "6b6b8f578d5b634edb0ed0a429dcb5793935637beea3c697c8ddf0f4aa5cdc87"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture.mjs",
-      "sha256_lf": "aff5eca3aaf45e0caa90447cff978da6a95f5aff60eabd55049c2fd437bec45c"
+      "sha256_lf": "90ee63ffc5c2e0fa0fd21237821c5e3ca41f15f2caa39d9d2c7421b61f0e9020"
     },
     {
       "path": "tools/modding/vortex-agent/native-game-activation-readiness.test.mjs",

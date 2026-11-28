@@ -1121,6 +1121,42 @@ async function run(api) {
         secondProfile: structuredClone(state.persistent.profiles[secondProfileId]), preserved });
     }
     if (input.wizardProbe) await requiredWizardProbe(api, token, health, boundary, note);
+    if (input.inputLoaderProbe) {
+      const probe = input.inputLoaderProbe, modId = probe.name.slice(0, -4);
+      const readiness = await rpc(token, 'read_local_install_readiness');
+      must(readiness.localArchiveInstallSupported === true && readiness.sourceAdmissionVerified === true && readiness.hostVersion === input.hostVersion, 'INPUT_LOADER_SOURCE_NOT_ADMITTED');
+      boundary();
+      const beforeProfiles = structuredClone(api.getState().persistent.profiles);
+      const beforeMods = structuredClone(api.getState().persistent.mods[G]);
+      const manifestPath = contained(path.join(input.game, 'vortex.deployment.json'));
+      const manifestBefore = fs.existsSync(manifestPath) ? diskProof(manifestPath) : null;
+      const requestId = input.runId + '_input_loader';
+      const pins = Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'].map(k => [k, health[k]]));
+      const completed = await rpc(token, 'install_local_archive', {
+        ...pins, requestId, archivePath: probe.archive, sha256: probe.sha256, size: probe.size,
+      });
+      const reconciliation = await rpc(token, 'reconcile_operation', { requestId });
+      const state = api.getState().persistent, installed = state.mods[G][modId];
+      const otherMods = { ...state.mods[G] };
+      delete otherMods[modId];
+      const afterProfiles = structuredClone(state.profiles);
+      must(!afterProfiles[P].modState[modId]?.enabled, 'INPUT_LOADER_ENABLED');
+      delete afterProfiles[P].modState[modId];
+      const manifestAfter = fs.existsSync(manifestPath) ? diskProof(manifestPath) : null;
+      must(completed.modId === modId && completed.enabled === false && completed.payloadFilesVerified === Object.keys(probe.payload).length
+        && reconciliation.terminalOperationVerified === true && reconciliation.completion?.requestId === requestId
+        && installed?.state === 'installed' && installed.installationPath === modId && installed.archiveId === completed.downloadId
+        && isDeepStrictEqual(otherMods, beforeMods) && isDeepStrictEqual(afterProfiles, beforeProfiles)
+        && isDeepStrictEqual(manifestAfter, manifestBefore), 'INPUT_LOADER_DISABLED_INSTALL_UNVERIFIED');
+      const imported = diskProof(path.join(input.downloads, probe.name));
+      must(imported.sha256 === probe.sha256, 'INPUT_LOADER_IMPORTED_HASH_MISMATCH');
+      for (const [relative, expected] of Object.entries(probe.payload)) {
+        must(diskProof(path.join(input.stage, modId, relative)).sha256 === expected
+          && !fs.existsSync(contained(path.join(input.game, relative))), 'INPUT_LOADER_DISK_PROOF_FAILED');
+      }
+      note('input-loader-disabled-install', { modId, requestId, downloadId: completed.downloadId, imported,
+        manifestsMatch: true, otherProfilesAndModsMatch: true });
+    }
     receipt.status = 'passed';
   } catch (err) {
     receipt.status = 'failed'; receipt.error = String(err.message).slice(0, 1000);

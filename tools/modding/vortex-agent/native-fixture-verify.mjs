@@ -5,6 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import paths from './paths.cjs';
+import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
 import { validInstallDiagnostics } from './install-diagnostics.cjs';
 import { assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeOrdinaryHold, ordinaryProcessesPreserved } from './native-fixture-snapshot.mjs';
@@ -782,6 +783,35 @@ if (allNativeDialogActions) {
   }
   assert.ok(receipt.events.indexOf(previous) < receipt.events.indexOf(event('authenticated-installed-readback')));
 }
+if (input.inputLoaderProbe) {
+  const expected = input.inputLoaderProbe, observed = event('input-loader-disabled-install');
+  assert.match(expected.name, /^[A-Za-z0-9][A-Za-z0-9_.-]*\.zip$/);
+  assert.equal(expected.archive, path.join(root, 'inbox', expected.name));
+  assert.equal(input.game, path.join(root, 'game'));
+  assert.equal(input.stage, path.join(root, 'staging'));
+  assert.equal(input.downloads, path.join(root, 'downloads/cyberpunk2077'));
+  const source = ownZip.inspectOwnZip(fs.readFileSync(expected.archive));
+  assert.equal(source.sha256, expected.sha256);
+  assert.deepEqual(Object.entries(source.payload), Object.entries(expected.payload));
+  const modId = expected.name.slice(0,-4), requestId = input.runId + '_input_loader';
+  assert.equal(observed.modId, modId); assert.equal(observed.requestId, requestId);
+  assert.equal(observed.manifestsMatch, true); assert.equal(observed.otherProfilesAndModsMatch, true);
+  const stem = 'local-state/vortex-agent-build/receipts/' + requestId;
+  const attempt = read(stem + '.attempt.json'), completion = read(stem + '.completion.json');
+  assert.equal(receipts.validAttempt(attempt), true); assert.equal(receipts.validCompletion(completion, attempt), true);
+  assert.equal(completion.modId, modId); assert.equal(completion.downloadId, observed.downloadId);
+  assert.equal(completion.enabled, false); assert.equal(completion.archiveSha256Verified, true);
+  assert.equal(completion.payloadFilesVerified, Object.keys(expected.payload).length);
+  for (const archive of [expected.archive, path.join(input.downloads, expected.name)]) {
+    assert.equal(fs.statSync(archive).size, expected.size); assert.equal(hash(archive), expected.sha256);
+  }
+  for (const [relative, expectedHash] of Object.entries(expected.payload)) {
+    const staged = path.join(input.stage, modId, relative);
+    assert.equal(path.relative(staged, fs.realpathSync(staged)), '');
+    assert.equal(hash(staged), expectedHash);
+    assert.equal(fs.existsSync(path.join(input.game, relative)), false);
+  }
+}
 const proof = { passed: true, root, checks: ['native import/install', 'authenticated compiled agent enable/deploy/disable/restore', 'manifest ownership', 'deployed hardlink identity', 'original hash and filesystem identity restored', 'post-shutdown game/staging hashes', 'ZIP size/SHA-256/CRC',
   input.ownLocalPlan ? 'eleven durable completions without unresolved marker' : completionSuffixes.length === 5 ? 'five durable completions without unresolved marker' : 'four durable completions without unresolved marker',
   ...(input.withExistingMod ? ['existing mod/flags/staged identity preserved', 'same-archive collision refused before effects'] : []),
@@ -802,6 +832,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
         : input.wizardProbe.optionalMember ? ['stock No Thanks: exact ignored member and no installed or deployed optional payload'] : [])] : []),
   ...(input.nativeDialogProbe ? ['authenticated Cancel reached the stock renderer callback with remember=false'] : []),
   ...(allNativeDialogActions ? ['authenticated Ignore and Update current profile reached synthetic stock renderer callbacks with remember=false, exact control and ordinary receipts, and unchanged fixture profiles/mods'] : []),
+  ...(input.inputLoaderProbe ? ['exact Input Loader archive imported and installed disabled with staged-byte verification'] : []),
   'clean native shutdown'], nexusReuse: receipt.nexusReuse, ...(patchEvidence ? { patchEvidence } : {}), at: new Date().toISOString() };
 if (mode !== '--check-only') fs.writeFileSync(path.join(root, 'independent-verification.json'), JSON.stringify(proof, null, 2), { flag: 'wx' });
 console.log(JSON.stringify(proof));

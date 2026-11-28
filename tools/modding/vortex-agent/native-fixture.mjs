@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { remote } from './bridge.mjs';
 import paths from './paths.cjs';
 import credential from './credential.cjs';
+import ownZip from './own-zip.cjs';
 import { makeOwnedBinaryPatchCollection } from './native-collection-patch-fixture.mjs';
 import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeFixtureTerminal,
   observeOrdinaryHold, ordinaryProcessesPreserved, pinOrdinaryFile, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
@@ -214,6 +215,10 @@ async function main() {
   const hostVersion = option('--host-version');
   const curated = process.argv.includes('--mcp-local-archive');
   const wizardProbe = process.argv.includes('--required-wizard-probe');
+  const inputLoaderProbe = process.argv.includes('--input-loader-archive');
+  must(!inputLoaderProbe || hostVersion === '2.11.0' && curated && !stopped && !wizardProbe
+    && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
+      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag)), 'INPUT_LOADER_REQUIRES_PAIRED_STOCK_211');
   const countArg = option('--wizard-member-count');
   must(!process.argv.includes('--wizard-member-count') || wizardProbe && ['1', '2'].includes(countArg),
     'WIZARD_MEMBER_COUNT_INVALID');
@@ -294,6 +299,19 @@ async function main() {
   const payload = Buffer.from('OWN SYNTHETIC VORTEX AGENT PAYLOAD\n'), sentinel = Buffer.from('ORIGINAL SYNTHETIC SENTINEL\n');
   const archive = zip(input.payloadPath, payload);
   fs.writeFileSync(input.archive, archive, { flag: 'wx' });
+  if (inputLoaderProbe) {
+    const file = paths.absolute(option('--input-loader-archive'), 'INPUT_LOADER_ARCHIVE');
+    const pin = pinOrdinaryFile(file, ownZip.LIMITS.archiveBytes);
+    const name = path.basename(file);
+    must(/^[A-Za-z0-9][A-Za-z0-9_.-]*\.zip$/.test(name) && name !== path.basename(input.archive)
+      && pin.sha256 === option('--input-loader-archive-sha256'), 'INPUT_LOADER_ARCHIVE_PIN_REQUIRED');
+    const probeArchive = path.join(path.dirname(input.archive), name);
+    fs.copyFileSync(file, probeArchive, fs.constants.COPYFILE_EXCL);
+    const proof = ownZip.inspectOwnZip(fs.readFileSync(probeArchive));
+    must(proof.sha256 === pin.sha256
+      && Object.keys(proof.payload).some(p => /^r6\/input\/[^/]+\.xml$/.test(p)), 'INPUT_LOADER_ARCHIVE_SCOPE');
+    input.inputLoaderProbe = { archive: probeArchive, name, sha256: proof.sha256, size: proof.bytes, payload: proof.payload };
+  }
   input.installRoute = process.argv.includes('--mcp-local-archive') ? 'mcp-local-archive'
     : process.argv.includes('--local-archive') ? 'local-archive' : 'tracked-download';
   input.withExistingMod = process.argv.includes('--with-existing-mod');
