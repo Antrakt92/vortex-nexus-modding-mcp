@@ -25,6 +25,8 @@ function fixture() {
     '@modelcontextprotocol/node': {localhostHostValidation:()=>()=>true, localhostOriginValidation:()=>()=>true},
     zod: {z}, '@nexusmods/vortex-api': {selectors, util, actions:{}, log(){}},
     './guard.cjs': {createOperations(_api, _actions, _selectors, options) {operationsOptions=options; return operations;}, safe:x=>x},
+    './collection-wizard-host.cjs': {createWizardHostAdmission:()=>()=>({})},
+    './private-collection-stage.cjs': {createPrivateCollectionStage:()=>()=>({})},
     './collection-wizard-controller.cjs': {getCollectionWizardController(owner, options) {
       assert.equal(options.selectors, selectors); assert.equal(options.util, util);
       calls.push(['controller', owner]);
@@ -100,7 +102,7 @@ test('completion schema retains old operations and includes exact wizard transit
   const f=fixture(); f.extension.register(f.server,f.api);
   const status=f.tools.get('advance_collection_wizard').config.outputSchema;
   assert.equal(status.kind,'strictObject');
-  assert.deepEqual(Array.from(status.value.operation.value),['install_download','install_local_archive','set_mods_enabled','deploy_mods','download_nexus','advance_collection_wizard','respond_collection_dialog','advance_collection_update_prompt','respond_native_dialog']);
+  assert.deepEqual(Array.from(status.value.operation.value),['install_download','install_local_archive','set_mods_enabled','deploy_mods','download_nexus','advance_collection_wizard','respond_collection_dialog','advance_collection_update_prompt','respond_native_dialog','stage_reviewed_collection']);
   for(const key of ['archiveId','collectionId','revisionId','revisionNumber','action','transition','nativeTransitionVerified']) {
     assert.equal(status.value[key].constraints.optional,true,key);
   }

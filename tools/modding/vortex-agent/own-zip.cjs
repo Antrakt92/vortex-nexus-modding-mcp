@@ -25,7 +25,7 @@ function extraFields(bytes) {
 }
 
 // ZIP proof reads bounded buffers only. It neither extracts files nor runs installers.
-function inspectOwnZip(bytes) {
+function inspectZip(bytes, decodePath) {
   need(Buffer.isBuffer(bytes) && bytes.length >= 22 && bytes.length <= LIMITS.archiveBytes, 'OWN_BINDER_ARCHIVE_LIMIT');
   let end = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65557); at--) {
@@ -47,8 +47,7 @@ function inspectOwnZip(bytes) {
     need(next <= end && bytes.readUInt16LE(cursor + 6) <= 20 && [0, 8].includes(method) && (flags & ~0x0806) === 0
       && bytes.readUInt16LE(cursor + 34) === 0 && unpacked <= LIMITS.entryBytes, 'OWN_BINDER_UNSUPPORTED_ZIP');
     const rawName = bytes.subarray(cursor + 46, cursor + 46 + nameBytes);
-    need([...rawName].every(b => b < 128), 'OWN_BINDER_UNSAFE_PAYLOAD_PATH');
-    const name = rawName.toString('ascii'), directory = name.endsWith('/'), clean = relative(name, directory);
+    const { directory, clean } = decodePath(rawName, flags);
     const mode = (attributes >>> 16) & 0xf000;
     need((mode === 0 || mode === (directory ? 0x4000 : 0x8000)) && (!(attributes & 0x10) || directory)
       && !(attributes & (0x08 | 0x40 | 0x400)), 'OWN_BINDER_UNSUPPORTED_ZIP');
@@ -96,5 +95,31 @@ function inspectOwnZip(bytes) {
     crcVerified: true, payloadFiles: Object.keys(output).length };
 }
 
+function inspectOwnZip(bytes) {
+  return inspectZip(bytes, rawName => {
+    need([...rawName].every(b => b < 128), 'OWN_BINDER_UNSAFE_PAYLOAD_PATH');
+    const name = rawName.toString('ascii'), directory = name.endsWith('/');
+    return { directory, clean: relative(name, directory) };
+  });
+}
 
-module.exports = { LIMITS, inspectOwnZip, relativePayloadPath: relative };
+function inspectCollectionZip(bytes) {
+  const review = inspectZip(bytes, (rawName, flags) => {
+    let name;
+    try {
+      if ((flags & 0x0800) !== 0) name = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawName);
+      else {
+        need([...rawName].every(b => b < 128), 'COLLECTION_ZIP_NAME_ENCODING');
+        name = rawName.toString('ascii');
+      }
+    } catch { throw Error('COLLECTION_ZIP_NAME_ENCODING'); }
+    need(name === 'collection.json' || (name.startsWith('patches/') && name.endsWith('.diff')),
+      'COLLECTION_ZIP_UNEXPECTED_MEMBER');
+    relative(name.replace(/[!#&'()—]/g, 'x'));
+    return { directory: false, clean: name };
+  });
+  need(Object.hasOwn(review.payload, 'collection.json'), 'COLLECTION_ZIP_RECIPE_REQUIRED');
+  return review;
+}
+
+module.exports = { LIMITS, inspectOwnZip, inspectCollectionZip, relativePayloadPath: relative };

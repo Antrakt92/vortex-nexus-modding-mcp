@@ -115,6 +115,18 @@ the observed length test and succeeded at 259. The fixture requires paths
 shorter than 240 characters. Successful Done and a postprocess event still
 require independent disk verification.
 
+## Stage an unpublished collection
+
+Place the reviewed collection ZIP at
+`local-state/vortex-agent-build/collection-inbox/<modId>.zip` and its
+review at `collection-review/<sha256>.json` in the same build directory.
+Call `stage_reviewed_collection` with the live context and filesystem pins,
+a unique request ID, the exact `modId`, and `trackedReviewSHA256`.
+The operation imports one ZIP and installs its root disabled. Its receipt
+requires an unchanged deployment manifest, unchanged other profiles and
+mod records, and exact staged recipe and patch files. It does not start an
+installation session or attach Nexus revision metadata to a private archive.
+
 ## Agent entrypoints
 
 Call `read_collection_wizard` with no arguments. It returns only curated identity,

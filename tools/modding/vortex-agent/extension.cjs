@@ -7,6 +7,8 @@ const { actions, selectors, util, log } = require('@nexusmods/vortex-api');
 const control = require('./vortexControl');
 const { createOperations, safe } = require('./guard.cjs');
 const { getCollectionWizardController } = require('./collection-wizard-controller.cjs');
+const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
+const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
 const { createCollectionDialogController } = require('./collection-dialog-controller.cjs');
 const { getCollectionUpdatePromptController } = require('./collection-update-prompt.cjs');
 const dialogControllers = new WeakMap();
@@ -34,6 +36,8 @@ function register(server, api, options = {}) {
   const catalog = catalogFromDisk(util);
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
   const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, updatePrompt,
+    privateCollectionStage: (...args) => createPrivateCollectionStage(api,
+      createWizardHostAdmission(api, util, { requiredBundledWizard: true }))(...args),
     admitLocalInstallHost: admitLocalInstallHost });
   const id = z.string().min(1).max(200);
   const read = { gameId: id.optional(), limit: z.number().int().min(1).max(500).default(100) };
@@ -49,7 +53,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const status = z.strictObject({ protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
@@ -133,6 +137,9 @@ function register(server, api, options = {}) {
   add('read_collection_health', {}, () => collectionHealth(api, selectors));
   add('read_collection_wizard', {}, () => wizard.readiness(), false,
     'Read source-admitted collection wizard readiness and exact collection identity. No action, installation or deployment proof.');
+  add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    trackedReviewSHA256: pins.sha256 }, operations.stage_reviewed_collection, true,
+    'Install one reviewed private collection ZIP as a disabled root on admitted stock Vortex 2.11.0. The ZIP lives at collection-inbox/<modId>.zip in the adapter build workspace. Requires the exact tracked review digest. Releases no members and performs no deployment.');
   add('advance_collection_wizard', { ...write, modId: id, archiveId: id,
     collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     revisionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
