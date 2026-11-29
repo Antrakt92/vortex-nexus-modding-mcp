@@ -99,7 +99,7 @@ function createWizardHostAdmission(api,util,options={}){
   current=null;
   try{
    const version=hostVersion();
-   const stock=options.requiredBundledWizard===true&&version==='2.11.0'
+   const stock=(options.requiredBundledWizard===true||options.stockUpdatePrompt===true)&&version==='2.11.0'
     ? officialLocalInstallHost(version) : officialVortexHost(version);
    need(stock,'COLLECTION_WIZARD_UNREVIEWED_HOST');
    const {appAsarSha256}=stock,manifestPath=manifestPathFor(version);

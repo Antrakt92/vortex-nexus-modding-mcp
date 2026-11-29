@@ -150,11 +150,14 @@ test('default helper ledger path is scoped to the admitted 2.10.1 host',async()=
  await assert.rejects(admit(),/ADMISSION_INVALID/);
 });
 
-test('2.11 authorizes only the scoped wizard host and leaves other collection adapters held',async()=>{
+test('2.11 admits only the scoped wizard and update-prompt controller',async()=>{
  const f=fixture('2.11.0');
  await assert.rejects(f.make()(),/COLLECTION_WIZARD_UNREVIEWED_HOST/);
- const admit=f.make(null,{requiredBundledWizard:true}),proof=await admit();
- assert.equal(proof.hostVersion,'2.11.0');
- assert.equal(proof.appAsarSha256,require('./stock-vortex-2.11.0-admission.json').appAsarSha256);
- assert.equal(admit.revalidate(proof),proof);
+ for(const options of [{requiredBundledWizard:true},{stockUpdatePrompt:true}]){
+  const admit=f.make(null,options),proof=await admit();
+  assert.equal(proof.hostVersion,'2.11.0');
+  assert.equal(proof.appAsarSha256,require('./stock-vortex-2.11.0-admission.json').appAsarSha256);
+  assert.equal(admit.revalidate(proof),proof);
+ }
+ await assert.rejects(f.make()(),/COLLECTION_WIZARD_UNREVIEWED_HOST/);
 });

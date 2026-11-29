@@ -45,7 +45,7 @@ function prompt(doc) {
   const later = footer.add(new Element('button', {}, 'Later')), button = footer.add(new Element('button', {}, 'Download Update'));
   return { modal, title, body, card, name, revision, heading, changelog, footer, later, button };
 }
-async function fixture() {
+async function fixture(hostVersion) {
   const doc = documentFixture(), gameId = 'cyberpunk2077', profileId = 'profile';
   const state = { settings: { profiles: { nextProfileId: profileId } }, persistent: {
     profiles: { profile: { gameId } }, mods: { [gameId]: { old: { id: 'old', state: 'installed', type: 'collection',
@@ -68,7 +68,7 @@ async function fixture() {
   let clickHook = () => { doc.children = []; signalContinuation(); };
   const makeAdmission = () => {
     let retained;
-    const admit = async () => { await prepareHook(); assert.equal(sourceValid, true); retained = {}; return retained; };
+    const admit = async () => { await prepareHook(); assert.equal(sourceValid, true); retained = { hostVersion }; return retained; };
     admit.revalidate = proof => { assert.equal(sourceValid, true); assert.equal(proof, retained); return proof; }; return admit;
   };
   const options = { selectors: { activeGameId: () => gameId, activeProfileId: () => profileId },
@@ -154,6 +154,35 @@ test('old owner may be removed and next dialog shown after click without claimin
     f.doc.add(new Element('div', { class: 'modal' }, 'Another stock continuation')); };
   f.controller.click(f.args); const result = await f.controller.waitForTransition(f.args);
   assert.equal(f.controller.verifyTransition(f.args, result), true); assert.equal(result.installationCompleted, false);
+});
+test('admitted stock 2.11 handles the exact open Bootstrap prompt in a background renderer', async () => {
+  const f = await fixture('2.11.0'); f.bind();
+  f.ui.modal.attrs.class = 'modal fade in';
+  f.ui.modal.style.opacity = '0';
+  assert.equal((await f.controller.readiness()).status, 'ready');
+  await f.controller.prepare(f.args);
+  f.controller.click(f.args);
+  const result = await f.controller.waitForTransition(f.args);
+  assert.equal(f.controller.verifyTransition(f.args, result), true);
+  assert.equal(f.clicks, 1);
+});
+for (const [label, host, mutate] of [
+  ['host without 2.11 admission', '2.10.1', () => {}],
+  ['modal without the open class', '2.11.0', f => { f.ui.modal.attrs.class = 'modal fade'; }],
+  ['transparent button', '2.11.0', f => { f.ui.button.style.opacity = '0'; }],
+  ['hidden modal', '2.11.0', f => { f.ui.modal.attrs['aria-hidden'] = 'true'; }],
+  ['transparent ancestor', '2.11.0', f => { f.doc.style.opacity = '0'; }],
+  ['different opening modal', '2.11.0', f => {
+    f.doc.add(new Element('div', { class: 'modal fade in' })).style.opacity = '0';
+  }],
+]) test('transparent changelog refuses ' + label, async () => {
+  const f = await fixture(host); f.bind();
+  f.ui.modal.attrs.class = 'modal fade in';
+  f.ui.modal.style.opacity = '0';
+  mutate(f);
+  assert.equal((await f.controller.readiness()).status, 'held');
+  await assert.rejects(f.controller.prepare(f.args));
+  assert.equal(f.clicks, 0);
 });
 test('preexisting prompt at constructor epoch cannot be adopted', async () => {
   const f = await fixture(); prompt(f.doc);

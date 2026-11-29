@@ -17,42 +17,52 @@ const stable = value => JSON.stringify(value, (_, v) => v && typeof v === 'objec
   ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
 const fingerprint = value => crypto.createHash('sha256').update(stable(value)).digest('hex');
 const all = (root, selector) => Array.from(root.querySelectorAll(selector));
-function visible(element, doc) {
+function visible(element, doc, admittedFadeRoot) {
   if (!element || element.ownerDocument !== doc || element.isConnected !== true
     || typeof doc.defaultView?.getComputedStyle !== 'function') return false;
   for (let node = element; node; node = node.parentElement) {
     const s = doc.defaultView.getComputedStyle(node);
     if (node.hidden || node.getAttribute('aria-hidden') === 'true' || !s || s.display === 'none'
-      || ['hidden', 'collapse'].includes(s.visibility) || Number(s.opacity) === 0) return false;
+      || ['hidden', 'collapse'].includes(s.visibility)
+      || (Number(s.opacity) === 0 && node !== admittedFadeRoot)) return false;
   }
   return typeof element.getClientRects === 'function' && element.getClientRects().length > 0;
 }
-function inspectPrompt(doc, expected, t) {
+// Bootstrap's "in" marks a mounted opening modal. On stock 2.11 the
+// background renderer may keep its root opacity at zero for the whole prompt.
+function openBootstrapModal(node) { return node.matches('.modal.fade.in'); }
+function competingModal(node, doc) {
+  return visible(node, doc, openBootstrapModal(node) ? node : undefined);
+}
+function inspectPrompt(doc, expected, t, hostVersion) {
   try {
     need(doc && typeof doc.querySelectorAll === 'function', 'DOCUMENT_UNAVAILABLE');
     const roots = all(doc, '#install-changelog-dialog');
     if (!roots.length) {
-      need(!all(doc, '.modal,[role="dialog"]').some(node => visible(node, doc)), 'OTHER_MODAL');
+      need(!all(doc, '.modal,[role="dialog"]').some(node => competingModal(node, doc)), 'OTHER_MODAL');
       return { status: 'idle', candidate: null };
     }
     need(roots.length === 1 && expected, 'PROMPT_UNBOUND');
-    const modal = roots[0]; need(visible(modal, doc), 'MODAL_NOT_VISIBLE');
+    const modal = roots[0];
+    const admittedFadeRoot = hostVersion === '2.11.0' && openBootstrapModal(modal) ? modal : undefined;
+    const displayed = element => visible(element, doc, admittedFadeRoot);
+    need(displayed(modal), 'MODAL_NOT_VISIBLE');
     need(!all(doc, '.modal,[role="dialog"]').some(node => node !== modal && !modal.contains(node)
-      && !node.contains(modal) && visible(node, doc)), 'OTHER_MODAL');
-    const single = (root, selector) => { const nodes = all(root, selector); need(nodes.length === 1 && visible(nodes[0], doc), 'MARKUP_CHANGED'); return nodes[0]; };
+      && !node.contains(modal) && competingModal(node, doc)), 'OTHER_MODAL');
+    const single = (root, selector) => { const nodes = all(root, selector); need(nodes.length === 1 && displayed(nodes[0]), 'MARKUP_CHANGED'); return nodes[0]; };
     const card = single(modal, '.collection-thumbnail');
     need(text(single(card, '.name.no-hover').textContent) === expected.name
       && text(single(card, '.revision-number').textContent) === expected.revisionLabel, 'CARD_CHANGED');
     need(text(single(modal, '.modal-title').textContent) === expected.title, 'TITLE_CHANGED');
     const body = single(modal, '.modal-body');
     const headings = all(body, 'h4').filter(node => !node.closest('.changelog-scroll'));
-    need(headings.length === 1 && visible(headings[0], doc) && text(headings[0].textContent) === expected.heading, 'HEADING_CHANGED');
+    need(headings.length === 1 && displayed(headings[0]) && text(headings[0].textContent) === expected.heading, 'HEADING_CHANGED');
     const footer = single(modal, '.modal-footer'), buttons = all(footer, 'button');
     need(buttons.length === 2 && text(buttons[0].textContent) === text(t('Later'))
       && text(buttons[1].textContent) === text(t('Download Update'))
       && text(t('Later')) !== text(t('Download Update')), 'FOOTER_CHANGED');
     need(!all(footer, 'a,input,select,textarea,[role="button"]').some(node => !buttons.includes(node)), 'FOOTER_CHANGED');
-    for (const button of buttons) need(button.closest('.modal-footer') === footer && visible(button, doc), 'BUTTON_UNAVAILABLE');
+    for (const button of buttons) need(button.closest('.modal-footer') === footer && displayed(button), 'BUTTON_UNAVAILABLE');
     const element = buttons[1];
     need(element.disabled === false && element.getAttribute('disabled') === null
       && element.getAttribute('aria-disabled') !== 'true' && !element.closest('[inert]'), 'BUTTON_DISABLED');
@@ -71,8 +81,8 @@ function createCollectionUpdatePromptController(api, options) {
   const { selectors, util } = options;
   const doc = () => options.getDocument ? options.getDocument() : typeof document === 'object' ? document : null;
   const t = (...args) => api.translate(...args);
-  const admit = options.admit || createWizardHostAdmission(api, util);
-  const admitRead = options.admitRead || createWizardHostAdmission(api, util);
+  const admit = options.admit || createWizardHostAdmission(api, util, { stockUpdatePrompt: true });
+  const admitRead = options.admitRead || createWizardHostAdmission(api, util, { stockUpdatePrompt: true });
   let ready = false, invalidated = false, binding = null, prepared = null, proof = null, readQueue = Promise.resolve();
   const state = () => api.getState();
   const context = () => ({ gameId: selectors.activeGameId(state()), profileId: selectors.activeProfileId(state()),
@@ -87,9 +97,9 @@ function createCollectionUpdatePromptController(api, options) {
     const m = owner(); need(m && fingerprint(m) === binding.ownerFingerprint
       && fingerprint(m.rules ?? []) === binding.rulesFingerprint, 'OLD_OWNER_CHANGED');
   }
-  const inspect = () => inspectPrompt(doc(), binding?.display, t);
-  function requireObservedPrompt() {
-    const current = inspect();
+  const inspect = admission => inspectPrompt(doc(), binding?.display, t, admission?.hostVersion);
+  function requireObservedPrompt(admission) {
+    const current = inspect(admission);
     need(current.status === 'observed', current.reason === 'COLLECTION_UPDATE_PROMPT_MODAL_NOT_VISIBLE'
       ? 'MODAL_NOT_VISIBLE' : 'DOM_UNAVAILABLE');
     return current;
@@ -157,7 +167,7 @@ function createCollectionUpdatePromptController(api, options) {
     argsMatch(args); need(prepared && !prepared.consumed && prepared.requestId === args.requestId, 'PREPARATION_REQUIRED');
     admit.revalidate(proof); contextCheck(); checkOwner();
     requireUnblockedPrompt();
-    const current = inspect(); need(current.status === 'observed' && current.candidate.element === prepared.element
+    const current = inspect(proof); need(current.status === 'observed' && current.candidate.element === prepared.element
       && current.candidate.modal === prepared.modal, 'DOM_CHANGED');
     return true;
   }
@@ -186,7 +196,7 @@ function createCollectionUpdatePromptController(api, options) {
           contextCheck(); checkOwner();
           need(!prepared?.consumed, 'ACTION_CONSUMED');
           requireUnblockedPrompt();
-          requireObservedPrompt();
+          requireObservedPrompt(readProof);
           return { ...out, status: 'ready', sourceAdmitted: true, ...Object.fromEntries(['gameId', 'profileId', 'oldModId', 'collectionId', 'collectionSlug', 'revisionNumber'].map(key => [key, binding[key]])) };
         } catch (error) {
           const reason = error?.message;
@@ -201,7 +211,7 @@ function createCollectionUpdatePromptController(api, options) {
       await initialized; argsMatch(args); need(!prepared?.consumed, 'ACTION_CONSUMED');
       need(typeof args.requestId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(args.requestId), 'REQUEST_INVALID');
       proof = await admit(); argsMatch(args); contextCheck(); checkOwner();
-      const current = requireObservedPrompt();
+      const current = requireObservedPrompt(proof);
       prepared = { requestId: args.requestId, ...current.candidate, consumed: false, downloadRequested: false }; validate(args);
     },
     validate,
