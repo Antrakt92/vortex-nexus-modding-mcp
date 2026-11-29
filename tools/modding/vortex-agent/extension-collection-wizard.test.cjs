@@ -75,7 +75,9 @@ test('advance keeps full guarded context and fixed wizard identities/actions', a
   const t=f.tools.get('advance_collection_wizard'), fields=t.config.inputSchema.value;
   assert.equal(t.config.inputSchema.kind,'strictObject');
   assert.deepEqual(Object.keys(fields).sort(), ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds',
-    'modId','archiveId','collectionId','revisionId','revisionNumber','action'].sort());
+    'modId','archiveId','collectionId','revisionId','revisionNumber','action','trackedReviewSHA256'].sort());
+  assert.equal(fields.trackedReviewSHA256.constraints.regex.test('a'.repeat(64)),true);
+  assert.equal(fields.trackedReviewSHA256.constraints.regex.test('../wrong'),false);
   assert.equal(fields.filesystemIds.kind,'strictObject');
   assert.deepEqual(Object.keys(fields.filesystemIds.value).sort(),['downloadPath','gamePath','stagingPath']);
   for (const key of ['collectionId','revisionId','revisionNumber']) {

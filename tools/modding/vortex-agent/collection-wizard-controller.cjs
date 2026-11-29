@@ -1,19 +1,22 @@
 'use strict';
 const {performance}=require('node:perf_hooks');
+const path=require('node:path');
 const {inspect}=require('./collection-wizard-dom.cjs');
 const {observeNative,completedSessionProof}=require('./collection-wizard-native.cjs');
 const {validateCollectionWizard}=require('./collection-wizard-policy.cjs');
 const {prepareBundleRules,verifyBundleSession}=require('./collection-wizard-bundles.cjs');
+const {trackedDownloadReadiness,readTrackedReview,reviewedTrackedPins,proveStagedReview,proveTrackedDownloads,verifyTrackedSession}=require('./collection-wizard-tracked.cjs');
 const {createWizardHostAdmission}=require('./collection-wizard-host.cjs');
 const controllers=new WeakMap();
 const need=(v,code)=>{if(!v)throw Error('COLLECTION_WIZARD_'+code);};
 const stable=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)
  ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const positive=v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
-function checkStartRules(rules,hostVersion){
+const reviewDigest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+function checkStartRules(rules,hostVersion,state,selectors,util){
  if(hostVersion==='2.11.0'){
   const plan=prepareBundleRules(rules);
-  need(plan,'REQUIRED_BUNDLE_NOT_REVIEWED');
+  if(!plan)throw Error('COLLECTION_WIZARD_'+(trackedDownloadReadiness(rules,state,selectors,util)??'REQUIRED_BUNDLE_NOT_REVIEWED'));
   return plan;
  }
  // Stock Vortex can persist ignored:true while starting a collection. A
@@ -75,14 +78,14 @@ function createCollectionWizardController(api,options){
  // Refuse an unrelated resume instead of using it to authorize a different view.
  api.events.on('resume-collection',(gameId,modId)=>event('resume',gameId,rawOwner(modId)?.archiveId,modId));
  api.events.on('did-install-collection',(gameId,modId)=>{
-  if(!binding||!prepared?.consumed||!prepared.bundlePlan||prepared.action==='install_now'
+  if(!binding||!prepared?.consumed||!(prepared.bundlePlan||prepared.trackedPlan)||prepared.action==='install_now'
    ||binding.gameId!==gameId||binding.modId!==modId)return;
   try{
    const {n}=observe();
    const raw=state().session.collections.activeSession;
    if(n.profileId===binding.profileId&&n.nextProfileId===binding.profileId&&raw?.sessionId===prepared.sessionId
     &&completedSessionProof(raw)===prepared.completedSession){
-    verifyReviewedSession(raw,prepared.bundlePlan);
+    verifyReviewedSession(raw,prepared);
     prepared.closeEvents++;
    }
   }catch(_){invalidate();}
@@ -111,12 +114,17 @@ function createCollectionWizardController(api,options){
   const mods=state().persistent?.mods?.[binding.gameId];
   need(mods&&util.findModByRef(optional.reference,mods)===undefined,'OPTIONAL_MEMBER_ALREADY_PRESENT');
  }
- function validateActionRules(args,hostVersion){
+ function validateActionRules(args,hostVersion,reading=false){
   const starting=args.action==='install_now';
   if(!starting)requireObservedSession();
   const rules=rawOwner(args.modId).rules??[];
   uniqueReferences(rules);
-  const bundlePlan=starting?checkStartRules(rules,hostVersion):binding.bundlePlan;
+  if(args.trackedReviewSHA256!==undefined)need(reviewDigest(args.trackedReviewSHA256)&&hostVersion==='2.11.0','TRACKED_REVIEW_DIGEST_INVALID');
+  const tracked=starting?args.trackedReviewSHA256!==undefined:binding.trackedPlan!==undefined;
+  if(!starting&&!reading){
+   need(args.trackedReviewSHA256===binding.trackedPlan?.digest,'TRACKED_REVIEW_CHANGED');
+  }
+  const bundlePlan=starting?(tracked?null:checkStartRules(rules,hostVersion,state(),selectors,util)):binding.bundlePlan;
   const ruleKey=stable(rules);
   if(bundlePlan){
    requireMissingOptional(bundlePlan);
@@ -124,14 +132,19 @@ function createCollectionWizardController(api,options){
     const action=bundlePlan.optionalId===undefined?'done':'finish_without_optionals';
     need(args.action===action,'BUNDLE_FINISH_ACTION_CHANGED');
     need(ruleKey===binding.augmentedRules,'RULES_CHANGED');
-    verifyReviewedSession(state().session.collections.activeSession,bundlePlan);
+    verifyReviewedSession(state().session.collections.activeSession,{bundlePlan});
    }
+  }else if(tracked&&!starting){
+   need(args.action==='done'&&ruleKey===binding.augmentedRules,'RULES_CHANGED');
+   verifyReviewedSession(state().session.collections.activeSession,binding);
   }else need(args.action!=='finish_without_optionals','OPTIONAL_PLAN_UNAVAILABLE');
   need(ruleKey===binding.rules||(!starting&&ruleKey===binding.augmentedRules),'RULES_CHANGED');
-  return {rules,ruleKey,bundlePlan};
+  return {rules,ruleKey,bundlePlan,tracked};
  }
- function verifyReviewedSession(raw,plan){
-  if(plan)need(verifyBundleSession(raw,plan,{complete:true}),'BUNDLE_SESSION_UNVERIFIED');
+ function installedMods(){return state().persistent?.mods?.[binding.gameId];}
+ function verifyReviewedSession(raw,{bundlePlan,trackedPlan}){
+  if(bundlePlan)need(verifyBundleSession(raw,bundlePlan,{complete:true}),'BUNDLE_SESSION_UNVERIFIED');
+  if(trackedPlan)need(verifyTrackedSession(raw,trackedPlan,installedMods(),{complete:true}),'TRACKED_SESSION_UNVERIFIED');
  }
  function validate(args){
   need(prepared&&prepared.requestId===args.requestId&&!prepared.consumed,'PREPARATION_REQUIRED');
@@ -142,9 +155,11 @@ function createCollectionWizardController(api,options){
    requireObservedSession();
    const raw=state().session.collections.activeSession;
    need(completedSessionProof(raw)===prepared.completedSession,'SESSION_MEMBERS_CHANGED');
-   verifyReviewedSession(raw,prepared.bundlePlan);
+   verifyReviewedSession(raw,prepared);
   }
   if(prepared.bundlePlan)requireMissingOptional(prepared.bundlePlan);
+  prepared.trackedPlan?.revalidate();
+  prepared.verifyPatchTargets?.();
   need(stable(rawOwner(args.modId).rules??[])===prepared.rules,'RULES_CHANGED');
   need(stable(state().persistent.downloads.files[args.archiveId].modInfo)===prepared.downloadInfo,'DOWNLOAD_METADATA_CHANGED');
   need(d.candidate&&d.candidate.element===prepared.element&&d.candidate.modal===prepared.modal,'DOM_REPLACED');
@@ -180,6 +195,42 @@ function createCollectionWizardController(api,options){
    return match?{...rule,extra:{...rule.extra,fileName:match.file.uri}}:rule;
   });
  }
+ async function prepareTracked(args,rules,projectedRules,proveArchive){
+  need(typeof proveArchive==='function','TRACKED_ARCHIVE_VERIFIER_UNAVAILABLE');
+  const digest=args.trackedReviewSHA256;
+  const root=options.reviewRoot??path.join(require('./paths.cjs').build,'collection-review');
+  const review=readTrackedReview(root,digest);
+  const pins=reviewedTrackedPins(review,rules);
+  const installationPath=rawOwner(args.modId).installationPath;
+  const archive=await proveArchive({downloadId:args.archiveId,size:review.candidateArchiveBytes,sha256:review.candidateArchiveSHA256});
+  const staged=await proveStagedReview(args.stagingPath,installationPath,review);
+  const members=await proveTrackedDownloads({rules,readState:state,selectors,util,pins,proveArchive});
+  const byTag=rows=>new Map(rows.map(rule=>[rule.reference.tag,JSON.parse(JSON.stringify(rule))]));
+  return {digest,bindings:members.bindings,rules:byTag(rules),augmentedRules:byTag(projectedRules),patches:review.patches,
+   revalidate(){
+    need(rawOwner(args.modId).installationPath===installationPath,'TRACKED_REVIEW_OWNER_PATH_CHANGED');
+    archive();staged();members.revalidate();
+   }};
+ }
+ async function provePatchTargets(args,raw,trackedPlan){
+  verifyReviewedSession(raw,{trackedPlan});
+  const owners=new Map();
+  for(const patch of trackedPlan.patches){
+   const id=raw.mods['requires_'+patch.tag].modId;
+   const owner=installedMods()[id];
+   if(!owners.has(id))owners.set(id,{installationPath:owner.installationPath,stagedRootFiles:Object.create(null)});
+   owners.get(id).stagedRootFiles[patch.destination.replaceAll('\\','/')]=patch.targetSHA256;
+  }
+  const verify=[];
+  for(const [id,owner] of owners){
+   const revalidate=await proveStagedReview(args.stagingPath,owner.installationPath,owner);
+   verify.push(()=>{
+    need(installedMods()[id]?.installationPath===owner.installationPath,'TRACKED_REVIEW_OWNER_PATH_CHANGED');
+    revalidate();
+   });
+  }
+  return ()=>verify.forEach(revalidate=>revalidate());
+ }
  function checkTransition(args){
   need(prepared?.consumed&&prepared.requestId===args.requestId,'CLICK_REQUIRED');
   const {n}=observe();
@@ -203,22 +254,24 @@ function createCollectionWizardController(api,options){
     requireMissingOptional(prepared.bundlePlan);
     return rules===prepared.augmentedRules&&verifyBundleSession(raw,prepared.bundlePlan);
    }
+   if(prepared.trackedPlan)return rules===prepared.augmentedRules&&verifyTrackedSession(raw,prepared.trackedPlan,installedMods());
    return true;
   }
   need(n.pendingDialogCount===0,'NATIVE_DIALOG_PENDING');
   if(raw!==undefined){
    need(raw.sessionId===prepared.sessionId,'SESSION_IDENTITY_CHANGED');
    need(completedSessionProof(raw)===prepared.completedSession,'SESSION_MEMBERS_CHANGED');
-   verifyReviewedSession(raw,prepared.bundlePlan);
+   verifyReviewedSession(raw,prepared);
    return false;
   }
   if(prepared.bundlePlan){
    requireMissingOptional(prepared.bundlePlan);
    need(prepared.closeEvents===1,'BUNDLE_NATIVE_CLOSE_UNVERIFIED');
   }
+  if(prepared.trackedPlan)need(prepared.closeEvents===1,'TRACKED_NATIVE_CLOSE_UNVERIFIED');
   const c=state().session.collections,h=c.sessionHistory?.[prepared.sessionId];
   need(c.lastActiveSessionId===prepared.sessionId&&h&&completedSessionProof(h)===prepared.completedSession,'FINISH_HISTORY_UNVERIFIED');
-  verifyReviewedSession(h,prepared.bundlePlan);
+  verifyReviewedSession(h,prepared);
   // Redux history can update before React removes the closing modal.
   // Keep polling the same verified session until its native view is gone.
   return dom(n).status==='idle';
@@ -262,7 +315,7 @@ function createCollectionWizardController(api,options){
      phase:d.phase??null,action:d.phase==='start'?'install_now'
       :d.phase==='finish'?(binding.bundlePlan?.optionalId===undefined?'done':'finish_without_optionals'):null,sourceAdmitted:true,bindingReady:true});
     validateCollectionWizard({expected:out,native:n,dom:d,binding});
-    validateActionRules(out,readProof.hostVersion);
+    validateActionRules(out,readProof.hostVersion,true);
     out.status='ready';out.reason='COLLECTION_WIZARD_PREFLIGHT_REQUIRED';
     // Readiness never substitutes for asynchronous metadata/source preparation.
    }catch(e){out.reason=/^COLLECTION_WIZARD_[A-Z0-9_]+$/.test(e.message)?e.message:
@@ -271,24 +324,28 @@ function createCollectionWizardController(api,options){
    });
    readQueue=work.catch(()=>{});return work;
   },
-  async prepare(args){
+  async prepare(args,proveArchive){
    await initialized;need(!prepared?.consumed||prepared.completed,'ACTION_ALREADY_CONSUMED');
    need(positive(args.collectionId)&&positive(args.revisionId)&&positive(args.revisionNumber),'REMOTE_IDENTITY_INVALID');
    proof=await admit();const {n,d}=observe();validateCollectionWizard({expected:args,native:n,dom:d,binding});
    need(d.candidate,'DOM_ACTION_UNAVAILABLE');
-   const {rules,ruleKey,bundlePlan}=validateActionRules(args,proof.hostVersion);
+   const {rules,ruleKey,bundlePlan,tracked}=validateActionRules(args,proof.hostVersion);
    const downloadInfo=stable(state().persistent.downloads.files[args.archiveId].modInfo);
    const revision=args.action==='install_now'?await versionPreflight(args):null;
    const raw=state().session.collections.activeSession;
+   const projected=revision?rulesAfterStart(bundlePlan?.rules??rules,revision):rules;
+   const trackedPlan=tracked?(revision?await prepareTracked(args,rules,projected,proveArchive):binding.trackedPlan):undefined;
+   const verifyPatchTargets=trackedPlan&&!revision?await provePatchTargets(args,raw,trackedPlan):undefined;
    prepared={requestId:args.requestId,action:args.action,consumed:false,completed:false,element:d.candidate.element,modal:d.candidate.modal,
-    rules:ruleKey,downloadInfo,augmentedRules:revision?stable(rulesAfterStart(bundlePlan?.rules??rules,revision)):ruleKey,
+    rules:ruleKey,downloadInfo,augmentedRules:stable(projected),
     oldSessions:new Set(Object.keys(state().session.collections.sessionHistory??{})),sessionId:raw?.sessionId,
-    bundlePlan:bundlePlan?structuredClone(bundlePlan):null,closeEvents:0,
+    bundlePlan:bundlePlan?structuredClone(bundlePlan):null,trackedPlan,verifyPatchTargets,closeEvents:0,
     completedSession:args.action==='install_now'?null:completedSessionProof(raw)};
    validate(args);
    if(args.action==='install_now'){
     binding.augmentedRules=prepared.augmentedRules;
     binding.bundlePlan=prepared.bundlePlan;
+    binding.trackedPlan=trackedPlan;
    }
   },
   validate,
@@ -302,9 +359,10 @@ function createCollectionWizardController(api,options){
     await new Promise(resolve=>setTimeout(resolve,Math.min(options.pollMs??100,Math.ceil(remaining))));
    }
    return Object.fromEntries([...['modId','archiveId','collectionId','revisionId','revisionNumber','action'].map(k=>[k,args[k]]),
+    ...(prepared.trackedPlan?[['trackedReviewSHA256',prepared.trackedPlan.digest]]:[]),
     ['transition',args.action==='install_now'?'started':'finished'],['nativeTransitionVerified',true]]);
   },
-  verifyTransition(args,result){admit.revalidate(proof);need(checkTransition(args),'TRANSITION_UNVERIFIED');need(result.nativeTransitionVerified===true,'TRANSITION_UNVERIFIED');prepared.completed=true;return true;},
+  verifyTransition(args,result){admit.revalidate(proof);prepared.trackedPlan?.revalidate();prepared.verifyPatchTargets?.();need(checkTransition(args),'TRANSITION_UNVERIFIED');need(result.nativeTransitionVerified===true,'TRANSITION_UNVERIFIED');prepared.completed=true;return true;},
   committed(args){
    // A new epoch starts only AFTER the shared guard published its receipt and
    // released the mutation lock. Never clear an uncertain action in memory.

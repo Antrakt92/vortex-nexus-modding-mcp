@@ -1,7 +1,75 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
 const {createCollectionWizardController,getCollectionWizardController}=require('./collection-wizard-controller.cjs');
-function fixture(hostVersion){
+const fs=require('node:fs'),path=require('node:path'),{createHash}=require('node:crypto');
+const {fixtureDirectory}=require('./test-fixture-directory.cjs');
+
+async function trackedFixture(t){
+ const root=fixtureDirectory(t,path.join(require('./paths.cjs').workspace,'local-state','vortex-agent-tests'),'tracked-wizard-');
+ const f=fixture('2.11.0',{reviewRoot:root,transitionTimeoutMs:200});
+ const {gameId}=f.args,tag='reviewed',modId=112,fileId=394,destination='r6/scripts/test.reds';
+ const archiveSHA='a'.repeat(64),memberSHA='b'.repeat(64),originalMD5='c'.repeat(32),originalCRC32='1234ABCD';
+ const write=(name,bytes)=>{
+  const file=path.join(root,...name.split('/'));
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,bytes);
+  return {file,hash:createHash('sha256').update(bytes).digest('hex')};
+ };
+ const recipe=write('collection-owner/collection.json','{}');
+ const assetPath='patches/exact-owner/'+destination+'.diff';
+ const asset=write('collection-owner/'+assetPath,'delta');
+ const target=write('exact-owner/'+destination,'patched');
+ const review={schema:'required-nexus-collection-review/1',candidateArchiveSHA256:archiveSHA,candidateArchiveBytes:12,
+  recipeSHA256:recipe.hash,stagedRootFiles:{'collection.json':recipe.hash,[assetPath]:asset.hash},
+  required:[{index:0,tag,modId,fileId,archiveBytes:345,originalSHA256:memberSHA,originalMD5,fileList:[]}],
+  patches:[{tag,modId,fileId,destination,assetPath,originalCRC32,assetSHA256:asset.hash,targetSHA256:target.hash}]};
+ const bytes=JSON.stringify(review);
+ const trackedReviewSHA256=createHash('sha256').update(bytes).digest('hex');
+ write(trackedReviewSHA256+'.json',bytes);
+ f.owner.installationPath='collection-owner';
+ f.owner.rules=[{type:'requires',phase:0,reference:{gameId,tag,versionMatch:'1.2.3',fileMD5:originalMD5,fileSize:345,
+  repo:{repository:'nexus',campaign:'collection',gameId,modId,fileId}},extra:{},patches:{[destination]:originalCRC32}}];
+ f.s.persistent.mods[gameId][tag]={state:'installed',archiveId:'member-archive',installationPath:'exact-owner'};
+ f.s.persistent.downloads.files['member-archive']={state:'finished',game:[gameId],size:345,fileMD5:originalMD5,
+  localPath:'member.7z',modInfo:{nexus:{ids:{gameId,modId,fileId}}}};
+ const requests=[];
+ const prove=async arg=>{requests.push(arg);return ()=>{};};
+ const start={...f.args,trackedReviewSHA256,stagingPath:root};
+ const done={...start,requestId:'done_request',action:'done'};
+ await f.c.initialized;f.install();
+ return {f,start,done,prove,requests,target,asset,archiveSHA,memberSHA};
+}
+
+test('tracked wizard binds one review across Start and Done and verifies native owners and patched bytes',async t=>{
+ const {f,start,done,prove,requests,target,archiveSHA,memberSHA}=await trackedFixture(t);
+ await f.c.prepare(start,prove);
+ assert.deepEqual(requests,[{downloadId:'archive',size:12,sha256:archiveSHA},{downloadId:'member-archive',size:345,sha256:memberSHA}]);
+ f.c.click(start);
+ f.c.verifyTransition(start,await f.c.waitForTransition(start));
+ f.mode='finish';
+ assert.equal((await f.c.readiness()).status,'ready');
+ await assert.rejects(f.c.prepare({...done,trackedReviewSHA256:undefined},prove),/TRACKED_REVIEW_CHANGED/);
+ f.s.persistent.mods.cyberpunk2077.reviewed.archiveId='other';
+ await assert.rejects(f.c.prepare(done,prove),/TRACKED_SESSION_UNVERIFIED/);
+ f.s.persistent.mods.cyberpunk2077.reviewed.archiveId='member-archive';
+ fs.writeFileSync(target.file,'wrong');
+ await assert.rejects(f.c.prepare(done,prove),/TRACKED_REVIEW_STAGED_CHANGED/);
+ assert.equal(f.clicks,1);
+ fs.writeFileSync(target.file,'patched');
+ await f.c.prepare(done,prove);
+ f.c.click(done);
+ assert.equal(f.c.verifyTransition(done,await f.c.waitForTransition(done)),true);
+ assert.equal(f.clicks,2);
+});
+
+test('a changed staged patch prevents the prepared native Install Now click',async t=>{
+ const {f,start,prove,asset}=await trackedFixture(t);
+ await f.c.prepare(start,prove);
+ fs.writeFileSync(asset.file,'changed');
+ assert.throws(()=>f.c.click(start),/TRACKED_REVIEW_STAGED_CHANGED/);
+ assert.equal(f.clicks,0);
+});
+function fixture(hostVersion,extraOptions={}){
  const gameId='cyberpunk2077',profileId='profile';
  const s={persistent:{profiles:{profile:{gameId,name:'DEV'}},mods:{[gameId]:{}},downloads:{files:{}},nexus:{userInfo:{userId:1}}},
  settings:{profiles:{nextProfileId:profileId}},session:{collections:{sessionHistory:{}},notifications:{dialogs:[]}}};
@@ -40,7 +108,7 @@ function fixture(hostVersion){
  {status:'observed',phase:mode==='start'?'start':'finish',name:'Our Collection',revisionLabel:'Revision 13',selectedProfileLabel:mode==='start'?'DEV (Current)':null,
  buttons:mode==='start'?[{action:'later',enabled:true},{action:'install_now',enabled:true}]:mode==='optionalFinish'
  ?['no_thanks','view_optionals','install_optionals'].map(action=>({action,enabled:true}))
- :[{action:'done',enabled:true}],candidate:{element,modal}}};
+ :[{action:'done',enabled:true}],candidate:{element,modal}},...extraOptions};
  const args={requestId:'wizard_request_1',gameId,profileId,modId:'owner',archiveId:'archive',collectionId:123,revisionId:456,revisionNumber:13,action:'install_now'};
  const c=createCollectionWizardController(api,options);
  function install(){s.persistent.mods[gameId].owner=owner;s.persistent.downloads.files.archive={state:'finished',modInfo:{nexus:{revisionInfo:revision,ids:{collectionId:123,revisionId:456,revisionNumber:13,collectionSlug:'ours'}}}};mode='start';api.events.emit('did-install-mod',gameId,'archive','owner');}
@@ -217,6 +285,24 @@ test('stock 2.11 holds empty, optional and customized bundled dependencies befor
  const f=fixture('2.11.0');f.owner.rules=[bundled];await f.c.initialized;f.install();
  assert.equal((await f.c.readiness()).status,'ready');await f.c.prepare(f.args);f.c.click(f.args);
  const started=await f.c.waitForTransition(f.args);assert.equal(started.transition,'started');assert.equal(f.clicks,1);
+});
+
+test('stock 2.11 reports a tracked Nexus holding reason before any native effect', async () => {
+ const f=fixture('2.11.0'), gameId=f.args.gameId, fileMD5='a'.repeat(32);
+ f.owner.rules=[{type:'requires',phase:0,extra:{},reference:{
+  gameId,tag:'tracked',versionMatch:'1.0.1',fileSize:42,fileMD5,
+  repo:{repository:'nexus',campaign:'collection',gameId,modId:'34592',fileId:'163740'},
+ }}];
+ await f.c.initialized;f.install();
+ assert.equal((await f.c.readiness()).reason,'COLLECTION_WIZARD_REQUIRED_TRACKED_DOWNLOAD_MISSING');
+ f.s.persistent.downloads.files.original={state:'finished',game:[gameId],size:42,fileMD5,
+  modInfo:{nexus:{ids:{gameId,modId:34592,fileId:163740}}}};
+ const held=await f.c.readiness();
+ assert.equal(held.status,'held');
+ assert.equal(held.reason,'COLLECTION_WIZARD_REQUIRED_TRACKED_DISK_PROOF_REQUIRED');
+ assert.equal(held.writesAvailable,false);
+ await assert.rejects(f.c.prepare(f.args),/REQUIRED_TRACKED_DISK_PROOF_REQUIRED/);
+ assert.equal(f.clicks,0);
 });
 
 test('stock 2.11 admits two distinct required bundled ZIPs',async()=>{

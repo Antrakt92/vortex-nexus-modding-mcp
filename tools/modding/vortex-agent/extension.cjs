@@ -61,6 +61,7 @@ function register(server, api, options = {}) {
     revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     action: z.enum(['install_now', 'done', 'finish_without_optionals', 'update_current_profile', 'download_update', 'cancel', 'ignore_dependencies']).optional(), transition: z.enum(['started', 'finished']).optional(),
     nativeTransitionVerified: z.literal(true).optional(),
+    trackedReviewSHA256: pins.sha256.optional(),
     gameId: id.optional(), profileId: id.optional(), dialogId: id.optional(), sessionId: z.string().min(1).max(512).optional(),
     memberKey: z.string().min(1).max(512).optional(), oldModIds: z.array(z.string().min(1).max(512)).min(1).max(100).optional(), nativeDialogDismissalVerified: z.literal(true).optional(), installationCompleted: z.literal(false).optional(),
     oldModId: id.optional(), collectionSlug: id.optional(), nativePromptDismissalVerified: z.literal(true).optional(),
@@ -136,8 +137,9 @@ function register(server, api, options = {}) {
     collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     revisionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    trackedReviewSHA256: pins.sha256.optional(),
     action: z.enum(['install_now', 'done', 'finish_without_optionals']) }, operations.advance_collection_wizard, true,
-    'Advance a source-admitted collection wizard through Install Now, Done or explicit No Thanks on the reviewed bundle route. Requires active context, filesystem pins and a unique requestId. Confirms the native transition. Verify installed files and deployment separately. Reconcile uncertain effects before retry.');
+    'Advance a source-admitted collection wizard. The tracked required-only route takes the same trackedReviewSHA256 for Install Now and Done. The reviewed bundle route supports explicit No Thanks. Requires active context, filesystem pins and a unique requestId. Verify deployment separately. Reconcile uncertain effects before retry.');
   add('read_collection_update_prompt', {}, () => updatePrompt.readiness(), false,
     'Read one source-admitted stock collection Download update prompt observed from its genuine collection-update epoch. No download, revision archive or installation proof.');
   add('advance_collection_update_prompt', { ...write, oldModId: id, collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
