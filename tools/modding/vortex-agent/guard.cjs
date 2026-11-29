@@ -407,6 +407,11 @@ function createOperations(api, actions, selectors, options = {}) {
       return result;
       }).then(result => { wizard.committed?.(args); return result; });
     },
+    stage_reviewed_collection: args => mutate('stage_reviewed_collection', args, (effect, beforeCompletion) => {
+      insist(typeof options.privateCollectionStage === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
+      return options.privateCollectionStage(args, effect, beforeCompletion,
+        ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog));
+    }),
     advance_collection_update_prompt: args => {
       const prompt = options.updatePrompt;
       insist(prompt && ['prepare','validate','click','waitForTransition','verifyTransition'].every(key=>typeof prompt[key] === 'function'),

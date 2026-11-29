@@ -23,6 +23,19 @@ test('a tracked completion must retain the exact digest from the durable attempt
  assert.equal(R.validCompletion({...completion(a),trackedReviewSHA256:'b'.repeat(64)},a),false);
  assert.equal(R.validParameters({...a.parameters,action:'finish_without_optionals'},a.operation),false);
 });
+test('private collection stage receipts verify the disabled owner and exact reviewed digest',()=>{
+ const a=attempt(), trackedReviewSHA256='b'.repeat(64);
+ a.operation='stage_reviewed_collection';
+ for(const key of ['archiveId','collectionId','revisionId','revisionNumber','action'])delete a.parameters[key];
+ a.parameters.trackedReviewSHA256=trackedReviewSHA256;
+ const c={...a,at:'2030-01-01T00:00:01.000Z',operationCompleted:true,diskDeploymentVerified:false,verificationRequired:R.VERIFICATION,
+  modId:a.parameters.modId,downloadId:'tracked-new',enabled:false,installedRecordVerified:true,payloadFilesVerified:2,trackedReviewSHA256};
+ delete c.parameters;
+ assert.equal(R.validCompletion(c,a),true);
+ assert.equal(R.validCompletion({...c,enabled:true},a),false);
+ assert.equal(R.validCompletion({...c,trackedReviewSHA256:'c'.repeat(64)},a),false);
+ assert.equal(R.validCompletion({...c,diskDeploymentVerified:true},a),false);
+});
 for(const key of ['modId','archiveId','collectionId','revisionId','revisionNumber','action'])test('completion mismatched '+key+' refuses',()=>{const a=attempt(),c=completion(a);c[key]=typeof c[key]==='number'?c[key]+1:'other';assert.equal(R.validCompletion(c,a),false);});
 for(const [name,mutate]of [
  ['transition',c=>c.transition='finished'],['native verification false',c=>c.nativeTransitionVerified=false],['missing native verification',c=>delete c.nativeTransitionVerified],

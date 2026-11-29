@@ -1,0 +1,139 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
+const { build } = require('./paths.cjs');
+const { validDownloadId } = require('./download-identity.cjs');
+const { readTrackedReview, provePrivateCollectionRoot, proveStagedReview, reviewedTrackedPins } = require('./collection-wizard-tracked.cjs');
+
+const need = (condition, code) => { if (!condition) throw Error('COLLECTION_WIZARD_PRIVATE_' + code); };
+
+function verifyRootInventory(root, expected) {
+  const paths = new Set(Object.keys(expected));
+  const directories = new Set();
+  for (const name of paths) {
+    const parts = name.split('/');
+    for (let i = 1; i < parts.length; i++) directories.add(parts.slice(0, i).join('/'));
+  }
+  function enumerate(relative) {
+    for (const entry of fs.readdirSync(path.join(root, relative), { withFileTypes: true })) {
+      const name = relative ? relative + '/' + entry.name : entry.name;
+      if (entry.isDirectory()) {
+        need(directories.has(name), 'STAGED_INVENTORY_CHANGED');
+        enumerate(name);
+      } else need(entry.isFile() && paths.delete(name), 'STAGED_INVENTORY_CHANGED');
+    }
+  }
+  enumerate('');
+  need(!paths.size, 'STAGED_INVENTORY_CHANGED');
+}
+
+async function nativeCallback(api, event, args) {
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(Error('COLLECTION_WIZARD_PRIVATE_NATIVE_TIMEOUT')), 45000);
+      const callback = (error, value) => error ? reject(Error('COLLECTION_WIZARD_PRIVATE_NATIVE_FAILED')) : resolve(value);
+      need(api.events.emit(event, ...args(callback)), 'NATIVE_LISTENER_MISSING');
+    });
+  } finally { clearTimeout(timer); }
+}
+
+function createPrivateCollectionStage(api, admit, root = build) {
+  return async (args, effect, beforeCompletion, proveArchive) => {
+    const admission = await admit();
+    need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
+    const review = readTrackedReview(path.join(root, 'collection-review'), args.trackedReviewSHA256);
+    const source = provePrivateCollectionRoot(path.join(root, 'collection-inbox'), args.modId, review);
+    const name = path.basename(source.file);
+    const game = args.gameId;
+    const ownerPath = path.join(args.stagingPath, args.modId);
+    const deployment = path.join(args.gamePath, 'vortex.deployment.json');
+    function deploymentManifest() {
+      const info = fs.lstatSync(deployment, { throwIfNoEntry: false });
+      if (!info) return null;
+      need(info.isFile() && info.size > 0 && info.size <= 16 * 1024 * 1024
+        && path.relative(deployment, fs.realpathSync(deployment)) === '', 'DEPLOYMENT_UNVERIFIABLE');
+      return fs.readFileSync(deployment);
+    }
+    const deploymentBefore = deploymentManifest();
+    function capture() {
+      const state = api.getState();
+      return {
+        mods: state.persistent.mods?.[game] ?? {},
+        profiles: state.persistent.profiles,
+        downloads: state.persistent.downloads.files,
+      };
+    }
+    const initial = structuredClone(capture());
+    function quiet() {
+      admit.revalidate(admission);
+      source.revalidate();
+      const { session, settings } = api.getState();
+      need(session.collections && session.collections.activeSession === undefined && session.notifications?.dialogs?.length === 0
+        && settings.profiles?.nextProfileId === args.profileId, 'HOST_BUSY');
+      const observed = deploymentManifest();
+      need(observed === deploymentBefore || (observed && deploymentBefore && observed.equals(deploymentBefore)),
+        'DEPLOYMENT_CHANGED');
+    }
+    function noOwner() {
+      need(!fs.existsSync(ownerPath) && !fs.existsSync(ownerPath + '.installing')
+        && !Object.keys(capture().mods).some(id => id.toLowerCase() === args.modId.toLowerCase()),
+      'ROOT_COLLISION');
+    }
+    quiet();
+    noOwner();
+    need(!Object.values(initial.downloads).some(row => row.localPath?.toLowerCase() === name.toLowerCase()),
+      'DOWNLOAD_COLLISION');
+    need(!fs.existsSync(path.join(args.downloadPath, name)) && !fs.existsSync(path.join(args.downloadPath, name + '.part')),
+      'DOWNLOAD_COLLISION');
+    const ids = await effect(() => nativeCallback(api, 'import-downloads', cb => [[source.file], rows => cb(null, rows), true]), () => {
+      quiet(); noOwner(); need(isDeepStrictEqual(capture(), initial), 'BASELINE_CHANGED');
+      need(!fs.existsSync(path.join(args.downloadPath, name)) && !fs.existsSync(path.join(args.downloadPath, name + '.part')),
+        'DOWNLOAD_COLLISION');
+    });
+    need(Array.isArray(ids) && ids.length === 1 && validDownloadId(ids[0]) && !Object.hasOwn(initial.downloads, ids[0]),
+      'IMPORT_ID_UNVERIFIED');
+    const [downloadId] = ids;
+    const deadline = performance.now() + 15000;
+    while (capture().downloads[downloadId]?.state !== 'finished') {
+      need(performance.now() < deadline, 'IMPORT_NOT_SETTLED');
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    const verifyArchive = await proveArchive({ downloadId, size: review.candidateArchiveBytes, sha256: review.candidateArchiveSHA256 });
+    function verifyState(expectRoot) {
+      quiet();
+      verifyArchive();
+      const snapshot = structuredClone(capture());
+      const download = snapshot.downloads[downloadId];
+      need(download?.state === 'finished' && download.localPath === name
+        && isDeepStrictEqual(download.game, [game])
+        && !download.modInfo?.nexus && !download.modInfo?.revisionId, 'IMPORTED_IDENTITY_CHANGED');
+      delete snapshot.downloads[downloadId];
+      if (expectRoot) {
+        const root = snapshot.mods[args.modId];
+        const flag = snapshot.profiles[args.profileId]?.modState[args.modId];
+        need(root?.state === 'installed' && root.type === 'collection' && root.archiveId === downloadId
+          && root.installationPath === args.modId && !fs.existsSync(ownerPath + '.installing')
+          && (flag === undefined || flag.enabled === false), 'ROOT_NOT_DISABLED');
+        reviewedTrackedPins(review, root.rules);
+        delete snapshot.mods[args.modId];
+        delete snapshot.profiles[args.profileId].modState[args.modId];
+      } else noOwner();
+      need(isDeepStrictEqual(snapshot, initial), 'COLLATERAL_STATE_CHANGED');
+    }
+    const modId = await effect(() => nativeCallback(api, 'start-install-download', cb => [
+      downloadId, { allowAutoEnable: false, profileId: args.profileId }, cb,
+    ]), () => verifyState(false));
+    need(modId === args.modId, 'ROOT_IDENTITY_CHANGED');
+    const verifyStaged = await proveStagedReview(args.stagingPath, modId, review);
+    const verify = () => { verifyState(true); verifyStaged(); verifyRootInventory(ownerPath, review.stagedRootFiles); };
+    verify();
+    beforeCompletion(verify);
+    return { modId, downloadId, trackedReviewSHA256: args.trackedReviewSHA256, enabled: false,
+      installedRecordVerified: true, payloadFilesVerified: Object.keys(review.stagedRootFiles).length };
+  };
+}
+
+module.exports = { createPrivateCollectionStage };

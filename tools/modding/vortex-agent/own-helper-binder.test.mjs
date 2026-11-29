@@ -9,6 +9,10 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { inspectOwnZip, prepareOwnHelper, SUPPORTED_FAMILY, LIMITS } from './own-helper-binder.mjs';
 import { verifyHelper, createHelperContents } from './prepare-native-helper.mjs';
+import { inspectCollectionZip } from './own-zip.cjs';
+import { createPrivateCollectionStage } from './private-collection-stage.cjs';
+import { fixtureDirectory } from './test-fixture-directory.cjs';
+import { EventEmitter } from 'node:events';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), scratch = path.resolve(here, '../../../local-state');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -62,6 +66,81 @@ function fixture(t) {
     args: () => ({ reference: process.env.VORTEX_OWN_HELPER_REFERENCE ?? path.join(root, 'no-reference'),
       planFile, output, planSHA256: save() }) };
 }
+
+test('reviewed collection ZIP accepts the exact root recipe and UTF-8 patches only', () => {
+  const name = 'patches/Player Faces — selected textures/archive/pc/mod/face.archive.diff';
+  const entries = [{ name: 'collection.json', content: '{}' }, { name, flags: 0x800 }];
+  const { payload, crcVerified } = inspectCollectionZip(zip(entries));
+  assert.deepEqual({ ...payload }, { 'collection.json': sha(Buffer.from('{}')), [name]: sha(Buffer.from('payload')) });
+  assert.equal(crcVerified, true);
+  assert.throws(() => inspectOwnZip(zip(entries)), /OWN_BINDER_UNSAFE_PAYLOAD_PATH/);
+  assert.throws(() => inspectCollectionZip(zip([entries[1]])), /COLLECTION_ZIP_RECIPE_REQUIRED/);
+});
+
+test('reviewed collection ZIP refuses unexpected members, unsafe paths and unflagged Unicode', () => {
+  const recipe = { name: 'collection.json' };
+  for (const entry of [
+    { name: 'r6/scripts/example.reds' },
+    { name: 'patches/../elsewhere.diff' },
+    { name: 'patches/bad:stream.diff' },
+    { name: 'patches/Player Faces — selected textures/a.diff' },
+  ]) assert.throws(() => inspectCollectionZip(zip([recipe, entry])), /COLLECTION_ZIP_|OWN_BINDER_UNSAFE_PAYLOAD_PATH/);
+});
+
+test('private native stage imports and installs only its disabled root', async t => {
+  const root = fixtureDirectory(t, scratch, 'reviewed-stage-');
+  const gamePath = path.join(root, 'game'), stagingPath = path.join(root, 'stage');
+  const downloadPath = path.join(root, 'downloads'), inbox = path.join(root, 'collection-inbox');
+  const reviewRoot = path.join(root, 'collection-review');
+  for (const dir of [gamePath, stagingPath, downloadPath, inbox, reviewRoot]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(gamePath, 'vortex.deployment.json'), '{"files":[]}');
+  const gameId = 'cyberpunk2077', profileId = 'active', modId = 'test-collection', downloadId = 'newDownload';
+  const name = modId + '.zip', recipe = '{}', bytes = zip([{ name: 'collection.json', content: recipe }]);
+  fs.writeFileSync(path.join(inbox, name), bytes);
+  const recipeHash = sha(Buffer.from(recipe)), md5 = 'a'.repeat(32);
+  const review = { schema: 'required-nexus-collection-review/1', candidateArchiveBytes: bytes.length,
+    candidateArchiveSHA256: sha(bytes), recipeSHA256: recipeHash, stagedRootFiles: { 'collection.json': recipeHash },
+    required: [{ index: 0, tag: 'one', modId: 1, fileId: 2, archiveBytes: 8, originalMD5: md5, originalSHA256: 'b'.repeat(64), fileList: [] }],
+    patches: [] };
+  const body = JSON.stringify(review), trackedReviewSHA256 = sha(Buffer.from(body));
+  fs.writeFileSync(path.join(reviewRoot, trackedReviewSHA256 + '.json'), body);
+  const state = { session: { collections: {}, notifications: { dialogs: [] } }, settings: { profiles: { nextProfileId: profileId } },
+    persistent: { mods: {}, downloads: { files: {} }, profiles: { active: { modState: {} }, dev: { modState: { keep: { enabled: true } } } } } };
+  const events = new EventEmitter();
+  events.on('import-downloads', ([file], cb, copy) => {
+    assert.equal(file, path.join(inbox, name)); assert.equal(copy, true);
+    state.persistent.downloads.files[downloadId] = { state: 'finished', game: [gameId], localPath: name };
+    cb([downloadId]);
+  });
+  events.on('start-install-download', (id, options, cb) => {
+    assert.equal(id, downloadId); assert.deepEqual(options, { allowAutoEnable: false, profileId });
+    const stage = path.join(stagingPath, modId);
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, 'collection.json'), recipe);
+    state.persistent.mods[gameId] = { [modId]: { state: 'installed', type: 'collection', archiveId: downloadId, installationPath: modId,
+      rules: [{ type: 'requires', phase: 0, extra: {}, reference: { tag: 'one', gameId, fileSize: 8, fileMD5: md5,
+        repo: { repository: 'nexus', campaign: 'collection', gameId, modId: 1, fileId: 2 } } }] } };
+    cb(null, modId);
+  });
+  const admit = async () => ({ hostVersion: '2.11.0' });
+  admit.revalidate = () => {};
+  const stage = createPrivateCollectionStage({ getState: () => state, events }, admit, root);
+  let effectCount = 0, completion;
+  const result = await stage({ gameId, profileId, gamePath, stagingPath, downloadPath, modId, trackedReviewSHA256 },
+    (run, eligible) => { eligible(); effectCount++; return run(); }, verify => { completion = verify; },
+    async proof => {
+      assert.deepEqual(proof, { downloadId, size: bytes.length, sha256: sha(bytes) });
+      return () => {};
+    });
+  assert.equal(result.enabled, false);
+  assert.equal(effectCount, 2);
+  assert.doesNotThrow(completion);
+  state.persistent.profiles.dev.modState.keep.enabled = false;
+  assert.throws(completion, /COLLATERAL_STATE_CHANGED/);
+  state.persistent.profiles.dev.modState.keep.enabled = true;
+  fs.writeFileSync(path.join(stagingPath, modId, 'extra.txt'), 'unexpected');
+  assert.throws(completion, /STAGED_INVENTORY_CHANGED/);
+});
 
 test('bounded ZIP proof checks actual bytes, hashes, CRC and the complete payload without extraction', () => {
   const bytes = zip([{ name: 'r6/scripts/Own/a.reds', content: 'first' }, { name: 'bin/x64/Own.dll', content: 'second', method: 0 }]);

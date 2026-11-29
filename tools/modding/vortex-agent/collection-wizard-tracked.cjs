@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { matchingDownloads, positiveId, validDownloadId, catalogFromDisk } = require('./download-identity.cjs');
-const { relativePayloadPath } = require('./own-zip.cjs');
+const { LIMITS, inspectCollectionZip, relativePayloadPath } = require('./own-zip.cjs');
 
 const gameId = 'cyberpunk2077';
 const md5 = /^[a-f0-9]{32}$/i;
@@ -172,6 +172,42 @@ function fileStamp(info) {
   return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 }
 
+function provePrivateCollectionRoot(inbox, modId, review) {
+  requireProof(typeof modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(modId),
+    'PRIVATE_ROOT_ID_INVALID');
+  relativePayloadPath(modId + '.zip');
+  const root = path.resolve(inbox);
+  const file = path.join(root, modId + '.zip');
+  const observe = () => {
+    const info = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    requireProof(info?.isFile() && info.ino !== 0n && info.nlink === 1n
+      && path.relative(root, fs.realpathSync(root)) === '' && path.relative(file, fs.realpathSync(file)) === '',
+    'PRIVATE_ROOT_PATH_CHANGED');
+    return info;
+  };
+  const before = observe();
+  const pinned = fileStamp(before);
+  requireProof(before.size === BigInt(review.candidateArchiveBytes) && before.size <= BigInt(LIMITS.archiveBytes),
+    'PRIVATE_ROOT_SIZE_INVALID');
+  const revalidate = () => requireProof(fileStamp(observe()) === pinned, 'PRIVATE_ROOT_ARCHIVE_CHANGED');
+  const fd = fs.openSync(file, 'r');
+  try {
+    requireProof(fileStamp(fs.fstatSync(fd, { bigint: true })) === pinned, 'PRIVATE_ROOT_ARCHIVE_CHANGED');
+    const bytes = Buffer.alloc(Number(before.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const read = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+      requireProof(read > 0, 'PRIVATE_ROOT_ARCHIVE_CHANGED');
+      offset += read;
+    }
+    requireProof(fileStamp(fs.fstatSync(fd, { bigint: true })) === pinned, 'PRIVATE_ROOT_ARCHIVE_CHANGED');
+    const verified = inspectCollectionZip(bytes);
+    requireProof(verified.sha256 === review.candidateArchiveSHA256
+      && isDeepStrictEqual({ ...verified.payload }, review.stagedRootFiles), 'PRIVATE_ROOT_REVIEW_MISMATCH');
+  } finally { fs.closeSync(fd); }
+  revalidate();
+  return { file, revalidate };
+}
+
 function reviewedTrackedPins(review, rules) {
   const expected = trackedRules(rules);
   requireProof(expected && expected.length === review.required.length, 'TRACKED_REVIEW_MEMBERS_CHANGED');
@@ -322,4 +358,4 @@ function verifyTrackedSession(session, plan, installedMods, { complete = false }
   return true;
 }
 
-module.exports = { trackedDownloadReadiness, proveTrackedDownloads, verifyTrackedSession, readTrackedReview, reviewedTrackedPins, proveStagedReview };
+module.exports = { trackedDownloadReadiness, proveTrackedDownloads, verifyTrackedSession, readTrackedReview, reviewedTrackedPins, proveStagedReview, provePrivateCollectionRoot };
