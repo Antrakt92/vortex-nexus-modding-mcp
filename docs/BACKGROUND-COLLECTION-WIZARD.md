@@ -215,11 +215,16 @@ identity, transfer, replacement of the previous revision and final installation
 need separate verification. Existing v2 receipts record dismissal only. A read of an
 old receipt cannot establish that a native download request was observed.
 
-Stock 2.11.0 fixture tests observed Later exit before acquisition and Download
-Update reach a fixture-owned loopback server with the expected revision. The
-server refused transfer deliberately. A separate guarded test in the hidden
-renderer held the click because the stock prompt had computed opacity zero.
-The changelog uses the Bootstrap modal directly, while the start and finish
-wizard controls use Vortex's overlay wrapper. The readiness response can report
-`COLLECTION_UPDATE_PROMPT_MODAL_NOT_VISIBLE` for a bound prompt. Support for
-the stock 2.11.0 update prompt remains pending.
+Paired fixture runs on stock 2.11.0 verified the guarded Download Update
+transition with the window hidden and unfocused. The changelog uses Bootstrap
+directly. The renderer can report opacity zero on that exact modal root while
+the opening `fade in` classes are present. For the source-admitted 2.11.0
+changelog only, the controller accepts that root state and still checks its
+layout, ancestors, text, button state and competing modals. It does not change
+window focus or styling.
+
+The fixture verified a durable MCP receipt and a matching request to an owned
+loopback server that deliberately refused transfer. A Later control did not
+request any download. The ordinary Vortex profile, process and deployment
+manifest were preserved. Full archive acquisition and collection installation
+still need their own verification.
