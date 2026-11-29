@@ -25,6 +25,13 @@ test('flat readiness retains finite schema, phase, reason and identities', () =>
     assert.deepEqual(safe(held, api(), 'read_collection_wizard'), held);
   }
 });
+test('tracked review digests survive attempt, completion and reconciliation serialization',()=>{
+  const trackedReviewSHA256='a'.repeat(64);
+  const value={...completion(),trackedReviewSHA256,parameters:{...identity(),trackedReviewSHA256}};
+  assert.deepEqual(safe(value,api(),'receipt'),value);
+  assert.deepEqual(safe({completion:value},api(),'reconcile_operation'),{completion:value});
+  assert.throws(()=>safe({...value,trackedReviewSHA256:'bad'},api(),'receipt'),/OPERATIONAL_VALUE_NOT_CURATED/);
+});
 test('explicit No Thanks remains distinct from Done in readiness, receipts and reconciliation', () => {
   const action = 'finish_without_optionals';
   const read = { ...readiness(), action, phase: 'finish' };

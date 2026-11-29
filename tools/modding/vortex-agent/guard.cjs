@@ -398,7 +398,7 @@ function createOperations(api, actions, selectors, options = {}) {
         insist(value !== false, code);
         return value;
       };
-      await wizard.prepare(args);
+      await wizard.prepare(args, ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog));
       check(args);
       await effect(() => sync(() => wizard.click(args), 'COLLECTION_WIZARD_CLICK_MUST_BE_SYNCHRONOUS'),
         () => sync(() => wizard.validate(args), 'COLLECTION_WIZARD_VALIDATION_MUST_BE_SYNCHRONOUS'));

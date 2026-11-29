@@ -207,6 +207,7 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
   }
   if (kind === 'parameters') {
+    if (trail.length === 1 && trail[0] === 'trackedReviewSHA256') return 'sha256';
     if (trail.length === 1 && trail[0] === 'archivePath') return 'absolutePath';
     if (trail.length === 1 && ['gameId', 'profileId', 'requestId', 'downloadId', 'sha256'].includes(trail[0])) return trail[0];
     if (trail.length === 1 && trail[0] === 'modId') return 'modId';
@@ -219,6 +220,7 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
   }
   if (kind === 'receipt' || kind === 'operation_status' || OPERATIONS.has(kind)) {
+    if (trail.length === 1 && trail[0] === 'trackedReviewSHA256') return 'sha256';
     if (trail.length === 1 && trail[0] === 'oldModIds') return 'dialogOldModIds';
     if (trail.length === 2 && trail[0] === 'oldModIds' && /^\d+$/.test(trail[1])) return 'modId';
     if (trail[0] === 'parameters') return operational('parameters', trail.slice(1));

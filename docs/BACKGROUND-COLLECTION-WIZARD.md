@@ -50,6 +50,31 @@ simple bundle rules. Nexus downloads, binary patches, file overrides and custom
 installer selections require separate qualification. Collection version warnings
 and Download Update also have separate source admission.
 
+For an exact, required-only Nexus recipe, readiness distinguishes missing,
+ambiguous, unfinished and mismatched tracked downloads. A metadata-complete
+collection remains held as `COLLECTION_WIZARD_REQUIRED_TRACKED_DISK_PROOF_REQUIRED`
+until the caller submits the reviewed plan to `advance_collection_wizard`.
+Save a reviewed `required-nexus-collection-review/1` manifest in
+`local-state/vortex-agent-build/collection-review/<sha256>.json` under the
+adapter workspace. Use that same lowercase `trackedReviewSHA256` for
+`install_now` and `done`. The controller requires the exact collection archive,
+staged recipe and patch assets, and finished original archives before starting.
+Before Done it verifies the matching archive owner and staged postimage for
+every reviewed patch. Completion records the review digest and requires the
+native close event and matching session history. Deployment and gameplay
+require separate checks. The readiness check performs no download or import.
+
+The exact tracked route passed a paired stock 2.11.0 run with 243 required
+Nexus originals and 103 patch postimages. Both MCP transition receipts and
+all 1,174 deployed file identities were verified. The fixture supplied
+isolated revision metadata and denied public network access. The ordinary
+profile was preserved.
+
+Keep the physical staging root short. In the full fixture a patch worker
+left a file unchanged at a 254-character destination. The same collection
+and patch passed with shorter physical roots. Retain the reviewed archive
+and expected output bytes when repeating a run for this failure.
+
 The paired fixture loads the candidate adapter with the same controller and
 a fixture-owned port/token. It embeds synthetic revision metadata in its own
 collection archive's download record and exercises the actual stock driver
@@ -79,8 +104,8 @@ identity. To run that test, add `--wizard-verify-selected-optional` alongside
 `--wizard-skip-one-optional`. This separate fixture route has no production MCP
 entrypoint.
 
-The binary patch fixture drives the stock renderer separately from the MCP
-wizard, which holds patched rules. For the two owned files, it records the
+The standalone binary patch fixture drives the stock renderer outside the
+tracked Nexus route. For the two owned files, it records the
 original bytes, the deployment observations and the final staging and deployed
 hashes, manifest owners and hardlinks. Run with `--wizard-binary-patch-probe`
 using a short physical fixture workspace. Add

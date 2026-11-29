@@ -14,6 +14,15 @@ function completion(a){
   transition:p.action==='install_now'?'started':'finished',nativeTransitionVerified:true};
 }
 for(const action of ['install_now','done','finish_without_optionals'])test('v2 '+action+' attempt/completion remains exact and accepted',()=>{const a=attempt(action);assert.equal(R.validAttempt(a),true);assert.equal(R.validCompletion(completion(a),a),true);assert.equal(R.VERSION,2);});
+test('a tracked completion must retain the exact digest from the durable attempt',()=>{
+ const a=attempt('done'), digest='a'.repeat(64);
+ a.parameters.trackedReviewSHA256=digest;
+ assert.equal(R.validAttempt(a),true);
+ assert.equal(R.validCompletion(completion(a),a),false);
+ assert.equal(R.validCompletion({...completion(a),trackedReviewSHA256:digest},a),true);
+ assert.equal(R.validCompletion({...completion(a),trackedReviewSHA256:'b'.repeat(64)},a),false);
+ assert.equal(R.validParameters({...a.parameters,action:'finish_without_optionals'},a.operation),false);
+});
 for(const key of ['modId','archiveId','collectionId','revisionId','revisionNumber','action'])test('completion mismatched '+key+' refuses',()=>{const a=attempt(),c=completion(a);c[key]=typeof c[key]==='number'?c[key]+1:'other';assert.equal(R.validCompletion(c,a),false);});
 for(const [name,mutate]of [
  ['transition',c=>c.transition='finished'],['native verification false',c=>c.nativeTransitionVerified=false],['missing native verification',c=>delete c.nativeTransitionVerified],
