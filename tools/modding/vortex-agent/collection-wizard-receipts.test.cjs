@@ -36,6 +36,22 @@ test('private collection stage receipts verify the disabled owner and exact revi
  assert.equal(R.validCompletion({...c,trackedReviewSHA256:'c'.repeat(64)},a),false);
  assert.equal(R.validCompletion({...c,diskDeploymentVerified:true},a),false);
 });
+test('private collection start receipts bind the session and cannot claim installation completion', () => {
+ const a=attempt(), trackedReviewSHA256='b'.repeat(64),downloadId='tracked-root';
+ a.operation='start_reviewed_private_collection';
+ for(const k of ['archiveId','collectionId','revisionId','revisionNumber','action'])delete a.parameters[k];
+ Object.assign(a.parameters,{trackedReviewSHA256,downloadId});
+ const c={...a,at:'2030-01-01T00:00:01.000Z',operationCompleted:true,diskDeploymentVerified:false,verificationRequired:R.VERIFICATION,
+  modId:a.parameters.modId,downloadId,trackedReviewSHA256,sessionId:'native-session',started:true,
+  rejectedUnaddressableVote:true,requiredCount:243,installationCompleted:false};
+ delete c.parameters;
+ assert.equal(R.validAttempt(a),true);
+ assert.equal(R.validCompletion(c,a),true);
+ for (const changes of [{downloadId:'another-root'},{installationCompleted:true},{diskDeploymentVerified:true},
+  {rejectedUnaddressableVote:false},{requiredCount:0},{requiredCount:513},{revisionId:42}]) {
+  assert.equal(R.validCompletion({...c,...changes},a),false);
+ }
+});
 for(const key of ['modId','archiveId','collectionId','revisionId','revisionNumber','action'])test('completion mismatched '+key+' refuses',()=>{const a=attempt(),c=completion(a);c[key]=typeof c[key]==='number'?c[key]+1:'other';assert.equal(R.validCompletion(c,a),false);});
 for(const [name,mutate]of [
  ['transition',c=>c.transition='finished'],['native verification false',c=>c.nativeTransitionVerified=false],['missing native verification',c=>delete c.nativeTransitionVerified],

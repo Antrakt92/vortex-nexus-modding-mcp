@@ -233,6 +233,47 @@ require asking the user again. An unfamiliar question or a held readiness result
 requires diagnosis; it does not authorize replaying the installation.
 
 
+## Start a staged private collection
+
+`start_reviewed_private_collection` accepts the normal write context plus the
+staged root `modId`, its exact `downloadId`, and `trackedReviewSHA256`. It
+requires an admitted fresh Vortex 2.11.0 renderer, an authenticated session,
+the exact disabled local root, and all original tracked downloads with their
+reviewed bytes. The full ordered native rule snapshot is rechecked at dispatch.
+A competing enabled collection in the target profile stops
+the request before native dispatch.
+
+The fixed stock resume event starts the collection driver directly. Its
+durable receipt verifies the target profile and native session, without
+changing other profile flags at the start boundary. The SDK action check
+is armed for that operation and refuses the malformed private vote with no
+revision identity. Genuine revision actions pass through unchanged.
+
+The start receipt records `installationCompleted: false` and supplies a
+`sessionId`. In the same renderer generation,
+`finish_reviewed_private_collection` takes that session ID and the original
+`startRequestId` alongside the context and immutable root pins. It checks
+each required member, its enabled flag in that profile, and its reviewed staged
+patch outputs before clicking
+the exact native Done control. Completion requires the same session's
+terminal history and the native completion event. Game bytes and hardlinks
+still require separate verification.
+
+Stock Vortex can satisfy a required member with an already installed owner
+whose original download record is absent. For a private collection only, the
+digest-pinned review may include `reusedOwners` records with the exact recipe
+`tag`, installed `modId`, historical `archiveId`, and `files` mapping every
+relative staged file to its SHA-256. Derive that mapping from a checked stock
+installation of the canonical original, including any reviewed patch outputs.
+The adapter still verifies every canonical original archive. It independently
+checks the full staged tree before start and rechecks it before Done. Additional
+files, changed archive ownership, different member bindings and hash
+mismatches stop the request. Public revisions still require exact tracked
+archive IDs.
+
+A lost response or an unverified start must be reconciled using the
+original request ID. Do not restart and recreate a session to resolve it.
+
 ## Stock Download update prompt
 
 `read_collection_update_prompt({})` observes the exact stock prelude from its

@@ -11,6 +11,7 @@ import { inspectOwnZip, prepareOwnHelper, SUPPORTED_FAMILY, LIMITS } from './own
 import { verifyHelper, createHelperContents } from './prepare-native-helper.mjs';
 import { inspectCollectionZip } from './own-zip.cjs';
 import { createPrivateCollectionStage } from './private-collection-stage.cjs';
+import { preparePrivateCollectionActivation } from './private-collection-activation.cjs';
 import { fixtureDirectory } from './test-fixture-directory.cjs';
 import { EventEmitter } from 'node:events';
 
@@ -105,7 +106,7 @@ test('private native stage imports and installs only its disabled root', async t
   const body = JSON.stringify(review), trackedReviewSHA256 = sha(Buffer.from(body));
   fs.writeFileSync(path.join(reviewRoot, trackedReviewSHA256 + '.json'), body);
   const state = { session: { collections: {}, notifications: { dialogs: [] } }, settings: { profiles: { nextProfileId: profileId } },
-    persistent: { mods: {}, downloads: { files: {} }, profiles: { active: { modState: {} }, dev: { modState: { keep: { enabled: true } } } } } };
+    persistent: { mods: {}, downloads: { files: {} }, profiles: { active: { gameId, modState: {} }, dev: { modState: { keep: { enabled: true } } } } } };
   const events = new EventEmitter();
   events.on('import-downloads', ([file], cb, copy) => {
     assert.equal(file, path.join(inbox, name)); assert.equal(copy, true);
@@ -126,20 +127,49 @@ test('private native stage imports and installs only its disabled root', async t
   admit.revalidate = () => {};
   const stage = createPrivateCollectionStage({ getState: () => state, events }, admit, root);
   let effectCount = 0, completion;
-  const result = await stage({ gameId, profileId, gamePath, stagingPath, downloadPath, modId, trackedReviewSHA256 },
-    (run, eligible) => { eligible(); effectCount++; return run(); }, verify => { completion = verify; },
-    async proof => {
-      assert.deepEqual(proof, { downloadId, size: bytes.length, sha256: sha(bytes) });
-      return () => {};
-    });
+  const args = { gameId, profileId, gamePath, stagingPath, downloadPath, modId, trackedReviewSHA256 };
+  const proveArchive = async proof => {
+    assert.deepEqual(proof, { downloadId, size: bytes.length, sha256: sha(bytes) });
+    return () => {};
+  };
+  const result = await stage(args,
+    (run, eligible) => { eligible(); effectCount++; return run(); }, verify => { completion = verify; }, proveArchive);
   assert.equal(result.enabled, false);
   assert.equal(effectCount, 2);
   assert.doesNotThrow(completion);
   state.persistent.profiles.dev.modState.keep.enabled = false;
   assert.throws(completion, /COLLATERAL_STATE_CHANGED/);
   state.persistent.profiles.dev.modState.keep.enabled = true;
+  const selectors = { activeGameId: () => gameId, activeProfileId: () => profileId };
+  const prepare = () => preparePrivateCollectionActivation({ getState: () => state, events }, selectors,
+    { ...args, downloadId }, admit, proveArchive, root);
+  await assert.rejects(prepare, /NEXUS_AUTH_REQUIRED/);
+  state.persistent.nexus = { userInfo: {} };
+  const activation = await prepare();
+  assert.equal(activation.targets.length, 1);
+  assert.deepEqual(activation.validate(), activation.targets);
+  state.persistent.mods[gameId].incumbent = { state: 'installed', type: 'collection' };
+  state.persistent.profiles.active.modState.incumbent = { enabled: true };
+  await assert.rejects(prepare, /COMPETING_COLLECTION_ENABLED/);
+  delete state.persistent.profiles.active.modState.incumbent;
+  delete state.persistent.mods[gameId].incumbent;
+  state.session.collections.activeSession = { collectionId: 'another-collection' };
+  assert.throws(activation.validate, /HOST_BUSY/);
+  delete state.session.collections.activeSession;
+  state.persistent.downloads.files[downloadId].modInfo = { ids: { revisionId: 42 } };
+  assert.throws(activation.validate, /LOCAL_ORIGIN_CHANGED/);
+  delete state.persistent.downloads.files[downloadId].modInfo;
+  state.settings.profiles.nextProfileId = 'dev';
+  assert.throws(activation.validate, /LOCAL_ORIGIN_CHANGED/);
+  state.settings.profiles.nextProfileId = profileId;
+  state.persistent.profiles.dev.modState.keep.enabled = false;
+  assert.throws(activation.validate, /ACTIVATION_BASELINE_CHANGED/);
+  state.persistent.profiles.dev.modState.keep.enabled = true;
+  assert.equal(effectCount, 2);
+  delete state.persistent.nexus;
   fs.writeFileSync(path.join(stagingPath, modId, 'extra.txt'), 'unexpected');
   assert.throws(completion, /STAGED_INVENTORY_CHANGED/);
+  assert.throws(activation.validate, /STAGED_INVENTORY_CHANGED/);
 });
 
 test('bounded ZIP proof checks actual bytes, hashes, CRC and the complete payload without extraction', () => {

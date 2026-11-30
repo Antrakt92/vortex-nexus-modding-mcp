@@ -136,4 +136,4 @@ function createPrivateCollectionStage(api, admit, root = build) {
   };
 }
 
-module.exports = { createPrivateCollectionStage };
+module.exports = { createPrivateCollectionStage, verifyRootInventory };

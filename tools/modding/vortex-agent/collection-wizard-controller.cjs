@@ -5,7 +5,7 @@ const {inspect}=require('./collection-wizard-dom.cjs');
 const {observeNative,completedSessionProof}=require('./collection-wizard-native.cjs');
 const {validateCollectionWizard}=require('./collection-wizard-policy.cjs');
 const {prepareBundleRules,verifyBundleSession}=require('./collection-wizard-bundles.cjs');
-const {trackedDownloadReadiness,readTrackedReview,reviewedTrackedPins,proveStagedReview,proveTrackedDownloads,verifyTrackedSession}=require('./collection-wizard-tracked.cjs');
+const {trackedDownloadReadiness,readTrackedReview,reviewedTrackedPins,proveStagedReview,proveTrackedDownloads,verifyTrackedSession,proveTrackedPatchTargets}=require('./collection-wizard-tracked.cjs');
 const {createWizardHostAdmission}=require('./collection-wizard-host.cjs');
 const controllers=new WeakMap();
 const need=(v,code)=>{if(!v)throw Error('COLLECTION_WIZARD_'+code);};
@@ -213,23 +213,7 @@ function createCollectionWizardController(api,options){
    }};
  }
  async function provePatchTargets(args,raw,trackedPlan){
-  verifyReviewedSession(raw,{trackedPlan});
-  const owners=new Map();
-  for(const patch of trackedPlan.patches){
-   const id=raw.mods['requires_'+patch.tag].modId;
-   const owner=installedMods()[id];
-   if(!owners.has(id))owners.set(id,{installationPath:owner.installationPath,stagedRootFiles:Object.create(null)});
-   owners.get(id).stagedRootFiles[patch.destination.replaceAll('\\','/')]=patch.targetSHA256;
-  }
-  const verify=[];
-  for(const [id,owner] of owners){
-   const revalidate=await proveStagedReview(args.stagingPath,owner.installationPath,owner);
-   verify.push(()=>{
-    need(installedMods()[id]?.installationPath===owner.installationPath,'TRACKED_REVIEW_OWNER_PATH_CHANGED');
-    revalidate();
-   });
-  }
-  return ()=>verify.forEach(revalidate=>revalidate());
+  return proveTrackedPatchTargets(args.stagingPath,raw,trackedPlan,installedMods);
  }
  function checkTransition(args){
   need(prepared?.consumed&&prepared.requestId===args.requestId,'CLICK_REQUIRED');

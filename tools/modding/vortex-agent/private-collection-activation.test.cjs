@@ -1,0 +1,224 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const test = require('node:test');
+const { createPrivateCollectionStart, finishPrivateCollection, privateRootDownloadProjection, provePrivateReusedOwners, preparePrivateCollectionActivation } = require('./private-collection-activation.cjs');
+const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
+const { resolveDownload } = require('./download-identity.cjs');
+
+function fixture({ dropVote = false, changeOtherProfile = false } = {}) {
+  const args = { gameId: 'cyberpunk2077', profileId: 'live', modId: 'LocalRoot', downloadId: 'download',
+    trackedReviewSHA256: 'a'.repeat(64) };
+  const { gameId, profileId, modId, downloadId } = args;
+  const profiles = { live: { gameId, modState: {} }, dev: { gameId, modState: { keeper: { enabled: true } } } };
+  const owner = { state: 'installed', type: 'collection', archiveId: downloadId, installationPath: modId };
+  const state = { persistent: { profiles, mods: { [gameId]: { [modId]: owner } }, downloads: { files: {
+    [downloadId]: { state: 'finished', localPath: modId + '.zip', game: [gameId] },
+  } } }, session: { collections: {} }, settings: { profiles: { nextProfileId: profileId } } };
+  const events = new EventEmitter();
+  const api = { getState: () => state, events };
+  const selectors = { activeGameId: () => gameId, activeProfileId: () => profileId };
+  let voteCheck, resumeCalls = 0, complete = null, completionChecks = 0;
+  const guard = createPrivateCollectionVoteGuard({ registerActionCheck: (_, check) => { voteCheck = check; } });
+  events.on('resume-collection', (actualGame, actualOwner) => {
+    assert.equal(actualGame, gameId);
+    assert.equal(actualOwner, modId);
+    resumeCalls++;
+    queueMicrotask(() => {
+      if (!dropVote) assert.equal(voteCheck(state, { type: 'SET_REVISION_PENDING_VOTE',
+        payload: { revisionId: undefined, collectionSlug: undefined, revisionNumber: undefined, time: 1 } }), false);
+      events.emit('will-install-collection', gameId, modId);
+      if (changeOtherProfile) profiles.dev.modState.keeper.enabled = false;
+      profiles.live.modState[modId] = { enabled: true };
+      state.session.collections.activeSession = { gameId, profileId, collectionId: modId, sessionId: 'session',
+        totalRequired: 2, totalOptional: 0 };
+    });
+  });
+  const start = createPrivateCollectionStart(api, selectors, guard);
+  const prepared = { targets: [{}, {}], votesBefore: undefined,
+    profilesBefore: structuredClone(profiles), validate() { completionChecks++; } };
+  return {
+    args, api, selectors, prepared, events, state, start: () => start(args, prepared, async (run, check) => { check(); run(); },
+      check => { complete = check; }, { waitMs: 500 }),
+    get resumeCalls() { return resumeCalls; },
+    get completionChecks() { return completionChecks; },
+    verifyCompletion: () => complete(),
+  };
+}
+
+test('native resume binds the one suppressed vote and exact active session before completion', async () => {
+  const f = fixture();
+  const result = await f.start();
+  assert.equal(result.sessionId, 'session');
+  assert.equal(result.rejectedUnaddressableVote, true);
+  assert.equal(f.resumeCalls, 1);
+  assert.equal(f.completionChecks, 1);
+  assert.doesNotThrow(f.verifyCompletion);
+  f.state.session.collections.activeSession.profileId = 'dev';
+  assert.throws(f.verifyCompletion, /ACTIVATION_SESSION_CHANGED/);
+  await assert.rejects(f.start(), /FRESH_DRIVER_REQUIRED/);
+  assert.equal(f.resumeCalls, 1);
+});
+
+test('remote history refuses start without dispatch', async () => {
+  const f = fixture();
+  f.events.emit('did-download-collection');
+  await assert.rejects(f.start(), /FRESH_DRIVER_REQUIRED/);
+  assert.equal(f.resumeCalls, 0);
+});
+
+test('a missing vote witness or a change in the other profile holds the operation', async () => {
+  await assert.rejects(fixture({ dropVote: true }).start(), /ACTIVATION_SESSION_CHANGED/);
+  await assert.rejects(fixture({ changeOtherProfile: true }).start(), /ACTIVATION_PROFILE_DRIFT/);
+});
+
+test('local root admits the exact owned archive with an unresolvable catalog hint only', () => {
+  const { args, state } = fixture();
+  const row = state.persistent.downloads.files[args.downloadId];
+  row.modInfo = { meta: { gameId: 3333 } };
+  assert.equal(resolveDownload(row, state, {}).ambiguous, true);
+  assert.equal(privateRootDownloadProjection(state, args).ambiguous, false);
+  assert.equal(privateRootDownloadProjection(state, { ...args, modId: 'other' }).ambiguous, true);
+  row.modInfo = { meta: { gameId: 3333, details: { fileId: 100 } } };
+  assert.equal(privateRootDownloadProjection(state, args).ambiguous, true);
+  row.modInfo = { source: 'nexus' };
+  assert.equal(privateRootDownloadProjection(state, args).ambiguous, true);
+});
+
+async function finishFixture() {
+  const f = fixture();
+  const start = await f.start();
+  const { gameId, modId } = f.args;
+  const active = f.state.session.collections.activeSession;
+  const rules = new Map(), bindings = [];
+  active.mods = {};
+  for (const tag of ['one', 'two']) {
+    const rule = { type: 'requires', reference: { tag } };
+    rules.set(tag, rule);
+    bindings.push({ tag, downloadId: tag + '-download' });
+    active.mods['requires_' + tag] = { type: 'requires', rule, status: 'installed', modId: tag };
+    f.state.persistent.mods[gameId][tag] = { state: 'installed', archiveId: tag + '-download' };
+    f.state.persistent.profiles.live.modState[tag] = { enabled: true };
+  }
+  f.api.translate = () => 'Revision 0';
+  f.state.session.notifications = { dialogs: [] };
+  f.prepared.verifyFiles = () => {};
+  f.prepared.proveReused = async () => ({ owners: new Map(), revalidate() {} });
+  let shown = true, clicks = 0, completion;
+  const view = { status: 'observed', phase: 'finish', name: 'Private Collection', revisionLabel: 'Revision 0',
+    buttons: [{ action: 'done', enabled: true }],
+    candidate: { element: { click() {
+      clicks++;
+      f.events.emit('did-install-collection', gameId, modId);
+      Object.assign(f.state.session.collections, { activeSession: undefined, lastActiveSessionId: active.sessionId,
+        sessionHistory: { [active.sessionId]: active } });
+      shown = false;
+    } } } };
+  const binding = { ...f.args, sessionId: start.sessionId, prepared: f.prepared,
+    plan: { bindings, rules, augmentedRules: rules, patches: [], revalidate() {} } };
+  return { ...f, active, view, get clicks() { return clicks; }, validate: () => completion(),
+    finish: (override = {}) => finishPrivateCollection(f.api, f.selectors, { renderModName: () => 'Private Collection' },
+      { ...f.args, sessionId: start.sessionId, ...override }, binding,
+      async (run, check) => { check(); run(); }, check => { completion = check; },
+      { inspectDOM: () => shown ? view : { status: 'idle' } }) };
+}
+
+test('private Done requires the exact completed start session and observes native history', async () => {
+  const f = await finishFixture();
+  await assert.rejects(f.finish({ sessionId: 'unrelated' }), /FINISH_START_BINDING_REQUIRED/);
+  f.active.mods.requires_one.status = 'failed';
+  await assert.rejects(f.finish(), /FINISH_SESSION_UNVERIFIED_STATUS/);
+  assert.equal(f.clicks, 0);
+  f.active.mods.requires_one.status = 'installed';
+  const owner = f.state.persistent.mods.cyberpunk2077[f.active.mods.requires_one.modId];
+  const archiveId = owner.archiveId;
+  owner.archiveId = 'unverified-reused-archive';
+  await assert.rejects(f.finish(), /FINISH_SESSION_UNVERIFIED_ARCHIVE/);
+  assert.equal(f.clicks, 0);
+  owner.archiveId = archiveId;
+  f.state.persistent.profiles.live.modState.one.enabled = false;
+  await assert.rejects(f.finish(), /FINISH_SESSION_UNVERIFIED_DISABLED/);
+  assert.equal(f.clicks, 0);
+  f.state.persistent.profiles.live.modState.one.enabled = true;
+  const done = f.view.buttons;
+  f.view.buttons = ['no_thanks', 'view_optionals', 'install_optionals'].map(action => ({ action, enabled: true }));
+  await assert.rejects(f.finish(), /FINISH_CONTROL_UNVERIFIED/);
+  assert.equal(f.clicks, 0);
+  f.view.buttons = done;
+  assert.equal((await f.finish()).transition, 'finished');
+  assert.equal(f.clicks, 1);
+  assert.doesNotThrow(f.validate);
+  f.state.persistent.profiles.dev.modState.keeper.enabled = false;
+  assert.throws(f.validate, /FINISH_CONTEXT_CHANGED/);
+});
+
+test('reviewed private reuse pins the full tree and the historical archive owner', async t => {
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-reused-owner-'));
+  t.after(() => fs.rmSync(staging, { recursive: true, force: true }));
+  const ownerPath = path.join(staging, 'one+Vortex, Variant.1');
+  fs.mkdirSync(ownerPath);
+  fs.writeFileSync(path.join(ownerPath, 'payload'), 'canonical contents');
+  const f = await finishFixture();
+  const owner = Object.assign(f.state.persistent.mods.cyberpunk2077.one,
+    { archiveId: 'historical-archive', installationPath: path.basename(ownerPath) });
+  const review = { required: [{ tag: 'one' }], reusedOwners: [{
+    tag: 'one', modId: 'one', archiveId: owner.archiveId,
+    files: { payload: createHash('sha256').update('canonical contents').digest('hex') },
+  }] };
+  const readMods = () => f.state.persistent.mods.cyberpunk2077;
+  f.prepared.proveReused = () => provePrivateReusedOwners(staging, review, readMods);
+  fs.writeFileSync(path.join(ownerPath, 'extra'), '');
+  await assert.rejects(f.finish(), /STAGED_INVENTORY_CHANGED/);
+  assert.equal(f.clicks, 0);
+  fs.unlinkSync(path.join(ownerPath, 'extra'));
+  owner.archiveId = 'changed-archive';
+  await assert.rejects(f.finish(), /REUSED_OWNER_CHANGED/);
+  assert.equal(f.clicks, 0);
+  owner.archiveId = 'historical-archive';
+  assert.equal((await f.finish()).transition, 'finished');
+  assert.equal(f.clicks, 1);
+  fs.writeFileSync(path.join(ownerPath, 'payload'), 'different contents');
+  assert.throws(f.validate, /TRACKED_REVIEW_STAGED_CHANGED/);
+});
+
+test('private activation holds if native resolution fields change after preparing archive proof', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-private-rules-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const f = fixture();
+  const { gameId, modId } = f.args;
+  const owner = f.state.persistent.mods[gameId][modId];
+  const md5 = 'a'.repeat(32);
+  const sha256 = value => createHash('sha256').update(value).digest('hex');
+  owner.rules = [{ type: 'requires', phase: 0,
+    reference: { gameId, tag: 'tracked', versionMatch: '1.2.3', fileMD5: md5, fileSize: 42,
+      repo: { repository: 'nexus', gameId, campaign: 'collection', modId: '100', fileId: '200' } },
+    extra: { fileName: 'reviewed.zip' } }];
+  f.state.persistent.nexus = { userInfo: {} };
+  f.state.session.notifications = { dialogs: [] };
+  const stagingPath = path.join(root, 'staging');
+  fs.mkdirSync(path.join(stagingPath, modId), { recursive: true });
+  const recipe = '{}';
+  fs.writeFileSync(path.join(stagingPath, modId, 'collection.json'), recipe);
+  const recipeSHA256 = sha256(recipe);
+  const review = JSON.stringify({
+    schema: 'required-nexus-collection-review/1', candidateArchiveSHA256: 'b'.repeat(64), candidateArchiveBytes: 42,
+    recipeSHA256, stagedRootFiles: { 'collection.json': recipeSHA256 }, patches: [], required: [
+      { index: 0, tag: 'tracked', modId: 100, fileId: 200, archiveBytes: 42, originalMD5: md5,
+        originalSHA256: 'c'.repeat(64), fileList: [] },
+    ],
+  });
+  const trackedReviewSHA256 = sha256(review);
+  fs.mkdirSync(path.join(root, 'collection-review'));
+  fs.writeFileSync(path.join(root, 'collection-review', trackedReviewSHA256 + '.json'), review);
+  const admit = Object.assign(async () => ({ hostVersion: '2.11.0' }), { revalidate() {} });
+  const args = { ...f.args, stagingPath, trackedReviewSHA256 };
+  const prepared = await preparePrivateCollectionActivation(f.api, f.selectors, args, admit, async () => () => {}, root);
+  assert.doesNotThrow(prepared.validate);
+  owner.rules = [{ ...owner.rules[0], extra: { fileName: 'different.zip' } }];
+  assert.throws(prepared.validate, /ACTIVATION_RULES_CHANGED/);
+  assert.equal(prepared.rules[0].extra.fileName, 'reviewed.zip');
+});

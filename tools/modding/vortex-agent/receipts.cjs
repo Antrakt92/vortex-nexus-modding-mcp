@@ -3,7 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
-const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection']);
+const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value);
 const dialogIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
@@ -27,15 +27,22 @@ function validParameters(a, operation) {
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber', 'action', 'trackedReviewSHA256']
     : operation === 'stage_reviewed_collection'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'trackedReviewSHA256']
+    : operation === 'start_reviewed_private_collection'
+    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256']
+    : operation === 'finish_reviewed_private_collection'
+    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'startRequestId', 'sessionId']
     : ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modIds', 'enabled', 'downloadId', 'size', 'sha256', 'archivePath', 'nexusModId', 'nexusFileId', 'reuseOnly'];
   if (!keys(a, allowed)
     || !id(a.gameId) || !id(a.profileId) || !requestId(a.requestId)) return false;
   if (!['gamePath', 'stagingPath', 'downloadPath'].every(k => typeof a[k] === 'string' && path.isAbsolute(a[k])
     && typeof a.filesystemIds?.[k] === 'string' && /^\d+:\d+$/.test(a.filesystemIds[k]))) return false;
   if (!keys(a.filesystemIds, ['gamePath', 'stagingPath', 'downloadPath'])) return false;
-  if (operation === 'stage_reviewed_collection' && !(a.gameId === 'cyberpunk2077'
+  if (['stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection'].includes(operation) && !(a.gameId === 'cyberpunk2077'
     && typeof a.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId)
     && typeof a.trackedReviewSHA256 === 'string' && /^[a-f0-9]{64}$/.test(a.trackedReviewSHA256))) return false;
+  if (['start_reviewed_private_collection', 'finish_reviewed_private_collection'].includes(operation) && !validDownloadId(a.downloadId)) return false;
+  if (operation === 'finish_reviewed_private_collection' && (!requestId(a.startRequestId)
+    || a.startRequestId === a.requestId || !dialogIdentity(a.sessionId))) return false;
   if (operation === 'respond_native_dialog' && !(dialogIdentity(a.dialogId)
     && typeof a.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(a.fingerprint)
     && ['ignore_dependencies','update_current_profile'].includes(a.action))) return false;
@@ -82,6 +89,16 @@ function validCompletion(value, attempt) {
     && value.modId === a.modId && validDownloadId(value.downloadId) && value.trackedReviewSHA256 === a.trackedReviewSHA256
     && value.enabled === false && value.installedRecordVerified === true
     && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified >= 1 && value.payloadFilesVerified <= 4096;
+  if (value.operation === 'start_reviewed_private_collection') return keys(value, [...fields, 'modId', 'downloadId',
+    'trackedReviewSHA256', 'sessionId', 'started', 'rejectedUnaddressableVote', 'requiredCount', 'installationCompleted'])
+    && value.modId === a.modId && value.downloadId === a.downloadId && value.trackedReviewSHA256 === a.trackedReviewSHA256
+    && dialogIdentity(value.sessionId) && value.started === true && value.rejectedUnaddressableVote === true
+    && value.installationCompleted === false && Number.isSafeInteger(value.requiredCount)
+    && value.requiredCount >= 1 && value.requiredCount <= 512;
+  if (value.operation === 'finish_reviewed_private_collection') return keys(value, [...fields, 'modId', 'downloadId',
+    'trackedReviewSHA256', 'sessionId', 'transition', 'nativeTransitionVerified'])
+    && ['modId', 'downloadId', 'trackedReviewSHA256', 'sessionId'].every(k => value[k] === a[k])
+    && value.transition === 'finished' && value.nativeTransitionVerified === true;
   if (value.operation === 'respond_native_dialog') return keys(value,[...fields,'schema','action','dialogId','nativeDialogDismissalVerified','remember','abortOnly','callbackOriginVerified','targetArchiveIdentityVerified','installationCompleted','dialogDismissalOnly'])
     && value.schema === 'native-dialog-response/1' && value.action === a.action && value.dialogId === a.dialogId
     && value.nativeDialogDismissalVerified === true && value.remember === false && value.abortOnly === false

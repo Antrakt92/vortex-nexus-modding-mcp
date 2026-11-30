@@ -391,7 +391,7 @@ if (phase === '--prepare') {
   const tree = path.join(BUILD, 'upstream');
   await checkBuildTree(tree);
   for (const name of modules) await fs.copyFile(path.join(source, name), path.join(tree, 'src', name));
-  await fs.writeFile(path.join(tree, 'src', 'adapted.cjs'), "const { start } = require('./extension.cjs');\nmodule.exports = function(context) { context.once(() => start(context.api)); return true; };\nmodule.exports.start = start;\n");
+  await fs.writeFile(path.join(tree, 'src', 'adapted.cjs'), "const { start, initializePrivateCollectionActivation } = require('./extension.cjs');\nmodule.exports = function(context) { initializePrivateCollectionActivation(context); context.once(() => start(context.api)); return true; };\nmodule.exports.start = start;\n");
   const config = await fs.readFile(path.join(tree, 'tsup.config.ts'), 'utf8');
   await fs.writeFile(path.join(tree, 'tsup.adapted.config.ts'), adaptedConfig(config));
 } else if (phase === '--compile') {
