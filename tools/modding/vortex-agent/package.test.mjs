@@ -15,6 +15,32 @@ async function assertSourceInventory(provenance) {
   const inventory = JSON.parse(await fs.readFile(new URL('./' + inventoryFile, import.meta.url), 'utf8'));
   assert.deepEqual(Object.keys(provenance.sources), [...inventory.bundleModules, ...inventory.provenanceOnly, inventoryFile]);
 }
+test('runtime license notices name the exact dependency pins represented in the build', async () => {
+  const vendor = new URL('../../../dependencies/vortex-mcp/', import.meta.url);
+  const [rawPins, rawPackage, lock, notices] = await Promise.all(
+    ['UPSTREAM-PROVENANCE.json', 'package.json', 'pnpm-lock.yaml', 'THIRD-PARTY-NOTICES.md']
+      .map(name => fs.readFile(new URL(name, vendor), 'utf8')),
+  );
+  const { runtimeLicenses } = JSON.parse(rawPins);
+  const { dependencies, pnpm } = JSON.parse(rawPackage);
+  const noticeRows = [...notices.matchAll(/^\|[ ]+([@a-z][@a-z0-9/-]*)[ ]+\|[ ]+(\d[^| ]*)[ ]+\|[ ]+([^|]+?)[ ]+\|\r?$/gm)];
+  const noticed = Object.fromEntries(noticeRows.map(([, name, version, license]) => [`${name}@${version}`, license]));
+  const sections = [...notices.matchAll(/^## (.+?)\r?$/gm)]
+    .flatMap(([, names]) => names.split(', ').map(name => name.replace(' ', '@')));
+  const packageKeys = new Set([...lock.split(/\r?\n(?:packages|snapshots):\r?\n/)[1].matchAll(/^ {2}'?([^'\s]+)'?:\r?$/gm)]
+    .map(([, key]) => key));
+  assert.equal(noticeRows.length, Object.keys(runtimeLicenses).length);
+  assert.deepEqual(noticed, runtimeLicenses);
+  assert.deepEqual(sections.sort(), Object.keys(runtimeLicenses).sort());
+  for (const [name, version] of Object.entries(dependencies))
+    assert.ok(Object.hasOwn(runtimeLicenses, `${name}@${version}`), name);
+  for (const key of Object.keys(runtimeLicenses)) {
+    assert.ok(packageKeys.has(key), key);
+    const separator = key.lastIndexOf('@');
+    const override = pnpm.overrides[key.slice(0, separator)];
+    if (override !== undefined) assert.equal(override, key.slice(separator + 1));
+  }
+});
 test('packaged entrypoint and source/lockfile provenance match verified isolated build', async () => {
   const plugin = path.join(ROOT, 'plugin/vortex-agent');
   const provenance = JSON.parse(await fs.readFile(path.join(plugin, 'provenance.json'), 'utf8'));

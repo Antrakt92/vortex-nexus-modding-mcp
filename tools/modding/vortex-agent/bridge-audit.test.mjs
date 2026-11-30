@@ -151,6 +151,47 @@ test('a cancellation at pending capacity stops later plan steps after settling i
   assert.equal(result.completed[0].adapterReceiptVerified, true);
 });
 
+test('stdio EOF settles Install Now and cancels the remaining wizard workflow', {timeout: 3000}, async () => {
+  const entered = deferred(), release = deferred();
+  const collection = {modId: 'fixture-owner', archiveId: 'fixture-archive', collectionId: 1, revisionId: 2, revisionNumber: 3};
+  const args = {context, ...collection, apply: true, startRequestId: 'eof_wizard_start', doneRequestId: 'eof_wizard_done'};
+  const operation = 'advance_collection_wizard', writes = [], receipts = new Map();
+  const handle = handler(async (_method, {name, arguments: input}) => {
+    if (name === 'health') return reply({protocol: 'vortex-agent/1', ...context});
+    if (name === 'reconcile_operation') return reply(receipts.get(input.requestId) ?? unused());
+    const phase = writes.length ? 'done' : 'install_now';
+    if (name === 'wait_for_collection_activity') return reply({status: 'snapshot', cursor: 'a'.repeat(64),
+      nativeEffects: false, nativeDialog: {available: true, count: 0},
+      renderer: {available: true, prompts: {installNow: phase === 'install_now', done: phase === 'done'}}});
+    if (name === 'read_collection_wizard') return reply({status: 'ready', action: phase, ...context, ...collection});
+    assert.equal(name, operation);
+    assert.equal(input.action, phase);
+    writes.push(input.requestId);
+    if (phase === 'install_now') {entered.resolve(); await release.promise;}
+    const completion = {operation, requestId: input.requestId, action: phase, nativeTransitionVerified: true,
+      transition: phase === 'install_now' ? 'started' : 'finished'};
+    receipts.set(input.requestId, {...unused(), terminalOperationVerified: true, adapterTerminalReceiptObserved: true,
+      attempt: {operation, parameters: input}, completion});
+    return reply(completion);
+  });
+  await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});
+  const input = new PassThrough(), output = new PassThrough();
+  let response = '';
+  output.on('data', chunk => {response += chunk;});
+  const work = runStdio(input, output, handle);
+  input.write(JSON.stringify({jsonrpc: '2.0', id: 'wizard', method: 'tools/call',
+    params: {name: 'run_collection_wizard', arguments: args}}) + '\n');
+  await entered.promise;
+  input.end();
+  await new Promise(resolve => setImmediate(resolve));
+  release.resolve();
+  await work;
+  assert.deepEqual(writes, [args.startRequestId]);
+  const result = JSON.parse(response).result.structuredContent;
+  assert.equal(result.code, 'WIZARD_CANCELLED');
+  assert.deepEqual(result.verified, ['install_now']);
+});
+
 test('a queued parse error does not delay cancellation behind backpressured stdout', async () => {
   const entered = deferred(), settle = deferred(), blocked = deferred();
   const input = new PassThrough(), replies = [];

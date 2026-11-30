@@ -100,7 +100,7 @@ function fixture(t, options = {}) {
           if (options.extraStagedFile) fs.writeFileSync(path.join(path.dirname(staged), 'unexpected.txt'), 'fixture extra');
           state.persistent.mods[G][ID] = { id: ID, state: 'installed', installationPath: ID, archiveId: downloadId };
           if (options.installedLink !== undefined) download.installed = options.installedLink;
-          state.persistent.profiles[installOptions.profileId].modState[ID] = { enabled: false };
+          state.persistent.profiles[installOptions.profileId].modState[ID] ??= { enabled: false };
           if (options.mutatePrevious) state.persistent.mods[G].previous.installationPath = 'changed';
           callback(null, options.wrongId ? 'different-mod' : ID);
         })().catch(error => { nativeError = error; callback(error); });
@@ -135,6 +135,44 @@ test('completion accepts only the exact stock local download installation link',
     await assert.rejects(installLocalArchive(refused.api, refused.args, refused.services),
       /LOCAL_ARCHIVE_METADATA_UNSAFE/);
   }
+});
+
+test('own-local install preserves retained disabled flags in both profiles', async t => {
+  const f = fixture(t);
+  for (const [id, enabledTime] of [[P, 12], ['other', 18]]) {
+    f.state.persistent.profiles[id].modState[ID] = { enabled: false, enabledTime };
+  }
+  let verifyCompletion;
+  const result = await installLocalArchive(f.api, f.args, { ...f.services,
+    beforeCompletion: verify => { verifyCompletion = verify; } });
+  assert.equal(result.enabled, false);
+  assert.doesNotThrow(verifyCompletion);
+  f.state.persistent.profiles.other.modState[ID].enabledTime++;
+  assert.throws(verifyCompletion, /LOCAL_ARCHIVE_EXISTING_STATE_CHANGED/);
+});
+
+test('own-local install refuses enabled flags for its new owner before native effects', async t => {
+  for (const profileId of [P, 'other']) {
+    const f = fixture(t);
+    f.state.persistent.profiles[profileId].modState[ID] = { enabled: true };
+    await assert.rejects(installLocalArchive(f.api, f.args, f.services), /LOCAL_ARCHIVE_TARGET_ALREADY_ENABLED/);
+    assert.deepEqual(f.calls, []);
+  }
+  const f = fixture(t);
+  await assert.rejects(installLocalArchive(f.api, f.args, { ...f.services, effect(run, eligible) {
+    f.state.persistent.profiles.other.modState[ID] = { enabled: true };
+    eligible();
+    return run();
+  } }), /LOCAL_ARCHIVE_TARGET_ALREADY_ENABLED/);
+  assert.deepEqual(f.calls, []);
+  const duringNativeAdmission = fixture(t, {onHostAdmission(count, state) {
+    if (count === 3) state.persistent.profiles.other.modState[ID] = { enabled: true };
+  }});
+  await assert.rejects(installLocalArchive(duringNativeAdmission.api, duringNativeAdmission.args,
+    duringNativeAdmission.services), /LOCAL_ARCHIVE_NATIVE_FAILED_RECONCILE/);
+  assert.match(duringNativeAdmission.nativeFailure()?.message ?? '', /LOCAL_ARCHIVE_TARGET_ALREADY_ENABLED/);
+  assert.equal(duringNativeAdmission.state.persistent.mods[G][ID], undefined);
+  assert.equal(fs.existsSync(path.join(duringNativeAdmission.args.stagingPath, ID)), false);
 });
 
 test('installs verified archive disabled while preserving existing mods, profiles and files', async t => {

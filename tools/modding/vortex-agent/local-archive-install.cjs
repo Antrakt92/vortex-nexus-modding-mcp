@@ -193,6 +193,12 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
   baseline[args.gameId] ||= {};
   const profiles = structuredClone(api.getState().persistent.profiles || {});
   const baselineDownloadIds = new Set(Object.keys(api.getState().persistent.downloads?.files || {}));
+  const verifyTargetDisabled = (state = api.getState()) => {
+    need(Object.values(state.persistent.profiles ?? {}).every(profile =>
+      profile.gameId !== args.gameId || profile.modState?.[modId]?.enabled !== true),
+    'LOCAL_ARCHIVE_TARGET_ALREADY_ENABLED');
+  };
+  verifyTargetDisabled();
   diagnostics.phase('package');
   const pkg = diagnostics.measureSync('archive_proof', () => packageProof(args));
   const active = { gameId: args.gameId, modId, downloadId: null, hookSeen: false, uncertain: false, diagnostics };
@@ -248,7 +254,7 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
   active.check = admission;
   // The awaited admission returns through another microtask. Rescan immediately
   // at the final synchronous hook permission rather than reusing earlier absence.
-  active.permit = () => { diagnostics.assertWork(); check(); verifyArchives(); verifyImportedDownload(); };
+  active.permit = () => { diagnostics.assertWork(); check(); verifyTargetDisabled(); verifyArchives(); verifyImportedDownload(); };
   holder.active = active;
   try {
     diagnostics.assertWork(); diagnostics.phase('preflight');
@@ -265,7 +271,7 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     const ids = await effect(() => {
       nativeStarted = true;
       return native(api, 'import-downloads', cb => [[args.archivePath], values => cb(null, values), true], timeoutMs, active);
-    }, () => { verifyArchives(); verifyImportDestination(); });
+    }, () => { verifyTargetDisabled(); verifyArchives(); verifyImportDestination(); });
     need(Array.isArray(ids) && ids.length === 1 && validDownloadId(ids[0]), 'LOCAL_ARCHIVE_IMPORT_RESULT_INVALID');
     active.downloadId = ids[0];
     diagnostics.phase('import_settle');
@@ -288,7 +294,7 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
       active.dispatching = true;
       return native(api, 'start-install-download', cb => [active.downloadId,
         { allowAutoEnable: false, profileId: args.profileId }, cb], timeoutMs, active);
-    }, () => { verifyArchives(); verifyImportedDownload(); });
+    }, () => { verifyTargetDisabled(); verifyArchives(); verifyImportedDownload(); });
     check(); verifyArchives(); need(!active.violation && !active.uncertain, 'LOCAL_ARCHIVE_NATIVE_OPERATION_HELD');
     diagnostics.assertWork(); diagnostics.phase('staged_proof');
     need(installed === modId && active.hookSeen, 'LOCAL_ARCHIVE_INSTALLED_IDENTITY_MISMATCH');
@@ -303,9 +309,10 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
       verifyImportedDownload(state, true);
       const afterMods = structuredClone(state.persistent.mods || {}); delete afterMods[args.gameId][modId];
       const afterProfiles = structuredClone(state.persistent.profiles || {});
-      for (const profile of Object.values(afterProfiles)) {
-        if (profile.modState?.[modId]) {
-          need(profile.id === args.profileId && profile.modState[modId].enabled !== true, 'LOCAL_ARCHIVE_OTHER_PROFILE_CHANGED');
+      for (const [profileId, profile] of Object.entries(afterProfiles)) {
+        if (profile.modState && Object.hasOwn(profile.modState, modId)
+          && !Object.hasOwn(profiles[profileId]?.modState ?? {}, modId)) {
+          need(profileId === args.profileId && profile.modState[modId]?.enabled === false, 'LOCAL_ARCHIVE_OTHER_PROFILE_CHANGED');
           delete profile.modState[modId];
         }
       }

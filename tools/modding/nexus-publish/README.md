@@ -112,8 +112,14 @@ text options/paths that would change under that trimming are rejected before any
 key access or action execution (including padded/whitespace-only display names).
 An absent or exactly empty `display_name` falls back to the archive basename;
 an absent/empty category becomes `main`. Empty description/changelog remains
-omitted by the action. Receipts record `effective_display_name` and
+omitted by the action. Nexus v3 limits the file `description` to 255 characters;
+the separate `changelog` keeps its existing limit. Older attempts can still
+be reconciled using their original description. Receipts record `effective_display_name` and
 `effective_category`, and GET readback compares those effective values.
+
+When the action fails, stderr can include its allowlisted `stage` and `failure`
+labels. Use the receipt and readback to reconcile the outcome. The diagnostic
+labels carry no retry authority.
 
 ## Commands
 

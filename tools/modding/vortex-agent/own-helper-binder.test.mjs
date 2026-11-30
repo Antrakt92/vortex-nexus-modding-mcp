@@ -88,7 +88,7 @@ test('reviewed collection ZIP refuses unexpected members, unsafe paths and unfla
   ]) assert.throws(() => inspectCollectionZip(zip([recipe, entry])), /COLLECTION_ZIP_|OWN_BINDER_UNSAFE_PAYLOAD_PATH/);
 });
 
-test('private native stage imports and installs only its disabled root', async t => {
+for (const retainFlag of [false, true]) test(`private native stage installs only its disabled root (retained flag: ${retainFlag})`, async t => {
   const root = fixtureDirectory(t, scratch, 'reviewed-stage-');
   const gamePath = path.join(root, 'game'), stagingPath = path.join(root, 'stage');
   const downloadPath = path.join(root, 'downloads'), inbox = path.join(root, 'collection-inbox');
@@ -106,7 +106,9 @@ test('private native stage imports and installs only its disabled root', async t
   const body = JSON.stringify(review), trackedReviewSHA256 = sha(Buffer.from(body));
   fs.writeFileSync(path.join(reviewRoot, trackedReviewSHA256 + '.json'), body);
   const state = { session: { collections: {}, notifications: { dialogs: [] } }, settings: { profiles: { nextProfileId: profileId } },
-    persistent: { mods: {}, downloads: { files: {} }, profiles: { active: { gameId, modState: {} }, dev: { modState: { keep: { enabled: true } } } } } };
+    persistent: { mods: {}, downloads: { files: {} }, profiles: { active: { gameId, modState: {
+      ...(retainFlag ? { [modId]: { enabled: false, enabledTime: 17 } } : {}),
+    } }, dev: { gameId, modState: { keep: { enabled: true } } } } } };
   const events = new EventEmitter();
   events.on('import-downloads', ([file], cb, copy) => {
     assert.equal(file, path.join(inbox, name)); assert.equal(copy, true);
@@ -121,6 +123,7 @@ test('private native stage imports and installs only its disabled root', async t
     state.persistent.mods[gameId] = { [modId]: { state: 'installed', type: 'collection', archiveId: downloadId, installationPath: modId,
       rules: [{ type: 'requires', phase: 0, extra: {}, reference: { tag: 'one', gameId, fileSize: 8, fileMD5: md5,
         repo: { repository: 'nexus', campaign: 'collection', gameId, modId: 1, fileId: 2 } } }] } };
+    if (!retainFlag) state.persistent.profiles.active.modState[modId] = { enabled: false };
     cb(null, modId);
   });
   const admit = async () => ({ hostVersion: '2.11.0' });
@@ -132,11 +135,36 @@ test('private native stage imports and installs only its disabled root', async t
     assert.deepEqual(proof, { downloadId, size: bytes.length, sha256: sha(bytes) });
     return () => {};
   };
-  const result = await stage(args,
-    (run, eligible) => { eligible(); effectCount++; return run(); }, verify => { completion = verify; }, proveArchive);
+  const apply = (beforeEffect = () => {}) => stage(args, (run, eligible) => {
+    beforeEffect(); eligible(); effectCount++; return run();
+  }, verify => { completion = verify; }, proveArchive);
+  for (const transferState of ['init', 'started', 'finalizing', 'pending', 'queued']) {
+    state.persistent.downloads.files.other = { state: transferState };
+    await assert.rejects(apply(), /HOST_BUSY/);
+    delete state.persistent.downloads.files.other;
+  }
+  state.persistent.mods[gameId] = { other: { state: 'installing' } };
+  await assert.rejects(apply(), /HOST_BUSY/);
+  delete state.persistent.mods[gameId];
+  await assert.rejects(apply(() => {
+    state.persistent.downloads.files.other = { state: 'started' };
+  }), /HOST_BUSY/);
+  delete state.persistent.downloads.files.other;
+  state.persistent.profiles.dev.modState[modId] = { enabled: true };
+  await assert.rejects(apply(), /ROOT_NOT_DISABLED/);
+  delete state.persistent.profiles.dev.modState[modId];
+  assert.equal(effectCount, 0);
+  const result = await apply();
   assert.equal(result.enabled, false);
   assert.equal(effectCount, 2);
   assert.doesNotThrow(completion);
+  const flag = state.persistent.profiles.active.modState[modId];
+  assert.deepEqual(flag, retainFlag ? { enabled: false, enabledTime: 17 } : { enabled: false });
+  if (retainFlag) {
+    flag.enabledTime++;
+    assert.throws(completion, /COLLATERAL_STATE_CHANGED/);
+    flag.enabledTime--;
+  }
   state.persistent.profiles.dev.modState.keep.enabled = false;
   assert.throws(completion, /COLLATERAL_STATE_CHANGED/);
   state.persistent.profiles.dev.modState.keep.enabled = true;

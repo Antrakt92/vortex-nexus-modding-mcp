@@ -45,6 +45,12 @@ RECEIPT_FIELDS = {"schema", "outcome", "uploaded", "action_pin", "time_utc", "ga
                   "expected_user_id", "account_verified", "ownership_verified", "target_relationship_verified", "action_running"}
 # ECMAScript String.trim whitespace used by the pinned @actions/core getInput().
 JS_WHITESPACE = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+# CreateModFileVersionRequest.description in the official Nexus v3 API.
+FILE_DESCRIPTION_LIMIT = 255
+ACTION_STAGES = ("initialization", "inputs", "reservation", "storage", "completion", "finalise",
+                 "processing", "version", "changelog")
+ACTION_FAILURES = ("boundary", "storage-http", "completion-http", "finalise-http",
+                   "version-http", "changelog-http", "transport")
 
 
 class Blocked(Exception):
@@ -93,7 +99,7 @@ def load_manifest(path):
         raise Blocked("Publication manifest must be valid UTF-8 JSON with unique field names.") from None
 
 
-def preflight(manifest):
+def preflight(manifest, *, reconcile_existing=False):
     if not isinstance(manifest, dict) or set(manifest) - REQUIRED - ACTION_FIELDS or REQUIRED - set(manifest):
         raise Blocked("Manifest has missing or unsupported fields; keys and API overrides are forbidden.")
     if manifest["existing_file"] is not True:
@@ -144,6 +150,8 @@ def preflight(manifest):
             raise Blocked("Invalid action text metadata.")
         if value != value.strip(JS_WHITESPACE):
             raise Blocked("Action text options must not contain leading/trailing ECMAScript whitespace.")
+        if key == "description" and not reconcile_existing and len(value) > FILE_DESCRIPTION_LIMIT:
+            raise Blocked("Nexus file description must contain at most 255 characters.")
     if manifest["archive"] != manifest["archive"].strip(JS_WHITESPACE):
         raise Blocked("Archive path must not be altered by action input trimming.")
     if (manifest.get("category") or "main") not in {"main", "optional", "miscellaneous"}:
@@ -232,6 +240,11 @@ def child_environment(manifest, key):
     return env
 
 
+def action_diagnostics(report):
+    return {name: report[name] for name, allowed in (("stage", ACTION_STAGES), ("failure", ACTION_FAILURES))
+            if report.get(name) in allowed}
+
+
 def invoke_action(manifest, key, action, node):
     try:
         result = subprocess.run([node, str(HERE / "safe-action.mjs"), str(action / "dist/index.js")],
@@ -243,8 +256,9 @@ def invoke_action(manifest, key, action, node):
         report = json.loads(result.stdout)
         version_id = report.get("version_id")
         return {"ok": result.returncode == 0 and report.get("ok") is True,
-                "version_id": version_id if valid_id(version_id) else None}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+                "version_id": version_id if valid_id(version_id) else None,
+                **action_diagnostics(report)}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RecursionError):
         return {"ok": False, "version_id": None}
 
 
@@ -571,6 +585,11 @@ def execute_locked(manifest, path, state, action, credential, invoke, read):
             # Keep a discovered ID durable BEFORE readback can fail or the process can be interrupted.
             update_owned(path, data, manifest)
             update_owned(lock, data, manifest)
+            if not data["action_complete"]:
+                diagnostic = action_diagnostics(report)
+                if diagnostic:
+                    print("Nexus action stopped. " + " ".join(f"{k}={v}" for k, v in diagnostic.items()),
+                          file=sys.stderr)
             if report.get("ok") and data["version_id"] and readback(manifest, data["version_id"], key, read):
                 data.update(outcome="done", uploaded=True, metadata_verified=True)
         except (Exception, KeyboardInterrupt):
@@ -588,7 +607,9 @@ def execute_locked(manifest, path, state, action, credential, invoke, read):
 
 def reconcile(manifest, key=None, *, state=STATE, version_id=None, read=api_read, credential=None):
     state = ledger_root(state)
-    manifest = preflight(manifest)
+    # A GET-only reconciliation must still accept receipts from before this
+    # description limit was checked. All other manifest checks stay in force.
+    manifest = preflight(manifest, reconcile_existing=True)
     with operation_lock(manifest, state):
         return reconcile_locked(manifest, key, state, version_id, read, credential)
 

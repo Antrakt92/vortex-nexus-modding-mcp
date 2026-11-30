@@ -1,7 +1,6 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { MAX_RESPONSE_BYTES, remote } from './bridge.mjs';
+import { MAX_RESPONSE_BYTES, readStableInputFile, remote } from './bridge.mjs';
 import {CONTEXT_KEYS, ROOTS, validateContext, validatePlan, planQueue} from './plan-contract.mjs';
 import {canonicalPlanId, createPlanJournal} from './plan-journal.mjs';
 import strictJSON from './strict-json.cjs';
@@ -354,19 +353,9 @@ export async function inspectPlan(planId, {call = createToolCaller(), journal} =
 }
 
 async function readPlan(filename) {
-  const file = await fs.open(filename, 'r');
-  try {
-    const buffer = Buffer.alloc(1024 * 1024 + 1);
-    let bytesRead = 0;
-    while (bytesRead < buffer.length) {
-      const chunk = await file.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
-      if (!chunk.bytesRead) break;
-      bytesRead += chunk.bytesRead;
-    }
-    insist(bytesRead <= 1024 * 1024, 'PLAN_FILE_TOO_LARGE');
-    try { return strictJSON.parseStrictJSON(buffer.subarray(0, bytesRead), {maxBytes: 1024 * 1024}); }
-    catch { throw new Error('INVALID_PLAN_FILE'); }
-  } finally { await file.close(); }
+  const bytes = await readStableInputFile(filename, {message: 'INVALID_PLAN_FILE', sizeMessage: 'PLAN_FILE_TOO_LARGE'});
+  try { return strictJSON.parseStrictJSON(bytes, {maxBytes: 1024 * 1024}); }
+  catch { throw new Error('INVALID_PLAN_FILE'); }
 }
 
 export async function main(argv = process.argv.slice(2), {call = createToolCaller(), read = readPlan, journal, output = value => process.stdout.write(JSON.stringify(value) + '\n')} = {}) {
