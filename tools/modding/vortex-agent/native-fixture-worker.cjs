@@ -294,7 +294,22 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     note('required-wizard-' + action, { observed, acknowledgement, reconciliation });
     return reconciliation.completion;
   }
+  async function waitForRendererMarker(marker, afterCursor) {
+    const scope = {gameId:G, profileId:P};
+    for (let i = 0; i < 5; i++) {
+      const snapshot = await rpc(token, 'wait_for_collection_activity', {...scope, afterCursor, timeoutMs:4000});
+      must(snapshot.renderer.available && snapshot.nativeEffects === false, 'WIZARD_RENDERER_ACTIVITY_UNAVAILABLE');
+      if (snapshot.renderer.prompts[marker]) {
+        note('required-wizard-renderer-activity', {marker, status:snapshot.status, nativeEffects:false});
+        return snapshot.cursor;
+      }
+      afterCursor = snapshot.cursor;
+    }
+    throw Error('WIZARD_RENDERER_ACTIVITY_TIMEOUT');
+  }
+  const installCursor = await waitForRendererMarker('installNow');
   await click('install_now', 'started');
+  await waitForRendererMarker('done', installCursor);
   const finishAction = optional ? 'finish_without_optionals' : 'done';
   await readReady(finishAction);
   const { collectionSession } = await rpc(token, 'read_collection_health');

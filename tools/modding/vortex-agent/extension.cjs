@@ -187,7 +187,7 @@ function register(server, api, options = {}) {
   add('wait_for_collection_activity', { gameId: id, profileId: id,
     afterCursor: pins.sha256.optional(), timeoutMs: z.number().int().min(1).max(15000).default(12000) },
     (args, signal) => waitForCollectionActivity(api, selectors, args, signal), false,
-    'Read a bounded collection progress and front native-dialog queue snapshot, or wait for its change using afterCursor. Collection counters, stall and queue activity are observational. Read the exact native dialog and reconcile original request IDs before any guarded response or retry. No profile switch, dialog response or deployment proof.');
+    'Read a bounded collection progress and front native-dialog queue and renderer marker snapshot, or wait for its change using afterCursor. Collection counters, stall, queue and modal markers are observational. Read the dedicated wizard or update prompt before responding. Read the exact native dialog and reconcile original request IDs before any guarded response or retry. No profile switch, dialog response or deployment proof.');
   add('read_collection_wizard', {}, () => wizard.readiness(), false,
     'Read source-admitted collection wizard readiness and exact collection identity. No action, installation or deployment proof.');
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
