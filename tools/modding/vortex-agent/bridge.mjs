@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import credential from './credential.cjs';
-import {RUN_PLAN_TOOL, INSPECT_PLAN_TOOL} from './plan-tool.mjs';
+import {RUN_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import diagnostics from './install-diagnostics.cjs';
 import strictJSON from './strict-json.cjs';
 export const ENDPOINT = 'http://127.0.0.1:3701/mcp';
@@ -285,7 +285,7 @@ const COLLECTION_DOWNLOADS_TOOL = {
   }},
   annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false},
 };
-const LOCAL_TOOLS = [INSPECT_TOOL, COLLECTION_DOWNLOADS_TOOL, RUN_PLAN_TOOL, INSPECT_PLAN_TOOL];
+const LOCAL_TOOLS = [INSPECT_TOOL, COLLECTION_DOWNLOADS_TOOL, RUN_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL];
 function localToolResult(result) {
   return {content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(['partial', 'stopped'].includes(result.status) ? {isError: true} : {})};
 }
@@ -339,6 +339,13 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       return {isError: true, content: [{type: 'text', text: '{"error":"INVALID_COLLECTION_REQUEST"}'}]};
     }
   }
+  if (method === 'tools/call' && params.name === RUN_COLLECTION_WIZARD_TOOL.name) {
+    const {runCollectionWizard} = await import('./collection-wizard-runner.mjs');
+    const {createToolCaller} = await import('./session.mjs');
+    return localToolResult(await runCollectionWizard(params.arguments, {call: createToolCaller(transport),
+      read: (name, args, observationSignal) => createToolCaller((method, params) =>
+        cancellableRead(transport, method, params, observationSignal))(name, args), signal: signal ?? readSignal}));
+  }
   if (method === 'tools/call' && params.name === 'run_mod_plan') {
     const args = params.arguments;
     if (!args || typeof args !== 'object' || Array.isArray(args) || !Object.hasOwn(args, 'plan')
@@ -379,6 +386,7 @@ export function handler(call = remote, {journal} = {}) {
       return undefined;
     }
     const isPlan = request.method === 'tools/call' && request.params?.name === 'run_mod_plan';
+    const isWizard = request.method === 'tools/call' && request.params?.name === RUN_COLLECTION_WIZARD_TOOL.name;
     const existing = active.get(request.id);
     // A collision cannot be attributed to the original pending response.
     if (existing) return {jsonrpc: '2.0', id: null, error: {code: -32600,
@@ -402,7 +410,7 @@ export function handler(call = remote, {journal} = {}) {
       } else if (request.method === 'ping') result = {};
       else if (['tools/list', 'tools/call'].includes(request.method)) {
         if (!initialized) throw new Error('Initialize the bridge first');
-        if (isPlan) {
+        if (isPlan || isWizard) {
           const controller = new AbortController(); entry.controller = controller;
           try {result = await clientRemote(request.method, request.params, call, {signal: controller.signal, journal});}
           finally {entry.controller = undefined;}

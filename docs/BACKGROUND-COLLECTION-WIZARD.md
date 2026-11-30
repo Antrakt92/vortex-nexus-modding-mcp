@@ -75,6 +75,33 @@ acquisition in the isolated host. The Download Update receipt therefore
 covers the request and prompt dismissal. Installation remains a separate
 phase. Both runs preserved the ordinary profile and deployment.
 
+### Run Install Now and Done together
+
+The maintained MCP stdio bridge exposes `run_collection_wizard`. Supply the
+context from `health` (`gameId`, `profileId`, the three paths and their
+`filesystemIds`), the exact `modId`, `archiveId`, `collectionId`, `revisionId`
+and `revisionNumber`, and two distinct saved IDs, `startRequestId` and
+`doneRequestId`. Use the same reviewed digest as the lower-level wizard
+when it requires `trackedReviewSHA256`. The default call validates the
+request offline. Set `apply: true` for an authorized install, with an
+optional observation window `waitMs` (1–90 seconds, default 45).
+
+The bridge waits for the fixed stock controls and checks the collection and
+profile before calling the guarded actions. It advances only after an exact
+terminal receipt for each original ID. If a call times out, loses its reply,
+or stops for a native question, resume with the same two IDs. Inspect and
+answer the exact native question with the typed native-dialog tools before
+resuming. A present but unverified attempt or interlock requires manual
+reconciliation. Optional skipping remains an explicit lower-level operation.
+Cancellation stops later actions and leaves an invoked native action to settle
+through its receipt.
+
+The command returns the verified transitions and the original IDs. Check
+deployed owners and bytes separately. For the isolated stock 2.11.0 test, add
+`--wizard-runner` to the required-only fixture command below. It drops the
+real Install Now acknowledgement at the client boundary, completes via the
+native receipt, and invokes the same request again to check resumption.
+
 ## Official Vortex 2.11.0
 
 The wizard supports one or two required ZIPs bundled under matching paths in the

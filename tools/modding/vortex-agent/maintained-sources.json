@@ -47,6 +47,8 @@
   "provenanceOnly": [
     "build.mjs",
     "bridge.mjs",
+    "collection-wizard-runner.mjs",
+    "plan-tool.mjs",
     "manage-install.py"
   ]
 }

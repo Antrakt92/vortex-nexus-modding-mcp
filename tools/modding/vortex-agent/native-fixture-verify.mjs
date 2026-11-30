@@ -567,6 +567,16 @@ if (input.wizardProbe) {
   else {
     const optional = probe.optionalMember;
     const finishAction = optional ? 'finish_without_optionals' : 'done';
+    if (input.wizardRunner) {
+      const { first, resumed, discardedStartAcknowledgement } = event('required-wizard-runner-verified');
+      assert.equal(discardedStartAcknowledgement, true);
+      assert.equal(first.status, 'complete');
+      assert.equal(first.startRequestId, input.runId + '_wizard_install_now');
+      assert.equal(first.doneRequestId, input.runId + '_wizard_done');
+      assert.deepEqual(first.verified, ['install_now', 'done']);
+      assert.equal(first.diskDeploymentVerified, false);
+      assert.deepEqual(first, resumed);
+    }
     for (const [action, transition] of [['install_now', 'started'], [finishAction, 'finished']]) {
       const proof = event('required-wizard-' + action);
       const requestId = input.runId + '_wizard_' + action;

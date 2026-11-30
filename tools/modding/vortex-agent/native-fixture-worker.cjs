@@ -307,19 +307,69 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     }
     throw Error('WIZARD_RENDERER_ACTIVITY_TIMEOUT');
   }
-  const installCursor = await waitForRendererMarker('installNow');
-  await click('install_now', 'started');
-  await waitForRendererMarker('done', installCursor);
   const finishAction = optional ? 'finish_without_optionals' : 'done';
-  await readReady(finishAction);
-  const { collectionSession } = await rpc(token, 'read_collection_health');
-  must(collectionSession?.available === true && collectionSession.present === true
-    && collectionSession.stalled === false && collectionSession.counters?.totalRequired === probe.members.length
-    && collectionSession.counters.installedCount === probe.members.length
-    && (!optional || collectionSession.counters.totalOptional === 1 && collectionSession.counters.ignoredCount === 1),
-    'WIZARD_PROBE_COLLECTION_HEALTH_UNVERIFIED');
-  note('required-wizard-collection-health', { collectionSession });
-  const session = state().session.collections.activeSession;
+  async function recordHealth() {
+    const { collectionSession } = await rpc(token, 'read_collection_health');
+    must(collectionSession?.available === true && collectionSession.present === true
+      && collectionSession.stalled === false && collectionSession.counters?.totalRequired === probe.members.length
+      && collectionSession.counters.installedCount === probe.members.length
+      && (!optional || collectionSession.counters.totalOptional === 1 && collectionSession.counters.ignoredCount === 1),
+      'WIZARD_PROBE_COLLECTION_HEALTH_UNVERIFIED');
+    note('required-wizard-collection-health', { collectionSession });
+    return state().session.collections.activeSession;
+  }
+  let session, finished;
+  if (input.wizardRunner) {
+    verifyPlanClientSources();
+    const {clientRemote} = await import(pathToFileURL(path.join(input.planClientRoot, 'bridge.mjs')).href);
+    verifyPlanClientSources();
+    const observed = new Map(), acknowledgements = new Map(), markers = new Set();
+    const transport = async (method, params) => {
+      must(method === 'tools/call', 'WIZARD_RUNNER_UNEXPECTED_METHOD');
+      const { name, arguments: paramsArgs } = params;
+      if (name === 'advance_collection_wizard') {
+        boundary();
+        if (paramsArgs.action === 'done') session = await recordHealth();
+        const acknowledgement = await rpc(token, name, paramsArgs);
+        acknowledgements.set(paramsArgs.requestId, acknowledgement);
+        // Lose the start acknowledgement after the real host accepted it.
+        if (paramsArgs.action === 'install_now') throw Error('FIXTURE_LOST_ACKNOWLEDGEMENT');
+        return {structuredContent: acknowledgement};
+      }
+      const value = await rpc(token, name, paramsArgs);
+      if (name === 'wait_for_collection_activity') {
+        for (const marker of ['installNow', 'done']) {
+          if (value.renderer?.prompts?.[marker] && !markers.has(marker)) {
+            markers.add(marker);
+            note('required-wizard-renderer-activity', { marker, status: value.status, nativeEffects: value.nativeEffects });
+          }
+        }
+      }
+      if (name === 'read_collection_wizard' && value.status === 'ready') observed.set(value.action, value);
+      if (name === 'reconcile_operation' && value.terminalOperationVerified && acknowledgements.has(paramsArgs.requestId)) {
+        const { action } = value.completion;
+        note('required-wizard-' + action, { observed: observed.get(action),
+          acknowledgement: acknowledgements.get(paramsArgs.requestId), reconciliation: value });
+        acknowledgements.delete(paramsArgs.requestId);
+        if (action === 'done') finished = value.completion;
+      }
+      return {structuredContent: value};
+    };
+    const request = {name: 'run_collection_wizard', arguments: {context, modId, archiveId,
+      collectionId: ids.collectionId, revisionId: ids.revisionId, revisionNumber: ids.revisionNumber, apply: true,
+      startRequestId: input.runId + '_wizard_install_now', doneRequestId: input.runId + '_wizard_done'}};
+    const first = (await clientRemote('tools/call', request, transport)).structuredContent;
+    const resumed = (await clientRemote('tools/call', request, transport)).structuredContent;
+    must(first.status === 'complete' && isDeepStrictEqual(first, resumed) && finished?.transition === 'finished',
+      'WIZARD_RUNNER_NATIVE_UNVERIFIED_' + first.code);
+    note('required-wizard-runner-verified', { first, resumed, discardedStartAcknowledgement: true });
+  } else {
+    const installCursor = await waitForRendererMarker('installNow');
+    await click('install_now', 'started');
+    await waitForRendererMarker('done', installCursor);
+    await readReady(finishAction);
+    session = await recordHealth();
+  }
   const members = Object.values(session?.mods ?? {});
   must(session?.collectionId === modId && session.profileId === P && members.length === expectedRules.length,
     'WIZARD_PROBE_SESSION_MEMBERS_UNVERIFIED');
@@ -346,7 +396,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       'WIZARD_PROBE_OPTIONAL_WRONG_STATE');
     note('required-wizard-optional-skipped', { tag: optional.tag, status: skipped.status, absent });
   }
-  const finished = await click(finishAction, 'finished');
+  if (!input.wizardRunner) finished = await click(finishAction, 'finished');
   const collections = state().session.collections;
   const historical = collections.sessionHistory?.[session.sessionId];
   must(collections.activeSession === undefined && collections.lastActiveSessionId === session.sessionId

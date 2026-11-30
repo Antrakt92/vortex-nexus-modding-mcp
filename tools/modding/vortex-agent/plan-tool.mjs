@@ -7,6 +7,17 @@ const archivePath = {type: 'string', maxLength: 4096, pattern: '^[A-Za-z]:[\\\\/
 const context = strict({gameId: id, profileId: id, gamePath: drivePath, stagingPath: drivePath, downloadPath: drivePath,
   filesystemIds: strict(Object.fromEntries(['gamePath', 'stagingPath', 'downloadPath'].map(key => [key, {type: 'string', pattern: '^\\d+:\\d+$'}])))});
 
+export const RUN_COLLECTION_WIZARD_TOOL = {
+  name: 'run_collection_wizard',
+  description: 'Wait for and complete Install Now and Done in stock Vortex for one exact Cyberpunk collection and profile. Default apply=false validates offline. Apply requires two stable request IDs. Reuse both IDs after disconnect, timeout or a separately inspected native dialog. Only verified terminal receipts advance the sequence. Stops for native dialogs, optional-skip actions and uncertain receipts. Does not deploy or verify game files.',
+  inputSchema: {type: 'object', additionalProperties: false,
+    required: ['context', 'modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber', 'startRequestId', 'doneRequestId'],
+    properties: {context, modId: id, archiveId: id, collectionId: positive, revisionId: positive, revisionNumber: positive,
+      trackedReviewSHA256: {type: 'string', pattern: '^[a-f0-9]{64}$'}, startRequestId: requestId, doneRequestId: requestId,
+      apply: {type: 'boolean', default: false}, waitMs: {type: 'integer', minimum: 1000, maximum: 90000, default: 45000}}},
+  annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
+};
+
 export const RUN_PLAN_TOOL = {
   name: 'run_mod_plan',
   description: 'Validate or apply an authorized reviewed plan of pinned Nexus downloads, new own-local noninteractive Cyberpunk ZIP installations, explicit enable/disable changes and one optional final deploy. Install steps precede enable/disable steps and install disabled through the existing guarded tool; no replacement, tracked-archive installation, general Nexus installation, FOMOD or automatic migration. Default apply=false is offline validation. Apply preserves a stable planId, original request IDs and durable intent before each write. Existing journals cannot be replayed or resumed. Cancellation stops later steps after original receipt reconciliation; native work is not cancelled. Receipts are not disk deployment proof.',
