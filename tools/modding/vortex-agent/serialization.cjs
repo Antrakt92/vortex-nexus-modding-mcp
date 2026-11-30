@@ -3,7 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const { PHASES, STATES, REASONS, WAITS } = require('./install-diagnostics.cjs');
 const { SCHEMA: ASSESSMENT_SCHEMA, STATUSES: ASSESSMENT_STATUSES, REASONS: ASSESSMENT_REASONS } = require('./installed-candidate-assessment.cjs');
-const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection']);
+const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection']);
 const URI = /\b(?:[a-z][a-z0-9+.-]*:\/\/|[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/]))[^\s"'<>]+/gi;
 const PATH_FIELD = /^(?:game|staging|download)Path$/;
 function insist(ok, code) { if (!ok) throw new Error(code); }
@@ -208,6 +208,8 @@ function operational(kind, trail) {
   }
   if (kind === 'parameters') {
     if (trail.length === 1 && trail[0] === 'trackedReviewSHA256') return 'sha256';
+    if (trail.length === 1 && trail[0] === 'startRequestId') return 'requestId';
+    if (trail.length === 1 && trail[0] === 'sessionId') return 'dialogIdentity';
     if (trail.length === 1 && trail[0] === 'archivePath') return 'absolutePath';
     if (trail.length === 1 && ['gameId', 'profileId', 'requestId', 'downloadId', 'sha256'].includes(trail[0])) return trail[0];
     if (trail.length === 1 && trail[0] === 'modId') return 'modId';
@@ -230,7 +232,8 @@ function operational(kind, trail) {
     if (trail.length === 1 && trail[0] === 'action') return 'wizardWriteAction';
     if (trail.length === 1 && ['dialogId','oldModId','collectionSlug'].includes(trail[0])) return 'modId';
     if (trail.length === 1 && ['sessionId','memberKey'].includes(trail[0])) return 'dialogIdentity';
-    if (trail.length === 1 && ['nativeDialogDismissalVerified','nativePromptDismissalVerified'].includes(trail[0])) return 'wizardTrue';
+    if (trail.length === 1 && ['nativeDialogDismissalVerified','nativePromptDismissalVerified','started','rejectedUnaddressableVote'].includes(trail[0])) return 'wizardTrue';
+    if (trail.length === 1 && trail[0] === 'requiredCount') return 'wizardPositive';
     if (trail.length === 1 && trail[0] === 'installationCompleted') return 'wizardFalse';
     if (trail.length === 1 && trail[0] === 'transition') return 'wizardTransition';
     if (trail.length === 1 && trail[0] === 'nativeTransitionVerified') return 'wizardTrue';

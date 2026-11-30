@@ -1,0 +1,332 @@
+'use strict';
+
+const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
+const { inspect } = require('./collection-wizard-dom.cjs');
+const { completedSessionProof } = require('./collection-wizard-native.cjs');
+const { build } = require('./paths.cjs');
+const { validDownloadId, positiveId } = require('./download-identity.cjs');
+const {
+  readTrackedReview, reviewedTrackedPins, proveStagedReview, proveTrackedPatchTargets,
+  trackedSessionMismatch,
+} = require('./collection-wizard-tracked.cjs');
+const { verifyRootInventory } = require('./private-collection-stage.cjs');
+
+const need = (condition, code) => { if (!condition) throw Error('COLLECTION_WIZARD_PRIVATE_' + code); };
+const busyDownload = new Set(['started', 'init', 'finalizing', 'pending', 'queued']);
+const revisionKeys = ['collectionId', 'collectionSlug', 'revisionId', 'revisionNumber'];
+
+function privateRootDownloadProjection(state, args) {
+  const download = state.persistent?.downloads?.files?.[args.downloadId];
+  const owner = state.persistent?.mods?.[args.gameId]?.[args.modId];
+  const info = download?.modInfo;
+  const exact = owner?.state === 'installed' && owner.type === 'collection' && owner.archiveId === args.downloadId
+    && owner.installationPath === args.modId && download?.state === 'finished'
+    && download.localPath === args.modId + '.zip'
+    && isDeepStrictEqual(download.game, [args.gameId])
+    && info?.nexus == null && info?.source !== 'nexus'
+    && revisionKeys.every(key => info?.ids?.[key] == null && info?.[key] == null)
+    && [info, info?.ids, info?.meta?.details].every(value =>
+      !positiveId(value?.modId) && !positiveId(value?.fileId));
+  return exact ? { state: download.state, localPath: download.localPath, gameId: args.gameId,
+    ambiguous: false, ownerId: args.modId, archiveId: args.downloadId } : { ambiguous: true };
+}
+
+function matchesPrivateOrigin(state, selectors, args) {
+  const { gameId, profileId } = args;
+  const profile = state.persistent?.profiles?.[profileId];
+  return gameId === 'cyberpunk2077' && selectors.activeGameId(state) === gameId
+    && selectors.activeProfileId(state) === profileId && profile?.gameId === gameId
+    && state.settings?.profiles?.nextProfileId === profileId
+    && privateRootDownloadProjection(state, args).ambiguous === false;
+}
+
+async function provePrivateReusedOwners(stagingPath, review, readMods) {
+  const rows = review.reusedOwners;
+  if (rows === undefined) return { owners: new Map(), revalidate() {} };
+  need(Array.isArray(rows) && rows.length > 0 && rows.length <= 20, 'REUSED_OWNERS_INVALID');
+  const required = new Set(review.required.map(member => member.tag));
+  const owners = new Map();
+  const ids = new Set();
+  const proofs = [];
+  let files = 0;
+  for (const row of rows) {
+    need(row && typeof row === 'object' && Object.keys(row).length === 4
+      && typeof row.tag === 'string' && required.has(row.tag) && !owners.has(row.tag)
+      && typeof row.modId === 'string' && row.modId.length > 0 && row.modId.length <= 512
+      && !ids.has(row.modId) && validDownloadId(row.archiveId)
+      && row.files && typeof row.files === 'object' && !Array.isArray(row.files), 'REUSED_OWNER_INVALID');
+    const names = Object.keys(row.files);
+    files += names.length;
+    need(names.length > 0 && files <= 4096
+      && new Set(names.map(name => name.toLowerCase())).size === names.length
+      && names.every(name => /^[a-f0-9]{64}$/.test(row.files[name])), 'REUSED_OWNER_FILES_INVALID');
+    const readOwner = () => {
+      const mods = readMods();
+      const owner = Object.hasOwn(mods, row.modId) ? mods[row.modId] : undefined;
+      need(owner?.state === 'installed' && owner.type !== 'collection' && owner.archiveId === row.archiveId,
+        'REUSED_OWNER_CHANGED');
+      return owner;
+    };
+    const { installationPath } = readOwner();
+    const verifyFiles = await proveStagedReview(stagingPath, installationPath, { stagedRootFiles: row.files });
+    const verify = () => {
+      need(readOwner().installationPath === installationPath, 'REUSED_OWNER_CHANGED');
+      verifyFiles();
+      verifyRootInventory(path.join(stagingPath, installationPath), row.files);
+    };
+    verify();
+    proofs.push(verify);
+    owners.set(row.tag, { modId: row.modId, archiveId: row.archiveId });
+    ids.add(row.modId);
+  }
+  return { owners, revalidate: () => proofs.forEach(verify => verify()) };
+}
+
+async function preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive, root = build) {
+  need(typeof args.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(args.modId)
+    && validDownloadId(args.downloadId), 'ACTIVATION_ID_INVALID');
+  const admission = await admit();
+  need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
+  const review = readTrackedReview(path.join(root, 'collection-review'), args.trackedReviewSHA256);
+  const initial = api.getState();
+  need(matchesPrivateOrigin(initial, selectors, args), 'LOCAL_ORIGIN_CHANGED');
+  const profilesBefore = structuredClone(initial.persistent.profiles);
+  const votesBefore = structuredClone(initial.persistent.collections?.pendingVotes);
+  const rules = structuredClone(initial.persistent.mods[args.gameId][args.modId].rules);
+  const targets = reviewedTrackedPins(review, rules);
+  const archive = await proveArchive({
+    downloadId: args.downloadId, size: review.candidateArchiveBytes, sha256: review.candidateArchiveSHA256,
+  });
+  const staged = await proveStagedReview(args.stagingPath, args.modId, review);
+  const proveReused = () => provePrivateReusedOwners(args.stagingPath, review,
+    () => api.getState().persistent.mods[args.gameId]);
+  const reused = await proveReused();
+
+  const ownerPath = path.join(args.stagingPath, args.modId);
+  function verifyFiles() {
+    admit.revalidate(admission);
+    archive();
+    staged();
+    verifyRootInventory(ownerPath, review.stagedRootFiles);
+  }
+  function validate() {
+    verifyFiles();
+    reused.revalidate();
+    const state = api.getState();
+    need(matchesPrivateOrigin(state, selectors, args), 'LOCAL_ORIGIN_CHANGED');
+    need(state.persistent.nexus?.userInfo != null, 'NEXUS_AUTH_REQUIRED');
+    const { session, persistent } = state;
+    need(session?.collections && session.collections.activeSession === undefined
+      && session.notifications?.dialogs?.length === 0
+      && !Object.values(persistent.downloads.files).some(download => busyDownload.has(download.state))
+      && !Object.values(persistent.mods[args.gameId]).some(mod => mod.state === 'installing'), 'HOST_BUSY');
+    need(isDeepStrictEqual(persistent.profiles, profilesBefore)
+      && Object.values(persistent.profiles).every(profile => profile.modState?.[args.modId]?.enabled !== true)
+      && isDeepStrictEqual(persistent.collections?.pendingVotes, votesBefore), 'ACTIVATION_BASELINE_CHANGED');
+    const flags = persistent.profiles[args.profileId].modState;
+    need(!Object.entries(persistent.mods[args.gameId]).some(([id, mod]) =>
+      mod.type === 'collection' && flags?.[id]?.enabled === true), 'COMPETING_COLLECTION_ENABLED');
+    need(isDeepStrictEqual(persistent.mods[args.gameId][args.modId].rules, rules), 'ACTIVATION_RULES_CHANGED');
+    return targets;
+  }
+  validate();
+  return { validate, verifyFiles, targets, rules, review, profilesBefore, votesBefore, proveReused };
+}
+
+// Create this once at extension startup. Vortex 2.11 retains remote revision
+// metadata on its InstallDriver between sessions, even after the wizard closes.
+function createPrivateCollectionStart(api, selectors, voteGuard) {
+  let fresh = true;
+  let inFlight;
+  const unrelatedCollection = () => {
+    fresh = false;
+    if (inFlight) inFlight.interfered = true;
+  };
+  api.events.on('did-download-collection', unrelatedCollection);
+  api.events.on('did-install-mod', (game, _archive, mod) => {
+    if (api.getState().persistent?.mods?.[game]?.[mod]?.type === 'collection') unrelatedCollection();
+  });
+  api.events.on('resume-collection', (game, mod) => {
+    if (inFlight?.dispatching && inFlight.gameId === game && inFlight.modId === mod) {
+      inFlight.resumeEvents++;
+    } else if (inFlight) {
+      inFlight.interfered = true;
+    }
+    fresh = false;
+  });
+  api.events.on('will-install-collection', (game, mod) => {
+    if (inFlight?.gameId === game && inFlight.modId === mod && inFlight.resumeEvents === 1) {
+      inFlight.startedEvents++;
+    } else if (inFlight) {
+      inFlight.interfered = true;
+    }
+    fresh = false;
+  });
+
+  return async function start(args, prepared, effect, beforeCompletion, { waitMs = 15000 } = {}) {
+    need(voteGuard && fresh && !inFlight, 'FRESH_DRIVER_REQUIRED');
+    const ticket = { gameId: args.gameId, modId: args.modId, dispatching: false,
+      resumeEvents: 0, startedEvents: 0, interfered: false };
+    inFlight = ticket;
+    let lease;
+    try {
+      const verify = () => {
+        const observed = lease.observe();
+        const state = api.getState();
+        const session = state.session?.collections?.activeSession;
+        need(matchesPrivateOrigin(state, selectors, args)
+          && isDeepStrictEqual(state.persistent.collections?.pendingVotes, prepared.votesBefore),
+        'ACTIVATION_CONTEXT_CHANGED');
+        const profiles = structuredClone(state.persistent.profiles);
+        const ownFlag = profiles[args.profileId]?.modState?.[args.modId];
+        if (ownFlag) {
+          const beforeFlag = prepared.profilesBefore[args.profileId].modState?.[args.modId];
+          if (beforeFlag === undefined) delete profiles[args.profileId].modState[args.modId];
+          else profiles[args.profileId].modState[args.modId] = beforeFlag;
+        }
+        need(isDeepStrictEqual(profiles, prepared.profilesBefore), 'ACTIVATION_PROFILE_DRIFT');
+        need(!ticket.interfered && !observed.validationFailed && observed.rejected <= 1
+          && ticket.resumeEvents === 1 && ticket.startedEvents <= 1, 'ACTIVATION_EVENT_DRIFT');
+        if (session === undefined) return undefined;
+        need(ticket.startedEvents === 1 && observed.rejected === 1 && ownFlag?.enabled === true
+          && session.gameId === args.gameId && session.profileId === args.profileId
+          && session.collectionId === args.modId && typeof session.sessionId === 'string'
+          && session.totalRequired === prepared.targets.length && session.totalOptional === 0,
+        'ACTIVATION_SESSION_CHANGED');
+        return session.sessionId;
+      };
+      await effect(() => {
+        lease = voteGuard.arm(state => !ticket.interfered && ticket.resumeEvents === 1
+          && state.session?.collections?.activeSession === undefined
+          && matchesPrivateOrigin(state, selectors, args));
+        try {
+          ticket.dispatching = true;
+          need(api.events.emit('resume-collection', args.gameId, args.modId), 'NATIVE_LISTENER_MISSING');
+        } finally {
+          ticket.dispatching = false;
+          fresh = false;
+        }
+      }, () => {
+        need(fresh && inFlight === ticket, 'FRESH_DRIVER_REQUIRED');
+        prepared.validate();
+      });
+      const deadline = performance.now() + waitMs;
+      let sessionId = verify();
+      while (!sessionId) {
+        need(performance.now() < deadline, 'ACTIVATION_SESSION_TIMEOUT');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        sessionId = verify();
+      }
+      beforeCompletion(() => need(verify() === sessionId, 'ACTIVATION_SESSION_CHANGED'));
+      return { modId: args.modId, downloadId: args.downloadId,
+        trackedReviewSHA256: args.trackedReviewSHA256, sessionId, started: true,
+        rejectedUnaddressableVote: true, requiredCount: prepared.targets.length, installationCompleted: false };
+    } finally {
+      lease?.release();
+      inFlight = undefined;
+    }
+  };
+}
+
+async function finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion, {
+  getDocument = () => typeof document === 'object' ? document : null, inspectDOM = inspect, waitMs = 10000,
+} = {}) {
+  need(binding?.sessionId === args.sessionId && binding.gameId === args.gameId
+    && binding.profileId === args.profileId && binding.modId === args.modId
+    && binding.downloadId === args.downloadId && binding.trackedReviewSHA256 === args.trackedReviewSHA256,
+  'FINISH_START_BINDING_REQUIRED');
+  const { prepared, plan } = binding;
+  const state = () => api.getState();
+  const collections = () => state().session.collections;
+  const installed = () => state().persistent.mods[args.gameId];
+  const owner = () => installed()[args.modId];
+  const t = (...values) => api.translate(...values);
+  const dom = () => inspectDOM(getDocument(), { t });
+  const otherProfiles = profiles => Object.fromEntries(Object.entries(profiles)
+    .filter(([id]) => id !== args.profileId));
+  function verifyContext() {
+    const current = state();
+    need(matchesPrivateOrigin(current, selectors, args)
+      && current.session.notifications?.dialogs?.length === 0
+      && current.persistent.profiles[args.profileId]?.modState?.[args.modId]?.enabled === true
+      && isDeepStrictEqual(current.persistent.collections?.pendingVotes, prepared.votesBefore)
+      && isDeepStrictEqual(otherProfiles(current.persistent.profiles), otherProfiles(prepared.profilesBefore)),
+    'FINISH_CONTEXT_CHANGED');
+  }
+  verifyContext();
+  const reused = await prepared.proveReused();
+  const sessionMismatch = raw => {
+    if (raw?.sessionId !== args.sessionId || raw.collectionId !== args.modId
+      || raw.profileId !== args.profileId || raw.gameId !== args.gameId) return 'IDENTITY';
+    const { mods, profiles } = state().persistent;
+    const flags = profiles[args.profileId]?.modState;
+    return trackedSessionMismatch(raw, plan, mods[args.gameId], { complete: true, reusedOwners: reused.owners,
+      isEnabled: id => Object.hasOwn(flags ?? {}, id) && flags[id]?.enabled === true });
+  };
+  const matchesSession = raw => sessionMismatch(raw) === null;
+  verifyContext();
+  const active = collections().activeSession;
+  const mismatch = sessionMismatch(active);
+  need(mismatch === null, 'FINISH_SESSION_UNVERIFIED_' + mismatch);
+  const snapshot = completedSessionProof(active);
+  const patches = await proveTrackedPatchTargets(args.stagingPath, active, plan, installed, reused.owners);
+  function candidate() {
+    const view = dom();
+    const label = t('Revision {{number}}{{forceRevision}}', {
+      replace: { number: owner().attributes?.version ?? '0', forceRevision: '' },
+    });
+    return view.status === 'observed' && view.phase === 'finish'
+      && view.buttons.length === 1 && view.buttons[0].action === 'done' && view.buttons[0].enabled === true
+      && view.name === util.renderModName(owner(), { version: false })
+      && view.revisionLabel === label ? view.candidate?.element : undefined;
+  }
+  const button = candidate();
+  need(button, 'FINISH_CONTROL_UNVERIFIED');
+  const revalidateFiles = () => { prepared.verifyFiles(); plan.revalidate(); reused.revalidate(); patches(); };
+  function validate() {
+    verifyContext();
+    revalidateFiles();
+    const raw = collections().activeSession;
+    need(matchesSession(raw) && completedSessionProof(raw) === snapshot && candidate() === button,
+      'FINISH_CONTROL_CHANGED');
+  }
+
+  let closeEvents = 0, dispatched = false;
+  const onClose = (game, mod) => {
+    if (dispatched && game === args.gameId && mod === args.modId) closeEvents++;
+  };
+  api.events.on('did-install-collection', onClose);
+  try {
+    await effect(() => { dispatched = true; button.click(); }, validate);
+    function finished() {
+      verifyContext();
+      const current = collections();
+      if (current.activeSession !== undefined) {
+        need(matchesSession(current.activeSession)
+          && completedSessionProof(current.activeSession) === snapshot, 'FINISH_SESSION_CHANGED');
+        return false;
+      }
+      const history = current.sessionHistory?.[args.sessionId];
+      need(closeEvents === 1 && current.lastActiveSessionId === args.sessionId
+        && matchesSession(history) && completedSessionProof(history) === snapshot, 'FINISH_HISTORY_UNVERIFIED');
+      return dom().status === 'idle';
+    }
+    const deadline = performance.now() + waitMs;
+    while (!finished()) {
+      need(performance.now() < deadline, 'FINISH_TIMEOUT');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    beforeCompletion(() => {
+      revalidateFiles();
+      need(finished(), 'FINISH_HISTORY_UNVERIFIED');
+    });
+    return { modId: args.modId, downloadId: args.downloadId, trackedReviewSHA256: args.trackedReviewSHA256,
+      sessionId: args.sessionId, nativeTransitionVerified: true, transition: 'finished' };
+  } finally {
+    api.events.removeListener('did-install-collection', onClose);
+  }
+}
+
+module.exports = { matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,
+  createPrivateCollectionStart, finishPrivateCollection };

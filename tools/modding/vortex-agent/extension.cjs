@@ -9,9 +9,18 @@ const { createOperations, safe } = require('./guard.cjs');
 const { getCollectionWizardController } = require('./collection-wizard-controller.cjs');
 const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
+const { createPrivateCollectionStart, preparePrivateCollectionActivation, finishPrivateCollection } = require('./private-collection-activation.cjs');
+const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
+const { proveTrackedDownloads } = require('./collection-wizard-tracked.cjs');
 const { createCollectionDialogController } = require('./collection-dialog-controller.cjs');
 const { getCollectionUpdatePromptController } = require('./collection-update-prompt.cjs');
 const dialogControllers = new WeakMap();
+const privateStarts = new WeakMap();
+const privateBindings = new WeakMap();
+function initializePrivateCollectionActivation(context) {
+  const voteGuard = createPrivateCollectionVoteGuard(context);
+  if (voteGuard) privateStarts.set(context.api, createPrivateCollectionStart(context.api, selectors, voteGuard));
+}
 function collectionControllers(api) {
   const wizard = getCollectionWizardController(api, { selectors, util });
   if (!dialogControllers.has(api)) dialogControllers.set(api, createCollectionDialogController(api, { selectors, util, getBinding: () => wizard.dialogBinding() }));
@@ -38,6 +47,33 @@ function register(server, api, options = {}) {
   const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, updatePrompt,
     privateCollectionStage: (...args) => createPrivateCollectionStage(api,
       createWizardHostAdmission(api, util, { requiredBundledWizard: true }))(...args),
+    privateCollectionStart: async (args, effect, beforeCompletion, proveArchive) => {
+      const start = privateStarts.get(api);
+      if (!start) throw Error('COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
+      const admit = createWizardHostAdmission(api, util, { requiredBundledWizard: true });
+      const prepared = await preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive);
+      const { rules } = prepared;
+      const byTag = new Map(rules.map(rule => [rule.reference.tag, JSON.parse(JSON.stringify(rule))]));
+      const originals = await proveTrackedDownloads({ rules, readState: () => api.getState(), selectors, util,
+        pins: prepared.targets, proveArchive });
+      const verify = prepared.validate;
+      prepared.validate = () => { verify(); originals.revalidate(); };
+      const result = await start(args, prepared, effect, beforeCompletion);
+      privateBindings.set(api, { ...args, ...result, prepared, committed: false,
+        plan: { ...originals, rules: byTag, augmentedRules: byTag, patches: prepared.review.patches } });
+      return result;
+    },
+    privateCollectionStartCommitted: args => {
+      const binding = privateBindings.get(api);
+      if (binding?.requestId === args.requestId) binding.committed = true;
+    },
+    privateCollectionFinish: (args, effect, beforeCompletion) => {
+      const binding = privateBindings.get(api);
+      if (!binding?.committed || binding.requestId !== args.startRequestId)
+        throw Error('COLLECTION_WIZARD_PRIVATE_FINISH_START_BINDING_REQUIRED');
+      return finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion);
+    },
+    privateCollectionFinishCommitted: () => privateBindings.delete(api),
     admitLocalInstallHost: admitLocalInstallHost });
   const id = z.string().min(1).max(200);
   const read = { gameId: id.optional(), limit: z.number().int().min(1).max(500).default(100) };
@@ -53,13 +89,15 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const status = z.strictObject({ protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
     downloadId: z.string().min(1).max(512).optional(), reused: z.boolean().optional(), archiveSha256Verified: z.boolean().optional(),
     size: z.number().int().positive().optional(), autoInstall: z.literal(false).optional(), archiveCRCVerified: z.literal(false).optional(),
     payloadFilesVerified: z.number().int().positive().optional(),
+    started: z.literal(true).optional(), rejectedUnaddressableVote: z.literal(true).optional(),
+    requiredCount: z.number().int().min(1).max(512).optional(),
     archiveId: id.optional(), collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     revisionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
@@ -140,6 +178,15 @@ function register(server, api, options = {}) {
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     trackedReviewSHA256: pins.sha256 }, operations.stage_reviewed_collection, true,
     'Install one reviewed private collection ZIP as a disabled root on admitted stock Vortex 2.11.0. The ZIP lives at collection-inbox/<modId>.zip in the adapter build workspace. Requires the exact tracked review digest. Releases no members and performs no deployment.');
+  add('start_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256 },
+    operations.start_reviewed_private_collection, true,
+    'Start the stock required installer for one staged private Cyberpunk collection on an admitted fresh Vortex 2.11.0 process. Pins the exact local root, tracked originals, review, profile and filesystem. Success verifies session start only. Reconcile effects and verify installation, native Done and deployed bytes separately.');
+  add('finish_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256,
+    startRequestId: write.requestId, sessionId: z.string().min(1).max(512) },
+    operations.finish_reviewed_private_collection, true,
+    'Confirm native Done for the exact private collection started in this host generation. Requires every selected native member and reviewed staged patch output. Verifies terminal native history. Verify deployed bytes separately.');
   add('advance_collection_wizard', { ...write, modId: id, archiveId: id,
     collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     revisionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -219,4 +266,4 @@ function start(api, port = 3701, options = {}) {
   listener.listen(port, '127.0.0.1');
   return listener;
 }
-module.exports = { register, start };
+module.exports = { register, start, initializePrivateCollectionActivation };

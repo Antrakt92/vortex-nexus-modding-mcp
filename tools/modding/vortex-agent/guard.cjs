@@ -9,6 +9,7 @@ const { safe } = require('./serialization.cjs');
 const downloads = require('./download-identity.cjs');
 const receipts = require('./receipts.cjs');
 const { installLocalArchive } = require('./local-archive-install.cjs');
+const { privateRootDownloadProjection } = require('./private-collection-activation.cjs');
 const { createInstallDiagnostics, validInstallDiagnostics } = require('./install-diagnostics.cjs');
 const liveInstallDiagnostics = new Map();
 const diagnosticKey = (dir, requestId) => path.resolve(dir) + '\0' + requestId;
@@ -143,9 +144,10 @@ async function digest(handle, size) {
   return hash.digest('hex');
 }
 function fileStamp(stat) { return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`; }
-async function archive(api, args, id, selectors = {}, catalog) {
+async function archive(api, args, id, selectors = {}, catalog, privateRoot = false) {
   const projection = () => {
     const state = api.getState(), record = state.persistent?.downloads?.files?.[id];
+    if (privateRoot) return privateRootDownloadProjection(state, args);
     const resolved = downloads.resolveDownload(record, state, selectors, downloads.catalogSnapshot(catalog));
     return { state: record?.state, localPath: record?.localPath, ...resolved };
   };
@@ -412,6 +414,16 @@ function createOperations(api, actions, selectors, options = {}) {
       return options.privateCollectionStage(args, effect, beforeCompletion,
         ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog));
     }),
+    start_reviewed_private_collection: args => mutate('start_reviewed_private_collection', args, (effect, beforeCompletion) => {
+      insist(typeof options.privateCollectionStart === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
+      return options.privateCollectionStart(args, effect, beforeCompletion,
+        ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog,
+          downloadId === args.downloadId));
+    }).then(result => { options.privateCollectionStartCommitted?.(args); return result; }),
+    finish_reviewed_private_collection: args => mutate('finish_reviewed_private_collection', args, (effect, beforeCompletion) => {
+      insist(typeof options.privateCollectionFinish === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
+      return options.privateCollectionFinish(args, effect, beforeCompletion);
+    }).then(result => { options.privateCollectionFinishCommitted?.(args); return result; }),
     advance_collection_update_prompt: args => {
       const prompt = options.updatePrompt;
       insist(prompt && ['prepare','validate','click','waitForTransition','verifyTransition'].every(key=>typeof prompt[key] === 'function'),

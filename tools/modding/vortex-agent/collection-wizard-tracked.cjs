@@ -251,7 +251,7 @@ function reviewedTrackedPins(review, rules) {
 }
 
 async function proveStagedReview(stagingRoot, installationPath, review) {
-  requireProof(typeof installationPath === 'string' && normalizedTarget(installationPath)
+  requireProof(typeof installationPath === 'string' && normalizedTarget(installationPath.replace(/[+,]/g, 'x'))
     && !/[\\/]/.test(installationPath), 'TRACKED_REVIEW_OWNER_PATH_INVALID');
   const root = path.resolve(stagingRoot, installationPath);
   const expected = Object.entries(review.stagedRootFiles);
@@ -332,30 +332,62 @@ async function proveTrackedDownloads({ rules, readState, selectors, util, pins, 
 
 // Redux takes a rule snapshot before adding the revision's native fileName
 // hints. Accept only those two versions of each reviewed rule.
-function verifyTrackedSession(session, plan, installedMods, { complete = false } = {}) {
+function trackedSessionMismatch(session, plan, installedMods, { complete = false, reusedOwners, isEnabled } = {}) {
   if (!record(session?.mods) || session.totalRequired !== plan.bindings.length
     || session.totalOptional !== 0 || Object.keys(session.mods).length !== plan.bindings.length
-    || (complete && session.stalled !== undefined && session.stalled !== false)) return false;
+    || (complete && session.stalled !== undefined && session.stalled !== false)) return 'SHAPE';
 
   const installedIds = new Set();
   for (const { tag, downloadId } of plan.bindings) {
     const key = 'requires_' + tag;
     const member = Object.hasOwn(session.mods, key) ? session.mods[key] : undefined;
-    if (member?.type !== 'requires' || !record(member.rule)) return false;
+    if (member?.type !== 'requires' || !record(member.rule)) return 'RULE';
     const snapshot = JSON.parse(JSON.stringify(member.rule));
     if (!isDeepStrictEqual(snapshot, plan.rules.get(tag))
-      && !isDeepStrictEqual(snapshot, plan.augmentedRules.get(tag))) return false;
+      && !isDeepStrictEqual(snapshot, plan.augmentedRules.get(tag))) return 'RULE';
     if (member.status !== 'installed') {
-      if (complete || !['pending', 'downloading', 'downloaded', 'installing'].includes(member.status)) return false;
+      if (complete || !['pending', 'downloading', 'downloaded', 'installing'].includes(member.status)) return 'STATUS';
       continue;
     }
     if (typeof member.modId !== 'string' || !record(installedMods)
-      || !Object.hasOwn(installedMods, member.modId) || installedIds.has(member.modId)) return false;
+      || !Object.hasOwn(installedMods, member.modId) || installedIds.has(member.modId)) return 'OWNER';
+    if (isEnabled && !isEnabled(member.modId)) return 'DISABLED';
     const owner = installedMods[member.modId];
-    if (owner?.state !== 'installed' || owner.type === 'collection' || owner.archiveId !== downloadId) return false;
+    if (owner?.state !== 'installed' || owner.type === 'collection') return 'OWNER';
+    if (owner.archiveId !== downloadId) {
+      const reused = reusedOwners?.get(tag);
+      if (reused?.modId !== member.modId || reused.archiveId !== owner.archiveId) return 'ARCHIVE';
+    }
     installedIds.add(member.modId);
   }
-  return true;
+  return null;
 }
 
-module.exports = { trackedDownloadReadiness, proveTrackedDownloads, verifyTrackedSession, readTrackedReview, reviewedTrackedPins, proveStagedReview, provePrivateCollectionRoot };
+function verifyTrackedSession(session, plan, installedMods, options) {
+  return trackedSessionMismatch(session, plan, installedMods, options) === null;
+}
+
+async function proveTrackedPatchTargets(stagingPath, session, plan, readInstalledMods, reusedOwners) {
+  requireProof(verifyTrackedSession(session, plan, readInstalledMods(), { complete: true, reusedOwners }),
+    'TRACKED_SESSION_UNVERIFIED');
+  const owners = new Map();
+  for (const patch of plan.patches) {
+    const id = session.mods['requires_' + patch.tag].modId;
+    const owner = readInstalledMods()[id];
+    if (!owners.has(id)) owners.set(id, { installationPath: owner.installationPath,
+      stagedRootFiles: Object.create(null) });
+    owners.get(id).stagedRootFiles[patch.destination.replaceAll('\\', '/')] = patch.targetSHA256;
+  }
+  const proofs = [];
+  for (const [id, owner] of owners) {
+    const revalidate = await proveStagedReview(stagingPath, owner.installationPath, owner);
+    proofs.push(() => {
+      requireProof(readInstalledMods()[id]?.installationPath === owner.installationPath,
+        'TRACKED_REVIEW_OWNER_PATH_CHANGED');
+      revalidate();
+    });
+  }
+  return () => proofs.forEach(revalidate => revalidate());
+}
+
+module.exports = { trackedDownloadReadiness, proveTrackedDownloads, verifyTrackedSession, trackedSessionMismatch, readTrackedReview, reviewedTrackedPins, proveStagedReview, provePrivateCollectionRoot, proveTrackedPatchTargets };
