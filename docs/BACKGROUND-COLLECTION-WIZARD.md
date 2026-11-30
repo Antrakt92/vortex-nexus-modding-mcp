@@ -66,6 +66,15 @@ the real renderer callbacks for fixture Cancel, Ignore dependencies and
 Update current profile questions. The ordinary profile and deployment
 were preserved.
 
+Separate paired stock 2.11.0 runs verified Install Now and Done through the
+same watcher, the corresponding terminal receipts, and staged and deployed
+bytes. A guarded Download Update run verified the wake on open and close,
+an exact native download request to a fixture-owned loopback server, the
+terminal receipt, and a hidden, unfocused window throughout. It stopped
+acquisition in the isolated host. The Download Update receipt therefore
+covers the request and prompt dismissal. Installation remains a separate
+phase. Both runs preserved the ordinary profile and deployment.
+
 ## Official Vortex 2.11.0
 
 The wizard supports one or two required ZIPs bundled under matching paths in the
