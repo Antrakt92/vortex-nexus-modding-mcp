@@ -3,7 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const { PHASES, STATES, REASONS, WAITS } = require('./install-diagnostics.cjs');
 const { SCHEMA: ASSESSMENT_SCHEMA, STATUSES: ASSESSMENT_STATUSES, REASONS: ASSESSMENT_REASONS } = require('./installed-candidate-assessment.cjs');
-const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection']);
+const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts']);
 const URI = /\b(?:[a-z][a-z0-9+.-]*:\/\/|[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/]))[^\s"'<>]+/gi;
 const PATH_FIELD = /^(?:game|staging|download)Path$/;
 function insist(ok, code) { if (!ok) throw new Error(code); }
@@ -207,7 +207,7 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
   }
   if (kind === 'parameters') {
-    if (trail.length === 1 && trail[0] === 'trackedReviewSHA256') return 'sha256';
+    if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'startRequestId') return 'requestId';
     if (trail.length === 1 && trail[0] === 'sessionId') return 'dialogIdentity';
     if (trail.length === 1 && trail[0] === 'archivePath') return 'absolutePath';
@@ -222,7 +222,7 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
   }
   if (kind === 'receipt' || kind === 'operation_status' || OPERATIONS.has(kind)) {
-    if (trail.length === 1 && trail[0] === 'trackedReviewSHA256') return 'sha256';
+    if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'oldModIds') return 'dialogOldModIds';
     if (trail.length === 2 && trail[0] === 'oldModIds' && /^\d+$/.test(trail[1])) return 'modId';
     if (trail[0] === 'parameters') return operational('parameters', trail.slice(1));

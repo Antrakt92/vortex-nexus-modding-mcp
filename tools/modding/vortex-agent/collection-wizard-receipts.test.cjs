@@ -120,3 +120,22 @@ for(const key of ['oldModId','collectionId','collectionSlug','revisionNumber','a
 test('update prompt refuses inferred revision/archive and unrelated response fields',()=>{const a=promptAttempt();for(const key of ['revisionId','archiveId','modId','dialogId','oldModIds'])assert.equal(R.validParameters({...a.parameters,[key]:'inferred'},a.operation),false);for(const key of ['revisionId','archiveId','downloadId','nativeDialogDismissalVerified'])assert.equal(R.validCompletion({...promptCompletion(a),[key]:true},a),false);for(const key of ['nativePromptDismissalVerified','installationCompleted'])assert.equal(R.validCompletion({...promptCompletion(a),[key]:key==='installationCompleted'},a),false);});
 
 test('update prompt rejects malformed slug at receipt boundary',()=>{const a=promptAttempt();for(const collectionSlug of ['','../slug','private url','a'.repeat(201)])assert.equal(R.validParameters({...a.parameters,collectionSlug},a.operation),false);});
+
+test('private conflict refresh binds the exact manifest and a consistent native result', () => {
+ const a=attempt(), trackedReviewSHA256='b'.repeat(64), manifestSHA256='c'.repeat(64), downloadId='tracked-root';
+ a.operation='refresh_private_collection_conflicts';
+ for(const key of ['archiveId','collectionId','revisionId','revisionNumber','action'])delete a.parameters[key];
+ Object.assign(a.parameters,{trackedReviewSHA256,manifestSHA256,downloadId});
+ const c={...a,at:'2030-01-01T00:00:01.000Z',operationCompleted:true,diskDeploymentVerified:false,
+  verificationRequired:R.VERIFICATION,modId:a.parameters.modId,downloadId,trackedReviewSHA256,manifestSHA256,
+  count:0,hasUnsolvedConflicts:false,recalculationVerified:true};
+ delete c.parameters;
+ assert.equal(R.validAttempt(a),true);
+ assert.equal(R.validParameters({...a.parameters,manifestSHA256:'invalid'},a.operation),false);
+ assert.equal(R.validCompletion(c,a),true);
+ assert.equal(R.validCompletion({...c,count:1,hasUnsolvedConflicts:true},a),true);
+ for(const change of [{manifestSHA256:'a'.repeat(64)},{count:1},{count:-1},{hasUnsolvedConflicts:true},
+  {recalculationVerified:false},{diskDeploymentVerified:true},{downloadId:'other-root'}]){
+  assert.equal(R.validCompletion({...c,...change},a),false);
+ }
+});

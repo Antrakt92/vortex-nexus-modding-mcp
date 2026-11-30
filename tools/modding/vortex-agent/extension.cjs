@@ -11,13 +11,18 @@ const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
 const { createPrivateCollectionStart, preparePrivateCollectionActivation, finishPrivateCollection } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
+const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
+const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
 const { proveTrackedDownloads } = require('./collection-wizard-tracked.cjs');
 const { createCollectionDialogController } = require('./collection-dialog-controller.cjs');
 const { getCollectionUpdatePromptController } = require('./collection-update-prompt.cjs');
 const dialogControllers = new WeakMap();
 const privateStarts = new WeakMap();
 const privateBindings = new WeakMap();
+const conflictWitnesses = new WeakMap();
 function initializePrivateCollectionActivation(context) {
+  const witness = createConflictRefreshWitness(context);
+  if (witness) conflictWitnesses.set(context.api, witness);
   const voteGuard = createPrivateCollectionVoteGuard(context);
   if (voteGuard) privateStarts.set(context.api, createPrivateCollectionStart(context.api, selectors, voteGuard));
 }
@@ -74,6 +79,10 @@ function register(server, api, options = {}) {
       return finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion);
     },
     privateCollectionFinishCommitted: () => privateBindings.delete(api),
+    refreshPrivateCollectionConflicts: (args, effect, beforeCompletion, onRelease) =>
+      refreshPrivateCollectionConflicts(api, selectors, args,
+        createWizardHostAdmission(api, util, { requiredBundledWizard: true }),
+        conflictWitnesses.get(api), effect, beforeCompletion, onRelease),
     admitLocalInstallHost: admitLocalInstallHost });
   const id = z.string().min(1).max(200);
   const read = { gameId: id.optional(), limit: z.number().int().min(1).max(500).default(100) };
@@ -89,7 +98,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const status = z.strictObject({ protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
@@ -104,6 +113,8 @@ function register(server, api, options = {}) {
     action: z.enum(['install_now', 'done', 'finish_without_optionals', 'update_current_profile', 'download_update', 'cancel', 'ignore_dependencies']).optional(), transition: z.enum(['started', 'finished']).optional(),
     nativeTransitionVerified: z.literal(true).optional(),
     trackedReviewSHA256: pins.sha256.optional(),
+    manifestSHA256: pins.sha256.optional(), count: z.number().int().nonnegative().optional(),
+    hasUnsolvedConflicts: z.boolean().optional(), recalculationVerified: z.literal(true).optional(),
     gameId: id.optional(), profileId: id.optional(), dialogId: id.optional(), sessionId: z.string().min(1).max(512).optional(),
     memberKey: z.string().min(1).max(512).optional(), oldModIds: z.array(z.string().min(1).max(512)).min(1).max(100).optional(), nativeDialogDismissalVerified: z.literal(true).optional(), installationCompleted: z.literal(false).optional(),
     oldModId: id.optional(), collectionSlug: id.optional(), nativePromptDismissalVerified: z.literal(true).optional(),
@@ -187,6 +198,10 @@ function register(server, api, options = {}) {
     startRequestId: write.requestId, sessionId: z.string().min(1).max(512) },
     operations.finish_reviewed_private_collection, true,
     'Confirm native Done for the exact private collection started in this host generation. Requires every selected native member and reviewed staged patch output. Verifies terminal native history. Verify deployed bytes separately.');
+  add('refresh_private_collection_conflicts', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, manifestSHA256: pins.sha256 },
+    operations.refresh_private_collection_conflicts, true,
+    'Run one stock Vortex 2.11.0 conflict refresh for the exact enabled private collection and deployment manifest after installation. Requires native start, result and stop evidence. Does not change mod rules or verify deployment bytes.');
   add('advance_collection_wizard', { ...write, modId: id, archiveId: id,
     collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     revisionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
