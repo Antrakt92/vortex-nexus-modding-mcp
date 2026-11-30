@@ -106,7 +106,15 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     session: { base: {}, notifications: { dialogs: [{ id: 'dialog', title: 'Modeled dialog', content: { message: 'nxm://game/files/1?key=private-nxm-value', input: [{ id: 'ordinary', label: 'field', value: 'unknown-sensitive-value', defaultValue: 'unknown-default' }] } }] } } };
   // Native API lifecycle collaborators only; this wire fixture has no real DOM
   // and therefore cannot acquire wizard admission or click a native action.
-  const api = { getState: () => state, getLoadedExtensions:()=>[{name:'wire',path:modelDir,dynamic:true}], store: { getState: () => state }, ext: {},
+  const subscriptions = new Set();
+  let subscriptionStarted, subscriptionEnded;
+  const api = { getState: () => state, getLoadedExtensions:()=>[{name:'wire',path:modelDir,dynamic:true}], store: {
+    getState: () => state,
+    subscribe(wake) {
+      subscriptions.add(wake); subscriptionStarted?.();
+      return () => { subscriptions.delete(wake); subscriptionEnded?.(); };
+    },
+  }, ext: {},
     events: new EventEmitter(), onAsync() {}, closeDialog() { throw Error('NO_NATIVE_RESPONSE_IN_WIRE_MODEL'); }, awaitUI: async () => {}, translate: key => key };
   const vortex = { actions: {}, selectors: { activeProfileId: () => 'p', activeGameId: () => 'cyberpunk2077',
     profiles: () => state.persistent.profiles,
@@ -151,12 +159,42 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
       'health', 'read_native_preflight', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads',
       'list_mod_rules', 'find_mod_dependents', 'read_mod_lifecycle', 'assess_installed_candidates', 'list_file_conflicts', 'list_known_mod_conflicts',
-      'list_unsolved_conflicts', 'read_collection_health', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
+      'list_unsolved_conflicts', 'read_collection_health', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    const observe = async args => JSON.parse((await call('tools/call',
+      {name:'wait_for_collection_activity', arguments:{gameId:'cyberpunk2077',profileId:'p',...args}})).content[0].text);
+    const snapshot = await observe({});
+    assert.equal(snapshot.status, 'snapshot');
+    assert.equal(snapshot.nativeDialog.count, 1);
+    let subscribed = new Promise(resolve => { subscriptionStarted = resolve; });
+    const waiting = observe({afterCursor:snapshot.cursor,timeoutMs:3000});
+    await subscribed;
+    // Same queue depth but different front challenge.
+    const previous = state.session.notifications.dialogs[0].id;
+    state.session.notifications.dialogs[0].id = 'replacement-wire-dialog';
+    for (const wake of [...subscriptions]) wake();
+    const changed = await waiting;
+    assert.equal(changed.status, 'changed');
+    assert.equal(changed.nativeDialog.count, 1);
+    assert.equal(subscriptions.size, 0);
+    state.session.notifications.dialogs[0].id = previous;
+    const nextCursor = (await observe({})).cursor;
+    const abort = new AbortController();
+    subscribed = new Promise(resolve => { subscriptionStarted = resolve; });
+    const disconnected = new Promise(resolve => { subscriptionEnded = resolve; });
+    const pending = remote('tools/call',{name:'wait_for_collection_activity',
+      arguments:{gameId:'cyberpunk2077',profileId:'p',afterCursor:nextCursor,timeoutMs:5000}},
+      localFetch,async()=>token,abort.signal);
+    const refused = assert.rejects(pending);
+    await subscribed;
+    abort.abort();
+    await refused;
+    await disconnected;
+    assert.equal(subscriptions.size, 0);
     const dependents = list.tools.find(tool => tool.name === 'find_mod_dependents');
     assert.equal(dependents.annotations.readOnlyHint, true);
     assert.match(dependents.description, /explicitly.*ID hint.*read_mod_lifecycle/);

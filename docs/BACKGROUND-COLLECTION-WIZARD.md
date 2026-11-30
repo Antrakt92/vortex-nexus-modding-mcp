@@ -41,6 +41,30 @@ staged private local root uses the [separate start/finish route](#start-a-staged
 A completed public Done receipt arms a fresh idle epoch without restarting
 Vortex. Uncertain operations keep the shared interlock.
 
+## Follow installation progress without polling
+
+Call `wait_for_collection_activity` with the active `gameId` and `profileId`.
+The initial response has status `snapshot` and an opaque `cursor`. Submit
+that cursor as `afterCursor` to wait for a change to native collection
+counters, stalled state or the front native-dialog queue. The wait returns
+`changed` or `timeout` within `timeoutMs` (maximum 15 seconds). Canceling the
+read releases its subscription. A profile switch invalidates the wait.
+The cursor is tied to the running adapter and can be replaced after a restart.
+
+On native-dialog activity, use `read_native_dialog` to get the fresh approved
+controls and fingerprint. Answer only with the matching typed operation and
+its normal context and authorization. Renderer-only collection wizard or
+update prompts still have their own `read_collection_wizard` and
+`read_collection_update_prompt` commands. An absent session or a timeout
+does not settle an install. Use the original request ID with
+`reconcile_operation` to verify the terminal receipt, and verify deployment
+separately.
+
+A paired stock 2.11.0 run verified queue open and close observations with
+the real renderer callbacks for fixture Cancel, Ignore dependencies and
+Update current profile questions. The ordinary profile and deployment
+were preserved.
+
 ## Official Vortex 2.11.0
 
 The wizard supports one or two required ZIPs bundled under matching paths in the

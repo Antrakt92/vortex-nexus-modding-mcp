@@ -1,4 +1,5 @@
 'use strict';
+const { createHash, randomBytes } = require('node:crypto');
 const fs = require('node:fs/promises');
 const disk = require('node:fs');
 const path = require('node:path');
@@ -53,7 +54,11 @@ function nativeConflictState(state) {
     conflictsCalculated: deps?.conflicts != null && typeof deps.conflicts === 'object' && !Array.isArray(deps.conflicts) };
 }
 function collectionHealth(api, selectors) {
-  const state = api.getState(), gameId = selectors.activeGameId(state), profileId = selectors.activeProfileId(state);
+  return collectionHealthFromState(api.getState(), selectors);
+}
+
+function collectionHealthFromState(state, selectors) {
+  const gameId = selectors.activeGameId(state), profileId = selectors.activeProfileId(state);
   insist(typeof gameId === 'string' && gameId.length > 0
     && state.persistent?.profiles?.[profileId]?.gameId === gameId, 'CONFLICT_READ_REQUIRES_ACTIVE_GAME');
   const collections = state.session?.collections;
@@ -76,6 +81,67 @@ function collectionHealth(api, selectors) {
     counters,
   }, recalculationVerified: false, diskDeploymentVerified: false };
 }
+const collectionWatchEpoch = randomBytes(32);
+let collectionWatchers = 0;
+
+function collectionActivitySnapshot(api, selectors, { gameId, profileId }) {
+  const state = api.getState();
+  insist(selectors.activeGameId(state) === gameId && selectors.activeProfileId(state) === profileId
+    && state.persistent?.profiles?.[profileId]?.gameId === gameId
+    && (state.settings?.profiles?.nextProfileId === undefined || state.settings.profiles.nextProfileId === profileId),
+    'COLLECTION_ACTIVITY_CONTEXT_CHANGED');
+  const { collectionSession } = collectionHealthFromState(state, selectors);
+  const dialogs = state.session?.notifications?.dialogs;
+  const front = Array.isArray(dialogs) ? dialogs[0] : undefined;
+  const nativeDialog = { available: Array.isArray(dialogs), count: Array.isArray(dialogs) ? dialogs.length : null };
+  // An opaque host-local cursor wakes on a replacement front dialog or session.
+  // Contents, account data and native dialog callbacks never leave this read.
+  const bounded = value => typeof value === 'string' ? value.slice(0, 512) : null;
+  const identity = collectionSession.present ? bounded(state.session.collections.activeSession.sessionId) : null;
+  const digest = createHash('sha256').update(collectionWatchEpoch).update(JSON.stringify([
+    gameId, profileId, identity, collectionSession, nativeDialog, bounded(front?.id), bounded(front?.type),
+  ])).digest('hex');
+  return { cursor: digest, collectionSession, nativeDialog, nativeEffects: false };
+}
+
+function waitForCollectionActivity(api, selectors, args, signal) {
+  insist(!signal?.aborted, 'COLLECTION_ACTIVITY_CANCELLED');
+  const initial = collectionActivitySnapshot(api, selectors, args);
+  if (args.afterCursor === undefined || initial.cursor !== args.afterCursor)
+    return { ...initial, status: args.afterCursor === undefined ? 'snapshot' : 'changed' };
+  insist(typeof api.store?.subscribe === 'function', 'COLLECTION_ACTIVITY_SUBSCRIPTION_UNAVAILABLE');
+  insist(collectionWatchers < 4, 'COLLECTION_ACTIVITY_WAIT_LIMIT');
+  collectionWatchers++;
+  return new Promise((resolve, reject) => {
+    let unsubscribe, timer, done = false;
+    const finish = (error, snapshot) => {
+      if (done) return;
+      done = true;
+      collectionWatchers--;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      unsubscribe?.();
+      if (error) reject(error);
+      else resolve(snapshot);
+    };
+    const cancel = () => finish(Error('COLLECTION_ACTIVITY_CANCELLED'));
+    const check = (timedOut = false) => {
+      try {
+        const value = collectionActivitySnapshot(api, selectors, args);
+        if (value.cursor !== args.afterCursor) finish(null, { ...value, status: 'changed' });
+        else if (timedOut) finish(null, { ...value, status: 'timeout' });
+      } catch (error) { finish(error); }
+    };
+    try {
+      unsubscribe = api.store.subscribe(() => check());
+      timer = setTimeout(() => check(true), args.timeoutMs);
+      signal?.addEventListener('abort', cancel, { once: true });
+      if (signal?.aborted) cancel();
+      else check(); // Cover a change between the initial read and subscription.
+    } catch (error) { finish(error); }
+  });
+}
+
 const CONFLICT_DETAIL_LIMITS = Object.freeze({
   groups: 20_000, rows: 20_000, filenames: 50_000, filenameBytes: 4 * 1024 * 1024,
 });
@@ -201,4 +267,4 @@ async function conflicts(api, selectors, args) {
   return { conflicts: all.slice(0, args.limit || 100), totalCount: all.length,
     truncated: all.length > (args.limit || 100), entriesScanned: entries, winnerVerified: false };
 }
-module.exports = { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts };
+module.exports = { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity };

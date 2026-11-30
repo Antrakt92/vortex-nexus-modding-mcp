@@ -216,7 +216,7 @@
     },
     {
       "path": "docs/BACKGROUND-COLLECTION-WIZARD.md",
-      "sha256_lf": "7dd04c0d19a4f77e0a8b1c08df477d10d79539f62584aa9d84288812fd051a3c"
+      "sha256_lf": "d199d245a0bae7241a081a94ea923e74e787ebd92a426c3c1298b31c624db993"
     },
     {
       "path": "docs/CHILD-TERMINAL-OBSERVER.md",
@@ -792,7 +792,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge.mjs",
-      "sha256_lf": "8bde02929a01625919759233a723767e300978e729f660bb151af7f7287dd364"
+      "sha256_lf": "66818b58ebf5ce0937564b920343681deb0a8bd0d7af7bce49bb67ed9514fdc0"
     },
     {
       "path": "tools/modding/vortex-agent/build.mjs",
@@ -964,7 +964,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/extension.cjs",
-      "sha256_lf": "f5a582395bb42ae7160608af46866302648fc3f62b515d2e95ced1c6f151cf4b"
+      "sha256_lf": "53e9d628327b43302ecb5339936a9c2a250bdc047adb689854e0d5a5f3122cdf"
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-backend.cjs",
@@ -1068,7 +1068,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/inspection.cjs",
-      "sha256_lf": "87ed394226fdbf5c79542f63471f9aeaa8b5f8e22ed28da4de0cb8fa99b532fc"
+      "sha256_lf": "085d35ecb2f64babfb9e8783d77d34de71ec7cd27c7b0966fbb9226241b87ed8"
     },
     {
       "path": "tools/modding/vortex-agent/install-diagnostics.cjs",
@@ -1288,7 +1288,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-conflicts.test.mjs",
-      "sha256_lf": "937b4b6583339e68b0cf1e2ed7cc6b94f12eb34559335e4646275571891cb626"
+      "sha256_lf": "9dd482c8d6b0528fd189b92dcb4ee5cf121ec054bf6a7a2cdfe2532b01791271"
     },
     {
       "path": "tools/modding/vortex-agent/native-copy-error-patch.test.mjs",
@@ -1480,11 +1480,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-verify.mjs",
-      "sha256_lf": "3feb0f5c01b1aaf0e0d945536005e7f252ec447d0f7a8c3dfbf93ee76ef33d98"
+      "sha256_lf": "e04c923ec2a32463936e1507777a136b66f8214afcb1cd7d8175fa5a1b79f5c9"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-worker.cjs",
-      "sha256_lf": "6b6b8f578d5b634edb0ed0a429dcb5793935637beea3c697c8ddf0f4aa5cdc87"
+      "sha256_lf": "2a49e736919190a13b10ca04e5d31fa79bedaadb3e0b386060f387cecffc5273"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture.mjs",
@@ -3348,7 +3348,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/wire.test.mjs",
-      "sha256_lf": "dcf44738d10fe705e87c9de3164f1758fc31d40b67c33f35d1ac67823482f3f1"
+      "sha256_lf": "65e7ae9c7842abacd9c3d80814487986afeeedb47699f9ebf7ad576eff677b2a"
     },
     {
       "path": "tools/modding/workspace_paths.py",
