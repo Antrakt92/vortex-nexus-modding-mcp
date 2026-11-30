@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runCollectionWizard} from './collection-wizard-runner.mjs';
+import {clientRemote} from './bridge.mjs';
+
+const context = {gameId: 'cyberpunk2077', profileId: 'fixture', gamePath: 'F:/fixture/game',
+  stagingPath: 'F:/fixture/staging', downloadPath: 'F:/fixture/download',
+  filesystemIds: {gamePath: '1:1', stagingPath: '1:2', downloadPath: '1:3'}};
+const collection = {modId: 'owner', archiveId: 'archive', collectionId: 1, revisionId: 2, revisionNumber: 3};
+const args = {context, ...collection, apply: true, startRequestId: 'fixture_start', doneRequestId: 'fixture_done'};
+const unused = {protocol: 'vortex-agent/1', attempt: null, completion: null, failure: null, interlock: null,
+  receiptIssues: [], incompleteCompletionObserved: false, terminalOperationVerified: false, adapterTerminalReceiptObserved: false};
+const operation = 'advance_collection_wizard';
+
+function fixture() {
+  const records = new Map(), writes = [];
+  const state = {dialogCount: 0, phase: 'install_now', identity: collection, loseAck: false, hold: false};
+  const call = async (name, input) => {
+    switch (name) {
+      case 'reconcile_operation': return records.get(input.requestId) ?? unused;
+      case 'wait_for_collection_activity':
+        return {status: 'snapshot', cursor: 'a'.repeat(64), nativeEffects: false,
+          nativeDialog: {available: true, count: state.dialogCount},
+          renderer: {available: true, prompts: {installNow: state.phase === 'install_now', done: state.phase === 'done'}}};
+      case 'read_collection_wizard':
+        return {status: 'ready', action: state.phase, gameId: context.gameId, profileId: context.profileId, ...state.identity};
+      case operation: {
+        const {action, requestId} = input;
+        assert.equal(action, state.phase);
+        assert.equal(records.has(requestId), false);
+        writes.push(action);
+        const record = {...unused, attempt: {operation, parameters: structuredClone(input)}};
+        records.set(requestId, record);
+        if (!state.hold) {
+          Object.assign(record, {terminalOperationVerified: true, adapterTerminalReceiptObserved: true,
+            completion: {operation, requestId, action, nativeTransitionVerified: true,
+              transition: action === 'install_now' ? 'started' : 'finished'}});
+          state.phase = action === 'install_now' ? 'done' : 'closed';
+        }
+        if (state.loseAck) throw Error('LOST_RESPONSE');
+        return {};
+      }
+      default: assert.fail(name);
+    }
+  };
+  return {call, state, records, writes};
+}
+
+test('bridge validates by default and exposes a fixed tool without contacting Vortex', async () => {
+  const response = await clientRemote('tools/call',
+    {name: 'run_collection_wizard', arguments: {...args, apply: undefined}}, () => assert.fail('offline validation'));
+  assert.equal(response.structuredContent.status, 'validated');
+  assert.equal(response.structuredContent.diskDeploymentVerified, false);
+  const collision = await clientRemote('tools/call',
+    {name: 'run_collection_wizard', arguments: {...args, doneRequestId: args.startRequestId.toUpperCase()}},
+    () => assert.fail('invalid request'));
+  assert.equal(collision.structuredContent.code, 'INVALID_WIZARD_REQUEST');
+});
+
+test('lost acknowledgements and a repeated client invocation reconcile both original receipts', async () => {
+  const f = fixture();
+  f.state.loseAck = true;
+  const first = await runCollectionWizard(args, f);
+  assert.deepEqual(first.verified, ['install_now', 'done']);
+  assert.equal(first.status, 'complete');
+  assert.deepEqual(await runCollectionWizard(args, f), first);
+  assert.deepEqual(f.writes, ['install_now', 'done']);
+  const changed = await runCollectionWizard({...args, revisionId: 99}, f);
+  assert.equal(changed.code, 'WIZARD_RECEIPT_UNCERTAIN');
+  assert.equal(f.writes.length, 2);
+});
+
+test('uncertain native acceptance halts both the immediate run and subsequent resumption', async () => {
+  const f = fixture();
+  f.state.hold = true;
+  f.state.loseAck = true;
+  assert.equal((await runCollectionWizard(args, f)).code, 'WIZARD_EFFECT_UNVERIFIED');
+  assert.equal((await runCollectionWizard(args, f)).code, 'WIZARD_RECEIPT_UNCERTAIN');
+  assert.deepEqual(f.writes, ['install_now']);
+});
+
+test('a native dialog pauses after verified Install Now and can be resumed with the same IDs', async () => {
+  const f = fixture();
+  const call = async (name, input) => {
+    const value = await f.call(name, input);
+    if (name === operation && input.action === 'install_now') f.state.dialogCount = 1;
+    return value;
+  };
+  const stopped = await runCollectionWizard(args, {call});
+  assert.equal(stopped.code, 'NATIVE_DIALOG_PENDING');
+  assert.deepEqual(stopped.verified, ['install_now']);
+  f.state.dialogCount = 0;
+  assert.equal((await runCollectionWizard(args, {call})).status, 'complete');
+  assert.deepEqual(f.writes, ['install_now', 'done']);
+});
+
+test('wrong collection identity and cancellation never produce native effects', async () => {
+  const f = fixture();
+  f.state.identity = {...collection, revisionId: 42};
+  assert.equal((await runCollectionWizard(args, f)).code, 'WIZARD_IDENTITY_CHANGED');
+  const controller = new AbortController();
+  const read = (name, data) => {
+    if (name === 'read_collection_wizard') controller.abort();
+    return f.call(name, data);
+  };
+  f.state.identity = collection;
+  assert.equal((await runCollectionWizard(args, {call: f.call, read, signal: controller.signal})).code, 'WIZARD_CANCELLED');
+  assert.deepEqual(f.writes, []);
+});
+
+test('bridge stops a stalled read at the observation deadline', async () => {
+  const keepAlive = setTimeout(() => {}, 2000);
+  try {
+    const reply = await clientRemote('tools/call',
+      {name: 'run_collection_wizard', arguments: {...args, waitMs: 1000}},
+      (_method, params) => {
+        assert.equal(params.name, 'reconcile_operation');
+        return new Promise(() => {});
+      });
+    assert.equal(reply.structuredContent.code, 'WIZARD_WAIT_EXPIRED');
+  } finally { clearTimeout(keepAlive); }
+});

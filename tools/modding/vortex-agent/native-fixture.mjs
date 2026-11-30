@@ -227,6 +227,8 @@ async function main() {
   const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
+  const wizardRunner = process.argv.includes('--wizard-runner');
+  must(!wizardRunner || wizardProbe && !skipOptional && !patchProbe, 'WIZARD_RUNNER_REQUIRES_REQUIRED_ONLY_PROBE');
   const crcMismatch = process.argv.includes('--wizard-binary-patch-crc-mismatch');
   must(!crcMismatch || patchProbe, 'WIZARD_CRC_MISMATCH_REQUIRES_BINARY_PROBE');
   must(!patchProbe || wizardProbe && memberCount === 1 && !skipOptional, 'WIZARD_BINARY_PROBE_REQUIRES_ONE_OWNED_BUNDLE');
@@ -319,6 +321,11 @@ async function main() {
   if (nativeDialogProbeAll) input.nativeDialogProbeMode = 'all-actions/1';
   input.candidateAssessment = process.argv.includes('--candidate-assessment');
   input.ownLocalPlan = process.argv.includes('--own-local-plan');
+  if (wizardRunner) {
+    input.wizardRunner = true;
+    input.planClientRoot = here;
+    input.planClientSources = planClientSources();
+  }
   if (input.ownLocalPlan) {
     input.planClientRoot = here; input.planClientSources = planClientSources();
     input.planPackages = ['a', 'b'].map(suffix => {
@@ -445,9 +452,8 @@ async function main() {
       helperFiles.push(name);
     }
   }
-  if (input.ownLocalPlan) {
+  if (input.ownLocalPlan || input.wizardRunner)
     must(JSON.stringify(planClientSources()) === JSON.stringify(input.planClientSources), 'FIXTURE_CLIENT_SOURCE_CHANGED');
-  }
   if (input.candidateAssessment) {
     input.candidateAssessmentSourceSha256 = provenance.sources['installed-candidate-assessment.cjs'];
     must(/^[a-f0-9]{64}$/.test(input.candidateAssessmentSourceSha256 || '')

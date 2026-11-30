@@ -134,14 +134,8 @@ test('compile proof binds the selected runtime and refuses an override changed a
   const runtime = absoluteFixture('existing-vortex-runtime'), other = absoluteFixture('different-vortex-runtime');
   const config = 'export default defineConfig({ entry: { index: "src/index.ts" }, outDir: "dist" });';
   await fs.mkdir(path.join(temp, 'src'));
-  const modules = ['paths.cjs', 'paths-core.cjs', 'guard.cjs', 'extension.cjs', 'credential.cjs', 'inspection.cjs',
-    'lifecycle-inspection.cjs', 'native-preflight.cjs', 'serialization.cjs', 'download-identity.cjs', 'receipts.cjs', 'http-ingress.cjs',
-    'own-zip.cjs', 'local-archive-policy.cjs', 'local-archive-install.cjs', 'local-install-host.cjs', 'local-install-binding.cjs',
-    'official-vortex-hosts.cjs', 'stock-vortex-2.9.1-admission.json', 'stock-vortex-2.10.1-admission.json', 'stock-vortex-2.11.0-admission.json', 'install-diagnostics.cjs', 'installed-candidate-assessment.cjs',
-    'collection-wizard-controller.cjs', 'collection-wizard-bundles.cjs', 'collection-wizard-dom.cjs', 'collection-wizard-native.cjs',
-    'collection-wizard-policy.cjs', 'collection-wizard-host.cjs', 'collection-dialog-controller.cjs', 'collection-dialog-policy.cjs', 'collection-update-prompt.cjs',
-    'native-dialog-controller.cjs', 'native-dialog-host-admission.cjs', 'native-dialog-operations.cjs',
-    'mod-record-fingerprints.cjs', 'strict-json.cjs', 'adapted.cjs', 'vortexControl.ts'];
+  const inventory = JSON.parse(await fs.readFile(new URL('./maintained-sources.json', import.meta.url), 'utf8'));
+  const modules = [...inventory.bundleModules, 'adapted.cjs', 'vortexControl.ts'];
   for (const name of modules) await fs.writeFile(path.join(temp, 'src', name), 'fixture input');
   for (const name of ['package.json', 'pnpm-lock.yaml']) await fs.writeFile(path.join(temp, name), 'fixture input');
   await fs.writeFile(path.join(temp, 'tsup.config.ts'), config);
