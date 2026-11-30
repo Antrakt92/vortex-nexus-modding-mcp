@@ -36,9 +36,10 @@ collection owner, and the reviewed controls in the same flow. Existing owners
 without an observed lifecycle event, profile creation or switching, failure
 footers, unknown dialogs and incomplete sessions hold. A matching display
 name and revision label alone cannot establish the collection identity.
-Resume is not supported: stock Vortex resumes immediately rather than presenting
-the Install Now query. A completed Done receipt arms a fresh idle epoch without
-restarting Vortex; uncertain operations keep the shared interlock.
+The public wizard route requires the observed Install Now query. An already
+staged private local root uses the [separate start/finish route](#start-a-staged-private-collection).
+A completed public Done receipt arms a fresh idle epoch without restarting
+Vortex. Uncertain operations keep the shared interlock.
 
 ## Official Vortex 2.11.0
 
@@ -271,8 +272,53 @@ files, changed archive ownership, different member bindings and hash
 mismatches stop the request. Public revisions still require exact tracked
 archive IDs.
 
-A lost response or an unverified start must be reconciled using the
-original request ID. Do not restart and recreate a session to resolve it.
+### Run the private workflow through MCP
+
+1. Read `health` and confirm the intended game, profile and paths. Use its
+   `gameId`, `profileId`, `gamePath`, `stagingPath`, `downloadPath` and
+   `filesystemIds` as the write context. Confirm the available commands
+   through MCP tool discovery and read the actual app version with
+   `read_native_preflight`. A successful bridge connection alone does not
+   identify the loaded adapter bundle.
+2. [Stage the reviewed root](#stage-an-unpublished-collection) in the
+   disabled state. Read back its exact `modId` and `downloadId` from the
+   successful completion receipt. Use a separate start request on the
+   admitted fresh renderer once it is safe to start and the intended
+   profile has no competing enabled collection. Staging marks the current
+   driver generation used. Follow the [authorized restart procedure](AUTHORIZED-RESTART.md)
+   before first start, while there is no running collection session.
+3. Call `start_reviewed_private_collection` with the write context,
+   `modId`, `downloadId`, `trackedReviewSHA256` and a unique `requestId`.
+   Retain the start request ID and the returned `sessionId`. A successful
+   start confirms that the native installer accepted this session.
+4. Poll `read_collection_health` and observe the front question with
+   `read_native_dialog`. Handle
+   reviewed questions through [native dialog operations](NATIVE-DIALOGS.md)
+   in order. Advance only when all required members are installed, failed
+   and ignored counts are zero, and the dialog queue is empty. The generic
+   `read_collection_wizard` can report `COLLECTION_WIZARD_BINDING_UNAVAILABLE`
+   for a private root without a Nexus revision. Use the private start receipt
+   and its bound session with the private finish command.
+5. Call `finish_reviewed_private_collection` in the same renderer with
+   the same write context and root pins, the original `startRequestId`,
+   the exact `sessionId` and a new finish `requestId`. Use
+   `reconcile_operation` with the original request ID for a held or lost
+   response. Stop on uncertainty and preserve the live session until the
+   result is understood. A known no-effect refusal is evidence of that
+   attempt only.
+6. Check the final deployment independently against the frozen expected
+   file set, including patch SHA-256, staging owners and hardlinks. Read
+   the recorded native conflict state separately. Stock Vortex 2.11 can
+   deploy while the collection session is still active, and Done schedules
+   a conflict scan asynchronously. A zero unresolved count and the Done
+   receipt alone do not establish that a fresh scan completed. Gameplay
+   and collection publication have separate gates.
+
+For a reused-archive refusal, compare the complete selected owner tree to
+a reviewed canonical stock installation, including patch postimages. A
+matching manifest or filename alone is insufficient. Preserve the original
+archive record and the start binding. A renderer restart loses the binding
+for that session.
 
 ## Stock Download update prompt
 
