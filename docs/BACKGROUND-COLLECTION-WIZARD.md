@@ -46,7 +46,8 @@ Vortex. Uncertain operations keep the shared interlock.
 Call `wait_for_collection_activity` with the active `gameId` and `profileId`.
 The initial response has status `snapshot` and an opaque `cursor`. Submit
 that cursor as `afterCursor` to wait for a change to native collection
-counters, stalled state or the front native-dialog queue. The wait returns
+counters, stalled state, the front native-dialog queue or known collection
+markers mounting, disappearing or being replaced in the renderer. The wait returns
 `changed` or `timeout` within `timeoutMs` (maximum 15 seconds). Canceling the
 read releases its subscription. A profile switch invalidates the wait.
 The cursor is tied to the running adapter and can be replaced after a restart.

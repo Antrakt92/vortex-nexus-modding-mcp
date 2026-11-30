@@ -407,6 +407,14 @@ if (before.mode === 'stopped') {
 const log = fs.readFileSync(path.join(root, 'userdata/vortex.log'), 'utf8');
 assert.match(log, /clean application end/);
 const nativeDialogObserved = receipt.events.some(row => row.phase === 'authenticated-native-dialog-readiness');
+const rendererActivity = receipt.events.filter(row => row.phase === 'required-wizard-renderer-activity');
+if (rendererActivity.length) {
+  assert.ok(input.wizardProbe);
+  assert.deepEqual(rendererActivity.map(row => row.marker), ['installNow', 'done']);
+  assert.ok(['snapshot', 'changed'].includes(rendererActivity[0].status));
+  assert.equal(rendererActivity[1].status, 'changed');
+  assert.ok(rendererActivity.every(row => row.nativeEffects === false));
+}
 let patchEvidence;
 function verifyOwnedPatchProbe(probe, installed, fixtureFile) {
   const held = event('owned-native-patch-agent-refused');
@@ -837,6 +845,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
       ...(input.hostVersion ? ['reviewed host files and operation-marker state preserved',
         'authenticated local install readiness and inactive fixture collection session'] : [])]),
   ...(nativeDialogObserved ? ['authenticated native dialog queue read'] : []),
+  ...(rendererActivity.length ? ['authenticated background Install Now and Done renderer markers'] : []),
   ...(activityWatch.length ? ['authenticated collection activity observed exact native queue open/close for each reviewed response'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
     : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',

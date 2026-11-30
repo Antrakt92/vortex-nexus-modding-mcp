@@ -83,8 +83,29 @@ function collectionHealthFromState(state, selectors) {
 }
 const collectionWatchEpoch = randomBytes(32);
 let collectionWatchers = 0;
+const rendererNodes = new WeakMap();
+let nextRendererNode = 0;
+// These marks identify the three stock collection modal surfaces. Presence is
+// a wake-up hint only. The existing controllers still own readiness and actions.
+const rendererMarkers = {
+  installNow: '.collections-instructions-canbereviewed',
+  done: '#install-finished-dialog',
+  downloadUpdate: '#install-changelog-dialog',
+};
+function rendererCollectionActivity(document) {
+  const available = Boolean(document?.documentElement && typeof document.querySelector === 'function'
+    && typeof document.defaultView?.MutationObserver === 'function');
+  const prompts = {}, identities = [];
+  for (const [name, selector] of Object.entries(rendererMarkers)) {
+    const node = available ? document.querySelector(selector) : null;
+    prompts[name] = available ? Boolean(node) : null;
+    if (node && !rendererNodes.has(node)) rendererNodes.set(node, ++nextRendererNode);
+    identities.push(node ? rendererNodes.get(node) : null);
+  }
+  return { renderer: { available, prompts }, identities };
+}
 
-function collectionActivitySnapshot(api, selectors, { gameId, profileId }) {
+function collectionActivitySnapshot(api, selectors, { gameId, profileId }, document) {
   const state = api.getState();
   insist(selectors.activeGameId(state) === gameId && selectors.activeProfileId(state) === profileId
     && state.persistent?.profiles?.[profileId]?.gameId === gameId
@@ -98,28 +119,30 @@ function collectionActivitySnapshot(api, selectors, { gameId, profileId }) {
   // Contents, account data and native dialog callbacks never leave this read.
   const bounded = value => typeof value === 'string' ? value.slice(0, 512) : null;
   const identity = collectionSession.present ? bounded(state.session.collections.activeSession.sessionId) : null;
+  const { renderer, identities } = rendererCollectionActivity(document);
   const digest = createHash('sha256').update(collectionWatchEpoch).update(JSON.stringify([
-    gameId, profileId, identity, collectionSession, nativeDialog, bounded(front?.id), bounded(front?.type),
+    gameId, profileId, identity, collectionSession, nativeDialog, bounded(front?.id), bounded(front?.type), renderer, identities,
   ])).digest('hex');
-  return { cursor: digest, collectionSession, nativeDialog, nativeEffects: false };
+  return { cursor: digest, collectionSession, nativeDialog, renderer, nativeEffects: false };
 }
 
-function waitForCollectionActivity(api, selectors, args, signal) {
+function waitForCollectionActivity(api, selectors, args, signal, document = globalThis.document) {
   insist(!signal?.aborted, 'COLLECTION_ACTIVITY_CANCELLED');
-  const initial = collectionActivitySnapshot(api, selectors, args);
+  const initial = collectionActivitySnapshot(api, selectors, args, document);
   if (args.afterCursor === undefined || initial.cursor !== args.afterCursor)
     return { ...initial, status: args.afterCursor === undefined ? 'snapshot' : 'changed' };
   insist(typeof api.store?.subscribe === 'function', 'COLLECTION_ACTIVITY_SUBSCRIPTION_UNAVAILABLE');
   insist(collectionWatchers < 4, 'COLLECTION_ACTIVITY_WAIT_LIMIT');
   collectionWatchers++;
   return new Promise((resolve, reject) => {
-    let unsubscribe, timer, done = false;
+    let unsubscribe, timer, observer, done = false;
     const finish = (error, snapshot) => {
       if (done) return;
       done = true;
       collectionWatchers--;
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
+      observer?.disconnect();
       unsubscribe?.();
       if (error) reject(error);
       else resolve(snapshot);
@@ -127,13 +150,19 @@ function waitForCollectionActivity(api, selectors, args, signal) {
     const cancel = () => finish(Error('COLLECTION_ACTIVITY_CANCELLED'));
     const check = (timedOut = false) => {
       try {
-        const value = collectionActivitySnapshot(api, selectors, args);
+        const value = collectionActivitySnapshot(api, selectors, args, document);
         if (value.cursor !== args.afterCursor) finish(null, { ...value, status: 'changed' });
         else if (timedOut) finish(null, { ...value, status: 'timeout' });
       } catch (error) { finish(error); }
     };
     try {
       unsubscribe = api.store.subscribe(() => check());
+      if (done) { unsubscribe(); return; }
+      if (initial.renderer.available) {
+        observer = new document.defaultView.MutationObserver(() => check());
+        observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true,
+          attributeFilter: ['id', 'class'] });
+      }
       timer = setTimeout(() => check(true), args.timeoutMs);
       signal?.addEventListener('abort', cancel, { once: true });
       if (signal?.aborted) cancel();

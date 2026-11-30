@@ -276,3 +276,37 @@ test('collection observers leave capacity for guarded native operations', async 
   assert.equal(f.subscribers.size, 0);
   assert.equal((await f.wait(initial.cursor)).status, 'timeout');
 });
+test('collection observation wakes on renderer-only mount and replacement, then disconnects', async () => {
+  const f = watchFixture(), observers = new Set(), nodes = new Map();
+  class MutationObserver {
+    constructor(wake) { this.wake = wake; }
+    observe() { observers.add(this.wake); }
+    disconnect() { observers.delete(this.wake); }
+  }
+  const document = {documentElement:{}, defaultView:{MutationObserver}, querySelector:selector => nodes.get(selector)};
+  const args = {gameId:'game',profileId:'p',timeoutMs:100};
+  const snapshot = waitForCollectionActivity(f.api, f.selectors, args, undefined, document);
+  assert.deepEqual(snapshot.renderer, {available:true, prompts:{installNow:false,done:false,downloadUpdate:false}});
+  let cursor = snapshot.cursor;
+  for (const [key, selector] of [
+    ['installNow', '.collections-instructions-canbereviewed'], ['done', '#install-finished-dialog'],
+    ['downloadUpdate', '#install-changelog-dialog'], ['downloadUpdate', '#install-changelog-dialog'],
+  ]) {
+    const waiting = waitForCollectionActivity(f.api, f.selectors, {...args,afterCursor:cursor}, undefined, document);
+    nodes.set(selector, {});
+    for (const wake of [...observers]) wake();
+    const observed = await waiting;
+    assert.equal(observed.status, 'changed');
+    assert.equal(observed.renderer.prompts[key], true);
+    assert.notEqual(observed.cursor, cursor);
+    assert.equal(observers.size, 0);
+    assert.equal(f.subscribers.size, 0);
+    cursor = observed.cursor;
+  }
+  const controller = new AbortController();
+  const pending = waitForCollectionActivity(f.api, f.selectors, {...args,afterCursor:cursor}, controller.signal, document);
+  controller.abort();
+  await assert.rejects(pending, /COLLECTION_ACTIVITY_CANCELLED/);
+  assert.equal(observers.size, 0);
+  assert.equal(f.subscribers.size, 0);
+});
