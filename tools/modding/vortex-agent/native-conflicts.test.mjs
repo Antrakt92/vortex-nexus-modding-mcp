@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { unresolvedConflicts, collectionHealth, conflicts } = require('./inspection.cjs');
+const { unresolvedConflicts, collectionHealth, conflicts, waitForCollectionActivity } = require('./inspection.cjs');
 const { safe } = require('./serialization.cjs');
 
 function fixture(count = 0) {
@@ -212,4 +212,67 @@ test('registration uses curated replacement and exposes narrow health read', () 
   assert.match(text, /add\('list_unsolved_conflicts', \{\}, \(\) => unresolvedConflicts\(api, selectors, util\)\)/);
   assert.match(text, /add\('read_collection_health', \{\}, \(\) => collectionHealth\(api, selectors\)\)/);
   assert.doesNotMatch(text, /control\.listUnsolvedConflicts\(api\)/);
+});
+
+function watchFixture() {
+  const f = fixture(), subscribers = new Set();
+  f.state.session.notifications = {dialogs:[]};
+  f.api.store = {subscribe(listener) {
+    subscribers.add(listener);
+    return () => subscribers.delete(listener);
+  }};
+  const args = {gameId:'game', profileId:'p', timeoutMs:50};
+  const wait = (afterCursor, signal) => waitForCollectionActivity(f.api, f.selectors, {...args, afterCursor}, signal);
+  return {...f, subscribers, wait, notify:() => [...subscribers].forEach(listener => listener())};
+}
+
+test('collection observation wakes on progress and a replaced native dialog without disclosing contents', async () => {
+  const f = watchFixture();
+  const initial = f.wait();
+  assert.equal(initial.status, 'snapshot');
+  assert.equal(initial.collectionSession.present, false);
+  const next = f.wait(initial.cursor);
+  f.state.session.collections.activeSession = {gameId:'game', profileId:'p', sessionId:'bound', totalRequired:3, installedCount:1};
+  f.state.session.notifications.dialogs = [{id:'front-a', type:'question', content:{message:'secret contents'}}];
+  f.notify();
+  const changed = await next;
+  assert.equal(changed.status, 'changed');
+  assert.equal(changed.collectionSession.counters.installedCount, 1);
+  assert.equal(changed.nativeDialog.count, 1);
+  assert.equal(changed.nativeEffects, false);
+  assert.doesNotMatch(JSON.stringify(changed), /secret contents|front-a/);
+  const replace = f.wait(changed.cursor);
+  f.state.session.notifications.dialogs[0].id = 'front-b';
+  f.notify();
+  assert.equal((await replace).status, 'changed');
+  assert.equal(f.subscribers.size, 0);
+});
+
+test('collection observation returns stale cursors immediately and releases on timeout, abort or profile switch', async () => {
+  const f = watchFixture();
+  assert.equal(f.wait('f'.repeat(64)).status, 'changed');
+  const initial = f.wait();
+  assert.equal((await f.wait(initial.cursor)).status, 'timeout');
+  assert.equal(f.subscribers.size, 0);
+  const controller = new AbortController();
+  const cancelled = f.wait(initial.cursor, controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled, /COLLECTION_ACTIVITY_CANCELLED/);
+  assert.equal(f.subscribers.size, 0);
+  const switching = f.wait(initial.cursor);
+  f.state.settings = {profiles:{nextProfileId:'other'}};
+  f.notify();
+  await assert.rejects(switching, /COLLECTION_ACTIVITY_CONTEXT_CHANGED/);
+  assert.equal(f.subscribers.size, 0);
+});
+
+test('collection observers leave capacity for guarded native operations', async () => {
+  const f = watchFixture(), initial = f.wait(), controller = new AbortController();
+  const pending = Array.from({length:4}, () => f.wait(initial.cursor, controller.signal));
+  const rejected = pending.map(wait => assert.rejects(wait, /COLLECTION_ACTIVITY_CANCELLED/));
+  assert.throws(() => f.wait(initial.cursor), /COLLECTION_ACTIVITY_WAIT_LIMIT/);
+  controller.abort();
+  await Promise.all(rejected);
+  assert.equal(f.subscribers.size, 0);
+  assert.equal((await f.wait(initial.cursor)).status, 'timeout');
 });

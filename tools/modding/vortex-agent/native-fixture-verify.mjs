@@ -670,6 +670,17 @@ if (input.wizardProbe) {
   }
 }
 const allNativeDialogActions = input.nativeDialogProbeMode === 'all-actions/1';
+const activityWatch = receipt.events.filter(row => row.phase === 'authenticated-collection-activity-watch');
+if (activityWatch.length) {
+  assert.equal(input.nativeDialogProbe, true);
+  assert.deepEqual(activityWatch.map(row => row.action), allNativeDialogActions
+    ? ['cancel', 'ignore_dependencies', 'update_current_profile'] : ['cancel']);
+  for (const row of activityWatch) {
+    assert.equal(row.opened, 'changed');
+    assert.equal(row.closed, 'changed');
+    assert.equal(row.nativeEffects, false);
+  }
+}
 assert.ok(input.nativeDialogProbeMode === undefined || allNativeDialogActions && stock211 && input.nativeDialogProbe === true);
 if (stock211) assert.equal(nativeDialogObserved, input.nativeDialogProbe === true);
 if (input.nativeDialogProbe || (input.hostVersion === '2.10.1' && (nativeDialogObserved || input.ownLocalPlan || input.candidateAssessment))) {
@@ -826,6 +837,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
       ...(input.hostVersion ? ['reviewed host files and operation-marker state preserved',
         'authenticated local install readiness and inactive fixture collection session'] : [])]),
   ...(nativeDialogObserved ? ['authenticated native dialog queue read'] : []),
+  ...(activityWatch.length ? ['authenticated collection activity observed exact native queue open/close for each reviewed response'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
     : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',
       ...(input.wizardProbe.manualOptional ? ['stock No Thanks followed by one selected member installation with independent archive, manifest and hardlink evidence']

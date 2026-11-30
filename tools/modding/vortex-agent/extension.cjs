@@ -32,7 +32,7 @@ function collectionControllers(api) {
   const updatePrompt = getCollectionUpdatePromptController(api, { selectors, util });
   return { wizard, dialog: dialogControllers.get(api), updatePrompt };
 }
-const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts } = require('./inspection.cjs');
+const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
 const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./installed-candidate-assessment.cjs');
@@ -130,11 +130,11 @@ function register(server, api, options = {}) {
     description: description ?? (writes ? 'Guarded active-context mutation; unique requestId and live path pins required. Result is NOT disk deployment proof.' : 'Curated read-only Vortex inspection.'),
     inputSchema: z.strictObject(fields), annotations: { readOnlyHint: !writes, destructiveHint: writes },
     ...(writes ? { outputSchema: status } : {}),
-  }, async args => {
+  }, async (args, extra) => {
     const release = ingress.acquire('tool');
     if (!release) return { isError: true, content: [{ type: 'text', text: '{"error":"TOOL_CONCURRENCY_LIMIT"}' }] };
     try {
-      const result = safe(await fn(args), api, name, credentials);
+      const result = safe(await fn(args, options.requestSignal ?? extra?.signal), api, name, credentials);
       return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(writes ? { structuredContent: result } : {}) };
     }
     catch (error) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({
@@ -184,6 +184,10 @@ function register(server, api, options = {}) {
     'List conflict rules recorded on enabled mods. Target enabled status uses an explicit ID or ID hint. Use list_unsolved_conflicts for the recorded unresolved file pairs in the active profile.');
   add('list_unsolved_conflicts', {}, () => unresolvedConflicts(api, selectors, util));
   add('read_collection_health', {}, () => collectionHealth(api, selectors));
+  add('wait_for_collection_activity', { gameId: id, profileId: id,
+    afterCursor: pins.sha256.optional(), timeoutMs: z.number().int().min(1).max(15000).default(12000) },
+    (args, signal) => waitForCollectionActivity(api, selectors, args, signal), false,
+    'Read a bounded collection progress and front native-dialog queue snapshot, or wait for its change using afterCursor. Collection counters, stall and queue activity are observational. Read the exact native dialog and reconcile original request IDs before any guarded response or retry. No profile switch, dialog response or deployment proof.');
   add('read_collection_wizard', {}, () => wizard.readiness(), false,
     'Read source-admitted collection wizard readiness and exact collection identity. No action, installation or deployment proof.');
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
@@ -268,7 +272,7 @@ function start(api, port = 3701, options = {}) {
       if (abort.signal.aborted) return;
       server = new McpServer({ name: 'vortex-agent', version: '1.1.0' });
       register(server, api, { credentials: [token], nativePreflightWindow: options.nativePreflightWindow,
-        localInstallHostBinding: options.localInstallHostBinding });
+        localInstallHostBinding: options.localInstallHostBinding, requestSignal: abort.signal });
       const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       res.once('close', () => { void server.close().catch(() => {}); });
       await server.connect(transport); await transport.handleRequest(req, res, parsed);

@@ -290,7 +290,7 @@ function localToolResult(result) {
   return {content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(['partial', 'stopped'].includes(result.status) ? {isError: true} : {})};
 }
 
-const CANCELLABLE_READS = new Set([INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, INSPECT_PLAN_TOOL.name]);
+const CANCELLABLE_READS = new Set([INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, INSPECT_PLAN_TOOL.name, 'wait_for_collection_activity']);
 async function cancellableRead(transport, method, params, signal) {
   signal.throwIfAborted();
   let abort;
@@ -361,6 +361,7 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
     const {inspectPlan, createToolCaller} = await import('./session.mjs');
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
   }
+  if (method === 'tools/call' && params.name === 'wait_for_collection_activity') return read(method, params);
   return transport(method, params);
 }
 

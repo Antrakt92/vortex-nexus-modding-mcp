@@ -497,10 +497,20 @@ async function run(api) {
         async function answer(question, suffix, action, label) {
           const requestId = input.runId + '_dialog_' + suffix;
           const dialogId = input.runId + '_synthetic_question' + (suffix === 'cancel' ? '' : '_' + suffix);
+          const scope = { gameId:G, profileId:P };
+          const idle = await rpc(token, 'wait_for_collection_activity', scope);
+          must(idle.status === 'snapshot' && idle.nativeDialog.count === 0 && idle.nativeEffects === false,
+            'FIXTURE_COLLECTION_ACTIVITY_BASELINE_INVALID');
+          const opening = rpc(token, 'wait_for_collection_activity', { ...scope, afterCursor:idle.cursor, timeoutMs:5000 });
+          // The paired native client gets time to enter its wait before opening the native question.
+          await new Promise(resolve => setTimeout(resolve, 100));
           const callback = api.showDialog('question', question.title, {
             text: question.text, options: { wrap: true },
             checkboxes: [{ id: 'remember', value: false, text: 'Remember my choice' }],
           }, question.labels.map(label => ({ label })), dialogId);
+          const opened = await opening;
+          must(opened.status === 'changed' && opened.nativeDialog.count === 1 && opened.cursor !== idle.cursor
+            && opened.nativeEffects === false, 'FIXTURE_COLLECTION_ACTIVITY_DIALOG_NOT_OBSERVED');
           const active = await rpc(token, 'read_native_dialog', { gameId: G, profileId: P });
           must(active.dialogId === dialogId && active.family === question.family && active.queueSize === 1
             && isDeepStrictEqual(active.eligibleActions, question.allowed), 'FIXTURE_DIALOG_PROBE_WRONG_QUESTION');
@@ -513,6 +523,10 @@ async function run(api) {
             && response.installationCompleted === false && isDeepStrictEqual(native, { action: label, input: { remember: false } })
             && ledger.status === 'complete', 'FIXTURE_DIALOG_PROBE_RESPONSE_NOT_VERIFIED');
           must((await rpc(token, 'list_dialogs')).length === 0, 'FIXTURE_DIALOG_PROBE_QUEUE_NOT_EMPTY');
+          const closed = await rpc(token, 'wait_for_collection_activity', { ...scope, afterCursor:opened.cursor, timeoutMs:5000 });
+          must(closed.status === 'changed' && closed.nativeDialog.count === 0 && closed.nativeEffects === false,
+            'FIXTURE_COLLECTION_ACTIVITY_DISMISSAL_NOT_OBSERVED');
+          note('authenticated-collection-activity-watch', { action, opened:opened.status, closed:closed.status, nativeEffects:false });
           return { requestId, dialogId, active, response, native, ledger };
         }
         const cancel = await answer(dependency, 'cancel', 'cancel', 'Cancel');
