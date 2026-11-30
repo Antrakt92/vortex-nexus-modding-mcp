@@ -269,3 +269,17 @@ bundle byte for byte when built for the same runtime workspace. Vite still
 reports the upstream configuration's future native-loader compatibility
 warning. Registry audits returned zero advisories across 7 production and 226
 total entries.
+
+## 30 November 2026 release refresh
+
+Hono advances to 4.13.23 and its Node HTTP adapter to 2.1.11. The development
+lock now uses Vortex API declarations 2.11.0, Node 24 declarations 24.19.4,
+Oxfmt 0.80.0, Oxlint 1.95.0, Vite 8.4.0 and Vitest 5.1.2. The Vortex declaration
+package still requires Redux 4.2.1. Node declarations stay on the supported
+runtime major and the pnpm bootstrap stays on the supported 10.x branch.
+
+Registry integrity matched all 71 new or changed package pins. The frozen
+install ran with lifecycle scripts disabled. The registry audit returned zero
+known advisories across seven production entries and 222 total entries.
+Typecheck, lint, formatting, all 144 upstream tests and the upstream build
+passed. The existing lint and Vite configuration warnings remain visible.

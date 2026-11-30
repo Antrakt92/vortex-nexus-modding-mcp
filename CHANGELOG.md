@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.13.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.13.0) | 2026-11-30 | Background collection wizard, private collection workflow, and refreshed dependencies |
 | [0.12.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.12.0) | 2026-11-28 | Scoped Vortex 2.11 collection wizard, stronger update and patch verification, and operation recovery fixes |
 | [0.11.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.11.0) | 2026-11-25 | Official Vortex 2.11.0 for scoped ZIP installation and native dialogs, with safer operation and recovery checks |
 | [0.10.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.10.1) | 2026-11-18 | Vortex operation receipts, MCP error handling and ZIP validation fixes |
@@ -23,6 +24,32 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.13.0 — 2026-11-30
+
+### Added
+
+- Follow Vortex collection progress, stalls, native questions and renderer
+  prompts with a cancellable MCP wait. Use `run_collection_wizard` to complete
+  Install Now and Done for an exact collection and profile, and resume using
+  the same request IDs after an interrupted response.
+- Stage, start and finish reviewed private collections on Vortex 2.11.0.
+  Refresh conflicts through the native workflow and verify its receipt.
+- Handle the stock Download Update prompt and reviewed exact tracked Nexus
+  recipes. Download-request, installation and deployment evidence remain
+  separate.
+- Accept reviewed direct Input Loader XML in own-local Cyberpunk ZIPs.
+
+### Dependencies
+
+- Update Hono to 4.13.23 and its Node HTTP adapter to 2.1.11.
+- Refresh Vortex and Node declarations, Oxfmt, Oxlint, Vite and Vitest.
+
+### Upgrade
+
+Build the adapter and reload the MCP client from the new source using the
+[restoration guide](docs/RESTORE.md). The embedded adapter compatibility label
+remains 1.1.0.
 
 ## 0.12.0 — 2026-11-28
 

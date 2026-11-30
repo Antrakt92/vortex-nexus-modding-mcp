@@ -48,6 +48,10 @@ extension is not the installed product.
 - The `ci` script invokes the local check tools directly. Nested `pnpm` commands
   could otherwise select an unrelated global package manager from `PATH`.
 
+- The 30 November refresh sets Hono 4.13.23, its Node adapter 2.1.11,
+  Vortex declarations 2.11.0, Node 24 declarations 24.19.4, Oxfmt 0.80.0,
+  Oxlint 1.95.0, Vite 8.4.0 and Vitest 5.1.2.
+
 `LICENSE.md` preserves GPL-3.0-only for the upstream work. Runtime dependency
 licenses are retained in `THIRD-PARTY-NOTICES.md`, including the newer MCP
 packages' Apache-2.0 terms. This tree is not relicensed as MIT.
