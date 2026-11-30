@@ -40,7 +40,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "1985e1bc46077d2718e5f97e42130e71119f95acac3bbd732d1335ab41800505"
+      "sha256_lf": "c4da00bba9f3fb005acd43d26c84ead064aaef45380b45bfe97855c07a466e46"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -52,7 +52,7 @@
     },
     {
       "path": "README.md",
-      "sha256_lf": "98b0ed1d74fee3daad9ed2c9b17f2838a473d528c40040beb232ffc1c8231a6f"
+      "sha256_lf": "45870b5c4f0324352eb5f5fbedf8e735a18bc6378940502532174e81668d2235"
     },
     {
       "path": "SUPPORT.md",
@@ -60,7 +60,7 @@
     },
     {
       "path": "VERSION",
-      "sha256_lf": "8a932413d42f95082f8323447652379a4885e328329efca3a67ec9c793c09940"
+      "sha256_lf": "d84c9e596c7d6a94e5f74579ef8d8912a807b0d28582474900ad35dfb3edfcf4"
     },
     {
       "path": "dependencies/vortex-mcp/.gitattributes",
@@ -108,7 +108,7 @@
     },
     {
       "path": "dependencies/vortex-mcp/LOCAL-CHANGES.md",
-      "sha256_lf": "4990fb1571cec6499f01c57719458f18891497ec48913c60c5b4558eb0e5e221"
+      "sha256_lf": "9941461ae014e205d689b1ad44c036c1d1a0d4b67b61b4c113f2c9425f20f48b"
     },
     {
       "path": "dependencies/vortex-mcp/NEXUS_DESCRIPTION.bbcode",
@@ -128,7 +128,7 @@
     },
     {
       "path": "dependencies/vortex-mcp/UPSTREAM-PROVENANCE.json",
-      "sha256_lf": "15e44c0dd4e42aeac369e813838f761700d3b40765753cb7601ed9cfed35bee2"
+      "sha256_lf": "86ea12cc96c4856c7a4db8aa7f5caa14b34d5f504e803343a6ea556ee8827618"
     },
     {
       "path": "dependencies/vortex-mcp/info.json",
@@ -136,11 +136,11 @@
     },
     {
       "path": "dependencies/vortex-mcp/package.json",
-      "sha256_lf": "cab651b2f52dfd3025e6582dddcf829004a33f038c2eea238c7f907694bc2323"
+      "sha256_lf": "e1269a90a81cf330dfc02ed122abc13a8b40a4da76e0c30f264034e66e7675dc"
     },
     {
       "path": "dependencies/vortex-mcp/pnpm-lock.yaml",
-      "sha256_lf": "51b134acf93dc58227b9e60f8ebdac254a4d3822c5514b2d568ca32a16796ade"
+      "sha256_lf": "31f5ec134d0628307aa6f194421071390e79bf0395ffa6fcc82e6158a8f3b8d7"
     },
     {
       "path": "dependencies/vortex-mcp/scripts/check-source.mjs",
@@ -236,7 +236,7 @@
     },
     {
       "path": "docs/DEPENDENCY-AUDIT.md",
-      "sha256_lf": "9aa2035adbd2a767e600dbecd99125fcf1c21491ff99d6215b2e8c6ebd590809"
+      "sha256_lf": "c4cc02cddd6e77ebe760cae3cec6614a1125daa03ffcf0126d6cfc1f49c05162"
     },
     {
       "path": "docs/FILE-PROOF-WORKER.md",

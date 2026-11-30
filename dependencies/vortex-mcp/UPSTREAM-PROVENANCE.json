@@ -87,14 +87,14 @@
     ".releaserc.json": "07080d1c204b83d925980f26c4388f2e6d96668b9da6ce16cc07426f1ffa952c",
     "ARCHITECTURE.md": "467b6353492c6d404d69ea31314e4513a8885b2590e61104912cd0a97a736603",
     "LICENSE.md": "3c61a4b99007718626612c474991852b9428a3d4ed27a77e46b42fdfb80f896f",
-    "LOCAL-CHANGES.md": "4990fb1571cec6499f01c57719458f18891497ec48913c60c5b4558eb0e5e221",
+    "LOCAL-CHANGES.md": "9941461ae014e205d689b1ad44c036c1d1a0d4b67b61b4c113f2c9425f20f48b",
     "NEXUS_DESCRIPTION.bbcode": "caddcb4c08e56f90105b137eaa67ba4d626702f7a949c278ee47d218c3ede318",
     "PNPM-BOOTSTRAP.json": "4a2d8f2bb0fb70755b4f0ff8e684c6a108da526177a45e6b3f5aa7c19e8c1205",
     "README.md": "85cd1d093053bdc2d87310ddbbb2654c1ea1e4d97a42be43e2e5ec4861276e38",
     "THIRD-PARTY-NOTICES.md": "3ca358fc0e142317b9458f9dc7614cb9696918d26de2ce37b8c53fe0fe4c52ba",
     "info.json": "1f5248540d472cab8a5db09b00b7b8f727b737c9401e3c9fbcb2e45206611441",
-    "package.json": "cab651b2f52dfd3025e6582dddcf829004a33f038c2eea238c7f907694bc2323",
-    "pnpm-lock.yaml": "51b134acf93dc58227b9e60f8ebdac254a4d3822c5514b2d568ca32a16796ade",
+    "package.json": "e1269a90a81cf330dfc02ed122abc13a8b40a4da76e0c30f264034e66e7675dc",
+    "pnpm-lock.yaml": "31f5ec134d0628307aa6f194421071390e79bf0395ffa6fcc82e6158a8f3b8d7",
     "scripts/generate-readme-tools-table.mjs": "5b21e96b2e1a7f075df71efb5e90d17e6745175f4f4e394ba7120d65bc638c18",
     "scripts/install-local.mjs": "8f22ee0d9f55c7f4c526149a9ff9a6ec5594554612e3313d5c8af0e43955e634",
     "src/index.ts": "1fe71d6b654b7fb2da70052ba73998e157be219874fb2fe1c3a7257962fc10e7",
@@ -144,14 +144,14 @@
     "vitest.config.ts",
     "scripts/check-source.mjs"
   ],
-  "acceptedSourceTreeSHA256": "fa71477b394d6080f6ffe5826ea5cb80a6c1efc84da8dbe3ecbef061af2ceeea",
+  "acceptedSourceTreeSHA256": "c507910b01955a1bd8e2201de8543216cf7945c6f1ae4b7b1016be2c0c30a750",
   "runtimeLicenses": {
     "zod@4.6.7": "MIT",
     "@modelcontextprotocol/server@2.4.0": "Apache-2.0",
     "@modelcontextprotocol/core@2.4.0": "Apache-2.0",
     "@modelcontextprotocol/node@2.1.2": "Apache-2.0",
-    "hono@4.13.16": "MIT",
-    "@hono/node-server@2.1.6": "MIT"
+    "hono@4.13.23": "MIT",
+    "@hono/node-server@2.1.11": "MIT"
   },
   "packageInstallScriptsExecuted": false,
   "liveVortexChanged": false
