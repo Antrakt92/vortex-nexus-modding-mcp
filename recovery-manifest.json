@@ -196,7 +196,7 @@
     },
     {
       "path": "docs/AGENT-WORKFLOW.md",
-      "sha256_lf": "0d32ebc3467ca390eb4b7314fde5817f76f41385fdd4a7ab8c1ce63b4dbbd229"
+      "sha256_lf": "f458afa2a72efed3afa465c6ce0b011d80e3e77209842518e311ccfb30b9f1e7"
     },
     {
       "path": "docs/ARCHIVE-TEMP-CUSTODY.md",
@@ -216,7 +216,7 @@
     },
     {
       "path": "docs/BACKGROUND-COLLECTION-WIZARD.md",
-      "sha256_lf": "2535ecab2be32aa8a7509f0102092a08e6f103ee50bf3ba1c976237e5d9c2c6a"
+      "sha256_lf": "b5bafc6b57e6e5641f25a9f682bef9326b85f0e421b64554996643e485c13d61"
     },
     {
       "path": "docs/CHILD-TERMINAL-OBSERVER.md",
