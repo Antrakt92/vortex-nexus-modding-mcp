@@ -387,13 +387,14 @@ export function handler(call = remote, {journal} = {}) {
     }
     const isPlan = request.method === 'tools/call' && request.params?.name === 'run_mod_plan';
     const isWizard = request.method === 'tools/call' && request.params?.name === RUN_COLLECTION_WIZARD_TOOL.name;
+    const isWorkflow = isPlan || isWizard;
     const existing = active.get(request.id);
     // A collision cannot be attributed to the original pending response.
     if (existing) return {jsonrpc: '2.0', id: null, error: {code: -32600,
       message: isPlan && existing.isPlan ? 'DUPLICATE_ACTIVE_PLAN_REQUEST' : 'DUPLICATE_ACTIVE_REQUEST'}};
     const cancellable = request.method === 'tools/list'
       || request.method === 'tools/call' && CANCELLABLE_READS.has(request.params?.name);
-    const entry = {isPlan, controller: undefined};
+    const entry = {isPlan, isWorkflow, controller: undefined};
     active.set(request.id, entry);
     const release = () => active.delete(request.id);
     try {
@@ -410,7 +411,7 @@ export function handler(call = remote, {journal} = {}) {
       } else if (request.method === 'ping') result = {};
       else if (['tools/list', 'tools/call'].includes(request.method)) {
         if (!initialized) throw new Error('Initialize the bridge first');
-        if (isPlan || isWizard) {
+        if (isWorkflow) {
           const controller = new AbortController(); entry.controller = controller;
           try {result = await clientRemote(request.method, request.params, call, {signal: controller.signal, journal});}
           finally {entry.controller = undefined;}
@@ -427,12 +428,13 @@ export function handler(call = remote, {journal} = {}) {
     } catch (error) { return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: error.message } }; }
     finally { if (!retainResponseId) release(); }
   };
-  handle.cancelPendingPlans = () => {for (const entry of active.values()) if (entry.isPlan) entry.controller?.abort();};
-  handle.cancelPendingReads = () => {for (const entry of active.values()) if (!entry.isPlan) entry.controller?.abort();};
+  handle.cancelPendingPlans = () => {for (const entry of active.values()) if (entry.isWorkflow) entry.controller?.abort();};
+  handle.cancelPendingReads = () => {for (const entry of active.values()) if (!entry.isWorkflow) entry.controller?.abort();};
   return handle;
 }
-async function readArgumentFile(filename) {
-  const message = 'Could not read a stable ordinary arguments file (maximum 1 MiB)';
+export async function readStableInputFile(filename, {
+  message = 'Could not read a stable ordinary arguments file (maximum 1 MiB)', sizeMessage = message,
+} = {}) {
   const expectedPath = path.resolve(filename);
   const generation = info => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
   const observePath = async () => {
@@ -440,9 +442,11 @@ async function readArgumentFile(filename) {
     if (!info.isFile() || path.relative(expectedPath, await fs.realpath(expectedPath)) !== '') throw Error(message);
     return info;
   };
+  let before;
+  try { before = await observePath(); }
+  catch { throw Error(message); }
+  if (before.size > BigInt(MAX_REQUEST_BYTES)) throw Error(sizeMessage);
   try {
-    const before = await observePath();
-    if (before.size > BigInt(MAX_REQUEST_BYTES)) throw Error(message);
     const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
     const file = await fs.open(expectedPath, flags);
     try {
@@ -471,7 +475,7 @@ export async function main(argv = process.argv.slice(2)) {
       || mode === '--call' && (fromFile ? argv.length === 4 && filename : argv.length <= 3)))
       throw new Error('Usage: bridge.mjs [--health | --call TOOL [JSON_ARGUMENTS | --args-file FILE]]');
     if (mode === '--call' && !name) throw new Error('--call requires a tool name and optional JSON arguments');
-    const args = rawArgs === undefined ? {} : parse(fromFile ? await readArgumentFile(filename) : rawArgs, MAX_REQUEST_BYTES);
+    const args = rawArgs === undefined ? {} : parse(fromFile ? await readStableInputFile(filename) : rawArgs, MAX_REQUEST_BYTES);
     if (args === null || typeof args !== 'object' || Array.isArray(args))
       throw new Error('--call arguments must be a JSON object');
     const health = await remote('tools/call', { name: 'health', arguments: {} });

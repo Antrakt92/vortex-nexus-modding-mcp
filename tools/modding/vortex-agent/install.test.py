@@ -656,6 +656,19 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(receipt.parent.with_name('retained').joinpath('provenance.json').read_bytes(), original)
         self.assertEqual(list((self.plugins.parent / 'temp').iterdir()), [])
 
+    def test_snapshot_comparison_requires_distinct_source_files(self):
+        report_dir = self.root / 'snapshots'
+        report_dir.mkdir()
+        baseline = report_dir / 'before.snapshot.json'
+        baseline.write_bytes(b'{}')
+        (report_dir / 'alias.snapshot.json').hardlink_to(baseline)
+        with patch.object(upgrade, 'STATE', report_dir):
+            for second in ('before', 'alias'):
+                with self.subTest(second=second):
+                    with self.assertRaisesRegex(RuntimeError, 'two distinct snapshot files'):
+                        upgrade.compare('before', second)
+        self.assertFalse((report_dir / 'protected-state-comparison.json').exists())
+
     def test_snapshot_comparison_does_not_write_through_hardlink(self):
         report_dir = self.root / 'snapshots'
         report_dir.mkdir()

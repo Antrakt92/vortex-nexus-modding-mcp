@@ -305,6 +305,44 @@ test('CLI never applies without explicit --apply, has no restart/install/dispatc
   assert.equal(s.writes.length, 3);
 });
 
+test('CLI validates an ordinary plan and stops if an editor replaces it during the read', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'session-plan-file-test-'));
+  privateRoots.push(root);
+  const filename = path.join(root, 'reviewed.json'), updated = path.join(root, 'reviewed.new');
+  const original = plan(), edited = plan();
+  edited.steps[0].modIds = ['newly-edited-mod'];
+  fs.writeFileSync(filename, JSON.stringify(original));
+  fs.writeFileSync(updated, JSON.stringify(edited));
+  const outputs = [];
+  const options = {call: async () => assert.fail('unexpected Vortex call'), output: value => outputs.push(value)};
+  assert.equal(await main(['plan', filename], options), 0);
+  assert.equal(outputs.pop().status, 'validated');
+  const open = fs.promises.open;
+  const mocked = t.mock.method(fs.promises, 'open', async (name, ...args) => {
+    const handle = await open(name, ...args);
+    if (name === filename) {
+      const read = handle.read.bind(handle);
+      handle.read = async (...params) => {
+        const result = await read(...params);
+        if (fs.existsSync(updated)) {
+          fs.renameSync(filename, path.join(root, 'reviewed.previous'));
+          fs.renameSync(updated, filename);
+        }
+        return result;
+      };
+    }
+    return handle;
+  });
+  assert.equal(await main(['plan', filename], options), 1);
+  assert.equal(mocked.mock.callCount(), 1);
+  assert.equal(outputs.pop().code, 'INVALID_PLAN_FILE');
+  assert.deepEqual(JSON.parse(fs.readFileSync(filename)), edited);
+  const oversized = path.join(root, 'large.json');
+  fs.writeFileSync(oversized, Buffer.alloc(1024 * 1024 + 1));
+  assert.equal(await main(['plan', oversized], options), 1);
+  assert.equal(outputs.pop().code, 'PLAN_FILE_TOO_LARGE');
+});
+
 test('pinned download steps validate offline and execute serially before enable/deploy with exact receipts', async () => {
   const offline = await runPlan(acquisitionPlan(), {call: async () => assert.fail('offline transport')});
   assert.equal(offline.operationCount, 4);

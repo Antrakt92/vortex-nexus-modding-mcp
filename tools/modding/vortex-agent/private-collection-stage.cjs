@@ -4,10 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { build } = require('./paths.cjs');
-const { validDownloadId } = require('./download-identity.cjs');
+const { ACTIVE, validDownloadId } = require('./download-identity.cjs');
 const { readTrackedReview, provePrivateCollectionRoot, proveStagedReview, reviewedTrackedPins } = require('./collection-wizard-tracked.cjs');
 
 const need = (condition, code) => { if (!condition) throw Error('COLLECTION_WIZARD_PRIVATE_' + code); };
+const busyDownload = new Set([...ACTIVE, 'pending', 'queued']);
 
 function verifyRootInventory(root, expected) {
   const paths = new Set(Object.keys(expected));
@@ -70,9 +71,13 @@ function createPrivateCollectionStage(api, admit, root = build) {
     function quiet() {
       admit.revalidate(admission);
       source.revalidate();
-      const { session, settings } = api.getState();
+      const { persistent, session, settings } = api.getState();
       need(session.collections && session.collections.activeSession === undefined && session.notifications?.dialogs?.length === 0
-        && settings.profiles?.nextProfileId === args.profileId, 'HOST_BUSY');
+        && settings.profiles?.nextProfileId === args.profileId
+        && !Object.values(persistent.downloads.files).some(download => busyDownload.has(download.state))
+        && !Object.values(persistent.mods?.[game] ?? {}).some(mod => mod.state === 'installing'), 'HOST_BUSY');
+      need(Object.values(persistent.profiles).every(profile => profile.gameId !== game
+        || profile.modState?.[args.modId]?.enabled !== true), 'ROOT_NOT_DISABLED');
       const observed = deploymentManifest();
       need(observed === deploymentBefore || (observed && deploymentBefore && observed.equals(deploymentBefore)),
         'DEPLOYMENT_CHANGED');
@@ -113,13 +118,16 @@ function createPrivateCollectionStage(api, admit, root = build) {
       delete snapshot.downloads[downloadId];
       if (expectRoot) {
         const root = snapshot.mods[args.modId];
-        const flag = snapshot.profiles[args.profileId]?.modState[args.modId];
+        const flags = snapshot.profiles[args.profileId]?.modState;
+        const flag = flags?.[args.modId];
         need(root?.state === 'installed' && root.type === 'collection' && root.archiveId === downloadId
           && root.installationPath === args.modId && !fs.existsSync(ownerPath + '.installing')
           && (flag === undefined || flag.enabled === false), 'ROOT_NOT_DISABLED');
         reviewedTrackedPins(review, root.rules);
         delete snapshot.mods[args.modId];
-        delete snapshot.profiles[args.profileId].modState[args.modId];
+        // Native install may create a disabled entry. Retain any existing entry
+        // in the comparison so its stored flag and metadata must stay exact.
+        if (flags && !Object.hasOwn(initial.profiles[args.profileId]?.modState ?? {}, args.modId)) delete flags[args.modId];
       } else noOwner();
       need(isDeepStrictEqual(snapshot, initial), 'COLLATERAL_STATE_CHANGED');
     }

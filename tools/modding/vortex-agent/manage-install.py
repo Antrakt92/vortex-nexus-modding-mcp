@@ -116,7 +116,10 @@ def compare(before, after):
     snapshots = [STATE / (label + '.snapshot.json') for label in (before, after)]
     for snapshot_path in snapshots:
         no_reparse(snapshot_path)
-    old, new = (json.loads(p.read_text(encoding='utf-8')) for p in snapshots)
+    with snapshots[0].open(encoding='utf-8') as first, snapshots[1].open(encoding='utf-8') as second:
+        if os.path.samestat(os.fstat(first.fileno()), os.fstat(second.fileno())):
+            raise RuntimeError('Protected comparison requires two distinct snapshot files')
+        old, new = json.load(first), json.load(second)
     changed = sorted(p for p in old.keys() | new.keys() if old.get(p) != new.get(p))
     result = {'unchanged': not changed, 'before_count': len(old), 'after_count': len(new), 'changed_paths': changed}
     destination = STATE / 'protected-state-comparison.json'

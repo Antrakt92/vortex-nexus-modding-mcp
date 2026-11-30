@@ -104,6 +104,37 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(p.Blocked):
                 p.preflight({**self.m, **change})
 
+    def test_file_description_limit_is_separate_from_changelog(self):
+        description = "\U0001f680" * 255
+        manifest = {**self.m, "description": description, "changelog": "x" * 449}
+        self.assertEqual(p.preflight(manifest)["description"], description)
+        manifest["description"] += "x"
+        with self.assertRaisesRegex(p.Blocked, "at most 255 characters"):
+            p.execute(manifest, publish=True, state=self.root,
+                      credential=lambda: self.fail("key read"), invoke=lambda *a: self.fail("action run"))
+        self.assertFalse(p.receipt_path(self.m, self.root).exists())
+
+    def test_action_diagnostics_only_preserve_fixed_labels(self):
+        for stage, failure, expected in (
+            ("version", "version-http", {"stage": "version", "failure": "version-http"}),
+            ("mock-secret-never-log", ["transport"], {}),
+        ):
+            child = SimpleNamespace(returncode=1, stderr=b"mock-secret-never-log",
+                                    stdout=json.dumps(dict(ok=False, version_id=None, stage=stage,
+                                                           failure=failure, extra="mock-secret-never-log")).encode())
+            with self.subTest(expected=expected), patch.object(p.subprocess, "run", return_value=child):
+                report = p.invoke_action(self.m, "mock-secret-never-log", self.root, "node")
+            self.assertEqual(report, {"ok": False, "version_id": None, **expected})
+
+    def test_failed_action_reports_stage_without_changing_receipt(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            result = self.execute(dict(ok=False, version_id=None, stage="version", failure="version-http"))
+        self.assertEqual(stderr.getvalue(), "Nexus action stopped. stage=version failure=version-http\n")
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertEqual(set(result), p.RECEIPT_FIELDS)
+        self.assertEqual(p.load_receipt(p.receipt_path(self.m, self.root), self.m), result)
+
     def test_not_zip(self):
         self.archive.write_bytes(b"not a zip")
         self.m["sha256"] = p.sha256(self.archive)
@@ -180,6 +211,14 @@ class RunnerTests(unittest.TestCase):
             p.reconcile(self.m, state=self.root, version_id="988",
                         credential=lambda: self.fail("credential read for a different version ID"))
         self.assertEqual(path.read_bytes(), previous)
+
+    def test_reconcile_accepts_receipt_from_before_description_limit(self):
+        self.assertEqual(self.execute({"ok": False, "version_id": "987"})["outcome"], "unknown")
+        historical = {**self.m, "description": "x" * 449}
+        reconciled = p.reconcile(historical, "mock-secret-never-log", state=self.root, read=self.read)
+        self.assertEqual(reconciled["outcome"], "done")
+        self.assertEqual(reconciled["version_id"], "987")
+        self.assertFalse(reconciled["action_complete"])
 
     def test_reconcile_uses_durable_lock_version_when_receipt_is_missing_it(self):
         self.execute({"ok": False, "version_id": "987"})
