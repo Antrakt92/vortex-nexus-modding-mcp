@@ -29,6 +29,8 @@
     "collection-wizard-bundles.cjs",
     "collection-wizard-tracked.cjs",
     "private-collection-activation.cjs",
+    "conflict-refresh.cjs",
+    "conflict-refresh-witness.cjs",
     "private-collection-stage.cjs",
     "private-collection-vote.cjs",
     "collection-wizard-policy.cjs",

@@ -320,6 +320,28 @@ matching manifest or filename alone is insufficient. Preserve the original
 archive record and the start binding. A renderer restart loses the binding
 for that session.
 
+### Verify a fresh conflict scan
+
+After native Done and independent deployment verification, wait until the
+renderer is idle. Send `refresh_private_collection_conflicts` with the
+same write context and exact `modId`, `downloadId` and
+`trackedReviewSHA256`. Provide the independently checked deployment
+manifest's SHA-256 as `manifestSHA256` and a new `requestId`.
+
+The operation uses Vortex 2.11.0's fixed conflict event with override
+calculation disabled. It requires a witnessed native activity start,
+result and stop for the same enabled private root and profile, with the
+manifest and scoped state unchanged through receipt publication. The
+returned count may be positive. The receipt verifies the conflict scan
+of the active profile against that deployment snapshot. It does not
+verify whether every required mod was installed, whether the deployment
+bytes match the recipe, or whether the game works.
+
+Read the terminal result with `reconcile_operation` using the same
+request ID. In case of a lost or held result, keep the original request.
+`read_collection_health` reports current stored conflicts separately and
+does not claim a fresh recalculation.
+
 ## Stock Download update prompt
 
 `read_collection_update_prompt({})` observes the exact stock prelude from its

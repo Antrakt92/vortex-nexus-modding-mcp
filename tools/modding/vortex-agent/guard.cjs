@@ -424,6 +424,13 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(typeof options.privateCollectionFinish === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionFinish(args, effect, beforeCompletion);
     }).then(result => { options.privateCollectionFinishCommitted?.(args); return result; }),
+    refresh_private_collection_conflicts: args => {
+      let release;
+      return mutate('refresh_private_collection_conflicts', args, (effect, beforeCompletion) => {
+        insist(typeof options.refreshPrivateCollectionConflicts === 'function', 'CONFLICT_REFRESH_WITNESS_UNAVAILABLE');
+        return options.refreshPrivateCollectionConflicts(args, effect, beforeCompletion, cleanup => { release = cleanup; });
+      }).finally(() => release?.());
+    },
     advance_collection_update_prompt: args => {
       const prompt = options.updatePrompt;
       insist(prompt && ['prepare','validate','click','waitForTransition','verifyTransition'].every(key=>typeof prompt[key] === 'function'),
