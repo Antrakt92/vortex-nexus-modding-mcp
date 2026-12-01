@@ -90,7 +90,7 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
   const record = {
     schema:'collection-release-state-and-disk/1', atUTC:new Date().toISOString(), context, candidate,
     disk:{path:disk.file, sha256:disk.sha256, manifestSHA256:physical.manifestSHA256},
-    state:after, nativeEffects:false,
+    state:after, stateSHA256:sha(JSON.stringify(after)), nativeEffects:false,
   };
   const parent = await fs.lstat(output);
   need(parent.isDirectory() && !parent.isSymbolicLink(), 'RELEASE_CAPTURE_OUTPUT_REFUSED');
@@ -103,7 +103,9 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
   const afterParent = await fs.lstat(output);
   need(afterParent.isDirectory() && afterParent.dev === parent.dev && afterParent.ino === parent.ino,
     'RELEASE_CAPTURE_OUTPUT_REFUSED');
-  return {file, sha256:sha(data), manifestPairs:disk.manifestPairs, nativeEffects:false};
+  return {file, sha256:sha(data), manifestPairs:disk.manifestPairs, nativeEffects:false,
+    releaseBaseline:{candidateSHA256:candidate.sha256, manifestSHA256:physical.manifestSHA256,
+      stateSHA256:record.stateSHA256}};
 }
 
 async function main(args) {

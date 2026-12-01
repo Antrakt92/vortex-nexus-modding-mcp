@@ -52,7 +52,8 @@ function register(server, api, options = {}) {
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
   const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, updatePrompt,
     privateCollectionStage: (...args) => createPrivateCollectionStage(api,
-      createWizardHostAdmission(api, util, { requiredBundledWizard: true }))(...args),
+      createWizardHostAdmission(api, util, { requiredBundledWizard: true }), undefined,
+      input => readCollectionReleaseState(api, selectors, input))(...args),
     privateCollectionStart: async (args, effect, beforeCompletion, proveArchive) => {
       const start = privateStarts.get(api);
       if (!start) throw Error('COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
@@ -198,7 +199,9 @@ function register(server, api, options = {}) {
   add('read_collection_wizard', {}, () => wizard.readiness(), false,
     'Read source-admitted collection wizard readiness and exact collection identity. No action, installation or deployment proof.');
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-    trackedReviewSHA256: pins.sha256 }, operations.stage_reviewed_collection, true,
+    trackedReviewSHA256: pins.sha256,
+    releaseBaseline:z.strictObject({candidateSHA256:pins.sha256,manifestSHA256:pins.sha256,
+      stateSHA256:pins.sha256}).optional() }, operations.stage_reviewed_collection, true,
     'Install one reviewed private collection ZIP as a disabled root on admitted stock Vortex 2.11.0. The ZIP lives at collection-inbox/<modId>.zip in the adapter build workspace. Requires the exact tracked review digest. Releases no members and performs no deployment.');
   add('start_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256 },

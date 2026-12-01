@@ -56,7 +56,12 @@ The input is the existing `read-capture-disk-input/1` plan. A successful
 metadata and hardlink ledger. Native metadata, collection activity and the
 deployment manifest are checked on both sides of the disk capture.
 Run this before any install effect. A disk-only file left after a refusal
-is incomplete evidence. The collector does not acquire an installation lease
+is incomplete evidence. Pass the collector's `releaseBaseline` in the protected
+`stage_reviewed_collection` request for a release installation. Immediately
+before the first native import, Vortex compares the exact candidate archive,
+deployment manifest and a fresh digest of the installed state. The request
+receipts retain the pins. Drift blocks the import rather than rebinding the
+earlier evidence. The collector does not acquire an installation lease
 or create the owning project's final before-publish plan.
 
 ## Keep the critical path short

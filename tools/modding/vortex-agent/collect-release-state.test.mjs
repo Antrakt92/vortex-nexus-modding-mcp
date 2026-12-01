@@ -53,6 +53,8 @@ test('capture binds one immutable archive, stable native reads and the exact phy
   assert.equal(record.candidate.sha256,args.candidate.sha256);
   assert.equal(sha(await fs.readFile(record.disk.path)),record.disk.sha256);
   assert.equal(proof.manifestPairs,1);
+  assert.deepEqual(proof.releaseBaseline,{candidateSHA256:args.candidate.sha256,
+    manifestSHA256:record.disk.manifestSHA256,stateSHA256:sha(JSON.stringify(record.state))});
 });
 
 for (const drift of ['state','manifest']) {

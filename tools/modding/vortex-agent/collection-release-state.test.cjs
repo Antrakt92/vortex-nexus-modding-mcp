@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {readCollectionReleaseState} = require('./collection-release-state.cjs');
 const {safe} = require('./serialization.cjs');
+const {verifyReleaseBaseline} = require('./private-collection-stage.cjs');
+const {createHash} = require('node:crypto');
 
 const args = {gameId:'cyberpunk2077', profileId:'active'};
 const selectors = {activeGameId:() => args.gameId, activeProfileId:() => args.profileId};
@@ -46,4 +48,19 @@ test('wrong active profile or unsupported ordering selectors fail closed', () =>
   assert.throws(() => readCollectionReleaseState(api,selectors,{...args,profileId:'inactive'}),/STALE_ACTIVE_CONTEXT/);
   state.persistent.mods.cyberpunk2077.mod.rules[0].reference.versionMatch = '*';
   assert.throws(() => readCollectionReleaseState(api,selectors,args),/COLLECTION_RELEASE_ORDER_RULE_UNSUPPORTED/);
+});
+
+test('stage validates the exact archive, manifest and native state together', () => {
+  const {state,api} = fixture();
+  const read = () => readCollectionReleaseState(api,selectors,args);
+  const digest = data => createHash('sha256').update(data).digest('hex');
+  const manifest = Buffer.from('initial deployment');
+  const baseline = {candidateSHA256:'a'.repeat(64),manifestSHA256:digest(manifest),
+    stateSHA256:digest(JSON.stringify(read()))};
+  assert.doesNotThrow(() => verifyReleaseBaseline(baseline,baseline.candidateSHA256,manifest,read));
+  assert.throws(() => verifyReleaseBaseline(baseline,'b'.repeat(64),manifest,read),/BASELINE_DIFFERS/);
+  assert.throws(() => verifyReleaseBaseline(baseline,baseline.candidateSHA256,Buffer.from('drift'),read),
+    /BASELINE_DIFFERS/);
+  state.persistent.profiles.active.modState.mod.enabled = false;
+  assert.throws(() => verifyReleaseBaseline(baseline,baseline.candidateSHA256,manifest,read),/BASELINE_DIFFERS/);
 });
