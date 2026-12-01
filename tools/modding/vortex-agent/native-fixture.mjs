@@ -17,8 +17,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const must = (ok, code) => { if (!ok) throw Error(code); };
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 const write = (p, value) => fs.writeFileSync(p, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
-function planClientSources() {
-  const found = new Map(), pending = ['session.mjs'];
+function planClientSources(releaseCaptureProbe = false) {
+  const found = new Map(), pending = [releaseCaptureProbe ? 'collect-release-state.mjs' : 'session.mjs'];
   while (pending.length) {
     const relative = pending.pop(); if (found.has(relative)) continue;
     must(found.size < 64 && /^[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/.test(relative), 'FIXTURE_CLIENT_SOURCE_SCOPE');
@@ -227,9 +227,12 @@ async function main() {
   const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
-  const releaseStateProbe = process.argv.includes('--wizard-release-state-probe');
+  const releaseCaptureProbe = process.argv.includes('--wizard-release-capture-probe');
+  const releaseStateProbe = releaseCaptureProbe || process.argv.includes('--wizard-release-state-probe');
   must(!releaseStateProbe || wizardProbe && !skipOptional && !patchProbe,
     'RELEASE_STATE_REQUIRES_REQUIRED_WIZARD');
+  must(!releaseCaptureProbe || path.relative(path.resolve(here, '../../..'), paths.workspace) === '',
+    'RELEASE_CAPTURE_PROBE_REQUIRES_SOURCE_WORKSPACE');
   const wizardRunner = process.argv.includes('--wizard-runner');
   must(!wizardRunner || wizardProbe && !skipOptional && !patchProbe, 'WIZARD_RUNNER_REQUIRES_REQUIRED_ONLY_PROBE');
   const crcMismatch = process.argv.includes('--wizard-binary-patch-crc-mismatch');
@@ -324,10 +327,10 @@ async function main() {
   if (nativeDialogProbeAll) input.nativeDialogProbeMode = 'all-actions/1';
   input.candidateAssessment = process.argv.includes('--candidate-assessment');
   input.ownLocalPlan = process.argv.includes('--own-local-plan');
-  if (wizardRunner) {
-    input.wizardRunner = true;
+  if (wizardRunner || releaseCaptureProbe) {
+    if (wizardRunner) input.wizardRunner = true;
     input.planClientRoot = here;
-    input.planClientSources = planClientSources();
+    input.planClientSources = planClientSources(releaseCaptureProbe);
   }
   if (input.ownLocalPlan) {
     input.planClientRoot = here; input.planClientSources = planClientSources();
@@ -417,7 +420,13 @@ async function main() {
         ...(manualOptional ? { manualOptional: true } : {}) };
     input.wizardProbe = { ...probeData, collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(patched?.recipe ?? recipe),
       ...(releaseStateProbe ? { releaseStateProbe: true } : {}),
+      ...(releaseCaptureProbe ? { releaseCaptureProbe: true } : {}),
       versionSource: wizardVersion.source, versionSha256: wizardVersion.sha256 };
+    if (releaseCaptureProbe) {
+      for (const dir of ['bin/x64/plugins/cyber_engine_tweaks/mods', 'red4ext/plugins'])
+        fs.mkdirSync(path.join(input.game, dir), { recursive: true });
+      write(path.join(input.game, 'fixture-preferences.json'), {fixturePreference: true});
+    }
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });
   const runtimePath = path.join(paths.build, 'plugin/vortex-agent/index.js');
@@ -456,8 +465,9 @@ async function main() {
       helperFiles.push(name);
     }
   }
-  if (input.ownLocalPlan || input.wizardRunner)
-    must(JSON.stringify(planClientSources()) === JSON.stringify(input.planClientSources), 'FIXTURE_CLIENT_SOURCE_CHANGED');
+  if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe)
+    must(JSON.stringify(planClientSources(releaseCaptureProbe)) === JSON.stringify(input.planClientSources),
+      'FIXTURE_CLIENT_SOURCE_CHANGED');
   if (input.candidateAssessment) {
     input.candidateAssessmentSourceSha256 = provenance.sources['installed-candidate-assessment.cjs'];
     must(/^[a-f0-9]{64}$/.test(input.candidateAssessmentSourceSha256 || '')

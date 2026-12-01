@@ -576,6 +576,43 @@ if (input.wizardProbe) {
       assert.equal(snapshot.nativeEffects, false);
       assert.equal(snapshot.diskDeploymentVerified, false);
     }
+    if (probe.releaseCaptureProbe) {
+      const { captured, recovered } = event('required-wizard-release-capture-verified');
+      const snapshot = read('release-capture/RELEASE-STATE-AND-DISK.json');
+      const disk = read('release-capture/ROOT-DISK-BEFORE.json');
+      assert.deepEqual(recovered, { ...captured, recovered: true });
+      assert.equal(captured.file, path.join(root, 'release-capture/RELEASE-STATE-AND-DISK.json'));
+      assert.equal(fixtureFile(captured.file), captured.sha256);
+      assert.deepEqual(snapshot.candidate, { path: probe.collectionPath, sha256: probe.sha256 });
+      assert.equal(snapshot.disk.path, path.join(root, 'release-capture/ROOT-DISK-BEFORE.json'));
+      assert.equal(fixtureFile(snapshot.disk.path), snapshot.disk.sha256);
+      assert.equal(fixtureFile(path.join(root, 'game/vortex.deployment.json')), disk.manifestSHA256);
+      assert.equal(disk.sourceProof, path.join(root, 'release-disk-input.json'));
+      assert.equal(fixtureFile(disk.sourceProof), disk.sourceProofSHA256);
+      assert.equal(disk.records.length, probe.members.length);
+      assert.equal(disk.noManagedWrites, true);
+      assert.deepEqual(disk.health, snapshot.context);
+      assert.equal(snapshot.context.profileId, event('required-wizard-done').observed.profileId);
+      assert.equal(disk.settings.length, 1);
+      assert.equal(disk.settings[0].path, path.join(root, 'game/fixture-preferences.json'));
+      assert.equal(fixtureFile(disk.settings[0].path), disk.settings[0].sha256);
+      const { members } = event('required-wizard-member-verified');
+      for (const [index, expected] of probe.members.entries()) {
+        const game = path.join(root, 'game', expected.payloadPath);
+        const stage = members[index].staged.path;
+        const record = disk.records.find(row => row.game === game && row.stage === stage);
+        assert.ok(record);
+        for (const file of [game, stage]) {
+          const stat = fs.lstatSync(file, { bigint: true });
+          assert.equal(fixtureFile(file), expected.payloadSha256);
+          assert.equal(record.sha256, expected.payloadSha256);
+          assert.equal(record.nodeId, `${stat.dev}:${stat.ino}`);
+          assert.equal(record.bytes, Number(stat.size));
+          assert.equal(record.links, Number(stat.nlink));
+          assert.ok(stat.nlink >= 2n);
+        }
+      }
+    }
     const finishAction = optional ? 'finish_without_optionals' : 'done';
     if (input.wizardRunner) {
       const { first, resumed, discardedStartAcknowledgement } = event('required-wizard-runner-verified');
@@ -868,6 +905,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(rendererActivity.length ? ['authenticated background Install Now and Done renderer markers'] : []),
   ...(activityWatch.length ? ['authenticated collection activity observed exact native queue open/close for each reviewed response'] : []),
   ...(input.wizardProbe?.releaseStateProbe ? ['authenticated release state matches the native installed collection and member records after Done'] : []),
+  ...(input.wizardProbe?.releaseCaptureProbe ? ['combined native and physical release snapshot survives loss of its original response'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
     : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',
       ...(input.wizardProbe.manualOptional ? ['stock No Thanks followed by one selected member installation with independent archive, manifest and hardlink evidence']

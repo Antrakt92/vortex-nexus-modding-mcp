@@ -117,7 +117,8 @@ function verifyPlanClientSources() {
   const sourceRoot = input.planClientRoot, pins = input.planClientSources;
   must(typeof sourceRoot === 'string' && path.isAbsolute(sourceRoot) && pins && typeof pins === 'object'
     && Object.keys(pins).length > 0 && Object.keys(pins).length <= 64, 'FIXTURE_CLIENT_SOURCE_SCOPE');
-  const seen = new Set(), pending = ['session.mjs'];
+  const entry = input.wizardProbe?.releaseCaptureProbe ? 'collect-release-state.mjs' : 'session.mjs';
+  const seen = new Set(), pending = [entry];
   while (pending.length) {
     const relative = pending.pop(); if (seen.has(relative)) continue;
     must(/^[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/.test(relative) && pins[relative], 'FIXTURE_CLIENT_SOURCE_SCOPE');
@@ -421,6 +422,26 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       && snapshot.diskDeploymentVerified === false, 'WIZARD_RELEASE_STATE_SCOPE_MISMATCH');
     note('required-wizard-release-state-verified', { gameId: snapshot.gameId, profileId: snapshot.profileId,
       nativeEffects: snapshot.nativeEffects, diskDeploymentVerified: snapshot.diskDeploymentVerified, owners });
+  }
+  if (probe.releaseCaptureProbe) {
+    boundary();
+    verifyPlanClientSources();
+    const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
+    const { collectReleaseState, recoverReleaseCapture } = await import(pathToFileURL(collector).href);
+    const packet = contained(path.join(root, 'release-disk-input.json'));
+    fs.writeFileSync(packet, JSON.stringify({ schema: 'read-capture-disk-input/1',
+      observedAtUTC: new Date().toISOString(), health: context,
+      manifestSHA256: sha(contained(path.join(input.game, 'vortex.deployment.json'))),
+      preferenceCandidates: [contained(path.join(input.game, 'fixture-preferences.json'))] }), { flag: 'wx' });
+    const options = { input: packet, inputSHA256: sha(packet), output: contained(path.join(root, 'release-capture')),
+      candidate: { path: probe.collectionPath, sha256: probe.sha256 } };
+    const captured = await collectReleaseState({ ...options, call: (name, args) => rpc(token, name, args) });
+    const recovered = await recoverReleaseCapture(options);
+    must(captured.manifestPairs === verifiedMembers.length
+      && isDeepStrictEqual(recovered, { ...captured, recovered: true }), 'WIZARD_RELEASE_DISK_CAPTURE_UNVERIFIED');
+    verifyPlanClientSources();
+    boundary();
+    note('required-wizard-release-capture-verified', { captured, recovered });
   }
   if (probe.manualOptional) {
     const { runOwnedOptionalMemberProbe } = require('./native-collection-optional-probe.cjs');

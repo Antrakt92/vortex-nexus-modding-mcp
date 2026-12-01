@@ -161,6 +161,12 @@ authenticated `read_collection_release_state` response after Done with the stock
 Vortex profile flags and the installed collection and member records. The
 fixture's physical verification checks the deployed files separately.
 
+Use `--wizard-release-capture-probe` to additionally run the release collector
+and recover its saved response after Done. Set `NEXUS_WORKSPACE` to the adapter
+source checkout for this mode, with the reviewed compiled bundle in that
+checkout's build workspace. The collector writes only under the isolated
+fixture and binds actual Vortex metadata to the native manifest and hardlinks.
+
 The Vortex 2.11.0 source check for Install optional mods covers a fresh bundled
 member that has no imported archive. The button can return to review without
 installing that member. The stock Collection Mods route installed one exact
