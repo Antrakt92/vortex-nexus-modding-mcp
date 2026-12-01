@@ -1208,7 +1208,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/maintained-sources.json",
-      "sha256_lf": "7d288ce4689776d6d79e072b24828f82474da52fa98f8199d0b37482d1d01881"
+      "sha256_lf": "fc82c4d44455ebf169eeb14b5b4312882cc31a332230720afd051ef650739e1c"
     },
     {
       "path": "tools/modding/vortex-agent/manage-install.py",

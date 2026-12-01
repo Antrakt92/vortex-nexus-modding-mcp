@@ -28,6 +28,7 @@
     "collection-wizard-native.cjs",
     "collection-wizard-bundles.cjs",
     "collection-wizard-tracked.cjs",
+    "collection-release-state.cjs",
     "private-collection-activation.cjs",
     "conflict-refresh.cjs",
     "conflict-refresh-witness.cjs",
