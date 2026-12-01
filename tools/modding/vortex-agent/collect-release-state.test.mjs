@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {collectReleaseState} from './collect-release-state.mjs';
+import {collectReleaseState, finalizeReleaseCapture} from './collect-release-state.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 async function fixture(t, drift) {
@@ -64,3 +64,48 @@ for (const drift of ['state','manifest']) {
     await assert.rejects(fs.stat(path.join(output,'RELEASE-STATE-AND-DISK.json')), {code:'ENOENT'});
   });
 }
+test('finalization requires the exact sequence and rejects mismatched conflict receipts', async t => {
+  const {args,output} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const snapshot = JSON.parse(await fs.readFile(proof.file,'utf8'));
+  const save = async (name, value) => {
+    const file = path.join(output,name);
+    const bytes = JSON.stringify(value);
+    await fs.writeFile(file,bytes);
+    return {path:file,sha256:sha(bytes)};
+  };
+  const time = i => new Date(Date.UTC(2026, 11, 1, 0, 0, i)).toISOString();
+  const before = await save('before.json',{...snapshot,atUTC:time(0)});
+  const after = await save('after.json',{...snapshot,atUTC:time(12)});
+  const root = {modId:'private',downloadId:'download1',trackedReviewSHA256:'a'.repeat(64)};
+  const requests = {stage:'stage-123',start:'start-123',finish:'finish-123',deploy:'deploy-123',conflicts:'conflict-123'};
+  const operations = {
+    stage:['stage_reviewed_collection',{...root,enabled:false},{releaseBaseline:proof.releaseBaseline}],
+    start:['start_reviewed_private_collection',{...root,started:true,sessionId:'session'},{}],
+    finish:['finish_reviewed_private_collection',{...root,transition:'finished',nativeTransitionVerified:true,sessionId:'session'},
+      {startRequestId:requests.start}],
+    deploy:['deploy_mods',{deploymentPromiseResolved:true},{}],
+    conflicts:['refresh_private_collection_conflicts',{...root,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
+      manifestSHA256:proof.releaseBaseline.manifestSHA256},{}],
+  };
+  let wrongManifest = true;
+  const call = async (name, {requestId}) => {
+    assert.equal(name,'reconcile_operation');
+    const key = Object.keys(requests).find(key=> requests[key]===requestId);
+    const i = Object.keys(requests).indexOf(key);
+    const [operation,status,params] = operations[key];
+    return {protocol:'vortex-agent/1',terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
+      incompleteCompletionObserved:false,failure:null,interlock:null,receiptIssues:[],
+      attempt:{operation,requestId,at:time(2*i+1),parameters:{...snapshot.context,...params}},
+      completion:{operation,requestId,at:time(2*i+2),...status,
+        ...(key==='conflicts' && wrongManifest ? {manifestSHA256:'b'.repeat(64)} : {})}};
+  };
+  await assert.rejects(finalizeReleaseCapture({before,after,requests,call}),/CHAIN_DIFFERS/);
+  await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
+  wrongManifest=false;
+  const result = await finalizeReleaseCapture({before,after,requests,call});
+  const chain = JSON.parse(await fs.readFile(result.file,'utf8'));
+  assert.equal(chain.operations.conflicts.requestId,requests.conflicts);
+  assert.equal(chain.before.sha256,before.sha256);
+  assert.equal(chain.after.sha256,after.sha256);
+});

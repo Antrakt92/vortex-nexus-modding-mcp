@@ -64,6 +64,17 @@ receipts retain the pins. Drift blocks the import rather than rebinding the
 earlier evidence. The collector does not acquire an installation lease
 or create the owning project's final before-publish plan.
 
+After native Done, run the guarded deployment and conflict refresh, then
+capture the after state. Finalize with
+`collect-release-state.mjs --finalize ABSOLUTE_PLAN PLAN_SHA256`. The pinned plan
+contains `before` and `after` file references (`path`, `sha256`) and a `requests`
+object with the `stage`, `start`, `finish`, `deploy`, and `conflicts` request IDs.
+The command reads each terminal receipt and verifies order, candidate, session,
+conflict scan and unrelated profile preservation. The resulting
+`RELEASE-NATIVE-CHAIN.json` is source evidence for the collection project's
+release gate, which still checks selected identities, patch postimages, gameplay
+and Nexus readback.
+
 ## Keep the critical path short
 
 Finish all non-fresh preparation before the last current-state capture. Where

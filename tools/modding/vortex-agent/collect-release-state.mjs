@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {captureDiskBaseline, LIMITS} from './capture-disk-baseline.mjs';
 import {createToolCaller, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
@@ -108,7 +108,99 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
       stateSHA256:record.stateSHA256}};
 }
 
+const releaseOperations = {
+  stage:'stage_reviewed_collection', start:'start_reviewed_private_collection',
+  finish:'finish_reviewed_private_collection', deploy:'deploy_mods',
+  conflicts:'refresh_private_collection_conflicts',
+};
+
+async function readPinned(ref, limit) {
+  need(typeof ref?.path === 'string' && path.isAbsolute(ref.path) && digest(ref.sha256),
+    'RELEASE_CAPTURE_FILE_PIN_REQUIRED');
+  await verifyFile(ref.path, ref.sha256, limit);
+  const bytes = await fs.readFile(ref.path);
+  need(sha(bytes) === ref.sha256, 'RELEASE_CAPTURE_FILE_CHANGED');
+  return JSON.parse(bytes);
+}
+
+async function validatedSnapshot(ref) {
+  const snapshot = await readPinned(ref, 8 * 1024 * 1024);
+  const context = validateContext(snapshot.context);
+  need(snapshot.schema === 'collection-release-state-and-disk/1'
+    && snapshot.nativeEffects === false && digest(snapshot.candidate?.sha256)
+    && digest(snapshot.disk?.manifestSHA256)
+    && snapshot.stateSHA256 === sha(JSON.stringify(snapshot.state))
+    && Number.isFinite(Date.parse(snapshot.atUTC)), 'RELEASE_CAPTURE_INVALID_RECEIPT');
+  await verifyFile(snapshot.disk.path,snapshot.disk.sha256,64 * 1024 * 1024);
+  checkMetadata(snapshot.state, context);
+  return snapshot;
+}
+
+export async function finalizeReleaseCapture({before, after, requests, call = createToolCaller()}) {
+  const initial = await validatedSnapshot(before), final = await validatedSnapshot(after);
+  const context = initial.context;
+  need(same(context, final.context) && same(initial.candidate, final.candidate)
+    && Date.parse(initial.atUTC) < Date.parse(final.atUTC), 'RELEASE_CAPTURE_PAIR_DIFFERS');
+  const ids = Object.keys(releaseOperations).map(key => requests?.[key]);
+  need(ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(id))
+    && new Set(ids.map(id => id.toLowerCase())).size === ids.length, 'RELEASE_CAPTURE_BAD_REQUEST_IDS');
+  const observed = {};
+  let time = Date.parse(initial.atUTC);
+  for (const [key, operation] of Object.entries(releaseOperations)) {
+    const row = await call('reconcile_operation',{requestId:requests[key]});
+    const {attempt, completion} = row;
+    need(row.protocol === 'vortex-agent/1' && row.terminalOperationVerified === true
+      && row.adapterTerminalReceiptObserved === true && row.incompleteCompletionObserved === false
+      && row.failure === null && row.interlock === null && Array.isArray(row.receiptIssues) && !row.receiptIssues.length
+      && attempt?.operation === operation && completion?.operation === operation
+      && attempt.requestId === requests[key] && completion.requestId === requests[key]
+      && same(Object.fromEntries(CONTEXT_KEYS.map(field => [field,attempt.parameters?.[field]])), context)
+      && Date.parse(attempt.at) >= time && Date.parse(completion.at) >= Date.parse(attempt.at),
+    'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
+    observed[key] = {attempt, completion};
+    time = Date.parse(completion.at);
+  }
+  const {stage, start, finish, deploy, conflicts} = observed;
+  const baseline = {candidateSHA256:initial.candidate.sha256,
+    manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256};
+  const root = ['modId','downloadId','trackedReviewSHA256'];
+  need(same(stage.attempt.parameters.releaseBaseline, baseline)
+    && stage.completion.enabled === false && start.completion.started === true
+    && finish.completion.transition === 'finished' && finish.completion.nativeTransitionVerified === true
+    && finish.attempt.parameters.startRequestId === start.attempt.requestId
+    && finish.completion.sessionId === start.completion.sessionId
+    && [start,finish,conflicts].every(row => root.every(key => row.completion[key] === stage.completion[key]))
+    && deploy.completion.deploymentPromiseResolved === true
+    && conflicts.completion.recalculationVerified === true && conflicts.completion.count === 0
+    && conflicts.completion.hasUnsolvedConflicts === false
+    && conflicts.completion.manifestSHA256 === final.disk.manifestSHA256
+    && time <= Date.parse(final.atUTC), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+  const unrelated = state => state.raw.profiles.filter(profile => profile.id !== context.profileId);
+  need(same(unrelated(initial.state), unrelated(final.state)) && same(initial.state.otherGames,final.state.otherGames)
+    && same(initial.state.automation,final.state.automation), 'RELEASE_CAPTURE_COLLATERAL_CHANGE');
+  const record = {schema:'collection-release-native-chain/1', before, after, candidate:initial.candidate, context,
+    operations:Object.fromEntries(Object.entries(observed).map(([key,row]) => [key,
+      {requestId:row.attempt.requestId, at:row.completion.at, attemptSHA256:sha(JSON.stringify(row.attempt)),
+        completionSHA256:sha(JSON.stringify(row.completion))}])), nativeEffects:false};
+  const file = path.join(path.dirname(after.path),'RELEASE-NATIVE-CHAIN.json');
+  const data = Buffer.from(JSON.stringify(record,null,2) + '\n');
+  const handle = await fs.open(file,'wx');
+  try { await handle.writeFile(data); await handle.sync(); }
+  finally { await handle.close(); }
+  await verifyFile(file,sha(data),8 * 1024 * 1024);
+  return {file,sha256:sha(data),nativeEffects:false};
+}
+
 async function main(args) {
+  if (args.length === 3 && args[0] === '--finalize') {
+    const plan = await readPinned({path:args[1],sha256:args[2]},1024 * 1024);
+    const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
+    const capturePath = await fs.realpath(plan.after.path);
+    const relative = path.relative(await fs.realpath(scratch), capturePath);
+    need(relative && !relative.startsWith('..') && !path.isAbsolute(relative)
+      && path.basename(capturePath) === 'RELEASE-STATE-AND-DISK.json', 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+    return finalizeReleaseCapture(plan);
+  }
   const flags = ['--input','--input-sha256','--output','--candidate','--candidate-sha256'];
   need(args.length === 2 * flags.length && flags.every((flag,index) => args[index * 2] === flag),
     'RELEASE_CAPTURE_INVALID_ARGUMENTS');
