@@ -56,7 +56,12 @@ The input is the existing `read-capture-disk-input/1` plan. A successful
 metadata and hardlink ledger. Native metadata, collection activity and the
 deployment manifest are checked on both sides of the disk capture.
 Run this before any install effect. A disk-only file left after a refusal
-is incomplete evidence. Pass the collector's `releaseBaseline` in the protected
+is incomplete evidence. If the combined receipt was saved but the CLI response
+was lost, use the same arguments with `--recover` before `--input`. This reads
+the retained receipt and checks the original input and candidate pins. It does
+not refresh the capture time or consult live Vortex. If only the disk file
+exists, keep it and capture again in a fresh output directory before installation.
+Pass the collector's `releaseBaseline` in the protected
 `stage_reviewed_collection` request for a release installation. Immediately
 before the first native import, Vortex compares the exact candidate archive,
 deployment manifest and a fresh digest of the installed state. The request
@@ -74,6 +79,9 @@ conflict scan and unrelated profile preservation. The resulting
 `RELEASE-NATIVE-CHAIN.json` is source evidence for the collection project's
 release gate, which still checks selected identities, patch postimages, gameplay
 and Nexus readback.
+Repeating finalization with the exact same plan rechecks the native receipts
+and returns the existing file only if its bytes match. A different chain cannot
+overwrite that file.
 
 ## Keep the critical path short
 

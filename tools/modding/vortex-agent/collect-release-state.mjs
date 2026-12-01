@@ -5,13 +5,35 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {captureDiskBaseline, LIMITS} from './capture-disk-baseline.mjs';
 import {createToolCaller, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
+import {createImmutableRecordIO} from './immutable-records.mjs';
 
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const receiptLimit = 8 * 1024 * 1024;
+const receiptIO = createImmutableRecordIO({maxBytes:receiptLimit, prefix:'RELEASE_CAPTURE_RECEIPT_',
+  maxTokens:2_000_000, maxDepth:64});
 
 function need(ok, code) {
   if (!ok) throw Error(code);
+}
+
+function saveReceipt(file, record) {
+  const dir = path.dirname(file), pins = receiptIO.ancestry(dir);
+  need(pins, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  const data = Buffer.from(JSON.stringify(record, null, 2) + '\n');
+  const checkLocation = () => receiptIO.sameAncestry(dir, pins);
+  try { receiptIO.readJSON(file, undefined, data); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    try { receiptIO.publish(dir, path.basename(file), data, pins, checkLocation); }
+    catch (publishError) {
+      if (publishError.code !== 'EEXIST') throw publishError;
+      receiptIO.readJSON(file, undefined, data);
+    }
+  }
+  checkLocation();
+  return {file, sha256:sha(data), nativeEffects:false};
 }
 
 function activeContext(health) {
@@ -78,6 +100,7 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
   const physical = JSON.parse(diskBytes);
   need(physical.schema === 'root-current-physical-ledger/1'
     && same(validateContext(physical.health), context)
+    && physical.sourceProof === path.resolve(input) && physical.sourceProofSHA256 === inputSHA256
     && digest(physical.manifestSHA256) && physical.records?.length === disk.manifestPairs,
   'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
   await verifyFile(path.join(context.gamePath, 'vortex.deployment.json'), physical.manifestSHA256, LIMITS.manifestBytes);
@@ -95,15 +118,11 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
   const parent = await fs.lstat(output);
   need(parent.isDirectory() && !parent.isSymbolicLink(), 'RELEASE_CAPTURE_OUTPUT_REFUSED');
   const file = path.join(output, 'RELEASE-STATE-AND-DISK.json');
-  const data = Buffer.from(JSON.stringify(record, null, 2) + '\n');
-  const handle = await fs.open(file, 'wx');
-  try { await handle.writeFile(data); await handle.sync(); }
-  finally { await handle.close(); }
-  await verifyFile(file, sha(data), 8 * 1024 * 1024);
+  const written = saveReceipt(file, record);
   const afterParent = await fs.lstat(output);
   need(afterParent.isDirectory() && afterParent.dev === parent.dev && afterParent.ino === parent.ino,
     'RELEASE_CAPTURE_OUTPUT_REFUSED');
-  return {file, sha256:sha(data), manifestPairs:disk.manifestPairs, nativeEffects:false,
+  return {...written, manifestPairs:disk.manifestPairs,
     releaseBaseline:{candidateSHA256:candidate.sha256, manifestSHA256:physical.manifestSHA256,
       stateSHA256:record.stateSHA256}};
 }
@@ -124,20 +143,41 @@ async function readPinned(ref, limit) {
 }
 
 async function validatedSnapshot(ref) {
-  const snapshot = await readPinned(ref, 8 * 1024 * 1024);
+  const snapshot = await readPinned(ref, receiptLimit);
   const context = validateContext(snapshot.context);
   need(snapshot.schema === 'collection-release-state-and-disk/1'
     && snapshot.nativeEffects === false && digest(snapshot.candidate?.sha256)
     && digest(snapshot.disk?.manifestSHA256)
     && snapshot.stateSHA256 === sha(JSON.stringify(snapshot.state))
     && Number.isFinite(Date.parse(snapshot.atUTC)), 'RELEASE_CAPTURE_INVALID_RECEIPT');
-  await verifyFile(snapshot.disk.path,snapshot.disk.sha256,64 * 1024 * 1024);
+  const physical = await readPinned(snapshot.disk,64 * 1024 * 1024);
+  need(physical.schema === 'root-current-physical-ledger/1' && physical.noManagedWrites === true
+    && same(validateContext(physical.health),context) && physical.manifestSHA256 === snapshot.disk.manifestSHA256
+    && Array.isArray(physical.records) && physical.records.length > 0, 'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
   checkMetadata(snapshot.state, context);
-  return snapshot;
+  return {snapshot, physical};
+}
+
+export async function recoverReleaseCapture({input, inputSHA256, output, candidate}) {
+  const file = path.join(output,'RELEASE-STATE-AND-DISK.json');
+  const pins = receiptIO.ancestry(output);
+  need(pins, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  const record = receiptIO.readJSON(file);
+  const bytes = Buffer.from(JSON.stringify(record,null,2) + '\n');
+  const sha256 = sha(bytes);
+  const {snapshot,physical} = await validatedSnapshot({path:file,sha256});
+  need(same(snapshot.candidate,candidate) && physical.sourceProof === path.resolve(input)
+    && digest(inputSHA256) && physical.sourceProofSHA256 === inputSHA256
+    && snapshot.disk.path === path.join(output,'ROOT-DISK-BEFORE.json'), 'RELEASE_CAPTURE_RECOVERY_DIFFERS');
+  receiptIO.readJSON(file,undefined,bytes);
+  receiptIO.sameAncestry(output,pins);
+  return {file,sha256,manifestPairs:physical.records.length,nativeEffects:false,recovered:true,
+    releaseBaseline:{candidateSHA256:snapshot.candidate.sha256,manifestSHA256:snapshot.disk.manifestSHA256,
+      stateSHA256:snapshot.stateSHA256}};
 }
 
 export async function finalizeReleaseCapture({before, after, requests, call = createToolCaller()}) {
-  const initial = await validatedSnapshot(before), final = await validatedSnapshot(after);
+  const {snapshot:initial} = await validatedSnapshot(before), {snapshot:final} = await validatedSnapshot(after);
   const context = initial.context;
   need(same(context, final.context) && same(initial.candidate, final.candidate)
     && Date.parse(initial.atUTC) < Date.parse(final.atUTC), 'RELEASE_CAPTURE_PAIR_DIFFERS');
@@ -183,29 +223,31 @@ export async function finalizeReleaseCapture({before, after, requests, call = cr
       {requestId:row.attempt.requestId, at:row.completion.at, attemptSHA256:sha(JSON.stringify(row.attempt)),
         completionSHA256:sha(JSON.stringify(row.completion))}])), nativeEffects:false};
   const file = path.join(path.dirname(after.path),'RELEASE-NATIVE-CHAIN.json');
-  const data = Buffer.from(JSON.stringify(record,null,2) + '\n');
-  const handle = await fs.open(file,'wx');
-  try { await handle.writeFile(data); await handle.sync(); }
-  finally { await handle.close(); }
-  await verifyFile(file,sha(data),8 * 1024 * 1024);
-  return {file,sha256:sha(data),nativeEffects:false};
+  return saveReceipt(file, record);
 }
 
 async function main(args) {
+  const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
   if (args.length === 3 && args[0] === '--finalize') {
     const plan = await readPinned({path:args[1],sha256:args[2]},1024 * 1024);
-    const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
     const capturePath = await fs.realpath(plan.after.path);
     const relative = path.relative(await fs.realpath(scratch), capturePath);
     need(relative && !relative.startsWith('..') && !path.isAbsolute(relative)
       && path.basename(capturePath) === 'RELEASE-STATE-AND-DISK.json', 'RELEASE_CAPTURE_OUTPUT_REFUSED');
     return finalizeReleaseCapture(plan);
   }
+  const recover = args[0] === '--recover';
+  if (recover) args = args.slice(1);
   const flags = ['--input','--input-sha256','--output','--candidate','--candidate-sha256'];
   need(args.length === 2 * flags.length && flags.every((flag,index) => args[index * 2] === flag),
     'RELEASE_CAPTURE_INVALID_ARGUMENTS');
   const [input, inputSHA256, output, candidatePath, candidateSHA256] = args.filter((_arg, index) => index % 2 === 1);
-  return collectReleaseState({input,inputSHA256,output,candidate:{path:candidatePath,sha256:candidateSHA256}});
+  const options = {input,inputSHA256,output,candidate:{path:candidatePath,sha256:candidateSHA256}};
+  if (!recover) return collectReleaseState(options);
+  const relative = path.relative(await fs.realpath(scratch), await fs.realpath(output));
+  need(path.isAbsolute(output) && relative && !relative.startsWith('..') && !path.isAbsolute(relative),
+    'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  return recoverReleaseCapture(options);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv.slice(2)).then(result => console.log(JSON.stringify(result))).catch(error => {

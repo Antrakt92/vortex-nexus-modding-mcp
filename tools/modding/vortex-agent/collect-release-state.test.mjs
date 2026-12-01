@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {collectReleaseState, finalizeReleaseCapture} from './collect-release-state.mjs';
+import {collectReleaseState, finalizeReleaseCapture, recoverReleaseCapture} from './collect-release-state.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 async function fixture(t, drift) {
@@ -20,9 +20,11 @@ async function fixture(t, drift) {
   const packagePath = path.join(temp,'candidate.zip');
   await fs.writeFile(packagePath,'candidate bytes');
   const output = path.join(temp,'evidence');
+  const input = path.join(temp,'disk-input.json');
+  const inputSHA256 = sha('disk input');
   let reads = 0;
   return {output,args:{
-    output, candidate:{path:packagePath,sha256:sha('candidate bytes')},
+    output, input, inputSHA256, candidate:{path:packagePath,sha256:sha('candidate bytes')},
     async call(tool) {
       if (tool === 'health') return {...context,protocol:'vortex-agent/1'};
       if (tool === 'wait_for_collection_activity') return {
@@ -39,7 +41,8 @@ async function fixture(t, drift) {
       await fs.mkdir(output);
       const file = path.join(output,'ROOT-DISK-BEFORE.json');
       const data = JSON.stringify({schema:'root-current-physical-ledger/1',health:context,
-        manifestSHA256:sha('test manifest'),records:[{file:'managed'}]});
+        manifestSHA256:sha('test manifest'),records:[{file:'managed'}],noManagedWrites:true,
+        sourceProof:input,sourceProofSHA256:inputSHA256});
       await fs.writeFile(file,data);
       return {file,sha256:sha(data),status:'captured',noManagedWrites:true,health:context,manifestPairs:1};
     },
@@ -55,6 +58,8 @@ test('capture binds one immutable archive, stable native reads and the exact phy
   assert.equal(proof.manifestPairs,1);
   assert.deepEqual(proof.releaseBaseline,{candidateSHA256:args.candidate.sha256,
     manifestSHA256:record.disk.manifestSHA256,stateSHA256:sha(JSON.stringify(record.state))});
+  assert.deepEqual(await recoverReleaseCapture(args), {...proof,recovered:true});
+  await assert.rejects(recoverReleaseCapture({...args,inputSHA256:'e'.repeat(64)}), /RECOVERY_DIFFERS/);
 });
 
 for (const drift of ['state','manifest']) {
@@ -62,6 +67,7 @@ for (const drift of ['state','manifest']) {
     const {args,output} = await fixture(t,drift);
     await assert.rejects(collectReleaseState(args), /RELEASE_CAPTURE_(NATIVE_STATE|FILE)_CHANGED/);
     await assert.rejects(fs.stat(path.join(output,'RELEASE-STATE-AND-DISK.json')), {code:'ENOENT'});
+    await assert.rejects(recoverReleaseCapture(args), {code:'ENOENT'});
   });
 }
 test('finalization requires the exact sequence and rejects mismatched conflict receipts', async t => {
@@ -108,4 +114,14 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   assert.equal(chain.operations.conflicts.requestId,requests.conflicts);
   assert.equal(chain.before.sha256,before.sha256);
   assert.equal(chain.after.sha256,after.sha256);
+  const saved = await fs.readFile(result.file);
+  assert.deepEqual(await finalizeReleaseCapture({before,after,requests,call}), result);
+  const differentAfter = await save('other-after.json',{...snapshot,atUTC:time(13)});
+  await assert.rejects(finalizeReleaseCapture({before,after:differentAfter,requests,call}), /RECEIPT_CHANGED/);
+  assert.deepEqual(await fs.readFile(result.file), saved);
+  const badDisk = await save('bad-disk.json',{schema:'root-current-physical-ledger/1',health:snapshot.context,
+    manifestSHA256:'b'.repeat(64),records:[{file:'managed'}],noManagedWrites:true});
+  const mismatchedAfter = await save('wrong-disk-after.json',{...snapshot,atUTC:time(12),
+    disk:{...snapshot.disk,...badDisk}});
+  await assert.rejects(finalizeReleaseCapture({before,after:mismatchedAfter,requests,call}), /DISK_CONTEXT_DIFFERS/);
 });
