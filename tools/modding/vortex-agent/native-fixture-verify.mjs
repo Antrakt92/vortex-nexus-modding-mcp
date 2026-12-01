@@ -662,6 +662,24 @@ if (input.wizardProbe) {
         assert.deepEqual(status, {status:'awaiting_receipt',completed:['stage'],
           next:{step:'start',requestId:plan.requests.start}, root:{modId,downloadId:completion.downloadId,trackedReviewSHA256},
           sessionId:null,nativeEffects:false,replayAllowed:false});
+        if (probe.privateStage.restart) {
+          const restart = read('restart-native-receipt.json');
+          assert.equal(result.restartResult.status, 'passed');
+          assert.notEqual(result.restartResult.pid, result.fixturePid);
+          assert.deepEqual(result.restartResult.terminal, {event:'exit',code:0,signal:null});
+          assert.equal(fixtureFile(path.join(root, 'restart-native-receipt.json')), result.restartResult.receiptSHA256);
+          assert.equal(restart.status, 'passed');
+          assert.notEqual(restart.rendererPid, receipt.rendererPid);
+          assert.ok(hasGracefulFixtureClose(restart));
+          assert.ok(Date.parse(receipt.finished) <= Date.parse(restart.started));
+          const check = restart.events.find(row => row.phase === 'private-release-status-after-native-restart');
+          assert.equal(check.planSHA256, planSHA256);
+          assert.deepEqual(check.status, status);
+          assert.equal(check.recipe.sha256, recipeSHA256);
+          assert.equal(check.manifestSHA256, baseline.manifestSHA256);
+          for (const id of Object.values(plan.requests).filter(id => id !== requestId))
+            assert.equal(fs.existsSync(path.join(root, stem + id + '.attempt.json')), false);
+        }
       }
     }
     const finishAction = optional ? 'finish_without_optionals' : 'done';
@@ -958,6 +976,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(input.wizardProbe?.releaseStateProbe ? ['authenticated release state matches the native installed collection and member records after Done'] : []),
   ...(input.wizardProbe?.releaseCaptureProbe ? ['combined native and physical release snapshot survives loss of its original response'] : []),
   ...(input.wizardProbe?.privateStage ? ['private native staging rejects a changed state digest and durably binds the exact before snapshot'] : []),
+  ...(input.wizardProbe?.privateStage?.restart ? ['new stock renderer reconciles the private stage and verifies the disabled root from the original release plan'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
     : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',
       ...(input.wizardProbe.manualOptional ? ['stock No Thanks followed by one selected member installation with independent archive, manifest and hardlink evidence']

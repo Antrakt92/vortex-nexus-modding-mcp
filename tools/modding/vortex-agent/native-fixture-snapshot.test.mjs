@@ -194,6 +194,7 @@ test('fixture runner retains terminal evidence when the ordinary after snapshot 
   for (const stopped of [false, true]) {
     const records = new Map();
     const fixtures = {fixtureTerminal: terminal, fixtureProcessRecordError: undefined, path, root: 'fixture', stopped, stockReview: true,
+      privateRestartProbe: false,
       child: {pid: 100}, fixtureObserved: true, stoppedObservationFailure: undefined,
       hasGracefulFixtureClose, ordinaryProcessesPreserved, must, before: {processes: []},
       fs: {existsSync: () => true, readFileSync: () => JSON.stringify(receipt)},
@@ -221,6 +222,7 @@ test('fixture runner records ordinary and terminal evidence even if the worker r
   const records = new Map(), terminal = {event: 'exit', code: 0, signal: null};
   const before = {manifestSha256: 'fixture', processes: [{pid: 2, generation: '123456789012345'}]};
   const fixtures = {fixtureTerminal: terminal, fixtureProcessRecordError: undefined, path, root: 'fixture', stopped: false, stockReview: true,
+    privateRestartProbe: false,
     child: {pid: 100}, hasGracefulFixtureClose, ordinaryProcessesPreserved, before,
     must: (ok, code) => { if (!ok) throw Error(code); },
     fs: {existsSync: () => true, readFileSync: () => '{'},

@@ -227,7 +227,8 @@ async function main() {
   const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
-  const privateStageProbe = process.argv.includes('--wizard-private-stage-probe');
+  const privateRestartProbe = process.argv.includes('--wizard-private-restart-probe');
+  const privateStageProbe = privateRestartProbe || process.argv.includes('--wizard-private-stage-probe');
   const releaseCaptureProbe = privateStageProbe || process.argv.includes('--wizard-release-capture-probe');
   const releaseStateProbe = releaseCaptureProbe || process.argv.includes('--wizard-release-state-probe');
   must(!releaseStateProbe || wizardProbe && !skipOptional && !patchProbe,
@@ -450,7 +451,7 @@ async function main() {
       const trackedReviewSHA256 = sha(reviewBytes);
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
       input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256,
-        releaseStatusRequired:true};
+        releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {})};
     }
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });
@@ -528,6 +529,7 @@ async function main() {
       : 'None; fixture-only NEXUS_WORKSPACE isolates receipts; public start(api,3702).', supportHashes, sourcePin });
   const env = { ...process.env, NEXUS_WORKSPACE: root, VORTEX_E2E: '1', VORTEX_E2E_HEADLESS: '1', VORTEX_ENABLE_LOGGING: '1', ELECTRON_USERDATA: input.earlyData, ELECTRON_APPDATA: path.join(root, 'appdata'), APPDATA: path.join(root, 'appdata'), LOCALAPPDATA: path.join(root, 'localappdata'), TEMP: path.join(root, 'temp'), TMP: path.join(root, 'temp'), ProgramData: path.join(root, 'programdata'), VORTEX_AGENT_NATIVE_FIXTURE: root };
   delete env.ELECTRON_RUN_AS_NODE;
+  delete env.VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256;
   const args = ['--user-data', input.userData, '--start-minimized'];
   const mains = before.processes.filter(p => !p.type);
   if (stockReview) {
@@ -576,6 +578,38 @@ async function main() {
     receipt = { status: missing ? 'missing' : 'invalid' };
     if (!missing) nativeReceiptError = 'NATIVE_FIXTURE_WORKER_RECEIPT_UNREADABLE';
   }
+  let restartResult;
+  if (privateRestartProbe && !fixtureProcessRecordError && cleanExit && receipt.status === 'passed'
+    && hasGracefulFixtureClose(receipt)) {
+    restartResult = {status:'failed'};
+    try {
+      must(JSON.stringify(await readOrdinary()) === JSON.stringify(before), 'PRIVATE_RESTART_HOST_DRIFT');
+      const {planSHA256} = receipt.events.find(row => row.phase === 'required-wizard-private-release-status') ?? {};
+      const planFile = path.join(root, 'release-chain-plan.json');
+      must(planSHA256 && pinOrdinaryFile(planFile, 1024 * 1024).sha256 === planSHA256, 'PRIVATE_RESTART_PLAN_CHANGED');
+      const restartLog = fs.openSync(path.join(root, 'restart-process-output.log'), 'wx');
+      let next;
+      try {
+        next = spawn(vortexExe, args, {env:{...env,VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256:planSHA256},
+          windowsHide:true,stdio:['ignore',restartLog,restartLog]});
+      } finally { fs.closeSync(restartLog); }
+      const terminal = observeFixtureTerminal(next);
+      restartResult.pid = next.pid;
+      console.log(JSON.stringify({root, restartFixturePid:next.pid}));
+      const deadline = Date.now() + 120000;
+      while (terminal() === null && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 500));
+      restartResult.terminal = terminal();
+      if (restartResult.terminal === null) next.unref();
+      must(restartResult.terminal?.event === 'exit' && restartResult.terminal.code === 0
+        && restartResult.terminal.signal === null, 'PRIVATE_RESTART_DID_NOT_EXIT');
+      const restartFile = path.join(root, 'restart-native-receipt.json');
+      const restarted = JSON.parse(fs.readFileSync(restartFile));
+      must(restarted.status === 'passed' && hasGracefulFixtureClose(restarted), 'PRIVATE_RESTART_NATIVE_UNVERIFIED');
+      restartResult = {...restartResult,status:'passed',receiptSHA256:pinOrdinaryFile(restartFile, 1024 * 1024).sha256};
+    } catch (error) {
+      restartResult.error = /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '') ? error.message : 'PRIVATE_RESTART_UNVERIFIED';
+    }
+  }
   let after, ordinaryAfterSnapshotError;
   try {
     after = await readOrdinary();
@@ -597,11 +631,13 @@ async function main() {
     ...(fixtureProcessRecordError ? { fixtureProcessRecordError } : {}),
     ...(nativeReceiptError ? { nativeReceiptError } : {}),
     ...(ordinaryAfterSnapshotError ? { ordinaryAfterSnapshotError } : {}),
+    ...(restartResult ? {restartResult} : {}),
     ...(stopped ? { ordinaryMode: 'stopped', fixtureObserved, stoppedObservationFailure } : {}),
     remainingFixturePids: after?.processes.filter(p => p.pid === child.pid || p.parent === child.pid).map(p => p.pid) ?? null };
   write(path.join(root, 'runner-result.json'), result); console.log(JSON.stringify(result));
   // No forced termination: preserve failed evidence and identify the exact fixture PID.
   must(!fixtureProcessRecordError && cleanExit && receipt.status === 'passed' && hasGracefulFixtureClose(receipt) && ordinaryUnchanged
+    && (!privateRestartProbe || restartResult?.status === 'passed')
     && result.remainingFixturePids?.length === 0, 'NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS');
 }
 main().catch(err => { console.error(err.message); process.exitCode = 1; });

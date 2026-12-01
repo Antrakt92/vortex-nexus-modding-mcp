@@ -511,7 +511,8 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
   }
 }
 async function run(api) {
-  const receiptPath = contained(path.join(root, 'native-receipt.json'));
+  const restartSHA256 = process.env.VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256;
+  const receiptPath = contained(path.join(root, restartSHA256 ? 'restart-native-receipt.json' : 'native-receipt.json'));
   must(!fs.existsSync(receiptPath), 'FIXTURE_ALREADY_ATTEMPTED');
   const receipt = { status: 'running', rendererPid: process.pid, started: new Date().toISOString(), events: [], nexusReuse: { status: 'skipped', reason: 'Local import has no legitimate Nexus IDs; no synthetic IDs fabricated.' } };
   function save() { const h = fs.openSync(receiptPath, 'w'); try { fs.writeFileSync(h, JSON.stringify(receipt, null, 2)); fs.fsyncSync(h); } finally { fs.closeSync(h); } }
@@ -534,6 +535,8 @@ async function run(api) {
   let listener;
   let planClient, planJournalClient;
   try {
+    must(restartSHA256 === undefined || input.wizardProbe?.privateStage?.restart === true
+      && /^[a-f0-9]{64}$/.test(restartSHA256), 'FIXTURE_RESTART_NOT_ADMITTED');
     must(['tracked-download', 'local-archive', 'mcp-local-archive'].includes(input.installRoute || 'tracked-download'), 'INSTALL_ROUTE_INVALID');
     must(!input.withExistingMod || input.installRoute === 'mcp-local-archive', 'EXISTING_MOD_REQUIRES_CURATED_ROUTE');
     must(!input.candidateAssessment || input.installRoute === 'mcp-local-archive' && input.withExistingMod,
@@ -558,25 +561,27 @@ async function run(api) {
         fixtureWorkerSha256: input.fixtureWorkerSha256, nativeEffects: false });
     }
     await wait(() => util.getGames().filter(g => g.id === G).length === 1 && typeof api.ext.awaitModsDeployment === 'function', 'PROVIDER_TIMEOUT');
-    must(Object.keys(api.getState().persistent.profiles || {}).length === 0, 'NONEMPTY_FIXTURE_PROFILES');
-    must(Object.keys(api.getState().persistent.mods?.[G] || {}).length === 0, 'NONEMPTY_FIXTURE_MODS');
-    if (input.nativeDialogProbe || input.wizardProbe) {
-      // Stock Vortex checks both tags during activation, before the dialog probe.
-      // Initialize markers only in fresh synthetic fixture directories.
-      const instance = api.getState().app.instanceId;
-      must(typeof instance === 'string' && instance.length > 0, 'FIXTURE_INSTANCE_UNAVAILABLE');
-      const tag = contained(path.join(input.stage, '__vortex_staging_folder'));
-      fs.writeFileSync(tag, JSON.stringify({ instance, game: G }), { flag: 'wx' });
-      const downloadsTag = contained(path.join(path.dirname(input.downloads), '__vortex_downloads_folder'));
-      fs.writeFileSync(downloadsTag, JSON.stringify({ instance }), { flag: 'wx' });
+    if (!restartSHA256) {
+      must(Object.keys(api.getState().persistent.profiles || {}).length === 0, 'NONEMPTY_FIXTURE_PROFILES');
+      must(Object.keys(api.getState().persistent.mods?.[G] || {}).length === 0, 'NONEMPTY_FIXTURE_MODS');
+      if (input.nativeDialogProbe || input.wizardProbe) {
+        // Stock Vortex checks both tags during activation, before the dialog probe.
+        // Initialize markers only in fresh synthetic fixture directories.
+        const instance = api.getState().app.instanceId;
+        must(typeof instance === 'string' && instance.length > 0, 'FIXTURE_INSTANCE_UNAVAILABLE');
+        const tag = contained(path.join(input.stage, '__vortex_staging_folder'));
+        fs.writeFileSync(tag, JSON.stringify({ instance, game: G }), { flag: 'wx' });
+        const downloadsTag = contained(path.join(path.dirname(input.downloads), '__vortex_downloads_folder'));
+        fs.writeFileSync(downloadsTag, JSON.stringify({ instance }), { flag: 'wx' });
+      }
+      for (const name of ['setAutoDeployment', 'setAutoInstall', 'setAutoEnable', 'setAutoStart', 'setConfirmPurge']) api.store.dispatch(actions[name](false));
+      api.store.dispatch(actions.addDiscoveredGame(G, { path: input.game, pathSetManually: true, store: 'steam', executable: 'bin/x64/Cyberpunk2077.exe' }));
+      api.store.dispatch(actions.setInstallPath(G, input.stage));
+      api.store.dispatch(actions.setDownloadPath(path.join(root, 'downloads')));
+      api.store.dispatch(actions.setActivator(G, 'hardlink_activator'));
+      api.store.dispatch(actions.setProfile({ id: P, gameId: G, name: 'PRIVATE Synthetic Agent Fixture', modState: {}, lastActivated: 0, features: {} }));
+      api.store.dispatch(actions.setNextProfile(P));
     }
-    for (const name of ['setAutoDeployment', 'setAutoInstall', 'setAutoEnable', 'setAutoStart', 'setConfirmPurge']) api.store.dispatch(actions[name](false));
-    api.store.dispatch(actions.addDiscoveredGame(G, { path: input.game, pathSetManually: true, store: 'steam', executable: 'bin/x64/Cyberpunk2077.exe' }));
-    api.store.dispatch(actions.setInstallPath(G, input.stage));
-    api.store.dispatch(actions.setDownloadPath(path.join(root, 'downloads')));
-    api.store.dispatch(actions.setActivator(G, 'hardlink_activator'));
-    api.store.dispatch(actions.setProfile({ id: P, gameId: G, name: 'PRIVATE Synthetic Agent Fixture', modState: {}, lastActivated: 0, features: {} }));
-    api.store.dispatch(actions.setNextProfile(P));
     await wait(() => selectors.activeProfileId(api.getState()) === P, 'PROFILE_ACTIVATION_TIMEOUT');
     boundary();
     const adapter = path.join(input.userData, 'plugins/vortex-agent');
@@ -601,6 +606,38 @@ async function run(api) {
     const health = await rpc(token, 'health');
     must(health.extensionVersion === input.runtimeVersion, 'FIXTURE_RUNTIME_VERSION_MISMATCH');
     note('authenticated-native-health', { health, listenerPort: 3702 });
+    if (restartSHA256) {
+      const state = api.getState();
+      const probe = input.wizardProbe.privateStage;
+      const planFile = contained(path.join(root, 'release-chain-plan.json'));
+      const planBytes = fs.readFileSync(planFile);
+      must(crypto.createHash('sha256').update(planBytes).digest('hex') === restartSHA256, 'FIXTURE_RESTART_PLAN_CHANGED');
+      const plan = JSON.parse(planBytes);
+      const prior = JSON.parse(fs.readFileSync(contained(path.join(root, 'native-receipt.json'))));
+      const checkpoint = prior.events.find(row => row.phase === 'required-wizard-private-release-status');
+      must(prior.status === 'passed' && prior.rendererPid !== process.pid
+        && checkpoint?.planSHA256 === restartSHA256 && checkpoint.status.root.modId === probe.modId,
+      'FIXTURE_RESTART_PREVIOUS_CHECKPOINT_UNVERIFIED');
+      verifyPlanClientSources();
+      const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
+      const { inspectReleaseCapture } = await import(pathToFileURL(collector).href);
+      const status = await inspectReleaseCapture({ ...plan, call: (name, args) => rpc(token, name, args) });
+      const owner = state.persistent.mods[G]?.[probe.modId];
+      const recipe = diskProof(path.join(input.stage, probe.modId, 'collection.json'));
+      const manifestSHA256 = sha(contained(path.join(input.game, 'vortex.deployment.json')));
+      const stagedBefore = prior.events.find(row => row.phase === 'required-wizard-private-stage-verified');
+      const privateFlags = state.persistent.profiles[P]?.modState?.[probe.modId];
+      must(isDeepStrictEqual(status, checkpoint.status) && state.session.collections?.activeSession === undefined
+        && owner?.state === 'installed' && owner.type === 'collection' && owner.archiveId === status.root.downloadId
+        && privateFlags?.enabled !== true && recipe.sha256 === probe.recipeSHA256
+        && manifestSHA256 === stagedBefore?.before.releaseBaseline.manifestSHA256,
+      'FIXTURE_RESTART_PRIVATE_STAGE_CHANGED');
+      verifyPlanClientSources();
+      boundary();
+      note('private-release-status-after-native-restart', {planSHA256:restartSHA256,status,recipe,manifestSHA256});
+      receipt.status = 'passed';
+      return;
+    }
     if (input.installRoute === 'mcp-local-archive' && input.supportIndexSha256) {
       const readiness = await rpc(token, 'read_local_install_readiness');
       must(readiness.localArchiveInstallSupported === true && readiness.sourceAdmissionVerified === true

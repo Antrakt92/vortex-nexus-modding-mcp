@@ -173,6 +173,12 @@ then checks that a mismatched state digest is refused before import. The exact
 snapshot admits an offline synthetic root and leaves it disabled. The verifier
 checks the import's durable receipt, staged recipe and unchanged deployment.
 
+Use `--wizard-private-restart-probe` to additionally close the isolated host
+and start a new renderer with the same isolated user data. It reopens the
+SHA-pinned release plan, reconciles the original stage request and verifies the
+disabled root and unchanged deployment. This restart check dispatches no
+private Start or Done request.
+
 The Vortex 2.11.0 source check for Install optional mods covers a fresh bundled
 member that has no imported archive. The button can return to review without
 installing that member. The stock Collection Mods route installed one exact
