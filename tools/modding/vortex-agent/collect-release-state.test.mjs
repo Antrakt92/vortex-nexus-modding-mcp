@@ -41,7 +41,8 @@ async function fixture(t, drift) {
       await fs.mkdir(output);
       const file = path.join(output,'ROOT-DISK-BEFORE.json');
       const data = JSON.stringify({schema:'root-current-physical-ledger/1',health:context,
-        manifestSHA256:sha('test manifest'),records:[{file:'managed'}],noManagedWrites:true,
+        manifestSHA256:sha('test manifest'),records:[{game:path.join(temp,'managed'),stage:path.join(context.stagingPath,'owner','managed'),
+          bytes:1,sha256:sha('x'),links:2}],noManagedWrites:true,
         sourceProof:input,sourceProofSHA256:inputSHA256});
       await fs.writeFile(file,data);
       return {file,sha256:sha(data),status:'captured',noManagedWrites:true,health:context,manifestPairs:1};
@@ -154,6 +155,8 @@ for (const lostBeforeReceipt of [false,true]) test(`installation reconciles a lo
     start:['start_reviewed_private_collection',{...owner,started:true,sessionId:'session'}],
     finish:['finish_reviewed_private_collection',{...owner,sessionId:'session',transition:'finished',nativeTransitionVerified:true}],
     deploy:['deploy_mods',{deploymentPromiseResolved:true}],
+    conflicts:['refresh_private_collection_conflicts',{...owner,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
+      manifestSHA256:proof.releaseBaseline.manifestSHA256}],
   };
   const recorded = new Map(), writes = [];
   let membersReady = false;
@@ -195,5 +198,26 @@ for (const lostBeforeReceipt of [false,true]) test(`installation reconciles a lo
     assert.equal((await runReleaseInstallation(options)).status,'deployment_receipt_ready');
     assert.equal((await runReleaseInstallation(options)).next.step,'conflicts');
     assert.deepEqual(writes,['stage','start','finish','deploy']);
+    const snapshot = JSON.parse(await fs.readFile(before.path,'utf8'));
+    async function save(name,value) {
+      const file = path.join(output,name), bytes = JSON.stringify(value);
+      await fs.writeFile(file,bytes);
+      return {path:file,sha256:sha(bytes)};
+    }
+    const expected = {schema:'collection-expected-deployment/1',candidateSHA256:proof.releaseBaseline.candidateSHA256,
+      files:[{path:'managed',owner:'owner',bytes:1,sha256:sha('x')}]};
+    const observed = offset => ({...snapshot,atUTC:new Date(Date.parse(atUTC)+offset).toISOString()});
+    const deployed = await save('deployed.json',observed(450));
+    const invalid = await save('wrong-owner.json',{...expected,files:[{...expected.files[0],owner:'other'}]});
+    const reviewed = await save('reviewed.json',expected);
+    await assert.rejects(runReleaseInstallation({...options,deployment:{snapshot:deployed,expected:invalid}}), /DEPLOYMENT_FILE_DIFFERS/);
+    assert.deepEqual(writes,['stage','start','finish','deploy']);
+    const qualified = {...options,deployment:{snapshot:deployed,expected:reviewed}};
+    assert.equal((await runReleaseInstallation(qualified)).status,'conflicts_verified');
+    const after = await save('after-conflicts.json',observed(600));
+    const final = await runReleaseInstallation({...qualified,after});
+    assert.equal(final.status,'native_chain_ready');
+    assert.deepEqual(await runReleaseInstallation({...qualified,after}),final);
+    assert.deepEqual(writes,['stage','start','finish','deploy','conflicts']);
   }
 });

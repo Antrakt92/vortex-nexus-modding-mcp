@@ -231,7 +231,30 @@ export async function inspectReleaseCapture({before, requests, call = createTool
     sessionId:observed.start?.completion.sessionId ?? null, nativeEffects:false, replayAllowed:false};
 }
 
-export async function runReleaseInstallation({before, requests, root, restartConfirmed = false,
+async function checkReviewedDeployment(ref, initial, expected, afterTime) {
+  const {snapshot,physical} = await validatedSnapshot(ref);
+  need(same(snapshot.context,initial.context) && same(snapshot.candidate,initial.candidate)
+    && Date.parse(snapshot.atUTC) >= afterTime, 'RELEASE_INSTALL_DEPLOYMENT_SNAPSHOT_DIFFERS');
+  const {gamePath,stagingPath} = initial.context;
+  const index = new Map(physical.records.map(row => [path.relative(gamePath,row.game).toLowerCase(),row]));
+  need(index.size === physical.records.length && expected.files.length === index.size,
+    'RELEASE_INSTALL_DEPLOYMENT_COUNT_DIFFERS');
+  for (const entry of expected.files) {
+    const relative = typeof entry?.path === 'string' ? entry.path.split('/') : [];
+    need(relative.length && relative.every(part => part && !/[\\:\x00-\x1f]/.test(part) && !['.','..'].includes(part))
+      && typeof entry.owner === 'string' && entry.owner && !/[\\/:\x00-\x1f]/.test(entry.owner)
+      && !['.','..'].includes(entry.owner) && digest(entry.sha256) && Number.isSafeInteger(entry.bytes) && entry.bytes > 0,
+    'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+    const key = path.join(...relative).toLowerCase(), row = index.get(key);
+    need(row?.game === path.join(gamePath,...relative) && row.stage === path.join(stagingPath,entry.owner,...relative)
+      && row.sha256 === entry.sha256 && row.bytes === entry.bytes && Number.isSafeInteger(row.links) && row.links >= 2,
+    'RELEASE_INSTALL_DEPLOYMENT_FILE_DIFFERS');
+    index.delete(key);
+  }
+  return snapshot;
+}
+
+export async function runReleaseInstallation({before, requests, root, deployment, after, restartConfirmed = false,
     call = createToolCaller()}) {
   const {snapshot:initial} = await validatedSnapshot(before);
   need(typeof root?.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(root.modId)
@@ -243,6 +266,10 @@ export async function runReleaseInstallation({before, requests, root, restartCon
   root = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256};
   const result = (status, observed, next) => ({status, completed:Object.keys(observed),
     next:next ? {step:next,requestId:requests[next]} : null, replayAllowed:false});
+  const expected = deployment ? await readPinned(deployment.expected,8 * 1024 * 1024) : null;
+  need(!deployment || expected?.schema === 'collection-expected-deployment/1'
+    && expected.candidateSHA256 === initial.candidate.sha256 && Array.isArray(expected.files)
+    && expected.files.length > 0 && expected.files.length <= LIMITS.pairs, 'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
 
   for (;;) {
     const {observed,next} = await observeReleaseChain(initial,requests,call);
@@ -250,7 +277,12 @@ export async function runReleaseInstallation({before, requests, root, restartCon
     const storedRoot = observed.stage?.completion;
     need(!storedRoot || storedRoot.modId === root.modId && storedRoot.trackedReviewSHA256 === root.trackedReviewSHA256,
       'RELEASE_INSTALL_ROOT_CHANGED');
-    if (next === null || next === 'conflicts') return result('deployment_receipt_ready',observed,next);
+    if (next === null) {
+      if (!after || !expected) return result('conflicts_verified',observed,next);
+      await checkReviewedDeployment(after,initial,expected,Date.parse(observed.conflicts.completion.at));
+      return {...result('native_chain_ready',observed,next),chain:await finalizeReleaseCapture({before,after,requests,call})};
+    }
+    if (next === 'conflicts' && !expected) return result('deployment_receipt_ready',observed,next);
     if (next === 'start' && !restartConfirmed) return result('restart_required',observed,next);
 
     const requestId = requests[next];
@@ -279,6 +311,12 @@ export async function runReleaseInstallation({before, requests, root, restartCon
       pins = {...pins,startRequestId:requests.start,sessionId:observed.start.completion.sessionId};
     }
     if (next === 'deploy') pins = {};
+    if (next === 'conflicts') {
+      const deployed = await checkReviewedDeployment(deployment.snapshot,initial,expected,Date.parse(observed.deploy.completion.at));
+      pins = {...pins,manifestSHA256:deployed.disk.manifestSHA256};
+      await verifyFile(path.join(context.gamePath,'vortex.deployment.json'),pins.manifestSHA256,LIMITS.manifestBytes);
+      intent.manifestSHA256 = pins.manifestSHA256;
+    }
     const bytes = Buffer.from(JSON.stringify(intent));
     const check = () => receiptIO.sameAncestry(dir,parents);
     try { receiptIO.publish(dir,intentName,bytes,parents,check); }
@@ -321,10 +359,13 @@ async function main(args) {
   if ((args.length === 3 && ['--inspect','--finalize','--run-install'].includes(args[0]))
     || (args.length === 4 && args[0] === '--run-install' && args[3] === '--after-restart')) {
     const plan = await readPinned({path:args[1],sha256:args[2]},1024 * 1024);
-    const capturePath = await fs.realpath(args[0] === '--finalize' ? plan.after.path : plan.before.path);
-    const relative = path.relative(await fs.realpath(scratch), capturePath);
-    need(relative && !relative.startsWith('..') && !path.isAbsolute(relative)
-      && path.basename(capturePath) === 'RELEASE-STATE-AND-DISK.json', 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+    const root = await fs.realpath(scratch);
+    for (const ref of [plan.before, ...(plan.after ? [plan.after] : [])]) {
+      const capturePath = await fs.realpath(ref.path);
+      const relative = path.relative(root,capturePath);
+      need(relative && !relative.startsWith('..') && !path.isAbsolute(relative)
+        && path.basename(capturePath) === 'RELEASE-STATE-AND-DISK.json', 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+    }
     if (args[0] === '--inspect') return inspectReleaseCapture(plan);
     if (args[0] === '--run-install') return runReleaseInstallation({...plan,restartConfirmed:args.length === 4});
     return finalizeReleaseCapture(plan);

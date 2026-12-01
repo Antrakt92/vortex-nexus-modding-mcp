@@ -85,8 +85,18 @@ waits for complete required members on subsequent invocations, finishes the
 exact session and requests deployment. A pending question pauses the runner.
 It uses the original IDs, flushes an intent before each dispatch, and queries
 the original receipt after losing a response. An intent without a verified
-terminal receipt requires reconciliation. Confirm the deployment independently
-before conflict refresh and final evidence collection.
+terminal receipt requires reconciliation.
+
+For conflict refresh, add `deployment.snapshot` (the pinned collector receipt
+made after deployment) and `deployment.expected` (the pinned reviewed file
+list). Both use `path` and `sha256` references. The reviewed JSON has schema
+`collection-expected-deployment/1`, the `candidateSHA256`, and a `files` array.
+Each row specifies the exact game-relative `path` using `/`, the staging
+directory name `owner`, file `bytes`, and `sha256`. The runner checks the entire
+file set, owner paths, sizes, hashes and hardlink evidence. It binds the
+conflict request to that manifest and refuses a changed manifest before dispatch.
+Supply a fresh pinned `after` collector receipt after the scan. The same runner
+checks the reviewed file set again and saves the final chain.
 
 After native Done, run the guarded deployment and conflict refresh, then
 capture the after state. Finalize with
