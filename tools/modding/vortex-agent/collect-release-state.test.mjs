@@ -13,8 +13,18 @@ async function fixture(t, drift) {
   const context = {
     gameId:'cyberpunk2077', profileId:'active', gamePath:temp,
     stagingPath:path.join(temp,'stage'), downloadPath:path.join(temp,'downloads'),
-    filesystemIds:{gamePath:'1:1',stagingPath:'1:2',downloadPath:'1:3'},
+    filesystemIds:{},
   };
+  await fs.mkdir(path.join(context.stagingPath,'owner'),{recursive:true});
+  await fs.mkdir(context.downloadPath);
+  for (const key of ['gamePath','stagingPath','downloadPath']) {
+    const info = await fs.lstat(context[key],{bigint:true});
+    context.filesystemIds[key] = `${info.dev}:${info.ino}`;
+  }
+  const game = path.join(temp,'managed'), stage = path.join(context.stagingPath,'owner','managed');
+  await fs.writeFile(stage,'x');
+  await fs.link(stage,game);
+  const managed = await fs.lstat(game,{bigint:true});
   const manifest = path.join(temp,'vortex.deployment.json');
   await fs.writeFile(manifest,'test manifest');
   const packagePath = path.join(temp,'candidate.zip');
@@ -26,7 +36,7 @@ async function fixture(t, drift) {
   await fs.writeFile(input,packet);
   const inputSHA256 = sha(packet);
   let reads = 0;
-  return {output,args:{
+  return {output,game,args:{
     output, input, inputSHA256, candidate:{path:packagePath,sha256:sha('candidate bytes')},
     async call(tool) {
       if (tool === 'health') return {...context,protocol:'vortex-agent/1'};
@@ -44,7 +54,7 @@ async function fixture(t, drift) {
       await fs.mkdir(output);
       const file = path.join(output,'ROOT-DISK-BEFORE.json');
       const data = JSON.stringify({schema:'root-current-physical-ledger/1',health:context,
-        manifestSHA256:sha('test manifest'),records:[{game:path.join(temp,'managed'),stage:path.join(context.stagingPath,'owner','managed'),
+        manifestSHA256:sha('test manifest'),records:[{game,stage,nodeId:`${managed.dev}:${managed.ino}`,
           bytes:1,sha256:sha('x'),links:2}],noManagedWrites:true,
         sourceProof:input,sourceProofSHA256:inputSHA256});
       await fs.writeFile(file,data);
@@ -62,7 +72,13 @@ test('capture binds one immutable archive, stable native reads and the exact phy
   assert.equal(proof.manifestPairs,1);
   assert.deepEqual(proof.releaseBaseline,{candidateSHA256:args.candidate.sha256,
     manifestSHA256:record.disk.manifestSHA256,stateSHA256:sha(JSON.stringify(record.state))});
+  const readFile = fs.readFile;
+  const reopen = t.mock.method(fs,'readFile',async (file,...rest) => {
+    assert.ok(![proof.file,record.disk.path].includes(file),'recovery must parse bytes from the verified descriptor');
+    return readFile(file,...rest);
+  });
   assert.deepEqual(await recoverReleaseCapture(args), {...proof,recovered:true});
+  reopen.mock.restore();
   await assert.rejects(recoverReleaseCapture({...args,inputSHA256:'e'.repeat(64)}), /RECOVERY_DIFFERS/);
 });
 
@@ -147,7 +163,7 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
 
 for (const mode of ['manual checkpoints','automatic checkpoints','missing receipt']) test(`release recovery with ${mode}`, async t => {
   const lostBeforeReceipt = mode === 'missing receipt';
-  const {args,output} = await fixture(t);
+  const {args,output,game} = await fixture(t);
   const proof = await collectReleaseState(args);
   const before = {path:proof.file,sha256:proof.sha256};
   const {context,atUTC} = JSON.parse(await fs.readFile(before.path,'utf8'));
@@ -216,6 +232,16 @@ for (const mode of ['manual checkpoints','automatic checkpoints','missing receip
     const reviewed = await save('reviewed.json',expected);
     await assert.rejects(runReleaseInstallation({...options,deployment:{snapshot:deployed,expected:invalid}}), /DEPLOYMENT_FILE_DIFFERS/);
     assert.deepEqual(writes,['stage','start','finish','deploy']);
+    if (mode === 'manual checkpoints') {
+      const qualified = {...options,deployment:{snapshot:deployed,expected:reviewed}};
+      // The same Vortex deployment manifest and hardlinks can remain while a
+      // local mod file changes after the checkpoint was captured.
+      await fs.writeFile(game,'y');
+      await assert.rejects(runReleaseInstallation(qualified), /RELEASE_INSTALL_DEPLOYMENT_FILE_CHANGED/);
+      assert.deepEqual(writes,['stage','start','finish','deploy']);
+      await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.conflicts}.json`)),{code:'ENOENT'});
+      await fs.writeFile(game,'x');
+    }
     if (mode === 'automatic checkpoints') {
       let captures = 0;
       const auto = {...options,deployment:{expected:reviewed},async takeSnapshot({input,inputSHA256,candidate,output}) {

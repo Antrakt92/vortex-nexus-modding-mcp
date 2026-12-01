@@ -63,6 +63,23 @@ function checkObservation(observation) {
   checkParents(observation.parents);
   need(stamp(fs.lstatSync(observation.file, {bigint: true})) === observation.generation, 'DISK_BASELINE_FILE_CHANGED');
 }
+function hashObservedFile(observation) {
+  const fd = fs.openSync(observation.file, 'r');
+  try {
+    need(stamp(fs.fstatSync(fd, {bigint: true})) === observation.generation, 'DISK_BASELINE_FD_CHANGED');
+    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(LIMITS.chunkBytes);
+    let bytes = 0;
+    for (let count; (count = fs.readSync(fd, buffer, 0, buffer.length, null)) !== 0;) {
+      bytes += count;
+      need(bytes <= Number(observation.stat.size), 'DISK_BASELINE_FD_CHANGED');
+      hash.update(buffer.subarray(0, count));
+    }
+    need(BigInt(bytes) === observation.stat.size
+      && stamp(fs.fstatSync(fd, {bigint: true})) === observation.generation, 'DISK_BASELINE_FD_CHANGED');
+    checkObservation(observation);
+    return hash.digest('hex');
+  } finally {fs.closeSync(fd);}
+}
 function readStable(file, max) {
   const observation = sampleFile(file, max), fd = fs.openSync(file, 'r');
   try {
@@ -188,6 +205,50 @@ function rootPins(health) {
     return {file, generation: stamp(stat), parents};
   });
 }
+
+// A retained checkpoint proves what was on disk at capture. An authorizing
+// read must confirm the same owners/hardlinks and bytes on the current disk.
+export function proveCurrentDeployment(health, records) {
+  need(Array.isArray(records) && records.length > 0 && records.length <= LIMITS.pairs,
+    'DISK_BASELINE_MANIFEST_REFUSED');
+  const observedRoots = rootPins(health);
+  const pairs = [], files = new Map(), destinations = new Set();
+  let total = 0;
+  for (const row of records) {
+    const game = absolute(row.game), stage = absolute(row.stage);
+    const key = norm(game);
+    need(inside(health.gamePath, game) && inside(health.stagingPath, stage) && !destinations.has(key),
+      'DISK_BASELINE_MANIFEST_REFUSED');
+    destinations.add(key);
+    const left = sampleFile(game), right = sampleFile(stage);
+    need(left.generation === right.generation && node(left.stat) === row.nodeId
+      && Number(left.stat.size) === row.bytes && Number(left.stat.nlink) === row.links
+      && left.stat.nlink >= 2n && digest(row.sha256), 'DISK_BASELINE_NOT_EXPECTED_HARDLINK');
+    const needsHash = row.generation === undefined;
+    need(needsHash || row.generation === left.generation, 'DISK_BASELINE_FILE_CHANGED');
+    const prior = files.get(row.nodeId);
+    if (prior) {
+      need(prior.observation.generation === left.generation && prior.sha256 === row.sha256, 'DISK_BASELINE_FILE_CHANGED');
+      prior.needsHash ||= needsHash;
+    } else {
+      total += Number(left.stat.size);
+      need(total <= LIMITS.totalBytes, 'DISK_BASELINE_TOTAL_LIMIT');
+      files.set(row.nodeId, {observation:left, sha256:row.sha256, needsHash});
+    }
+    pairs.push([left,right]);
+  }
+  // Older disk checkpoints have an identity and digest but no generation.
+  // Rehash those files once per physical identity before trusting the proof.
+  for (const {observation,sha256,needsHash} of files.values())
+    if (needsHash) need(hashObservedFile(observation) === sha256, 'DISK_BASELINE_FILE_CHANGED');
+  const verify = () => {
+    for (const root of observedRoots) checkObservation(root);
+    for (const [left,right] of pairs) { checkObservation(left); checkObservation(right); }
+  };
+  verify();
+  return verify;
+}
+
 export function captureDiskBaseline({input, inputSHA256, output, apply = false}) {
   need(typeof apply === 'boolean' && digest(inputSHA256), 'DISK_BASELINE_INVALID_ARGUMENTS');
   input = absolute(input); const started = Date.now();
@@ -250,22 +311,12 @@ export function captureDiskBaseline({input, inputSHA256, output, apply = false})
     uniquePhysicalFiles: unique.size, plannedBytesHashed: plannedBytes, output: output ?? null,
     nativeContextVerified: false, sourceAdmissionVerified: false, effectsAllowed: false, noManagedWrites: true};
   if (!apply) {assertCurrent(); return summary;}
-  const physical = physicalProof.createPhysicalReader({fs, hash: file => {
-    const expected = sampleFile(file), fd = fs.openSync(file, 'r');
-    try {
-      need(stamp(fs.fstatSync(fd, {bigint: true})) === expected.generation, 'DISK_BASELINE_FD_CHANGED');
-      const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(LIMITS.chunkBytes); let bytes = 0;
-      for (let n; (n = fs.readSync(fd, buffer, 0, buffer.length, null)) !== 0;) {
-        bytes += n; need(bytes <= LIMITS.fileBytes && bytes <= Number(expected.stat.size), 'DISK_BASELINE_FD_CHANGED'); hash.update(buffer.subarray(0, n));
-      }
-      need(BigInt(bytes) === expected.stat.size && stamp(fs.fstatSync(fd, {bigint: true})) === expected.generation, 'DISK_BASELINE_FD_CHANGED');
-      checkObservation(expected); return hash.digest('hex');
-    } finally {fs.closeSync(fd);}
-  }});
+  const physical = physicalProof.createPhysicalReader({fs, hash: file => hashObservedFile(sampleFile(file))});
   const project = file => {const proof = physical(file); return {...proof, bytes: Number(proof.bytes)};};
   const records = pairs.map(({game, stage}) => {
     const a = project(game), b = project(stage);
-    need(same(a, b) && a.links >= 2, 'DISK_BASELINE_NOT_EXPECTED_HARDLINK'); return {game, stage, ...a};
+    need(same(a, b) && a.links >= 2, 'DISK_BASELINE_NOT_EXPECTED_HARDLINK');
+    return {game, stage, ...a, generation:observations.get(game).generation};
   });
   const preferences = [...settings.values()].sort((a, b) => norm(a).localeCompare(norm(b))).map(file => ({path: file, ...project(file)}));
   assertCurrent();

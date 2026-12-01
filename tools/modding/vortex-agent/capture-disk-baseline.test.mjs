@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
-import {captureDiskBaseline, LIMITS} from './capture-disk-baseline.mjs';
+import {captureDiskBaseline, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
 import fixtureDirectories from './test-fixture-directory.cjs';
 
 const scratch = fileURLToPath(new URL('../../../local-state/', import.meta.url));
@@ -76,6 +76,19 @@ test('apply hashes bounded FDs, shares hardlink hashes and emits the exact consu
   assert.equal(ledger.sourceProofSHA256, f.options.inputSHA256); assert.equal(ledger.noManagedWrites, true);
   assert.equal(ledger.sourceAdmissionVerified, false); assert.equal(ledger.effectsAllowed, false);
   assert.throws(() => captureDiskBaseline({...f.options, apply: true}), /DISK_BASELINE_NEW_OUTPUT_REQUIRED/);
+});
+
+test('a current checkpoint rechecks physical generations without reopening unchanged payloads', t => {
+  const f = fixture(t), result = captureDiskBaseline({...f.options, apply:true});
+  const {records, health} = JSON.parse(fs.readFileSync(result.file, 'utf8'));
+  const open = t.mock.method(fs, 'openSync', () => assert.fail('an unchanged deployment must not reread payloads'));
+  const verify = proveCurrentDeployment(health, records);
+  assert.doesNotThrow(verify);
+  assert.equal(open.mock.callCount(), 0);
+  open.mock.restore();
+  fs.writeFileSync(f.deployed, Buffer.alloc(f.payload.length, 1));
+  assert.throws(verify, /DISK_BASELINE_FILE_CHANGED/);
+  assert.throws(() => proveCurrentDeployment(health, records), /DISK_BASELINE_FILE_CHANGED/);
 });
 
 test('required explicit prefs include stage configs and only two closed LocalAppData settings', t => {
