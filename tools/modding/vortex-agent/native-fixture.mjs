@@ -227,7 +227,8 @@ async function main() {
   const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
-  const privateRestartProbe = process.argv.includes('--wizard-private-restart-probe');
+  const privateLifecycleProbe = process.argv.includes('--wizard-private-lifecycle-probe');
+  const privateRestartProbe = privateLifecycleProbe || process.argv.includes('--wizard-private-restart-probe');
   const privateStageProbe = privateRestartProbe || process.argv.includes('--wizard-private-stage-probe');
   const releaseCaptureProbe = privateStageProbe || process.argv.includes('--wizard-release-capture-probe');
   const releaseStateProbe = releaseCaptureProbe || process.argv.includes('--wizard-release-state-probe');
@@ -451,7 +452,9 @@ async function main() {
       const trackedReviewSHA256 = sha(reviewBytes);
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
       input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256,
-        releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {})};
+        releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {}),
+        ...(privateLifecycleProbe ? {lifecycle:{modId:source.modId,fileId:source.fileId,archiveName:packages[0].archiveName,
+          archiveBytes:original.length,archiveSHA256:sha(original),md5:source.md5}} : {})};
     }
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });
@@ -467,7 +470,9 @@ async function main() {
     // its loopback listener and token so the ordinary port is never contested.
     const startup = 'context.once(() => start(context.api));';
     must(original.split(startup).length === 2, 'WIZARD_FIXTURE_BOOTSTRAP_CHANGED');
-    runtime = original.replace(startup, '/* Paired fixture calls the same exported start on port 3702. */');
+    runtime = original.replace(startup, privateLifecycleProbe
+      ? 'module.exports.fixtureStart = (port, options) => start(context.api, port, options);'
+      : '/* Paired fixture calls the same exported start on port 3702. */');
     const adapter = path.join(plugins, 'vortex-agent');
     fs.mkdirSync(adapter);
     fs.writeFileSync(path.join(adapter, 'index.js'), runtime, { flag: 'wx' });
@@ -480,9 +485,9 @@ async function main() {
   fs.writeFileSync(path.join(driver, 'index.js'), fixtureWorker, { flag: 'wx' });
   must(sha(fs.readFileSync(path.join(driver, 'index.js'))) === input.fixtureWorkerSha256, 'FIXTURE_WORKER_COPY_CHANGED');
   const helperFiles = ['index.js', 'input.json'];
-  if (patchProbe || manualOptional) {
+  if (patchProbe || manualOptional || privateLifecycleProbe) {
     const probeSources = patchProbe ? ['native-collection-patch-probe.cjs', 'collection-wizard-dom.cjs']
-      : ['native-collection-optional-probe.cjs'];
+      : manualOptional ? ['native-collection-optional-probe.cjs'] : ['collection-wizard-dom.cjs'];
     for (const name of probeSources) {
       const source = path.join(here, name), target = path.join(driver, name);
       const pin = pinOrdinaryFile(source, 256 * 1024);

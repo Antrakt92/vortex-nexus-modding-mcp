@@ -216,7 +216,7 @@
     },
     {
       "path": "docs/BACKGROUND-COLLECTION-WIZARD.md",
-      "sha256_lf": "b9691f146d5fc1eaef1e155a57e627cea3c92842d0e40a0b7376639926275e6c"
+      "sha256_lf": "8a1e5983cb4f2c576fe7f1c5c925f7d36bb0d6bcef93a96aaebc33bdb97586f2"
     },
     {
       "path": "docs/CHILD-TERMINAL-OBSERVER.md",
@@ -1504,15 +1504,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-verify.mjs",
-      "sha256_lf": "7453d5d310da2f6bb4d7845b34e208baf9d46337aaefab2f07635c19640cbf0e"
+      "sha256_lf": "e4cefd8ca7d3e5d9f81e6eb38fd0d6b9823b9b51696706ebc2da1b7f6b926cca"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-worker.cjs",
-      "sha256_lf": "3ac8b19695b1da956ee659e5e4bdacf187a8dc030154f51c6b415eab565c3def"
+      "sha256_lf": "994912b0b181a1dd8343c465adcb82812c9dc73305c9fe554659393edddeb01d"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture.mjs",
-      "sha256_lf": "e91cd96507cd4622e30658fc9644299203ec2a3c2af9051e02ffbb08457ca973"
+      "sha256_lf": "20d71e0de86ee2b635e5659a1070a677e21315777bf0e9e8bcf9d497e5de328e"
     },
     {
       "path": "tools/modding/vortex-agent/native-game-activation-readiness.test.mjs",
@@ -3220,11 +3220,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-activation.cjs",
-      "sha256_lf": "b695f5514cf3ec8089e6f19d83735d7bbaa620568c1235ebde6d7faf977793f1"
+      "sha256_lf": "d66dd2b3fc4d3de464836e5eef3768c12e1fdf100fd5287950667b3f208bcabc"
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-activation.test.cjs",
-      "sha256_lf": "ed6b270abb9c8858df18ab8bce010ad156681b9dc2f984ba62d3c269a1a3d427"
+      "sha256_lf": "dc0fb91d88c7641bc030c6452138cfce9608dc9e3ed1cbf78c157a2f84475602"
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-stage.cjs",

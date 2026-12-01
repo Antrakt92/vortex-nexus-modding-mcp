@@ -425,6 +425,28 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
   }
   if (probe.releaseCaptureProbe) {
     boundary();
+    const privateProbe = probe.privateStage;
+    if (privateProbe?.lifecycle) {
+      const source = privateProbe.lifecycle;
+      const member = state().persistent.mods[G][verifiedMembers[0].memberModId];
+      const file = state().persistent.downloads.files[member.archiveId];
+      must(file?.state === 'finished' && file.size === source.archiveBytes && file.fileMD5 === source.md5
+        && sha(contained(path.join(input.downloads,file.localPath))) === source.archiveSHA256
+        && file.localPath === source.archiveName, 'FIXTURE_PRIVATE_ORIGINAL_UNVERIFIED');
+      const fixtureIds = {modId:source.modId,fileId:source.fileId};
+      for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
+        'nexus.ids':{...fixtureIds,gameId:G},meta:{domainName:G,details:fixtureIds}}))
+        api.store.dispatch(actions.setDownloadModInfo(member.archiveId,key,value));
+      for (const [key,value] of Object.entries({...fixtureIds,fileMD5:source.md5,source:'nexus'}))
+        api.store.dispatch(actions.setModAttribute(G,member.id,key,value));
+      const requestId = input.runId + '_disable_public_fixture_root';
+      await rpc(token,'set_mods_enabled',{...context,requestId,modIds:[modId],enabled:false});
+      const confirmed = await rpc(token,'reconcile_operation',{requestId});
+      must(confirmed.terminalOperationVerified === true && confirmed.completion.enabled === false,
+        'FIXTURE_PUBLIC_ROOT_DISABLE_UNVERIFIED');
+      note('private-release-fixture-original-prepared',{archiveId:member.archiveId,memberModId:member.id,
+        archiveSHA256:source.archiveSHA256,sha256:verifiedMembers[0].staged.sha256});
+    }
     verifyPlanClientSources();
     const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
     const { collectReleaseState, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation } = await import(pathToFileURL(collector).href);
@@ -451,6 +473,13 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       const plan = {before:{path:before.file,sha256:before.sha256},root:{modId:privateModId,trackedReviewSHA256},requests:{stage:requestId,
         start:input.runId + '_private_start', finish:input.runId + '_private_finish',
         deploy:input.runId + '_private_deploy', conflicts:input.runId + '_private_conflicts'}};
+      if (privateProbe.lifecycle) {
+        const files = probe.members.map((member,index) => ({path:member.payloadPath,owner:'native-required-' + (index + 1),
+          bytes:Buffer.byteLength('OWN REQUIRED COLLECTION MEMBER ' + (index + 1) + '\n'),sha256:member.payloadSha256}));
+        const expected = contained(path.join(root,'private-expected-deployment.json'));
+        fs.writeFileSync(expected,JSON.stringify({schema:'collection-expected-deployment/1',candidateSHA256:candidate.sha256,files}),{flag:'wx'});
+        plan.deployment = {expected:{path:expected,sha256:sha(expected)}};
+      }
       const planFile = contained(path.join(root, 'release-chain-plan.json'));
       const planHandle = fs.openSync(planFile, 'wx');
       try { fs.writeFileSync(planHandle, JSON.stringify(plan)); fs.fsyncSync(planHandle); }
@@ -523,7 +552,10 @@ async function run(api) {
   const restartSHA256 = process.env.VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256;
   const receiptPath = contained(path.join(root, restartSHA256 ? 'restart-native-receipt.json' : 'native-receipt.json'));
   must(!fs.existsSync(receiptPath), 'FIXTURE_ALREADY_ATTEMPTED');
-  const receipt = { status: 'running', rendererPid: process.pid, started: new Date().toISOString(), events: [], nexusReuse: { status: 'skipped', reason: 'Local import has no legitimate Nexus IDs; no synthetic IDs fabricated.' } };
+  const nexusReuse = input.wizardProbe?.privateStage?.lifecycle
+    ? {status:'fixture-only',reason:'Synthetic identity and metadata provider in the isolated host; no authenticated Nexus reuse.'}
+    : {status:'skipped',reason:'Local import has no legitimate Nexus IDs; no synthetic IDs fabricated.'};
+  const receipt = {status:'running',rendererPid:process.pid,started:new Date().toISOString(),events:[],nexusReuse};
   function save() { const h = fs.openSync(receiptPath, 'w'); try { fs.writeFileSync(h, JSON.stringify(receipt, null, 2)); fs.fsyncSync(h); } finally { fs.closeSync(h); } }
   function note(phase, data = {}) { receipt.events.push({ phase, at: new Date().toISOString(), ...data }); save(); }
   function boundary(active = true) {
@@ -610,7 +642,9 @@ async function run(api) {
         { path: supportFolder, files: input.supportSources || [{ path: 'index.js', sha256: '59d7d12179f30b2e77cab28bb5d417479e5f39269e9ce71e49ea5fac5782269a' }] },
       ],
     } };
-    listener = bundle.start(api, 3702, { tokenProvider: async () => token, localInstallHostBinding: sourceBinding });
+    const listenerOptions = { tokenProvider: async () => token, localInstallHostBinding: sourceBinding };
+    listener = input.wizardProbe?.privateStage?.lifecycle
+      ? bundle.fixtureStart(3702,listenerOptions) : bundle.start(api,3702,listenerOptions);
     await bounded(new Promise((resolve, reject) => { if (listener.listening) resolve(); else { listener.once('listening', resolve); listener.once('error', () => reject(Error('FIXTURE_BIND_FAILED'))); } }), 'BIND_TIMEOUT', 10000);
     const health = await rpc(token, 'health');
     must(health.extensionVersion === input.runtimeVersion, 'FIXTURE_RUNTIME_VERSION_MISMATCH');
@@ -629,7 +663,7 @@ async function run(api) {
       'FIXTURE_RESTART_PREVIOUS_CHECKPOINT_UNVERIFIED');
       verifyPlanClientSources();
       const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
-      const { inspectReleaseCapture } = await import(pathToFileURL(collector).href);
+      const { inspectReleaseCapture, runReleaseInstallation } = await import(pathToFileURL(collector).href);
       const status = await inspectReleaseCapture({ ...plan, call: (name, args) => rpc(token, name, args) });
       const owner = state.persistent.mods[G]?.[probe.modId];
       const recipe = diskProof(path.join(input.stage, probe.modId, 'collection.json'));
@@ -644,6 +678,59 @@ async function run(api) {
       verifyPlanClientSources();
       boundary();
       note('private-release-status-after-native-restart', {planSHA256:restartSHA256,status,recipe,manifestSHA256});
+      if (probe.lifecycle) {
+        const prepared = prior.events.find(row => row.phase === 'private-release-fixture-original-prepared');
+        const narrowed = state.persistent.downloads.files[prepared.archiveId];
+        const info = narrowed?.modInfo;
+        const ids = value => ({modId:value?.modId ?? null,fileId:value?.fileId ?? null,gameId:value?.gameId ?? null});
+        note('private-release-fixture-original-readback', {game:narrowed?.game ?? null,
+          providerDomain:util.getGame(G)?.details?.nexusPageId ?? null,metaDomain:info?.meta?.domainName ?? null,
+          top:ids(info),nexus:ids(info?.nexus?.ids),native:ids(info?.ids),details:ids(info?.meta?.details),
+          metaGame:info?.meta?.gameId ?? null,downloadCount:Object.keys(state.persistent.downloads.files).length});
+        // Stock dependency gathering awaits its repository provider even when the member
+        // is installed. This isolated fixture has no Nexus credentials or real file IDs.
+        const source = probe.lifecycle;
+        let fixtureLookups = 0;
+        must(typeof api.registerRepositoryLookup === 'function', 'FIXTURE_REPOSITORY_LOOKUP_UNAVAILABLE');
+        api.registerRepositoryLookup('nexus',true, async reference => {
+          boundary();
+          must(reference.repository === 'nexus' && reference.gameId === G
+            && String(reference.modId) === String(source.modId) && String(reference.fileId) === String(source.fileId),
+          'FIXTURE_UNREVIEWED_REPOSITORY_LOOKUP');
+          fixtureLookups++;
+          return [{key:'isolated-fixture-original',value:{gameId:G,domainName:G,fileName:source.archiveName,
+            fileMD5:source.md5,fileSizeBytes:source.archiveBytes,fileVersion:'1.0.0',
+            sourceURI:'https://fixture.invalid/locally-installed',details:{modId:String(source.modId),fileId:String(source.fileId)}}}];
+        });
+        const options = {...plan,restartConfirmed:true,call:(name,args) => {
+          if (name === 'finish_reviewed_private_collection') {
+            const view = require('./collection-wizard-dom.cjs').inspect(document,{t:(...args) => api.translate(...args)});
+            const owner = api.getState().persistent.mods[G][probe.modId];
+            const {candidate, ...safe} = view;
+            note('private-release-fixture-finish-control',{view:safe,hasCandidate:!!candidate,
+              expectedName:util.renderModName(owner,{version:false}),expectedRevision:owner.attributes?.version ?? '0'});
+          }
+          return rpc(token,name,args);
+        }};
+        const deadline = Date.now() + 45000;
+        let qualification = await runReleaseInstallation(options);
+        while (qualification.status === 'waiting_for_members' && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve,300));
+          qualification = await runReleaseInstallation(options);
+        }
+        if (qualification.status === 'reconciliation_required') {
+          const held = await rpc(token,'reconcile_operation',{requestId:qualification.next.requestId});
+          note('private-release-lifecycle-held',{qualification,failure:held.failure?.errorCode ?? null});
+        }
+        if (qualification.status === 'waiting_for_members' || qualification.status === 'dialog_pending') {
+          const activity = await rpc(token,'wait_for_collection_activity',{gameId:G,profileId:P,timeoutMs:1});
+          note('private-release-lifecycle-wait',{status:qualification.status,
+            collectionSession:activity.collectionSession,renderer:activity.renderer,nativeDialog:activity.nativeDialog});
+        }
+        must(qualification.status === 'native_chain_ready','FIXTURE_PRIVATE_LIFECYCLE_' + qualification.status.toUpperCase());
+        must(fixtureLookups > 0,'FIXTURE_REPOSITORY_LOOKUP_UNOBSERVED');
+        note('private-release-native-chain-verified',{qualification,fixtureLookups});
+      }
       receipt.status = 'passed';
       return;
     }

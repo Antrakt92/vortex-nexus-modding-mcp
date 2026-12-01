@@ -231,6 +231,7 @@ function createPrivateCollectionStart(api, selectors, voteGuard) {
 
 async function finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion, {
   getDocument = () => typeof document === 'object' ? document : null, inspectDOM = inspect, waitMs = 10000,
+  controlWaitMs = 2500,
 } = {}) {
   need(binding?.sessionId === args.sessionId && binding.gameId === args.gameId
     && binding.profileId === args.profileId && binding.modId === args.modId
@@ -271,24 +272,35 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   need(mismatch === null, 'FINISH_SESSION_UNVERIFIED_' + mismatch);
   const snapshot = completedSessionProof(active);
   const patches = await proveTrackedPatchTargets(args.stagingPath, active, plan, installed, reused.owners);
-  function candidate() {
+  function control() {
     const view = dom();
     const label = t('Revision {{number}}{{forceRevision}}', {
       replace: { number: owner().attributes?.version ?? '0', forceRevision: '' },
     });
-    return view.status === 'observed' && view.phase === 'finish'
-      && view.buttons.length === 1 && view.buttons[0].action === 'done' && view.buttons[0].enabled === true
+    const matches = view.status === 'observed' && view.phase === 'finish'
+      && view.buttons.length === 1 && view.buttons[0].action === 'done'
       && view.name === util.renderModName(owner(), { version: false })
-      && view.revisionLabel === label ? view.candidate?.element : undefined;
+      && view.revisionLabel === label;
+    return {button:matches && view.buttons[0].enabled === true ? view.candidate?.element : undefined,
+      pending:view.reason === 'wizard_not_visible' || matches && view.buttons[0].enabled === false};
   }
-  const button = candidate();
+  const controlDeadline = performance.now() + controlWaitMs;
+  let observed = control();
+  while (observed.pending && performance.now() < controlDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    verifyContext();
+    const current = collections().activeSession;
+    need(matchesSession(current) && completedSessionProof(current) === snapshot, 'FINISH_CONTROL_CHANGED');
+    observed = control();
+  }
+  const {button} = observed;
   need(button, 'FINISH_CONTROL_UNVERIFIED');
   const revalidateFiles = () => { prepared.verifyFiles(); plan.revalidate(); reused.revalidate(); patches(); };
   function validate() {
     verifyContext();
     revalidateFiles();
     const raw = collections().activeSession;
-    need(matchesSession(raw) && completedSessionProof(raw) === snapshot && candidate() === button,
+    need(matchesSession(raw) && completedSessionProof(raw) === snapshot && control().button === button,
       'FINISH_CONTROL_CHANGED');
   }
 
