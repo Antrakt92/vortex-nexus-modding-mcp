@@ -227,7 +227,8 @@ async function main() {
   const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
-  const releaseCaptureProbe = process.argv.includes('--wizard-release-capture-probe');
+  const privateStageProbe = process.argv.includes('--wizard-private-stage-probe');
+  const releaseCaptureProbe = privateStageProbe || process.argv.includes('--wizard-release-capture-probe');
   const releaseStateProbe = releaseCaptureProbe || process.argv.includes('--wizard-release-state-probe');
   must(!releaseStateProbe || wizardProbe && !skipOptional && !patchProbe,
     'RELEASE_STATE_REQUIRES_REQUIRED_WIZARD');
@@ -426,6 +427,29 @@ async function main() {
       for (const dir of ['bin/x64/plugins/cyber_engine_tweaks/mods', 'red4ext/plugins'])
         fs.mkdirSync(path.join(input.game, dir), { recursive: true });
       write(path.join(input.game, 'fixture-preferences.json'), {fixturePreference: true});
+    }
+    if (privateStageProbe) {
+      const buildRoot = path.dirname(input.adapterReceipts);
+      const inbox = path.join(buildRoot, 'collection-inbox');
+      const reviews = path.join(buildRoot, 'collection-review');
+      for (const dir of [inbox, reviews]) fs.mkdirSync(dir, {recursive:true});
+      const modId = 'native-private-stage';
+      const original = packages[0].archive;
+      const source = { type:'nexus', modId:1000000011, fileId:1000000012, fileSize:original.length,
+        md5:crypto.createHash('md5').update(original).digest('hex'), tag:'native-private-stage-member', updatePolicy:'exact' };
+      const recipe = Buffer.from(JSON.stringify({info:{name:'Private Stage Fixture', description:'Offline fixture', author:'Fixture'},
+        mods:[{name:'Private Stage Member',domainName:'cyberpunk2077',version:'1.0.0',optional:false,source}], modRules:[]}));
+      const archive = zip('collection.json', recipe);
+      const candidate = {path:path.join(inbox, modId + '.zip'), sha256:sha(archive)};
+      fs.writeFileSync(candidate.path, archive, {flag:'wx'});
+      const review = {schema:'required-nexus-collection-review/1',candidateArchiveSHA256:candidate.sha256,
+        candidateArchiveBytes:archive.length, recipeSHA256:sha(recipe), stagedRootFiles:{'collection.json':sha(recipe)},
+        required:[{index:0,tag:source.tag,modId:source.modId,fileId:source.fileId,archiveBytes:source.fileSize,
+          originalMD5:source.md5,originalSHA256:sha(original),fileList:[]}],patches:[]};
+      const reviewBytes = Buffer.from(JSON.stringify(review));
+      const trackedReviewSHA256 = sha(reviewBytes);
+      fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
+      input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256};
     }
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });

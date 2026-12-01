@@ -613,6 +613,46 @@ if (input.wizardProbe) {
         }
       }
     }
+    if (probe.privateStage) {
+      const { before, rejectedId, requestId, stagedRecipe } = event('required-wizard-private-stage-verified');
+      const { modId, candidate, recipeSHA256, trackedReviewSHA256 } = probe.privateStage;
+      const snapshot = read('private-stage-before/RELEASE-STATE-AND-DISK.json');
+      assert.equal(before.file, path.join(root, 'private-stage-before/RELEASE-STATE-AND-DISK.json'));
+      assert.equal(fixtureFile(before.file), before.sha256);
+      assert.equal(fixtureFile(candidate.path), candidate.sha256);
+      assert.equal(fixtureFile(path.join(root, 'downloads/cyberpunk2077', modId + '.zip')), candidate.sha256);
+      assert.equal(fixtureFile(path.join(root, 'local-state/vortex-agent-build/collection-review', trackedReviewSHA256 + '.json')),
+        trackedReviewSHA256);
+      assert.deepEqual(snapshot.candidate, candidate);
+      assert.equal(fixtureFile(snapshot.disk.path), snapshot.disk.sha256);
+      assert.equal(fixtureFile(path.join(root, 'game/vortex.deployment.json')), snapshot.disk.manifestSHA256);
+      const baseline = { candidateSHA256:candidate.sha256, manifestSHA256:snapshot.disk.manifestSHA256,
+        stateSHA256:crypto.createHash('sha256').update(JSON.stringify(snapshot.state)).digest('hex') };
+      assert.deepEqual(before.releaseBaseline, baseline);
+      assert.equal(snapshot.state.raw.mods.some(row => row.id === modId), false);
+      const stem = 'local-state/vortex-agent-build/receipts/';
+      assert.equal(rejectedId, input.runId + '_private_stage_drift');
+      assert.equal(requestId, input.runId + '_private_stage');
+      const rejected = read(stem + rejectedId + '.attempt.json');
+      const failure = read(stem + rejectedId + '.failed.json');
+      assert.ok(receipts.validAttempt(rejected) && receipts.validFailure(failure, rejected));
+      assert.equal(failure.errorCode, 'COLLECTION_WIZARD_PRIVATE_RELEASE_BASELINE_DIFFERS');
+      assert.equal(failure.effectsMayHaveOccurred, false);
+      assert.notEqual(rejected.parameters.releaseBaseline.stateSHA256, baseline.stateSHA256);
+      assert.equal(fs.existsSync(path.join(root, stem + rejectedId + '.completion.json')), false);
+      const attempt = read(stem + requestId + '.attempt.json');
+      const completion = read(stem + requestId + '.completion.json');
+      assert.ok(receipts.validAttempt(attempt) && receipts.validCompletion(completion, attempt));
+      assert.equal(attempt.operation, 'stage_reviewed_collection');
+      assert.deepEqual(attempt.parameters.releaseBaseline, baseline);
+      assert.ok(Date.parse(snapshot.atUTC) <= Date.parse(rejected.at) && Date.parse(failure.at) <= Date.parse(attempt.at));
+      assert.equal(completion.modId, modId);
+      assert.equal(completion.trackedReviewSHA256, trackedReviewSHA256);
+      assert.equal(completion.enabled, false);
+      assert.equal(fs.existsSync(path.join(root, stem + requestId + '.failed.json')), false);
+      assert.equal(stagedRecipe.path, path.join(root, 'staging', modId, 'collection.json'));
+      assert.equal(fixtureFile(stagedRecipe.path), recipeSHA256);
+    }
     const finishAction = optional ? 'finish_without_optionals' : 'done';
     if (input.wizardRunner) {
       const { first, resumed, discardedStartAcknowledgement } = event('required-wizard-runner-verified');
@@ -906,6 +946,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(activityWatch.length ? ['authenticated collection activity observed exact native queue open/close for each reviewed response'] : []),
   ...(input.wizardProbe?.releaseStateProbe ? ['authenticated release state matches the native installed collection and member records after Done'] : []),
   ...(input.wizardProbe?.releaseCaptureProbe ? ['combined native and physical release snapshot survives loss of its original response'] : []),
+  ...(input.wizardProbe?.privateStage ? ['private native staging rejects a changed state digest and durably binds the exact before snapshot'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
     : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',
       ...(input.wizardProbe.manualOptional ? ['stock No Thanks followed by one selected member installation with independent archive, manifest and hardlink evidence']

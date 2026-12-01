@@ -167,6 +167,12 @@ source checkout for this mode, with the reviewed compiled bundle in that
 checkout's build workspace. The collector writes only under the isolated
 fixture and binds actual Vortex metadata to the native manifest and hardlinks.
 
+Use `--wizard-private-stage-probe` in that same fixture workspace to exercise
+the private root import separately. It first captures the existing deployment,
+then checks that a mismatched state digest is refused before import. The exact
+snapshot admits an offline synthetic root and leaves it disabled. The verifier
+checks the import's durable receipt, staged recipe and unchanged deployment.
+
 The Vortex 2.11.0 source check for Install optional mods covers a fresh bundled
 member that has no imported archive. The button can return to review without
 installing that member. The stock Collection Mods route installed one exact

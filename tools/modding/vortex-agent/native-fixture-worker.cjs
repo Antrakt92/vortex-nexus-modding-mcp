@@ -429,9 +429,10 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
     const { collectReleaseState, recoverReleaseCapture } = await import(pathToFileURL(collector).href);
     const packet = contained(path.join(root, 'release-disk-input.json'));
+    const manifestFile = contained(path.join(input.game, 'vortex.deployment.json'));
     fs.writeFileSync(packet, JSON.stringify({ schema: 'read-capture-disk-input/1',
       observedAtUTC: new Date().toISOString(), health: context,
-      manifestSHA256: sha(contained(path.join(input.game, 'vortex.deployment.json'))),
+      manifestSHA256: sha(manifestFile),
       preferenceCandidates: [contained(path.join(input.game, 'fixture-preferences.json'))] }), { flag: 'wx' });
     const options = { input: packet, inputSHA256: sha(packet), output: contained(path.join(root, 'release-capture')),
       candidate: { path: probe.collectionPath, sha256: probe.sha256 } };
@@ -439,9 +440,40 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     const recovered = await recoverReleaseCapture(options);
     must(captured.manifestPairs === verifiedMembers.length
       && isDeepStrictEqual(recovered, { ...captured, recovered: true }), 'WIZARD_RELEASE_DISK_CAPTURE_UNVERIFIED');
+    note('required-wizard-release-capture-verified', { captured, recovered });
+    if (probe.privateStage) {
+      const {modId:privateModId, candidate, trackedReviewSHA256, recipeSHA256} = probe.privateStage;
+      const before = await collectReleaseState({ ...options, candidate, output:contained(path.join(root, 'private-stage-before')),
+        call: (name, args) => rpc(token, name, args) });
+      const scope = {gameId:G, profileId:P};
+      const privateArgs = { ...context, modId:privateModId, trackedReviewSHA256 };
+      const rejectedId = input.runId + '_private_stage_drift', requestId = input.runId + '_private_stage';
+      const baselineError = 'COLLECTION_WIZARD_PRIVATE_RELEASE_BASELINE_DIFFERS';
+      const stateSHA256 = before.releaseBaseline.stateSHA256;
+      const differentState = (stateSHA256[0] === '0' ? '1' : '0') + stateSHA256.slice(1);
+      const rejected = await rpc(token, 'stage_reviewed_collection', { ...privateArgs, requestId:rejectedId,
+        releaseBaseline:{...before.releaseBaseline,stateSHA256:differentState} }, [baselineError]);
+      const failed = await rpc(token, 'reconcile_operation', {requestId:rejectedId});
+      const live = await rpc(token, 'read_collection_release_state', scope);
+      must(rejected.refused === baselineError && failed.failure?.errorCode === baselineError
+        && failed.failure.effectsMayHaveOccurred === false && failed.interlock === null
+        && crypto.createHash('sha256').update(JSON.stringify(live)).digest('hex') === stateSHA256
+        && sha(manifestFile) === before.releaseBaseline.manifestSHA256,
+      'WIZARD_PRIVATE_STAGE_DRIFT_NOT_REFUSED');
+      await rpc(token, 'stage_reviewed_collection', { ...privateArgs, requestId, releaseBaseline:before.releaseBaseline });
+      const observed = await rpc(token, 'reconcile_operation', {requestId});
+      const owner = state().persistent.mods[G]?.[privateModId];
+      must(observed.terminalOperationVerified === true && observed.interlock === null
+        && observed.completion?.modId === privateModId && observed.completion.enabled === false
+        && owner?.archiveId === observed.completion.downloadId
+        && sha(manifestFile) === before.releaseBaseline.manifestSHA256,
+      'WIZARD_PRIVATE_STAGE_COMPLETION_UNVERIFIED');
+      const stagedRecipe = diskProof(path.join(input.stage, privateModId, 'collection.json'));
+      must(stagedRecipe.sha256 === recipeSHA256, 'WIZARD_PRIVATE_STAGE_RECIPE_CHANGED');
+      note('required-wizard-private-stage-verified', {before, rejectedId, requestId, stagedRecipe});
+    }
     verifyPlanClientSources();
     boundary();
-    note('required-wizard-release-capture-verified', { captured, recovered });
   }
   if (probe.manualOptional) {
     const { runOwnedOptionalMemberProbe } = require('./native-collection-optional-probe.cjs');

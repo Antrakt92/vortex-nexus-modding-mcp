@@ -216,7 +216,7 @@
     },
     {
       "path": "docs/BACKGROUND-COLLECTION-WIZARD.md",
-      "sha256_lf": "bac8e59056efdae1e357c619596953fdcdb515b8693ff6fc6e34657d8be1a400"
+      "sha256_lf": "4084eadda985207371cd94dcb25b5b8b285e06bf28bf862f94d38f64226f816c"
     },
     {
       "path": "docs/CHILD-TERMINAL-OBSERVER.md",
@@ -1504,15 +1504,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-verify.mjs",
-      "sha256_lf": "40b7c2d3a53d3b75e160395f8c950de85af728104b62c7c49c47138ab91c1c5e"
+      "sha256_lf": "ea46eb38cc23dcc0213f53b3a5a8cac983f9017f8f74b51d1c57e7ebfdc45a4d"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-worker.cjs",
-      "sha256_lf": "f3572428a729cf2dd6bfd579d078bac1df6118530b5a5815258acbc917d421df"
+      "sha256_lf": "882ce527ef33ec84230360e6a5d5dd01edcec05cbbb11e1a33f353f3d38bc756"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture.mjs",
-      "sha256_lf": "c5ed1eb47f98452ae4a89baaf8b0e9b04af09fe527a6dc06be680ed604f0008e"
+      "sha256_lf": "3f0bfab9ca6bcf1c7f1b3b082c45ba5b9349d15699c3b60c1963a858364f1e62"
     },
     {
       "path": "tools/modding/vortex-agent/native-game-activation-readiness.test.mjs",
