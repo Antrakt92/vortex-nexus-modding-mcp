@@ -768,7 +768,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/audit-fixes.test.mjs",
-      "sha256_lf": "3531409f1b51609e6d5cd8bfca54f496a68eabd3e42a329b9c23b0dbcc61c5cc"
+      "sha256_lf": "15a99ab7c84d39dcdfa3f8a1352b78f5734270b26be6ca94ffa6c3232ba3b302"
     },
     {
       "path": "tools/modding/vortex-agent/bridge-audit.test.mjs",
@@ -976,7 +976,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/download-identity.cjs",
-      "sha256_lf": "64ae005697c32da46626c042cd1bf88d7020c9e299dabce0ac4945981d6b0aa1"
+      "sha256_lf": "1b1a8435564657f8860a218b08b319434462e49036fb6bd45b5dce999efd2934"
     },
     {
       "path": "tools/modding/vortex-agent/extension-admission-source-probe.test.mjs",

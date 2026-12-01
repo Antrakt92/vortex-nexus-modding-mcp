@@ -421,6 +421,13 @@ test('audit: numeric/domain consistency, unavailable catalogue and shared-domain
   const catalog = () => [{ id: 3333, domain_name: 'cyberpunk2077' }];
   assert.equal(resolveDownload(record, {}, selectors, catalogSnapshot(catalog)).complete, true);
   assert.equal(resolveDownload(record, {}, selectors).ambiguous, true);
+  const imported = structuredClone(record);
+  imported.game = ['cyberpunk2077'];
+  imported.modInfo.meta.gameId = 'cyberpunk2077';
+  assert.equal(resolveDownload(imported, {}, selectors).complete, true);
+  imported.modInfo.meta.gameId = 'skyrimspecialedition';
+  assert.equal(resolveDownload(imported, {}, selectors).ambiguous, true);
+  assert.equal(resolveDownload({modInfo:{modId:42,fileId:43,meta:{gameId:'cyberpunk2077'}}}, {}, selectors).ambiguous, true);
   assert.equal(resolveDownload({ modInfo: { nexus: { ids: { gameId: 'skyrimspecialedition', modId: 42, fileId: 43 } } } }, {}, selectors).complete, false);
   assert.throws(() => matchingDownloads({ old: { game: ['skyrimse'], modInfo: { nexus: { ids: { gameId: 'skyrimspecialedition', modId: 42, fileId: 43 } } } } },
     { gameId: 'skyrimvr', nexusModId: 42, nexusFileId: 43 }, {}, selectors), /AMBIGUOUS_DOWNLOAD_IDENTITY/);
