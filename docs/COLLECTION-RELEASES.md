@@ -36,6 +36,84 @@ For the demonstrated rediscovery timestamps, use the narrowly source-bound
 authoritative; the comparison projection must never be written back or used to
 ignore other preferences. Source changes need fresh admission.
 
+## Read release state before changing the profile
+
+`read_collection_release_state` reads one native Cyberpunk state and returns
+profile enable flags, opaque full-record digests, tags and supported ordering
+selectors. Pair this observation with independent disk and private-settings
+proof. A complete capture must also bind it to the exact candidate and persist
+it before the first installation effect. The metadata read alone does not
+prove installation or satisfy the collection project's publication gate.
+
+Use the collector from the same reviewed adapter checkout and runtime workspace:
+
+```powershell
+node tools/modding/vortex-agent/collect-release-state.mjs --input ABSOLUTE_DISK_INPUT --input-sha256 DISK_INPUT_SHA256 --output ABSOLUTE_LOCAL_STATE_DIR --candidate ABSOLUTE_COLLECTION_ZIP --candidate-sha256 CANDIDATE_SHA256
+```
+
+The input is the existing `read-capture-disk-input/1` plan. A successful
+`RELEASE-STATE-AND-DISK.json` pins the archive, current profile, native
+metadata and hardlink ledger. Native metadata, collection activity and the
+deployment manifest are checked on both sides of the disk capture.
+Run this before any install effect. A disk-only file left after a refusal
+is incomplete evidence. If the combined receipt was saved but the CLI response
+was lost, use the same arguments with `--recover` before `--input`. This reads
+the retained receipt and checks the original input and candidate pins. It does
+not refresh the capture time or consult live Vortex. If only the disk file
+exists, keep it and capture again in a fresh output directory before installation.
+Pass the collector's `releaseBaseline` in the protected
+`stage_reviewed_collection` request for a release installation. Immediately
+before the first native import, Vortex compares the exact candidate archive,
+deployment manifest and a fresh digest of the installed state. The request
+receipts retain the pins. Drift blocks the import rather than rebinding the
+earlier evidence. The collector does not acquire an installation lease
+or create the owning project's final before-publish plan.
+
+Before import, save a plan with the pinned `before` snapshot and all five
+`requests` IDs. After an interrupted client or a host restart, run
+`collect-release-state.mjs --inspect ABSOLUTE_PLAN PLAN_SHA256` against the
+same runtime ledger. The command checks the completed prefix and identifies the
+first request without a receipt. A failure, interlock or out-of-order receipt
+causes a refusal. This is a historical read and grants no replay permission.
+For native Start and Done, still verify the current renderer and session.
+
+Include `root` with `modId` and `trackedReviewSHA256` in that plan to use
+`collect-release-state.mjs --run-install ABSOLUTE_PLAN PLAN_SHA256`. It imports
+the disabled root and reports `restart_required`. After the reviewed restart,
+run the same command with `--after-restart`. It starts the private session,
+waits for complete required members on subsequent invocations, finishes the
+exact session and requests deployment. A pending question pauses the runner.
+It uses the original IDs, flushes an intent before each dispatch, and queries
+the original receipt after losing a response. An intent without a verified
+terminal receipt requires reconciliation.
+
+For automatic conflict refresh and finalization, add `deployment.expected`,
+the reviewed file list pinned by `path` and `sha256`. The reviewed JSON has schema
+`collection-expected-deployment/1`, the `candidateSHA256`, and a `files` array.
+Each row specifies the exact game-relative `path` using `/`, the staging
+directory name `owner`, file `bytes`, and `sha256`. The runner checks the entire
+file set, owner paths, sizes, hashes and hardlink evidence. It binds the
+conflict request to that manifest and refuses a changed manifest before dispatch.
+The runner takes fresh snapshots after deployment and after the conflict scan,
+using the original disk input's reviewed preference scope. Each qualified
+checkpoint is retained and reopened on restart. A partial checkpoint never
+authorizes a conflict scan. Alternatively, supply `deployment.snapshot` and
+`after` as pinned references to independently collected snapshots.
+
+After native Done, run the guarded deployment and conflict refresh, then
+capture the after state. Finalize with
+`collect-release-state.mjs --finalize ABSOLUTE_PLAN PLAN_SHA256`. The pinned plan
+contains `before` and `after` file references (`path`, `sha256`) and a `requests`
+object with the `stage`, `start`, `finish`, `deploy`, and `conflicts` request IDs.
+The command reads each terminal receipt and verifies order, candidate, session,
+conflict scan and unrelated profile preservation. The resulting
+`RELEASE-NATIVE-CHAIN.json` is source evidence for the collection project's
+release gate, which still checks selected identities, patch postimages, gameplay
+and Nexus readback.
+Repeating finalization with the exact same plan rechecks the native receipts
+and returns the existing file only if its bytes match. A different chain cannot
+overwrite that file.
+
 ## Keep the critical path short
 
 Finish all non-fresh preparation before the last current-state capture. Where

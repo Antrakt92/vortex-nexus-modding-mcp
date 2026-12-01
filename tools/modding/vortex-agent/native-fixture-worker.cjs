@@ -117,7 +117,8 @@ function verifyPlanClientSources() {
   const sourceRoot = input.planClientRoot, pins = input.planClientSources;
   must(typeof sourceRoot === 'string' && path.isAbsolute(sourceRoot) && pins && typeof pins === 'object'
     && Object.keys(pins).length > 0 && Object.keys(pins).length <= 64, 'FIXTURE_CLIENT_SOURCE_SCOPE');
-  const seen = new Set(), pending = ['session.mjs'];
+  const entry = input.wizardProbe?.releaseCaptureProbe ? 'collect-release-state.mjs' : 'session.mjs';
+  const seen = new Set(), pending = [entry];
   while (pending.length) {
     const relative = pending.pop(); if (seen.has(relative)) continue;
     must(/^[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/.test(relative) && pins[relative], 'FIXTURE_CLIENT_SOURCE_SCOPE');
@@ -406,6 +407,126 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     'WIZARD_PROBE_HISTORY_UNVERIFIED');
   note('required-wizard-member-verified', { sessionId: session.sessionId, rootModId: modId,
     historyVerified: true, members: verifiedMembers });
+  if (probe.releaseStateProbe) {
+    const snapshot = await rpc(token, 'read_collection_release_state', { gameId: G, profileId: P });
+    const owners = [modId, ...verifiedMembers.map(member => member.memberModId)].map(id => {
+      const observed = snapshot.raw?.mods?.find(row => row.id === id);
+      const live = state().persistent.mods[G]?.[id];
+      must(observed?.state === 'installed' && observed.archiveId === live.archiveId
+        && observed.installationPath === live.installationPath
+        && observed.enabled === (state().persistent.profiles[P].modState?.[id]?.enabled === true),
+      'WIZARD_RELEASE_STATE_OWNER_MISMATCH');
+      return { id, archiveId: observed.archiveId, enabled: observed.enabled };
+    });
+    must(snapshot.gameId === G && snapshot.profileId === P && snapshot.nativeEffects === false
+      && snapshot.diskDeploymentVerified === false, 'WIZARD_RELEASE_STATE_SCOPE_MISMATCH');
+    note('required-wizard-release-state-verified', { gameId: snapshot.gameId, profileId: snapshot.profileId,
+      nativeEffects: snapshot.nativeEffects, diskDeploymentVerified: snapshot.diskDeploymentVerified, owners });
+  }
+  if (probe.releaseCaptureProbe) {
+    boundary();
+    const privateProbe = probe.privateStage;
+    if (privateProbe?.lifecycle) {
+      const source = privateProbe.lifecycle;
+      const member = state().persistent.mods[G][verifiedMembers[0].memberModId];
+      const file = state().persistent.downloads.files[member.archiveId];
+      must(file?.state === 'finished' && file.size === source.archiveBytes && file.fileMD5 === source.md5
+        && sha(contained(path.join(input.downloads,file.localPath))) === source.archiveSHA256
+        && file.localPath === source.archiveName, 'FIXTURE_PRIVATE_ORIGINAL_UNVERIFIED');
+      const fixtureIds = {modId:source.modId,fileId:source.fileId};
+      for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
+        'nexus.ids':{...fixtureIds,gameId:G},meta:{domainName:G,details:fixtureIds}}))
+        api.store.dispatch(actions.setDownloadModInfo(member.archiveId,key,value));
+      for (const [key,value] of Object.entries({...fixtureIds,fileMD5:source.md5,source:'nexus'}))
+        api.store.dispatch(actions.setModAttribute(G,member.id,key,value));
+      const requestId = input.runId + '_disable_public_fixture_root';
+      await rpc(token,'set_mods_enabled',{...context,requestId,modIds:[modId],enabled:false});
+      const confirmed = await rpc(token,'reconcile_operation',{requestId});
+      must(confirmed.terminalOperationVerified === true && confirmed.completion.enabled === false,
+        'FIXTURE_PUBLIC_ROOT_DISABLE_UNVERIFIED');
+      note('private-release-fixture-original-prepared',{archiveId:member.archiveId,memberModId:member.id,
+        archiveSHA256:source.archiveSHA256,sha256:verifiedMembers[0].staged.sha256});
+    }
+    verifyPlanClientSources();
+    const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
+    const { collectReleaseState, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation } = await import(pathToFileURL(collector).href);
+    const packet = contained(path.join(root, 'release-disk-input.json'));
+    const manifestFile = contained(path.join(input.game, 'vortex.deployment.json'));
+    fs.writeFileSync(packet, JSON.stringify({ schema: 'read-capture-disk-input/1',
+      observedAtUTC: new Date().toISOString(), health: context,
+      manifestSHA256: sha(manifestFile),
+      preferenceCandidates: [contained(path.join(input.game, 'fixture-preferences.json'))] }), { flag: 'wx' });
+    const options = { input: packet, inputSHA256: sha(packet), output: contained(path.join(root, 'release-capture')),
+      candidate: { path: probe.collectionPath, sha256: probe.sha256 } };
+    const captured = await collectReleaseState({ ...options, call: (name, args) => rpc(token, name, args) });
+    const recovered = await recoverReleaseCapture(options);
+    must(captured.manifestPairs === verifiedMembers.length
+      && isDeepStrictEqual(recovered, { ...captured, recovered: true }), 'WIZARD_RELEASE_DISK_CAPTURE_UNVERIFIED');
+    note('required-wizard-release-capture-verified', { captured, recovered });
+    if (probe.privateStage) {
+      const {modId:privateModId, candidate, trackedReviewSHA256, recipeSHA256} = probe.privateStage;
+      const before = await collectReleaseState({ ...options, candidate, output:contained(path.join(root, 'private-stage-before')),
+        call: (name, args) => rpc(token, name, args) });
+      const scope = {gameId:G, profileId:P};
+      const privateArgs = { ...context, modId:privateModId, trackedReviewSHA256 };
+      const rejectedId = input.runId + '_private_stage_drift', requestId = input.runId + '_private_stage';
+      const plan = {before:{path:before.file,sha256:before.sha256},root:{modId:privateModId,trackedReviewSHA256},requests:{stage:requestId,
+        start:input.runId + '_private_start', finish:input.runId + '_private_finish',
+        deploy:input.runId + '_private_deploy', conflicts:input.runId + '_private_conflicts'}};
+      if (privateProbe.lifecycle) {
+        const files = probe.members.map((member,index) => ({path:member.payloadPath,owner:'native-required-' + (index + 1),
+          bytes:Buffer.byteLength('OWN REQUIRED COLLECTION MEMBER ' + (index + 1) + '\n'),sha256:member.payloadSha256}));
+        const expected = contained(path.join(root,'private-expected-deployment.json'));
+        fs.writeFileSync(expected,JSON.stringify({schema:'collection-expected-deployment/1',candidateSHA256:candidate.sha256,files}),{flag:'wx'});
+        plan.deployment = {expected:{path:expected,sha256:sha(expected)}};
+      }
+      const planFile = contained(path.join(root, 'release-chain-plan.json'));
+      const planHandle = fs.openSync(planFile, 'wx');
+      try { fs.writeFileSync(planHandle, JSON.stringify(plan)); fs.fsyncSync(planHandle); }
+      finally { fs.closeSync(planHandle); }
+      const planSHA256 = sha(planFile);
+      const baselineError = 'COLLECTION_WIZARD_PRIVATE_RELEASE_BASELINE_DIFFERS';
+      const stateSHA256 = before.releaseBaseline.stateSHA256;
+      const differentState = (stateSHA256[0] === '0' ? '1' : '0') + stateSHA256.slice(1);
+      const rejected = await rpc(token, 'stage_reviewed_collection', { ...privateArgs, requestId:rejectedId,
+        releaseBaseline:{...before.releaseBaseline,stateSHA256:differentState} }, [baselineError]);
+      const failed = await rpc(token, 'reconcile_operation', {requestId:rejectedId});
+      const live = await rpc(token, 'read_collection_release_state', scope);
+      must(rejected.refused === baselineError && failed.failure?.errorCode === baselineError
+        && failed.failure.effectsMayHaveOccurred === false && failed.interlock === null
+        && crypto.createHash('sha256').update(JSON.stringify(live)).digest('hex') === stateSHA256
+        && sha(manifestFile) === before.releaseBaseline.manifestSHA256,
+      'WIZARD_PRIVATE_STAGE_DRIFT_NOT_REFUSED');
+      let discardedResponse = false;
+      const automated = await runReleaseInstallation({...plan,call:async (name,args) => {
+        const response = await rpc(token,name,args);
+        if (name !== 'stage_reviewed_collection') return response;
+        discardedResponse = true;
+        throw Error('FIXTURE_STAGE_RESPONSE_DISCARDED');
+      }});
+      must(discardedResponse && automated.status === 'restart_required' && isDeepStrictEqual(automated.completed,['stage']),
+        'WIZARD_PRIVATE_AUTOMATED_STAGE_UNVERIFIED');
+      note('required-wizard-private-automated-stage', {automated,discardedResponse});
+      const observed = await rpc(token, 'reconcile_operation', {requestId});
+      const owner = state().persistent.mods[G]?.[privateModId];
+      must(observed.terminalOperationVerified === true && observed.interlock === null
+        && observed.completion?.modId === privateModId && observed.completion.enabled === false
+        && owner?.archiveId === observed.completion.downloadId
+        && sha(manifestFile) === before.releaseBaseline.manifestSHA256,
+      'WIZARD_PRIVATE_STAGE_COMPLETION_UNVERIFIED');
+      const stagedRecipe = diskProof(path.join(input.stage, privateModId, 'collection.json'));
+      must(stagedRecipe.sha256 === recipeSHA256, 'WIZARD_PRIVATE_STAGE_RECIPE_CHANGED');
+      note('required-wizard-private-stage-verified', {before, rejectedId, requestId, stagedRecipe});
+      const status = await inspectReleaseCapture({ ...plan, call: (name, args) => rpc(token, name, args) });
+      must(status.status === 'awaiting_receipt' && isDeepStrictEqual(status.completed, ['stage'])
+        && status.next?.requestId === plan.requests.start && status.root?.modId === privateModId
+        && status.root.downloadId === observed.completion.downloadId && status.replayAllowed === false,
+      'WIZARD_PRIVATE_RELEASE_STATUS_UNVERIFIED');
+      note('required-wizard-private-release-status', {planSHA256, status});
+    }
+    verifyPlanClientSources();
+    boundary();
+  }
   if (probe.manualOptional) {
     const { runOwnedOptionalMemberProbe } = require('./native-collection-optional-probe.cjs');
     const verifyDeployment = async evidence => {
@@ -428,9 +549,13 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
   }
 }
 async function run(api) {
-  const receiptPath = contained(path.join(root, 'native-receipt.json'));
+  const restartSHA256 = process.env.VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256;
+  const receiptPath = contained(path.join(root, restartSHA256 ? 'restart-native-receipt.json' : 'native-receipt.json'));
   must(!fs.existsSync(receiptPath), 'FIXTURE_ALREADY_ATTEMPTED');
-  const receipt = { status: 'running', rendererPid: process.pid, started: new Date().toISOString(), events: [], nexusReuse: { status: 'skipped', reason: 'Local import has no legitimate Nexus IDs; no synthetic IDs fabricated.' } };
+  const nexusReuse = input.wizardProbe?.privateStage?.lifecycle
+    ? {status:'fixture-only',reason:'Synthetic identity and metadata provider in the isolated host; no authenticated Nexus reuse.'}
+    : {status:'skipped',reason:'Local import has no legitimate Nexus IDs; no synthetic IDs fabricated.'};
+  const receipt = {status:'running',rendererPid:process.pid,started:new Date().toISOString(),events:[],nexusReuse};
   function save() { const h = fs.openSync(receiptPath, 'w'); try { fs.writeFileSync(h, JSON.stringify(receipt, null, 2)); fs.fsyncSync(h); } finally { fs.closeSync(h); } }
   function note(phase, data = {}) { receipt.events.push({ phase, at: new Date().toISOString(), ...data }); save(); }
   function boundary(active = true) {
@@ -451,6 +576,8 @@ async function run(api) {
   let listener;
   let planClient, planJournalClient;
   try {
+    must(restartSHA256 === undefined || input.wizardProbe?.privateStage?.restart === true
+      && /^[a-f0-9]{64}$/.test(restartSHA256), 'FIXTURE_RESTART_NOT_ADMITTED');
     must(['tracked-download', 'local-archive', 'mcp-local-archive'].includes(input.installRoute || 'tracked-download'), 'INSTALL_ROUTE_INVALID');
     must(!input.withExistingMod || input.installRoute === 'mcp-local-archive', 'EXISTING_MOD_REQUIRES_CURATED_ROUTE');
     must(!input.candidateAssessment || input.installRoute === 'mcp-local-archive' && input.withExistingMod,
@@ -475,25 +602,27 @@ async function run(api) {
         fixtureWorkerSha256: input.fixtureWorkerSha256, nativeEffects: false });
     }
     await wait(() => util.getGames().filter(g => g.id === G).length === 1 && typeof api.ext.awaitModsDeployment === 'function', 'PROVIDER_TIMEOUT');
-    must(Object.keys(api.getState().persistent.profiles || {}).length === 0, 'NONEMPTY_FIXTURE_PROFILES');
-    must(Object.keys(api.getState().persistent.mods?.[G] || {}).length === 0, 'NONEMPTY_FIXTURE_MODS');
-    if (input.nativeDialogProbe || input.wizardProbe) {
-      // Stock Vortex checks both tags during activation, before the dialog probe.
-      // Initialize markers only in fresh synthetic fixture directories.
-      const instance = api.getState().app.instanceId;
-      must(typeof instance === 'string' && instance.length > 0, 'FIXTURE_INSTANCE_UNAVAILABLE');
-      const tag = contained(path.join(input.stage, '__vortex_staging_folder'));
-      fs.writeFileSync(tag, JSON.stringify({ instance, game: G }), { flag: 'wx' });
-      const downloadsTag = contained(path.join(path.dirname(input.downloads), '__vortex_downloads_folder'));
-      fs.writeFileSync(downloadsTag, JSON.stringify({ instance }), { flag: 'wx' });
+    if (!restartSHA256) {
+      must(Object.keys(api.getState().persistent.profiles || {}).length === 0, 'NONEMPTY_FIXTURE_PROFILES');
+      must(Object.keys(api.getState().persistent.mods?.[G] || {}).length === 0, 'NONEMPTY_FIXTURE_MODS');
+      if (input.nativeDialogProbe || input.wizardProbe) {
+        // Stock Vortex checks both tags during activation, before the dialog probe.
+        // Initialize markers only in fresh synthetic fixture directories.
+        const instance = api.getState().app.instanceId;
+        must(typeof instance === 'string' && instance.length > 0, 'FIXTURE_INSTANCE_UNAVAILABLE');
+        const tag = contained(path.join(input.stage, '__vortex_staging_folder'));
+        fs.writeFileSync(tag, JSON.stringify({ instance, game: G }), { flag: 'wx' });
+        const downloadsTag = contained(path.join(path.dirname(input.downloads), '__vortex_downloads_folder'));
+        fs.writeFileSync(downloadsTag, JSON.stringify({ instance }), { flag: 'wx' });
+      }
+      for (const name of ['setAutoDeployment', 'setAutoInstall', 'setAutoEnable', 'setAutoStart', 'setConfirmPurge']) api.store.dispatch(actions[name](false));
+      api.store.dispatch(actions.addDiscoveredGame(G, { path: input.game, pathSetManually: true, store: 'steam', executable: 'bin/x64/Cyberpunk2077.exe' }));
+      api.store.dispatch(actions.setInstallPath(G, input.stage));
+      api.store.dispatch(actions.setDownloadPath(path.join(root, 'downloads')));
+      api.store.dispatch(actions.setActivator(G, 'hardlink_activator'));
+      api.store.dispatch(actions.setProfile({ id: P, gameId: G, name: 'PRIVATE Synthetic Agent Fixture', modState: {}, lastActivated: 0, features: {} }));
+      api.store.dispatch(actions.setNextProfile(P));
     }
-    for (const name of ['setAutoDeployment', 'setAutoInstall', 'setAutoEnable', 'setAutoStart', 'setConfirmPurge']) api.store.dispatch(actions[name](false));
-    api.store.dispatch(actions.addDiscoveredGame(G, { path: input.game, pathSetManually: true, store: 'steam', executable: 'bin/x64/Cyberpunk2077.exe' }));
-    api.store.dispatch(actions.setInstallPath(G, input.stage));
-    api.store.dispatch(actions.setDownloadPath(path.join(root, 'downloads')));
-    api.store.dispatch(actions.setActivator(G, 'hardlink_activator'));
-    api.store.dispatch(actions.setProfile({ id: P, gameId: G, name: 'PRIVATE Synthetic Agent Fixture', modState: {}, lastActivated: 0, features: {} }));
-    api.store.dispatch(actions.setNextProfile(P));
     await wait(() => selectors.activeProfileId(api.getState()) === P, 'PROFILE_ACTIVATION_TIMEOUT');
     boundary();
     const adapter = path.join(input.userData, 'plugins/vortex-agent');
@@ -513,11 +642,98 @@ async function run(api) {
         { path: supportFolder, files: input.supportSources || [{ path: 'index.js', sha256: '59d7d12179f30b2e77cab28bb5d417479e5f39269e9ce71e49ea5fac5782269a' }] },
       ],
     } };
-    listener = bundle.start(api, 3702, { tokenProvider: async () => token, localInstallHostBinding: sourceBinding });
+    const listenerOptions = { tokenProvider: async () => token, localInstallHostBinding: sourceBinding };
+    listener = input.wizardProbe?.privateStage?.lifecycle
+      ? bundle.fixtureStart(3702,listenerOptions) : bundle.start(api,3702,listenerOptions);
     await bounded(new Promise((resolve, reject) => { if (listener.listening) resolve(); else { listener.once('listening', resolve); listener.once('error', () => reject(Error('FIXTURE_BIND_FAILED'))); } }), 'BIND_TIMEOUT', 10000);
     const health = await rpc(token, 'health');
     must(health.extensionVersion === input.runtimeVersion, 'FIXTURE_RUNTIME_VERSION_MISMATCH');
     note('authenticated-native-health', { health, listenerPort: 3702 });
+    if (restartSHA256) {
+      const state = api.getState();
+      const probe = input.wizardProbe.privateStage;
+      const planFile = contained(path.join(root, 'release-chain-plan.json'));
+      const planBytes = fs.readFileSync(planFile);
+      must(crypto.createHash('sha256').update(planBytes).digest('hex') === restartSHA256, 'FIXTURE_RESTART_PLAN_CHANGED');
+      const plan = JSON.parse(planBytes);
+      const prior = JSON.parse(fs.readFileSync(contained(path.join(root, 'native-receipt.json'))));
+      const checkpoint = prior.events.find(row => row.phase === 'required-wizard-private-release-status');
+      must(prior.status === 'passed' && prior.rendererPid !== process.pid
+        && checkpoint?.planSHA256 === restartSHA256 && checkpoint.status.root.modId === probe.modId,
+      'FIXTURE_RESTART_PREVIOUS_CHECKPOINT_UNVERIFIED');
+      verifyPlanClientSources();
+      const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
+      const { inspectReleaseCapture, runReleaseInstallation } = await import(pathToFileURL(collector).href);
+      const status = await inspectReleaseCapture({ ...plan, call: (name, args) => rpc(token, name, args) });
+      const owner = state.persistent.mods[G]?.[probe.modId];
+      const recipe = diskProof(path.join(input.stage, probe.modId, 'collection.json'));
+      const manifestSHA256 = sha(contained(path.join(input.game, 'vortex.deployment.json')));
+      const stagedBefore = prior.events.find(row => row.phase === 'required-wizard-private-stage-verified');
+      const privateFlags = state.persistent.profiles[P]?.modState?.[probe.modId];
+      must(isDeepStrictEqual(status, checkpoint.status) && state.session.collections?.activeSession === undefined
+        && owner?.state === 'installed' && owner.type === 'collection' && owner.archiveId === status.root.downloadId
+        && privateFlags?.enabled !== true && recipe.sha256 === probe.recipeSHA256
+        && manifestSHA256 === stagedBefore?.before.releaseBaseline.manifestSHA256,
+      'FIXTURE_RESTART_PRIVATE_STAGE_CHANGED');
+      verifyPlanClientSources();
+      boundary();
+      note('private-release-status-after-native-restart', {planSHA256:restartSHA256,status,recipe,manifestSHA256});
+      if (probe.lifecycle) {
+        const prepared = prior.events.find(row => row.phase === 'private-release-fixture-original-prepared');
+        const narrowed = state.persistent.downloads.files[prepared.archiveId];
+        const info = narrowed?.modInfo;
+        const ids = value => ({modId:value?.modId ?? null,fileId:value?.fileId ?? null,gameId:value?.gameId ?? null});
+        note('private-release-fixture-original-readback', {game:narrowed?.game ?? null,
+          providerDomain:util.getGame(G)?.details?.nexusPageId ?? null,metaDomain:info?.meta?.domainName ?? null,
+          top:ids(info),nexus:ids(info?.nexus?.ids),native:ids(info?.ids),details:ids(info?.meta?.details),
+          metaGame:info?.meta?.gameId ?? null,downloadCount:Object.keys(state.persistent.downloads.files).length});
+        // Stock dependency gathering awaits its repository provider even when the member
+        // is installed. This isolated fixture has no Nexus credentials or real file IDs.
+        const source = probe.lifecycle;
+        let fixtureLookups = 0;
+        must(typeof api.registerRepositoryLookup === 'function', 'FIXTURE_REPOSITORY_LOOKUP_UNAVAILABLE');
+        api.registerRepositoryLookup('nexus',true, async reference => {
+          boundary();
+          must(reference.repository === 'nexus' && reference.gameId === G
+            && String(reference.modId) === String(source.modId) && String(reference.fileId) === String(source.fileId),
+          'FIXTURE_UNREVIEWED_REPOSITORY_LOOKUP');
+          fixtureLookups++;
+          return [{key:'isolated-fixture-original',value:{gameId:G,domainName:G,fileName:source.archiveName,
+            fileMD5:source.md5,fileSizeBytes:source.archiveBytes,fileVersion:'1.0.0',
+            sourceURI:'https://fixture.invalid/locally-installed',details:{modId:String(source.modId),fileId:String(source.fileId)}}}];
+        });
+        const options = {...plan,restartConfirmed:true,call:(name,args) => {
+          if (name === 'finish_reviewed_private_collection') {
+            const view = require('./collection-wizard-dom.cjs').inspect(document,{t:(...args) => api.translate(...args)});
+            const owner = api.getState().persistent.mods[G][probe.modId];
+            const {candidate, ...safe} = view;
+            note('private-release-fixture-finish-control',{view:safe,hasCandidate:!!candidate,
+              expectedName:util.renderModName(owner,{version:false}),expectedRevision:owner.attributes?.version ?? '0'});
+          }
+          return rpc(token,name,args);
+        }};
+        const deadline = Date.now() + 45000;
+        let qualification = await runReleaseInstallation(options);
+        while (qualification.status === 'waiting_for_members' && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve,300));
+          qualification = await runReleaseInstallation(options);
+        }
+        if (qualification.status === 'reconciliation_required') {
+          const held = await rpc(token,'reconcile_operation',{requestId:qualification.next.requestId});
+          note('private-release-lifecycle-held',{qualification,failure:held.failure?.errorCode ?? null});
+        }
+        if (qualification.status === 'waiting_for_members' || qualification.status === 'dialog_pending') {
+          const activity = await rpc(token,'wait_for_collection_activity',{gameId:G,profileId:P,timeoutMs:1});
+          note('private-release-lifecycle-wait',{status:qualification.status,
+            collectionSession:activity.collectionSession,renderer:activity.renderer,nativeDialog:activity.nativeDialog});
+        }
+        must(qualification.status === 'native_chain_ready','FIXTURE_PRIVATE_LIFECYCLE_' + qualification.status.toUpperCase());
+        must(fixtureLookups > 0,'FIXTURE_REPOSITORY_LOOKUP_UNOBSERVED');
+        note('private-release-native-chain-verified',{qualification,fixtureLookups});
+      }
+      receipt.status = 'passed';
+      return;
+    }
     if (input.installRoute === 'mcp-local-archive' && input.supportIndexSha256) {
       const readiness = await rpc(token, 'read_local_install_readiness');
       must(readiness.localArchiveInstallSupported === true && readiness.sourceAdmissionVerified === true

@@ -207,6 +207,8 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
   }
   if (kind === 'parameters') {
+    if (trail.length === 2 && trail[0] === 'releaseBaseline'
+        && ['candidateSHA256','manifestSHA256','stateSHA256'].includes(trail[1])) return 'sha256';
     if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'startRequestId') return 'requestId';
     if (trail.length === 1 && trail[0] === 'sessionId') return 'dialogIdentity';

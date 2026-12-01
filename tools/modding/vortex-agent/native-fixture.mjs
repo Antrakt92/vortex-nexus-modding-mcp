@@ -17,8 +17,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const must = (ok, code) => { if (!ok) throw Error(code); };
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 const write = (p, value) => fs.writeFileSync(p, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
-function planClientSources() {
-  const found = new Map(), pending = ['session.mjs'];
+function planClientSources(releaseCaptureProbe = false) {
+  const found = new Map(), pending = [releaseCaptureProbe ? 'collect-release-state.mjs' : 'session.mjs'];
   while (pending.length) {
     const relative = pending.pop(); if (found.has(relative)) continue;
     must(found.size < 64 && /^[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/.test(relative), 'FIXTURE_CLIENT_SOURCE_SCOPE');
@@ -227,6 +227,15 @@ async function main() {
   const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
+  const privateLifecycleProbe = process.argv.includes('--wizard-private-lifecycle-probe');
+  const privateRestartProbe = privateLifecycleProbe || process.argv.includes('--wizard-private-restart-probe');
+  const privateStageProbe = privateRestartProbe || process.argv.includes('--wizard-private-stage-probe');
+  const releaseCaptureProbe = privateStageProbe || process.argv.includes('--wizard-release-capture-probe');
+  const releaseStateProbe = releaseCaptureProbe || process.argv.includes('--wizard-release-state-probe');
+  must(!releaseStateProbe || wizardProbe && !skipOptional && !patchProbe,
+    'RELEASE_STATE_REQUIRES_REQUIRED_WIZARD');
+  must(!releaseCaptureProbe || path.relative(path.resolve(here, '../../..'), paths.workspace) === '',
+    'RELEASE_CAPTURE_PROBE_REQUIRES_SOURCE_WORKSPACE');
   const wizardRunner = process.argv.includes('--wizard-runner');
   must(!wizardRunner || wizardProbe && !skipOptional && !patchProbe, 'WIZARD_RUNNER_REQUIRES_REQUIRED_ONLY_PROBE');
   const crcMismatch = process.argv.includes('--wizard-binary-patch-crc-mismatch');
@@ -321,10 +330,10 @@ async function main() {
   if (nativeDialogProbeAll) input.nativeDialogProbeMode = 'all-actions/1';
   input.candidateAssessment = process.argv.includes('--candidate-assessment');
   input.ownLocalPlan = process.argv.includes('--own-local-plan');
-  if (wizardRunner) {
-    input.wizardRunner = true;
+  if (wizardRunner || releaseCaptureProbe) {
+    if (wizardRunner) input.wizardRunner = true;
     input.planClientRoot = here;
-    input.planClientSources = planClientSources();
+    input.planClientSources = planClientSources(releaseCaptureProbe);
   }
   if (input.ownLocalPlan) {
     input.planClientRoot = here; input.planClientSources = planClientSources();
@@ -413,7 +422,40 @@ async function main() {
         ...(optional ? { optionalMember: { ...memberData(optional), archiveSha256: sha(optional.archive) } } : {}),
         ...(manualOptional ? { manualOptional: true } : {}) };
     input.wizardProbe = { ...probeData, collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(patched?.recipe ?? recipe),
+      ...(releaseStateProbe ? { releaseStateProbe: true } : {}),
+      ...(releaseCaptureProbe ? { releaseCaptureProbe: true } : {}),
       versionSource: wizardVersion.source, versionSha256: wizardVersion.sha256 };
+    if (releaseCaptureProbe) {
+      for (const dir of ['bin/x64/plugins/cyber_engine_tweaks/mods', 'red4ext/plugins'])
+        fs.mkdirSync(path.join(input.game, dir), { recursive: true });
+      write(path.join(input.game, 'fixture-preferences.json'), {fixturePreference: true});
+    }
+    if (privateStageProbe) {
+      const buildRoot = path.dirname(input.adapterReceipts);
+      const inbox = path.join(buildRoot, 'collection-inbox');
+      const reviews = path.join(buildRoot, 'collection-review');
+      for (const dir of [inbox, reviews]) fs.mkdirSync(dir, {recursive:true});
+      const modId = 'native-private-stage';
+      const original = packages[0].archive;
+      const source = { type:'nexus', modId:1000000011, fileId:1000000012, fileSize:original.length,
+        md5:crypto.createHash('md5').update(original).digest('hex'), tag:'native-private-stage-member', updatePolicy:'exact' };
+      const recipe = Buffer.from(JSON.stringify({info:{name:'Private Stage Fixture', description:'Offline fixture', author:'Fixture'},
+        mods:[{name:'Private Stage Member',domainName:'cyberpunk2077',version:'1.0.0',optional:false,source}], modRules:[]}));
+      const archive = zip('collection.json', recipe);
+      const candidate = {path:path.join(inbox, modId + '.zip'), sha256:sha(archive)};
+      fs.writeFileSync(candidate.path, archive, {flag:'wx'});
+      const review = {schema:'required-nexus-collection-review/1',candidateArchiveSHA256:candidate.sha256,
+        candidateArchiveBytes:archive.length, recipeSHA256:sha(recipe), stagedRootFiles:{'collection.json':sha(recipe)},
+        required:[{index:0,tag:source.tag,modId:source.modId,fileId:source.fileId,archiveBytes:source.fileSize,
+          originalMD5:source.md5,originalSHA256:sha(original),fileList:[]}],patches:[]};
+      const reviewBytes = Buffer.from(JSON.stringify(review));
+      const trackedReviewSHA256 = sha(reviewBytes);
+      fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
+      input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256,
+        releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {}),
+        ...(privateLifecycleProbe ? {lifecycle:{modId:source.modId,fileId:source.fileId,archiveName:packages[0].archiveName,
+          archiveBytes:original.length,archiveSHA256:sha(original),md5:source.md5}} : {})};
+    }
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });
   const runtimePath = path.join(paths.build, 'plugin/vortex-agent/index.js');
@@ -428,7 +470,9 @@ async function main() {
     // its loopback listener and token so the ordinary port is never contested.
     const startup = 'context.once(() => start(context.api));';
     must(original.split(startup).length === 2, 'WIZARD_FIXTURE_BOOTSTRAP_CHANGED');
-    runtime = original.replace(startup, '/* Paired fixture calls the same exported start on port 3702. */');
+    runtime = original.replace(startup, privateLifecycleProbe
+      ? 'module.exports.fixtureStart = (port, options) => start(context.api, port, options);'
+      : '/* Paired fixture calls the same exported start on port 3702. */');
     const adapter = path.join(plugins, 'vortex-agent');
     fs.mkdirSync(adapter);
     fs.writeFileSync(path.join(adapter, 'index.js'), runtime, { flag: 'wx' });
@@ -441,9 +485,9 @@ async function main() {
   fs.writeFileSync(path.join(driver, 'index.js'), fixtureWorker, { flag: 'wx' });
   must(sha(fs.readFileSync(path.join(driver, 'index.js'))) === input.fixtureWorkerSha256, 'FIXTURE_WORKER_COPY_CHANGED');
   const helperFiles = ['index.js', 'input.json'];
-  if (patchProbe || manualOptional) {
+  if (patchProbe || manualOptional || privateLifecycleProbe) {
     const probeSources = patchProbe ? ['native-collection-patch-probe.cjs', 'collection-wizard-dom.cjs']
-      : ['native-collection-optional-probe.cjs'];
+      : manualOptional ? ['native-collection-optional-probe.cjs'] : ['collection-wizard-dom.cjs'];
     for (const name of probeSources) {
       const source = path.join(here, name), target = path.join(driver, name);
       const pin = pinOrdinaryFile(source, 256 * 1024);
@@ -452,8 +496,9 @@ async function main() {
       helperFiles.push(name);
     }
   }
-  if (input.ownLocalPlan || input.wizardRunner)
-    must(JSON.stringify(planClientSources()) === JSON.stringify(input.planClientSources), 'FIXTURE_CLIENT_SOURCE_CHANGED');
+  if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe)
+    must(JSON.stringify(planClientSources(releaseCaptureProbe)) === JSON.stringify(input.planClientSources),
+      'FIXTURE_CLIENT_SOURCE_CHANGED');
   if (input.candidateAssessment) {
     input.candidateAssessmentSourceSha256 = provenance.sources['installed-candidate-assessment.cjs'];
     must(/^[a-f0-9]{64}$/.test(input.candidateAssessmentSourceSha256 || '')
@@ -489,6 +534,7 @@ async function main() {
       : 'None; fixture-only NEXUS_WORKSPACE isolates receipts; public start(api,3702).', supportHashes, sourcePin });
   const env = { ...process.env, NEXUS_WORKSPACE: root, VORTEX_E2E: '1', VORTEX_E2E_HEADLESS: '1', VORTEX_ENABLE_LOGGING: '1', ELECTRON_USERDATA: input.earlyData, ELECTRON_APPDATA: path.join(root, 'appdata'), APPDATA: path.join(root, 'appdata'), LOCALAPPDATA: path.join(root, 'localappdata'), TEMP: path.join(root, 'temp'), TMP: path.join(root, 'temp'), ProgramData: path.join(root, 'programdata'), VORTEX_AGENT_NATIVE_FIXTURE: root };
   delete env.ELECTRON_RUN_AS_NODE;
+  delete env.VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256;
   const args = ['--user-data', input.userData, '--start-minimized'];
   const mains = before.processes.filter(p => !p.type);
   if (stockReview) {
@@ -537,6 +583,38 @@ async function main() {
     receipt = { status: missing ? 'missing' : 'invalid' };
     if (!missing) nativeReceiptError = 'NATIVE_FIXTURE_WORKER_RECEIPT_UNREADABLE';
   }
+  let restartResult;
+  if (privateRestartProbe && !fixtureProcessRecordError && cleanExit && receipt.status === 'passed'
+    && hasGracefulFixtureClose(receipt)) {
+    restartResult = {status:'failed'};
+    try {
+      must(JSON.stringify(await readOrdinary()) === JSON.stringify(before), 'PRIVATE_RESTART_HOST_DRIFT');
+      const {planSHA256} = receipt.events.find(row => row.phase === 'required-wizard-private-release-status') ?? {};
+      const planFile = path.join(root, 'release-chain-plan.json');
+      must(planSHA256 && pinOrdinaryFile(planFile, 1024 * 1024).sha256 === planSHA256, 'PRIVATE_RESTART_PLAN_CHANGED');
+      const restartLog = fs.openSync(path.join(root, 'restart-process-output.log'), 'wx');
+      let next;
+      try {
+        next = spawn(vortexExe, args, {env:{...env,VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256:planSHA256},
+          windowsHide:true,stdio:['ignore',restartLog,restartLog]});
+      } finally { fs.closeSync(restartLog); }
+      const terminal = observeFixtureTerminal(next);
+      restartResult.pid = next.pid;
+      console.log(JSON.stringify({root, restartFixturePid:next.pid}));
+      const deadline = Date.now() + 120000;
+      while (terminal() === null && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 500));
+      restartResult.terminal = terminal();
+      if (restartResult.terminal === null) next.unref();
+      must(restartResult.terminal?.event === 'exit' && restartResult.terminal.code === 0
+        && restartResult.terminal.signal === null, 'PRIVATE_RESTART_DID_NOT_EXIT');
+      const restartFile = path.join(root, 'restart-native-receipt.json');
+      const restarted = JSON.parse(fs.readFileSync(restartFile));
+      must(restarted.status === 'passed' && hasGracefulFixtureClose(restarted), 'PRIVATE_RESTART_NATIVE_UNVERIFIED');
+      restartResult = {...restartResult,status:'passed',receiptSHA256:pinOrdinaryFile(restartFile, 1024 * 1024).sha256};
+    } catch (error) {
+      restartResult.error = /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '') ? error.message : 'PRIVATE_RESTART_UNVERIFIED';
+    }
+  }
   let after, ordinaryAfterSnapshotError;
   try {
     after = await readOrdinary();
@@ -558,11 +636,13 @@ async function main() {
     ...(fixtureProcessRecordError ? { fixtureProcessRecordError } : {}),
     ...(nativeReceiptError ? { nativeReceiptError } : {}),
     ...(ordinaryAfterSnapshotError ? { ordinaryAfterSnapshotError } : {}),
+    ...(restartResult ? {restartResult} : {}),
     ...(stopped ? { ordinaryMode: 'stopped', fixtureObserved, stoppedObservationFailure } : {}),
     remainingFixturePids: after?.processes.filter(p => p.pid === child.pid || p.parent === child.pid).map(p => p.pid) ?? null };
   write(path.join(root, 'runner-result.json'), result); console.log(JSON.stringify(result));
   // No forced termination: preserve failed evidence and identify the exact fixture PID.
   must(!fixtureProcessRecordError && cleanExit && receipt.status === 'passed' && hasGracefulFixtureClose(receipt) && ordinaryUnchanged
+    && (!privateRestartProbe || restartResult?.status === 'passed')
     && result.remainingFixturePids?.length === 0, 'NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS');
 }
 main().catch(err => { console.error(err.message); process.exitCode = 1; });

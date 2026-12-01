@@ -1,0 +1,438 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {captureDiskBaseline, LIMITS} from './capture-disk-baseline.mjs';
+import {createToolCaller, validateContext} from './session.mjs';
+import {CONTEXT_KEYS} from './plan-contract.mjs';
+import {createImmutableRecordIO} from './immutable-records.mjs';
+
+const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const receiptLimit = 8 * 1024 * 1024;
+const receiptIO = createImmutableRecordIO({maxBytes:receiptLimit, prefix:'RELEASE_CAPTURE_RECEIPT_',
+  maxTokens:2_000_000, maxDepth:64});
+
+function need(ok, code) {
+  if (!ok) throw Error(code);
+}
+
+function saveReceipt(file, record) {
+  const dir = path.dirname(file), pins = receiptIO.ancestry(dir);
+  need(pins, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  const data = Buffer.from(JSON.stringify(record, null, 2) + '\n');
+  const checkLocation = () => receiptIO.sameAncestry(dir, pins);
+  try { receiptIO.readJSON(file, undefined, data); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    try { receiptIO.publish(dir, path.basename(file), data, pins, checkLocation); }
+    catch (publishError) {
+      if (publishError.code !== 'EEXIST') throw publishError;
+      receiptIO.readJSON(file, undefined, data);
+    }
+  }
+  checkLocation();
+  return {file, sha256:sha(data), nativeEffects:false};
+}
+
+function activeContext(health) {
+  need(health?.protocol === 'vortex-agent/1', 'RELEASE_CAPTURE_WRONG_PROTOCOL');
+  const current = Object.fromEntries(CONTEXT_KEYS.map(key => [key, health[key]]));
+  validateContext(current);
+  need(current.gameId === 'cyberpunk2077', 'RELEASE_CAPTURE_WRONG_GAME');
+  return current;
+}
+
+function checkMetadata(snapshot, context) {
+  need(snapshot?.gameId === context.gameId && snapshot.profileId === context.profileId
+    && snapshot.nativeEffects === false && snapshot.diskDeploymentVerified === false
+    && Array.isArray(snapshot.tags) && Array.isArray(snapshot.raw?.mods)
+    && Array.isArray(snapshot.raw?.profiles) && Array.isArray(snapshot.raw?.downloads)
+    && snapshot.raw.serializationSchema === 'sorted-object-keys-arrays-ordered-Date-ISO-v1',
+  'RELEASE_CAPTURE_NATIVE_STATE_UNAVAILABLE');
+}
+
+async function verifyFile(file, expected, limit) {
+  const descriptor = await fs.open(file, 'r');
+  try {
+    const stat = await descriptor.stat();
+    need(stat.isFile() && stat.size > 0 && stat.size <= limit, 'RELEASE_CAPTURE_FILE_REFUSED');
+    const hash = crypto.createHash('sha256');
+    let bytes = 0;
+    for await (const chunk of descriptor.createReadStream({autoClose:false,start:0,end:stat.size-1})) {
+      bytes += chunk.length;
+      hash.update(chunk);
+    }
+    const after = await fs.lstat(file);
+    need(after.isFile() && ['dev','ino','size','mtimeMs','ctimeMs'].every(key => after[key] === stat[key])
+      && bytes === stat.size && hash.digest('hex') === expected, 'RELEASE_CAPTURE_FILE_CHANGED');
+  } finally { await descriptor.close(); }
+}
+
+export async function collectReleaseState({input, inputSHA256, output, candidate, call = createToolCaller(),
+    capture = captureDiskBaseline}) {
+  need(typeof candidate?.path === 'string' && path.isAbsolute(candidate.path)
+    && digest(candidate.sha256), 'RELEASE_CAPTURE_CANDIDATE_REQUIRED');
+  await verifyFile(candidate.path, candidate.sha256, 512 * 1024 * 1024);
+  const context = activeContext(await call('health'));
+  const scope = {gameId:context.gameId, profileId:context.profileId};
+  const activity = async () => {
+    const state = await call('wait_for_collection_activity', {...scope, timeoutMs:1});
+    need(state.collectionSession?.available === true && state.collectionSession.present === false
+      && state.nativeDialog?.available === true && state.nativeDialog.count === 0
+      && state.renderer?.available === true
+      && ['installNow','done','downloadUpdate'].every(name => state.renderer.prompts?.[name] === false),
+    'RELEASE_CAPTURE_COLLECTION_BUSY');
+  };
+  await activity();
+  const before = await call('read_collection_release_state', scope);
+  checkMetadata(before, context);
+  const disk = await capture({input, inputSHA256, output, apply:true});
+  const diskContext = validateContext(disk.health);
+  need(disk.status === 'captured' && disk.noManagedWrites === true && disk.manifestPairs > 0
+    && same(diskContext, context) && digest(disk.sha256)
+    && path.resolve(disk.file) === path.resolve(output, 'ROOT-DISK-BEFORE.json'),
+  'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
+  await verifyFile(disk.file, disk.sha256, 64 * 1024 * 1024);
+  const diskBytes = await fs.readFile(disk.file);
+  need(sha(diskBytes) === disk.sha256, 'RELEASE_CAPTURE_FILE_CHANGED');
+  const physical = JSON.parse(diskBytes);
+  need(physical.schema === 'root-current-physical-ledger/1'
+    && same(validateContext(physical.health), context)
+    && physical.sourceProof === path.resolve(input) && physical.sourceProofSHA256 === inputSHA256
+    && digest(physical.manifestSHA256) && physical.records?.length === disk.manifestPairs,
+  'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
+  await verifyFile(path.join(context.gamePath, 'vortex.deployment.json'), physical.manifestSHA256, LIMITS.manifestBytes);
+  await verifyFile(candidate.path, candidate.sha256, 512 * 1024 * 1024);
+  const after = await call('read_collection_release_state', scope);
+  checkMetadata(after, context);
+  await activity();
+  need(same(activeContext(await call('health')), context) && same(before, after), 'RELEASE_CAPTURE_NATIVE_STATE_CHANGED');
+  await verifyFile(path.join(context.gamePath, 'vortex.deployment.json'), physical.manifestSHA256, LIMITS.manifestBytes);
+  const record = {
+    schema:'collection-release-state-and-disk/1', atUTC:new Date().toISOString(), context, candidate,
+    disk:{path:disk.file, sha256:disk.sha256, manifestSHA256:physical.manifestSHA256},
+    state:after, stateSHA256:sha(JSON.stringify(after)), nativeEffects:false,
+  };
+  const parent = await fs.lstat(output);
+  need(parent.isDirectory() && !parent.isSymbolicLink(), 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  const file = path.join(output, 'RELEASE-STATE-AND-DISK.json');
+  const written = saveReceipt(file, record);
+  const afterParent = await fs.lstat(output);
+  need(afterParent.isDirectory() && afterParent.dev === parent.dev && afterParent.ino === parent.ino,
+    'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  return {...written, manifestPairs:disk.manifestPairs,
+    releaseBaseline:{candidateSHA256:candidate.sha256, manifestSHA256:physical.manifestSHA256,
+      stateSHA256:record.stateSHA256}};
+}
+
+const releaseOperations = {
+  stage:'stage_reviewed_collection', start:'start_reviewed_private_collection',
+  finish:'finish_reviewed_private_collection', deploy:'deploy_mods',
+  conflicts:'refresh_private_collection_conflicts',
+};
+
+async function readPinned(ref, limit) {
+  need(typeof ref?.path === 'string' && path.isAbsolute(ref.path) && digest(ref.sha256),
+    'RELEASE_CAPTURE_FILE_PIN_REQUIRED');
+  await verifyFile(ref.path, ref.sha256, limit);
+  const bytes = await fs.readFile(ref.path);
+  need(sha(bytes) === ref.sha256, 'RELEASE_CAPTURE_FILE_CHANGED');
+  return JSON.parse(bytes);
+}
+
+async function validatedSnapshot(ref) {
+  const snapshot = await readPinned(ref, receiptLimit);
+  const context = validateContext(snapshot.context);
+  need(snapshot.schema === 'collection-release-state-and-disk/1'
+    && snapshot.nativeEffects === false && digest(snapshot.candidate?.sha256)
+    && digest(snapshot.disk?.manifestSHA256)
+    && snapshot.stateSHA256 === sha(JSON.stringify(snapshot.state))
+    && Number.isFinite(Date.parse(snapshot.atUTC)), 'RELEASE_CAPTURE_INVALID_RECEIPT');
+  const physical = await readPinned(snapshot.disk,64 * 1024 * 1024);
+  need(physical.schema === 'root-current-physical-ledger/1' && physical.noManagedWrites === true
+    && same(validateContext(physical.health),context) && physical.manifestSHA256 === snapshot.disk.manifestSHA256
+    && Array.isArray(physical.records) && physical.records.length > 0, 'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
+  checkMetadata(snapshot.state, context);
+  return {snapshot, physical};
+}
+
+export async function recoverReleaseCapture({input, inputSHA256, output, candidate}) {
+  const file = path.join(output,'RELEASE-STATE-AND-DISK.json');
+  const pins = receiptIO.ancestry(output);
+  need(pins, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  const record = receiptIO.readJSON(file);
+  const bytes = Buffer.from(JSON.stringify(record,null,2) + '\n');
+  const sha256 = sha(bytes);
+  const {snapshot,physical} = await validatedSnapshot({path:file,sha256});
+  need(same(snapshot.candidate,candidate) && physical.sourceProof === path.resolve(input)
+    && digest(inputSHA256) && physical.sourceProofSHA256 === inputSHA256
+    && snapshot.disk.path === path.join(output,'ROOT-DISK-BEFORE.json'), 'RELEASE_CAPTURE_RECOVERY_DIFFERS');
+  receiptIO.readJSON(file,undefined,bytes);
+  receiptIO.sameAncestry(output,pins);
+  return {file,sha256,manifestPairs:physical.records.length,nativeEffects:false,recovered:true,
+    releaseBaseline:{candidateSHA256:snapshot.candidate.sha256,manifestSHA256:snapshot.disk.manifestSHA256,
+      stateSHA256:snapshot.stateSHA256}};
+}
+
+async function observeReleaseChain(initial, requests, call) {
+  const context = initial.context;
+  const ids = Object.keys(releaseOperations).map(key => requests?.[key]);
+  need(ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(id))
+    && new Set(ids.map(id => id.toLowerCase())).size === ids.length, 'RELEASE_CAPTURE_BAD_REQUEST_IDS');
+  const observed = {};
+  let time = Date.parse(initial.atUTC);
+  let next = null;
+  for (const [key, operation] of Object.entries(releaseOperations)) {
+    const requestId = requests[key];
+    const row = await call('reconcile_operation',{requestId});
+    const {attempt, completion} = row ?? {};
+    const clean = row?.protocol === 'vortex-agent/1' && row.incompleteCompletionObserved === false
+      && row.failure === null && row.interlock === null && Array.isArray(row.receiptIssues) && !row.receiptIssues.length;
+    if (clean && attempt === null && completion === null && row.terminalOperationVerified === false
+      && row.adapterTerminalReceiptObserved === false) {
+      next ??= key;
+      continue;
+    }
+    need(clean && next === null && row.terminalOperationVerified === true
+      && row.adapterTerminalReceiptObserved === true
+      && attempt?.operation === operation && completion?.operation === operation
+      && attempt.requestId === requestId && completion.requestId === requestId
+      && same(Object.fromEntries(CONTEXT_KEYS.map(field => [field,attempt.parameters?.[field]])), context)
+      && Date.parse(attempt.at) >= time && Date.parse(completion.at) >= Date.parse(attempt.at),
+    'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
+    observed[key] = {attempt, completion};
+    time = Date.parse(completion.at);
+  }
+  const {stage, start, finish, deploy, conflicts} = observed;
+  const baseline = {candidateSHA256:initial.candidate.sha256,
+    manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256};
+  const root = ['modId','downloadId','trackedReviewSHA256'];
+  need((!stage || same(stage.attempt.parameters.releaseBaseline, baseline) && stage.completion.enabled === false)
+    && (!start || start.completion.started === true)
+    && (!finish || finish.completion.transition === 'finished' && finish.completion.nativeTransitionVerified === true
+      && finish.attempt.parameters.startRequestId === start.attempt.requestId
+      && finish.completion.sessionId === start.completion.sessionId)
+    && [start,finish,conflicts].filter(Boolean).every(row => root.every(key => row.completion[key] === stage.completion[key]))
+    && (!deploy || deploy.completion.deploymentPromiseResolved === true)
+    && (!conflicts || conflicts.completion.recalculationVerified === true && conflicts.completion.count === 0
+      && conflicts.completion.hasUnsolvedConflicts === false), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+  return {observed,next,time};
+}
+
+export async function inspectReleaseCapture({before, requests, call = createToolCaller()}) {
+  const {snapshot} = await validatedSnapshot(before);
+  const {observed,next} = await observeReleaseChain(snapshot, requests, call);
+  const stage = observed.stage?.completion;
+  return {status:next ? 'awaiting_receipt' : 'receipts_complete', completed:Object.keys(observed),
+    next:next ? {step:next,requestId:requests[next]} : null,
+    root:stage ? {modId:stage.modId,downloadId:stage.downloadId,trackedReviewSHA256:stage.trackedReviewSHA256} : null,
+    sessionId:observed.start?.completion.sessionId ?? null, nativeEffects:false, replayAllowed:false};
+}
+
+async function checkReviewedDeployment(ref, initial, expected, afterTime) {
+  const {snapshot,physical} = await validatedSnapshot(ref);
+  need(same(snapshot.context,initial.context) && same(snapshot.candidate,initial.candidate)
+    && Date.parse(snapshot.atUTC) >= afterTime, 'RELEASE_INSTALL_DEPLOYMENT_SNAPSHOT_DIFFERS');
+  const {gamePath,stagingPath} = initial.context;
+  const index = new Map(physical.records.map(row => [path.relative(gamePath,row.game).toLowerCase(),row]));
+  need(index.size === physical.records.length && expected.files.length === index.size,
+    'RELEASE_INSTALL_DEPLOYMENT_COUNT_DIFFERS');
+  for (const entry of expected.files) {
+    const relative = typeof entry?.path === 'string' ? entry.path.split('/') : [];
+    need(relative.length && relative.every(part => part && !/[\\:\x00-\x1f]/.test(part) && !['.','..'].includes(part))
+      && typeof entry.owner === 'string' && entry.owner && !/[\\/:\x00-\x1f]/.test(entry.owner)
+      && !['.','..'].includes(entry.owner) && digest(entry.sha256) && Number.isSafeInteger(entry.bytes) && entry.bytes > 0,
+    'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+    const key = path.join(...relative).toLowerCase(), row = index.get(key);
+    need(row?.game === path.join(gamePath,...relative) && row.stage === path.join(stagingPath,entry.owner,...relative)
+      && row.sha256 === entry.sha256 && row.bytes === entry.bytes && Number.isSafeInteger(row.links) && row.links >= 2,
+    'RELEASE_INSTALL_DEPLOYMENT_FILE_DIFFERS');
+    index.delete(key);
+  }
+  return snapshot;
+}
+
+async function captureDeploymentCheckpoint({before, initial, physical, phase, call, takeSnapshot, validate}) {
+  const dir = path.dirname(before.path);
+  const parents = receiptIO.ancestry(dir);
+  need(parents, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  const checkpoint = path.join(dir,`RELEASE-${phase}.json`);
+  try {
+    const stored = receiptIO.readJSON(checkpoint);
+    need(stored.phase === phase && same(stored.before,before), 'RELEASE_INSTALL_CHECKPOINT_DIFFERS');
+    return stored.snapshot;
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const source = await readPinned({path:physical.sourceProof,sha256:physical.sourceProofSHA256},LIMITS.inputBytes);
+  const context = initial.context;
+  need(source.schema === 'read-capture-disk-input/1' && same(validateContext(source.health),context),
+    'RELEASE_INSTALL_CAPTURE_SCOPE_DIFFERS');
+  need(same(activeContext(await call('health')),context), 'RELEASE_INSTALL_CONTEXT_CHANGED');
+  const manifest = path.join(context.gamePath,'vortex.deployment.json');
+  const descriptor = await fs.open(manifest,'r');
+  let manifestSHA256;
+  try {
+    const stat = await descriptor.stat();
+    need(stat.isFile() && stat.size > 0 && stat.size <= LIMITS.manifestBytes, 'RELEASE_CAPTURE_FILE_REFUSED');
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of descriptor.createReadStream({autoClose:false,start:0,end:stat.size-1})) hash.update(chunk);
+    manifestSHA256 = hash.digest('hex');
+  } finally { await descriptor.close(); }
+  await verifyFile(manifest,manifestSHA256,LIMITS.manifestBytes);
+  receiptIO.sameAncestry(dir,parents);
+  const attempt = await fs.mkdtemp(path.join(dir,`${phase}-`));
+  const packet = saveReceipt(path.join(attempt,'DISK-INPUT.json'), {...source,health:context,manifestSHA256,
+    observedAtUTC:new Date().toISOString()});
+  const proof = await takeSnapshot({input:packet.file,inputSHA256:packet.sha256,output:path.join(attempt,'capture'),
+    candidate:initial.candidate,call});
+  const snapshot = {path:proof.file,sha256:proof.sha256};
+  await validate(snapshot);
+  receiptIO.sameAncestry(dir,parents);
+  saveReceipt(checkpoint,{phase,before,snapshot});
+  return snapshot;
+}
+
+export async function runReleaseInstallation({before, requests, root, deployment, after, restartConfirmed = false,
+    call = createToolCaller(), takeSnapshot = collectReleaseState}) {
+  const {snapshot:initial,physical} = await validatedSnapshot(before);
+  need(typeof root?.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(root.modId)
+    && digest(root.trackedReviewSHA256), 'RELEASE_INSTALL_ROOT_REQUIRED');
+  const context = initial.context;
+  const scope = {gameId:context.gameId,profileId:context.profileId};
+  const dir = path.dirname(before.path), parents = receiptIO.ancestry(dir);
+  need(parents, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  root = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256};
+  const result = (status, observed, next) => ({status, completed:Object.keys(observed),
+    next:next ? {step:next,requestId:requests[next]} : null, replayAllowed:false});
+  const expected = deployment ? await readPinned(deployment.expected,8 * 1024 * 1024) : null;
+  need(!deployment || expected?.schema === 'collection-expected-deployment/1'
+    && expected.candidateSHA256 === initial.candidate.sha256 && Array.isArray(expected.files)
+    && expected.files.length > 0 && expected.files.length <= LIMITS.pairs, 'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  const capture = (phase, validate) => captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
+
+  for (;;) {
+    const {observed,next} = await observeReleaseChain(initial,requests,call);
+    saveReceipt(path.join(dir,'RELEASE-INSTALL-PLAN.json'), {before,requests,root});
+    const storedRoot = observed.stage?.completion;
+    need(!storedRoot || storedRoot.modId === root.modId && storedRoot.trackedReviewSHA256 === root.trackedReviewSHA256,
+      'RELEASE_INSTALL_ROOT_CHANGED');
+    if (next === null) {
+      if (!expected || !after && deployment.snapshot) return result('conflicts_verified',observed,next);
+      const validate = async ref => {
+        const snapshot = await checkReviewedDeployment(ref,initial,expected,Date.parse(observed.conflicts.completion.at));
+        need(snapshot.disk.manifestSHA256 === observed.conflicts.completion.manifestSHA256, 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+      };
+      const final = after ?? await capture('AFTER-CONFLICTS',validate);
+      await validate(final);
+      return {...result('native_chain_ready',observed,next),chain:await finalizeReleaseCapture({before,after:final,requests,call})};
+    }
+    if (next === 'conflicts' && !expected) return result('deployment_receipt_ready',observed,next);
+    if (next === 'start' && !restartConfirmed) return result('restart_required',observed,next);
+
+    const requestId = requests[next];
+    const intent = {schema:'collection-release-install-intent/1',before,requestId,step:next,root};
+    const intentName = `RELEASE-INTENT-${requestId}.json`;
+    const intentFile = path.join(dir,intentName);
+    try {
+      receiptIO.readJSON(intentFile);
+      return result('reconciliation_required',observed,next);
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    need(same(activeContext(await call('health')),context), 'RELEASE_INSTALL_CONTEXT_CHANGED');
+
+    let pins = root;
+    if (storedRoot) pins = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,downloadId:storedRoot.downloadId};
+    if (next === 'stage') pins = {...root,releaseBaseline:{candidateSHA256:initial.candidate.sha256,
+      manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256}};
+    if (next === 'finish') {
+      const {collectionSession, nativeDialog, renderer} = await call('wait_for_collection_activity',{...scope,timeoutMs:1});
+      const counts = collectionSession?.counters;
+      if (nativeDialog?.available === true && nativeDialog.count > 0) return result('dialog_pending',observed,next);
+      if (collectionSession?.available !== true || collectionSession.present !== true || collectionSession.stalled !== false
+        || nativeDialog?.available !== true || nativeDialog.count !== 0 || renderer?.prompts?.done !== true
+        || !(counts?.totalRequired > 0 && counts.installedCount === counts.totalRequired
+          && counts.ignoredCount === 0 && counts.failedCount === 0 && counts.totalOptional === 0))
+        return result('waiting_for_members',observed,next);
+      pins = {...pins,startRequestId:requests.start,sessionId:observed.start.completion.sessionId};
+    }
+    if (next === 'deploy') pins = {};
+    if (next === 'conflicts') {
+      const validate = ref => checkReviewedDeployment(ref,initial,expected,Date.parse(observed.deploy.completion.at));
+      const checkpoint = deployment.snapshot ?? await capture('DEPLOYED',validate);
+      const deployed = await validate(checkpoint);
+      pins = {...pins,manifestSHA256:deployed.disk.manifestSHA256};
+      await verifyFile(path.join(context.gamePath,'vortex.deployment.json'),pins.manifestSHA256,LIMITS.manifestBytes);
+      intent.manifestSHA256 = pins.manifestSHA256;
+    }
+    const bytes = Buffer.from(JSON.stringify(intent));
+    const check = () => receiptIO.sameAncestry(dir,parents);
+    try { receiptIO.publish(dir,intentName,bytes,parents,check); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      return result('reconciliation_required',observed,next);
+    }
+    try { await call(releaseOperations[next],{...context,requestId,...pins}); }
+    catch { /* The original request receipt, rather than its response, determines progress. */ }
+    let confirmed;
+    try { confirmed = await observeReleaseChain(initial,requests,call); }
+    catch { return result('reconciliation_required',observed,next); }
+    if (!confirmed.observed[next]) return result('reconciliation_required',observed,next);
+    if (next === 'stage') return result('restart_required',confirmed.observed,confirmed.next);
+  }
+}
+
+export async function finalizeReleaseCapture({before, after, requests, call = createToolCaller()}) {
+  const {snapshot:initial} = await validatedSnapshot(before), {snapshot:final} = await validatedSnapshot(after);
+  const context = initial.context;
+  need(same(context, final.context) && same(initial.candidate, final.candidate)
+    && Date.parse(initial.atUTC) < Date.parse(final.atUTC), 'RELEASE_CAPTURE_PAIR_DIFFERS');
+  const {observed,next,time} = await observeReleaseChain(initial,requests,call);
+  need(next === null, 'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
+  need(observed.conflicts.completion.manifestSHA256 === final.disk.manifestSHA256
+    && time <= Date.parse(final.atUTC), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+  const unrelated = state => state.raw.profiles.filter(profile => profile.id !== context.profileId);
+  need(same(unrelated(initial.state), unrelated(final.state)) && same(initial.state.otherGames,final.state.otherGames)
+    && same(initial.state.automation,final.state.automation), 'RELEASE_CAPTURE_COLLATERAL_CHANGE');
+  const record = {schema:'collection-release-native-chain/1', before, after, candidate:initial.candidate, context,
+    operations:Object.fromEntries(Object.entries(observed).map(([key,row]) => [key,
+      {requestId:row.attempt.requestId, at:row.completion.at, attemptSHA256:sha(JSON.stringify(row.attempt)),
+        completionSHA256:sha(JSON.stringify(row.completion))}])), nativeEffects:false};
+  const file = path.join(path.dirname(after.path),'RELEASE-NATIVE-CHAIN.json');
+  return saveReceipt(file, record);
+}
+
+async function main(args) {
+  const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
+  if ((args.length === 3 && ['--inspect','--finalize','--run-install'].includes(args[0]))
+    || (args.length === 4 && args[0] === '--run-install' && args[3] === '--after-restart')) {
+    const plan = await readPinned({path:args[1],sha256:args[2]},1024 * 1024);
+    const root = await fs.realpath(scratch);
+    for (const ref of [plan.before, ...(plan.after ? [plan.after] : [])]) {
+      const capturePath = await fs.realpath(ref.path);
+      const relative = path.relative(root,capturePath);
+      need(relative && !relative.startsWith('..') && !path.isAbsolute(relative)
+        && path.basename(capturePath) === 'RELEASE-STATE-AND-DISK.json', 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+    }
+    if (args[0] === '--inspect') return inspectReleaseCapture(plan);
+    if (args[0] === '--run-install') return runReleaseInstallation({...plan,restartConfirmed:args.length === 4});
+    return finalizeReleaseCapture(plan);
+  }
+  const recover = args[0] === '--recover';
+  if (recover) args = args.slice(1);
+  const flags = ['--input','--input-sha256','--output','--candidate','--candidate-sha256'];
+  need(args.length === 2 * flags.length && flags.every((flag,index) => args[index * 2] === flag),
+    'RELEASE_CAPTURE_INVALID_ARGUMENTS');
+  const [input, inputSHA256, output, candidatePath, candidateSHA256] = args.filter((_arg, index) => index % 2 === 1);
+  const options = {input,inputSHA256,output,candidate:{path:candidatePath,sha256:candidateSHA256}};
+  if (!recover) return collectReleaseState(options);
+  const relative = path.relative(await fs.realpath(scratch), await fs.realpath(output));
+  need(path.isAbsolute(output) && relative && !relative.startsWith('..') && !path.isAbsolute(relative),
+    'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  return recoverReleaseCapture(options);
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then(result => console.log(JSON.stringify(result))).catch(error => {
+    console.error(JSON.stringify({error:/^[A-Z_]{1,100}$/.test(error?.message ?? '') ? error.message : 'RELEASE_CAPTURE_REFUSED'}));
+    process.exitCode = 1;
+  });
+}

@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const {createHash} = require('node:crypto');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { build } = require('./paths.cjs');
@@ -41,7 +42,16 @@ async function nativeCallback(api, event, args) {
   } finally { clearTimeout(timer); }
 }
 
-function createPrivateCollectionStage(api, admit, root = build) {
+function verifyReleaseBaseline(baseline, candidateSHA256, manifest, readMetadata) {
+  if (baseline === undefined) return;
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  need(typeof readMetadata === 'function' && Buffer.isBuffer(manifest)
+    && candidateSHA256 === baseline.candidateSHA256
+    && sha(manifest) === baseline.manifestSHA256, 'RELEASE_BASELINE_DIFFERS');
+  need(sha(JSON.stringify(readMetadata())) === baseline.stateSHA256, 'RELEASE_BASELINE_DIFFERS');
+}
+
+function createPrivateCollectionStage(api, admit, root = build, readReleaseState) {
   return async (args, effect, beforeCompletion, proveArchive) => {
     const admission = await admit();
     need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
@@ -95,6 +105,9 @@ function createPrivateCollectionStage(api, admit, root = build) {
       'DOWNLOAD_COLLISION');
     const ids = await effect(() => nativeCallback(api, 'import-downloads', cb => [[source.file], rows => cb(null, rows), true]), () => {
       quiet(); noOwner(); need(isDeepStrictEqual(capture(), initial), 'BASELINE_CHANGED');
+      if (args.releaseBaseline !== undefined)
+        verifyReleaseBaseline(args.releaseBaseline, review.candidateArchiveSHA256, deploymentManifest(),
+          readReleaseState && (() => readReleaseState(args)));
       need(!fs.existsSync(path.join(args.downloadPath, name)) && !fs.existsSync(path.join(args.downloadPath, name + '.part')),
         'DOWNLOAD_COLLISION');
     });
@@ -144,4 +157,4 @@ function createPrivateCollectionStage(api, admit, root = build) {
   };
 }
 
-module.exports = { createPrivateCollectionStage, verifyRootInventory };
+module.exports = { createPrivateCollectionStage, verifyRootInventory, verifyReleaseBaseline };

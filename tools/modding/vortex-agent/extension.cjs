@@ -13,6 +13,7 @@ const { createPrivateCollectionStart, preparePrivateCollectionActivation, finish
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
+const {readCollectionReleaseState} = require('./collection-release-state.cjs');
 const { proveTrackedDownloads } = require('./collection-wizard-tracked.cjs');
 const { createCollectionDialogController } = require('./collection-dialog-controller.cjs');
 const { getCollectionUpdatePromptController } = require('./collection-update-prompt.cjs');
@@ -51,7 +52,8 @@ function register(server, api, options = {}) {
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
   const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, updatePrompt,
     privateCollectionStage: (...args) => createPrivateCollectionStage(api,
-      createWizardHostAdmission(api, util, { requiredBundledWizard: true }))(...args),
+      createWizardHostAdmission(api, util, { requiredBundledWizard: true }), undefined,
+      input => readCollectionReleaseState(api, selectors, input))(...args),
     privateCollectionStart: async (args, effect, beforeCompletion, proveArchive) => {
       const start = privateStarts.get(api);
       if (!start) throw Error('COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
@@ -134,7 +136,10 @@ function register(server, api, options = {}) {
     const release = ingress.acquire('tool');
     if (!release) return { isError: true, content: [{ type: 'text', text: '{"error":"TOOL_CONCURRENCY_LIMIT"}' }] };
     try {
-      const result = safe(await fn(args, options.requestSignal ?? extra?.signal), api, name, credentials);
+      const response = await fn(args, options.requestSignal ?? extra?.signal);
+      const result = safe(response, api, name, credentials);
+      if (name === 'read_collection_release_state' && JSON.stringify(result) !== JSON.stringify(response))
+        throw Error('COLLECTION_RELEASE_STATE_NOT_CURATED');
       return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(writes ? { structuredContent: result } : {}) };
     }
     catch (error) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({
@@ -184,6 +189,9 @@ function register(server, api, options = {}) {
     'List conflict rules recorded on enabled mods. Target enabled status uses an explicit ID or ID hint. Use list_unsolved_conflicts for the recorded unresolved file pairs in the active profile.');
   add('list_unsolved_conflicts', {}, () => unresolvedConflicts(api, selectors, util));
   add('read_collection_health', {}, () => collectionHealth(api, selectors));
+  add('read_collection_release_state', {gameId:z.literal('cyberpunk2077'), profileId:id},
+    args => readCollectionReleaseState(api, selectors, args), false,
+    'Read the active Cyberpunk profile, enabled flags, record digests and allowlisted stored ordering metadata in a single Vortex state read. No game files, conflict rescan or native effects. Pair with independent disk evidence.');
   add('wait_for_collection_activity', { gameId: id, profileId: id,
     afterCursor: pins.sha256.optional(), timeoutMs: z.number().int().min(1).max(15000).default(12000) },
     (args, signal) => waitForCollectionActivity(api, selectors, args, signal), false,
@@ -191,7 +199,9 @@ function register(server, api, options = {}) {
   add('read_collection_wizard', {}, () => wizard.readiness(), false,
     'Read source-admitted collection wizard readiness and exact collection identity. No action, installation or deployment proof.');
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-    trackedReviewSHA256: pins.sha256 }, operations.stage_reviewed_collection, true,
+    trackedReviewSHA256: pins.sha256,
+    releaseBaseline:z.strictObject({candidateSHA256:pins.sha256,manifestSHA256:pins.sha256,
+      stateSHA256:pins.sha256}).optional() }, operations.stage_reviewed_collection, true,
     'Install one reviewed private collection ZIP as a disabled root on admitted stock Vortex 2.11.0. The ZIP lives at collection-inbox/<modId>.zip in the adapter build workspace. Requires the exact tracked review digest. Releases no members and performs no deployment.');
   add('start_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256 },

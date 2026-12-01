@@ -156,6 +156,23 @@ test('private Done requires the exact completed start session and observes nativ
   assert.throws(f.validate, /FINISH_CONTEXT_CHANGED/);
 });
 
+test('private Done waits for the mounted control to become visible and enabled', async () => {
+  const f = await finishFixture();
+  f.view.status = 'ambiguous';
+  f.view.reason = 'wizard_not_visible';
+  f.view.buttons[0].enabled = false;
+  const finishing = f.finish();
+  await new Promise(resolve => setTimeout(resolve,65));
+  assert.equal(f.clicks,0);
+  f.view.status = 'observed';
+  delete f.view.reason;
+  await new Promise(resolve => setTimeout(resolve,65));
+  assert.equal(f.clicks,0);
+  f.view.buttons[0].enabled = true;
+  assert.equal((await finishing).transition,'finished');
+  assert.equal(f.clicks,1);
+});
+
 test('reviewed private reuse pins the full tree and the historical archive owner', async t => {
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-reused-owner-'));
   t.after(() => fs.rmSync(staging, { recursive: true, force: true }));

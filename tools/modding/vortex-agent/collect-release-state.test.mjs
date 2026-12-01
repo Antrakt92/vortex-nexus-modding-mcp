@@ -1,0 +1,252 @@
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation} from './collect-release-state.mjs';
+
+const sha = data => createHash('sha256').update(data).digest('hex');
+async function fixture(t, drift) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'release-capture-'));
+  t.after(() => fs.rm(temp,{recursive:true,force:true}));
+  const context = {
+    gameId:'cyberpunk2077', profileId:'active', gamePath:temp,
+    stagingPath:path.join(temp,'stage'), downloadPath:path.join(temp,'downloads'),
+    filesystemIds:{gamePath:'1:1',stagingPath:'1:2',downloadPath:'1:3'},
+  };
+  const manifest = path.join(temp,'vortex.deployment.json');
+  await fs.writeFile(manifest,'test manifest');
+  const packagePath = path.join(temp,'candidate.zip');
+  await fs.writeFile(packagePath,'candidate bytes');
+  const output = path.join(temp,'evidence');
+  const input = path.join(temp,'disk-input.json');
+  const packet = JSON.stringify({schema:'read-capture-disk-input/1',health:context,observedAtUTC:new Date().toISOString(),
+    manifestSHA256:sha('test manifest'),preferenceCandidates:[path.join(temp,'prefs.json')]});
+  await fs.writeFile(input,packet);
+  const inputSHA256 = sha(packet);
+  let reads = 0;
+  return {output,args:{
+    output, input, inputSHA256, candidate:{path:packagePath,sha256:sha('candidate bytes')},
+    async call(tool) {
+      if (tool === 'health') return {...context,protocol:'vortex-agent/1'};
+      if (tool === 'wait_for_collection_activity') return {
+        collectionSession:{available:true,present:false},nativeDialog:{available:true,count:0},
+        renderer:{available:true,prompts:{installNow:false,done:false,downloadUpdate:false}},
+      };
+      assert.equal(tool,'read_collection_release_state');
+      if (++reads === 2 && drift === 'manifest') await fs.writeFile(manifest,'replacement');
+      return {gameId:context.gameId,profileId:context.profileId,nativeEffects:false,diskDeploymentVerified:false,
+        tags:[],raw:{serializationSchema:'sorted-object-keys-arrays-ordered-Date-ISO-v1',
+          mods:[{id:reads > 1 && drift === 'state' ? 'changed' : 'same'}],profiles:[],downloads:[]}};
+    },
+    async capture() {
+      await fs.mkdir(output);
+      const file = path.join(output,'ROOT-DISK-BEFORE.json');
+      const data = JSON.stringify({schema:'root-current-physical-ledger/1',health:context,
+        manifestSHA256:sha('test manifest'),records:[{game:path.join(temp,'managed'),stage:path.join(context.stagingPath,'owner','managed'),
+          bytes:1,sha256:sha('x'),links:2}],noManagedWrites:true,
+        sourceProof:input,sourceProofSHA256:inputSHA256});
+      await fs.writeFile(file,data);
+      return {file,sha256:sha(data),status:'captured',noManagedWrites:true,health:context,manifestPairs:1};
+    },
+  }};
+}
+
+test('capture binds one immutable archive, stable native reads and the exact physical proof', async t => {
+  const {args} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const record = JSON.parse(await fs.readFile(proof.file,'utf8'));
+  assert.equal(record.candidate.sha256,args.candidate.sha256);
+  assert.equal(sha(await fs.readFile(record.disk.path)),record.disk.sha256);
+  assert.equal(proof.manifestPairs,1);
+  assert.deepEqual(proof.releaseBaseline,{candidateSHA256:args.candidate.sha256,
+    manifestSHA256:record.disk.manifestSHA256,stateSHA256:sha(JSON.stringify(record.state))});
+  assert.deepEqual(await recoverReleaseCapture(args), {...proof,recovered:true});
+  await assert.rejects(recoverReleaseCapture({...args,inputSHA256:'e'.repeat(64)}), /RECOVERY_DIFFERS/);
+});
+
+for (const drift of ['state','manifest']) {
+  test('no combined release receipt is created when '+drift+' changes', async t => {
+    const {args,output} = await fixture(t,drift);
+    await assert.rejects(collectReleaseState(args), /RELEASE_CAPTURE_(NATIVE_STATE|FILE)_CHANGED/);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-STATE-AND-DISK.json')), {code:'ENOENT'});
+    await assert.rejects(recoverReleaseCapture(args), {code:'ENOENT'});
+  });
+}
+test('finalization requires the exact sequence and rejects mismatched conflict receipts', async t => {
+  const {args,output} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const snapshot = JSON.parse(await fs.readFile(proof.file,'utf8'));
+  const save = async (name, value) => {
+    const file = path.join(output,name);
+    const bytes = JSON.stringify(value);
+    await fs.writeFile(file,bytes);
+    return {path:file,sha256:sha(bytes)};
+  };
+  const time = i => new Date(Date.UTC(2026, 11, 1, 0, 0, i)).toISOString();
+  const before = await save('before.json',{...snapshot,atUTC:time(0)});
+  const after = await save('after.json',{...snapshot,atUTC:time(12)});
+  const root = {modId:'private',downloadId:'download1',trackedReviewSHA256:'a'.repeat(64)};
+  const requests = {stage:'stage-123',start:'start-123',finish:'finish-123',deploy:'deploy-123',conflicts:'conflict-123'};
+  const operations = {
+    stage:['stage_reviewed_collection',{...root,enabled:false},{releaseBaseline:proof.releaseBaseline}],
+    start:['start_reviewed_private_collection',{...root,started:true,sessionId:'session'},{}],
+    finish:['finish_reviewed_private_collection',{...root,transition:'finished',nativeTransitionVerified:true,sessionId:'session'},
+      {startRequestId:requests.start}],
+    deploy:['deploy_mods',{deploymentPromiseResolved:true},{}],
+    conflicts:['refresh_private_collection_conflicts',{...root,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
+      manifestSHA256:proof.releaseBaseline.manifestSHA256},{}],
+  };
+  let wrongManifest = true;
+  let retained = Object.keys(requests), interlock = null;
+  const call = async (name, {requestId}) => {
+    assert.equal(name,'reconcile_operation');
+    const key = Object.keys(requests).find(key=> requests[key]===requestId);
+    const i = Object.keys(requests).indexOf(key);
+    if (!retained.includes(key)) return {protocol:'vortex-agent/1',attempt:null,completion:null,failure:null,
+      interlock,receiptIssues:[],incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,
+      terminalOperationVerified:false};
+    const [operation,status,params] = operations[key];
+    return {protocol:'vortex-agent/1',terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
+      incompleteCompletionObserved:false,failure:null,interlock:null,receiptIssues:[],
+      attempt:{operation,requestId,at:time(2*i+1),parameters:{...snapshot.context,...params}},
+      completion:{operation,requestId,at:time(2*i+2),...status,
+        ...(key==='conflicts' && wrongManifest ? {manifestSHA256:'b'.repeat(64)} : {})}};
+  };
+  await assert.rejects(finalizeReleaseCapture({before,after,requests,call}),/CHAIN_DIFFERS/);
+  await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
+  wrongManifest=false;
+  retained = ['stage'];
+  assert.deepEqual(await inspectReleaseCapture({before,requests,call}), {status:'awaiting_receipt',completed:['stage'],
+    next:{step:'start',requestId:requests.start},root,sessionId:null,nativeEffects:false,replayAllowed:false});
+  await assert.rejects(finalizeReleaseCapture({before,after,requests,call}),/OPERATION_UNVERIFIED/);
+  interlock = {requestId:requests.start};
+  await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
+  interlock = null;
+  retained = ['stage','finish'];
+  await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
+  retained = Object.keys(requests);
+  assert.equal((await inspectReleaseCapture({before,requests,call})).status,'receipts_complete');
+  const result = await finalizeReleaseCapture({before,after,requests,call});
+  const chain = JSON.parse(await fs.readFile(result.file,'utf8'));
+  assert.equal(chain.operations.conflicts.requestId,requests.conflicts);
+  assert.equal(chain.before.sha256,before.sha256);
+  assert.equal(chain.after.sha256,after.sha256);
+  const saved = await fs.readFile(result.file);
+  assert.deepEqual(await finalizeReleaseCapture({before,after,requests,call}), result);
+  const differentAfter = await save('other-after.json',{...snapshot,atUTC:time(13)});
+  await assert.rejects(finalizeReleaseCapture({before,after:differentAfter,requests,call}), /RECEIPT_CHANGED/);
+  assert.deepEqual(await fs.readFile(result.file), saved);
+  const badDisk = await save('bad-disk.json',{schema:'root-current-physical-ledger/1',health:snapshot.context,
+    manifestSHA256:'b'.repeat(64),records:[{file:'managed'}],noManagedWrites:true});
+  const mismatchedAfter = await save('wrong-disk-after.json',{...snapshot,atUTC:time(12),
+    disk:{...snapshot.disk,...badDisk}});
+  await assert.rejects(finalizeReleaseCapture({before,after:mismatchedAfter,requests,call}), /DISK_CONTEXT_DIFFERS/);
+});
+
+for (const mode of ['manual checkpoints','automatic checkpoints','missing receipt']) test(`release recovery with ${mode}`, async t => {
+  const lostBeforeReceipt = mode === 'missing receipt';
+  const {args,output} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const before = {path:proof.file,sha256:proof.sha256};
+  const {context,atUTC} = JSON.parse(await fs.readFile(before.path,'utf8'));
+  const root = {modId:'private',trackedReviewSHA256:'a'.repeat(64)};
+  const owner = {...root,downloadId:'download1'};
+  const requests = {stage:'stage-123',start:'start-123',finish:'finish-123',deploy:'deploy-123',conflicts:'conflict-123'};
+  const entries = {
+    stage:['stage_reviewed_collection',{...owner,enabled:false}],
+    start:['start_reviewed_private_collection',{...owner,started:true,sessionId:'session'}],
+    finish:['finish_reviewed_private_collection',{...owner,sessionId:'session',transition:'finished',nativeTransitionVerified:true}],
+    deploy:['deploy_mods',{deploymentPromiseResolved:true}],
+    conflicts:['refresh_private_collection_conflicts',{...owner,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
+      manifestSHA256:proof.releaseBaseline.manifestSHA256}],
+  };
+  const recorded = new Map(), writes = [];
+  let membersReady = false;
+  const call = async (name, parameters) => {
+    if (name === 'health') return args.call(name);
+    if (name === 'wait_for_collection_activity') return {collectionSession:{available:true,present:true,stalled:false,counters:{
+      totalRequired:1,installedCount:membersReady ? 1 : 0,failedCount:0,ignoredCount:0,totalOptional:0}},
+    nativeDialog:{available:true,count:0},renderer:{prompts:{done:membersReady}}};
+    const empty = {protocol:'vortex-agent/1',attempt:null,completion:null,failure:null,interlock:null,receiptIssues:[],
+      incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,terminalOperationVerified:false};
+    const id = parameters.requestId;
+    if (name === 'reconcile_operation') return recorded.get(id) ?? empty;
+    const step = Object.keys(entries).find(key => entries[key][0] === name);
+    assert.ok(step);
+    assert.equal(id,requests[step]);
+    assert.equal(JSON.parse(await fs.readFile(path.join(output,`RELEASE-INTENT-${id}.json`),'utf8')).step,step);
+    writes.push(step);
+    if (step === 'stage') assert.deepEqual(parameters.releaseBaseline,proof.releaseBaseline);
+    if (step === 'finish') assert.equal(parameters.startRequestId,requests.start);
+    if (step === 'stage' && lostBeforeReceipt) throw Error('connection lost');
+    const at = new Date(Date.parse(atUTC) + writes.length * 100).toISOString();
+    const identity = {operation:name,requestId:id,at};
+    recorded.set(id,{...empty,adapterTerminalReceiptObserved:true,terminalOperationVerified:true,
+      attempt:{...identity,parameters},completion:{...identity,...entries[step][1]}});
+    if (step === 'stage') throw Error('connection lost');
+  };
+  const options = {before,requests,root,call};
+  const first = await runReleaseInstallation(options);
+  if (lostBeforeReceipt) {
+    assert.equal(first.status,'reconciliation_required');
+    assert.deepEqual(await runReleaseInstallation(options),first);
+    assert.deepEqual(writes,['stage']);
+    await assert.rejects(runReleaseInstallation({...options,requests:{...requests,stage:'other-123'}}), /RECEIPT_CHANGED/);
+  } else {
+    assert.equal(first.status,'restart_required');
+    assert.deepEqual(await runReleaseInstallation(options),first);
+    assert.equal((await runReleaseInstallation({...options,restartConfirmed:true})).status,'waiting_for_members');
+    membersReady = true;
+    assert.equal((await runReleaseInstallation(options)).status,'deployment_receipt_ready');
+    assert.equal((await runReleaseInstallation(options)).next.step,'conflicts');
+    assert.deepEqual(writes,['stage','start','finish','deploy']);
+    const snapshot = JSON.parse(await fs.readFile(before.path,'utf8'));
+    async function save(name,value) {
+      const file = path.join(output,name), bytes = JSON.stringify(value);
+      await fs.writeFile(file,bytes);
+      return {path:file,sha256:sha(bytes)};
+    }
+    const expected = {schema:'collection-expected-deployment/1',candidateSHA256:proof.releaseBaseline.candidateSHA256,
+      files:[{path:'managed',owner:'owner',bytes:1,sha256:sha('x')}]};
+    const observed = offset => ({...snapshot,atUTC:new Date(Date.parse(atUTC)+offset).toISOString()});
+    const deployed = await save('deployed.json',observed(450));
+    const invalid = await save('wrong-owner.json',{...expected,files:[{...expected.files[0],owner:'other'}]});
+    const reviewed = await save('reviewed.json',expected);
+    await assert.rejects(runReleaseInstallation({...options,deployment:{snapshot:deployed,expected:invalid}}), /DEPLOYMENT_FILE_DIFFERS/);
+    assert.deepEqual(writes,['stage','start','finish','deploy']);
+    if (mode === 'automatic checkpoints') {
+      let captures = 0;
+      const auto = {...options,deployment:{expected:reviewed},async takeSnapshot({input,inputSHA256,candidate,output}) {
+        const packet = await fs.readFile(input);
+        assert.equal(sha(packet),inputSHA256);
+        assert.deepEqual(candidate,snapshot.candidate);
+        const plan = JSON.parse(packet);
+        assert.deepEqual(plan.health,context);
+        assert.equal(plan.manifestSHA256,snapshot.disk.manifestSHA256);
+        assert.deepEqual(plan.preferenceCandidates,JSON.parse(await fs.readFile(args.input)).preferenceCandidates);
+        if (++captures === 1) throw Error('interrupted snapshot');
+        await fs.mkdir(output);
+        const file = path.join(output,'RELEASE-STATE-AND-DISK.json');
+        const bytes = JSON.stringify(observed(writes.length * 100 + 50));
+        await fs.writeFile(file,bytes);
+        return {file,sha256:sha(bytes)};
+      }};
+      await assert.rejects(runReleaseInstallation(auto), /interrupted snapshot/);
+      const final = await runReleaseInstallation(auto);
+      assert.equal(final.status,'native_chain_ready');
+      assert.deepEqual(await runReleaseInstallation(auto),final);
+      assert.equal(captures,3);
+      assert.deepEqual(writes,['stage','start','finish','deploy','conflicts']);
+      return;
+    }
+    const qualified = {...options,deployment:{snapshot:deployed,expected:reviewed}};
+    assert.equal((await runReleaseInstallation(qualified)).status,'conflicts_verified');
+    const after = await save('after-conflicts.json',observed(600));
+    const final = await runReleaseInstallation({...qualified,after});
+    assert.equal(final.status,'native_chain_ready');
+    assert.deepEqual(await runReleaseInstallation({...qualified,after}),final);
+    assert.deepEqual(writes,['stage','start','finish','deploy','conflicts']);
+  }
+});

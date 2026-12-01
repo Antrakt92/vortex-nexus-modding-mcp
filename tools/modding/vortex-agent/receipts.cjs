@@ -26,7 +26,7 @@ function validParameters(a, operation) {
     : operation === 'advance_collection_wizard'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber', 'action', 'trackedReviewSHA256']
     : operation === 'stage_reviewed_collection'
-    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'trackedReviewSHA256']
+    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'trackedReviewSHA256', 'releaseBaseline']
     : operation === 'start_reviewed_private_collection'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256']
     : operation === 'refresh_private_collection_conflicts'
@@ -42,6 +42,11 @@ function validParameters(a, operation) {
   if (['stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts'].includes(operation) && !(a.gameId === 'cyberpunk2077'
     && typeof a.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId)
     && typeof a.trackedReviewSHA256 === 'string' && /^[a-f0-9]{64}$/.test(a.trackedReviewSHA256))) return false;
+  if (operation === 'stage_reviewed_collection' && a.releaseBaseline !== undefined) {
+    const pins = ['candidateSHA256','manifestSHA256','stateSHA256'];
+    if (!keys(a.releaseBaseline, pins) || !pins.every(key => typeof a.releaseBaseline[key] === 'string'
+      && /^[a-f0-9]{64}$/.test(a.releaseBaseline[key]))) return false;
+  }
   if (['start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts'].includes(operation) && !validDownloadId(a.downloadId)) return false;
   if (operation === 'refresh_private_collection_conflicts' && !(typeof a.manifestSHA256 === 'string'
     && /^[a-f0-9]{64}$/.test(a.manifestSHA256))) return false;

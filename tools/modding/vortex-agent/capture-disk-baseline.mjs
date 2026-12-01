@@ -289,6 +289,7 @@ export function captureDiskBaseline({input, inputSHA256, output, apply = false})
     need(first.isFile() && first.nlink === 1n, 'DISK_BASELINE_OUTPUT_CHANGED');
     writtenNode = node(first);
     fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
     const last = fs.fstatSync(fd, {bigint: true});
     need(last.nlink === 1n && node(last) === node(first) && last.size === BigInt(bytes.length), 'DISK_BASELINE_OUTPUT_CHANGED');
   } finally {fs.closeSync(fd);}

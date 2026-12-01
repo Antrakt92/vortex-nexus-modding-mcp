@@ -13,7 +13,7 @@ function positiveId(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 // v2.7.2 nexus_integration/util.ts cachePath(), selectors.ts and convertGameId.ts:
-// nexus.ids.gameId is a domain; meta.gameId is numeric. Never fetch a catalogue.
+// nexus.ids.gameId is a domain. A numeric meta.gameId needs the cached catalogue.
 function catalogFromDisk(util) {
   return () => {
     const file = path.join(util.getVortexPath('temp'), 'nexus_gamelist.json');
@@ -71,7 +71,9 @@ function resolveDownload(item, state, selectors, lookupDomain = () => undefined)
   }
   if (present(meta.gameId)) {
     const numeric = positiveId(meta.gameId);
-    const domain = numeric === null ? undefined : lookupDomain(numeric);
+    // Stock Vortex can persist the domain string for an imported collection member.
+    // Accept it only as corroboration of an independently identified domain.
+    const domain = numeric === null ? domains.find(value => value === meta.gameId) : lookupDomain(numeric);
     if (typeof domain !== 'string' || !/^[a-z0-9_-]{1,200}$/.test(domain)) ambiguous = true;
     else domains.push(domain);
   }

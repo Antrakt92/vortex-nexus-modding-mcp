@@ -156,6 +156,36 @@ only reads its metadata in the fixture's placeholder game directory. After the
 fixture exits cleanly, run `native-fixture-verify.mjs FIXTURE_ROOT` with the same
 workspace for independent checks.
 
+For a required-only run, add `--wizard-release-state-probe` to compare the
+authenticated `read_collection_release_state` response after Done with the stock
+Vortex profile flags and the installed collection and member records. The
+fixture's physical verification checks the deployed files separately.
+
+Use `--wizard-release-capture-probe` to additionally run the release collector
+and recover its saved response after Done. Set `NEXUS_WORKSPACE` to the adapter
+source checkout for this mode, with the reviewed compiled bundle in that
+checkout's build workspace. The collector writes only under the isolated
+fixture and binds actual Vortex metadata to the native manifest and hardlinks.
+
+Use `--wizard-private-stage-probe` in that same fixture workspace to exercise
+the private root import separately. It first captures the existing deployment,
+then checks that a mismatched state digest is refused before import. The exact
+snapshot admits an offline synthetic root and leaves it disabled. The verifier
+checks the import's durable receipt, staged recipe and unchanged deployment.
+
+Use `--wizard-private-restart-probe` to additionally close the isolated host
+and start a new renderer with the same isolated user data. It reopens the
+SHA-pinned release plan, reconciles the original stage request and verifies the
+disabled root and unchanged deployment. This restart check dispatches no
+private Start or Done request.
+
+Use `--wizard-private-lifecycle-probe` in that same fixture workspace to run
+the remaining native Start, Done, deployment and conflict scan on the new
+renderer. It uses an isolated repository lookup restricted to the synthetic
+member identity. No credentials or real Nexus transfers are part of this test.
+The independent verifier checks the final chain against all five native
+receipts, the reviewed bytes and the unchanged ordinary profile.
+
 The Vortex 2.11.0 source check for Install optional mods covers a fresh bundled
 member that has no imported archive. The button can return to review without
 installing that member. The stock Collection Mods route installed one exact
@@ -317,7 +347,9 @@ The start receipt records `installationCompleted: false` and supplies a
 `startRequestId` alongside the context and immutable root pins. It checks
 each required member, its enabled flag in that profile, and its reviewed staged
 patch outputs before clicking
-the exact native Done control. Completion requires the same session's
+the exact native Done control. It allows a bounded wait while that control
+mounts or remains disabled during native postprocessing, with the same session
+and profile checked throughout. Completion requires the same session's
 terminal history and the native completion event. Game bytes and hardlinks
 still require separate verification.
 

@@ -558,7 +558,9 @@ if (input.wizardProbe) {
   const original = fs.readFileSync(path.join(paths.build, 'plugin/vortex-agent/index.js'), 'utf8');
   assert.equal(original.split(startup).length, 2);
   assert.equal(fs.readFileSync(adapter, 'utf8'),
-    original.replace(startup, '/* Paired fixture calls the same exported start on port 3702. */'));
+    original.replace(startup, probe.privateStage?.lifecycle
+      ? 'module.exports.fixtureStart = (port, options) => start(context.api, port, options);'
+      : '/* Paired fixture calls the same exported start on port 3702. */'));
   assert.equal(fixtureFile(adapter), input.fixtureRuntimeSha256);
   const provenance = read('userdata/plugins/vortex-agent/provenance.json');
   assert.equal(provenance.pluginSha256, input.fixtureRuntimeSha256);
@@ -566,6 +568,156 @@ if (input.wizardProbe) {
   if (probe.binaryPatchOnly) patchEvidence = verifyOwnedPatchProbe(probe, installed, fixtureFile);
   else {
     const optional = probe.optionalMember;
+    if (probe.releaseStateProbe) {
+      const snapshot = event('required-wizard-release-state-verified');
+      const nativeOwners = event('required-wizard-member-verified').members.map(member => member.memberModId);
+      assert.deepEqual(snapshot.owners.map(owner => owner.id), [installed.modId, ...nativeOwners]);
+      assert.equal(snapshot.owners[0].archiveId, installed.archiveId);
+      assert.equal(snapshot.gameId, 'cyberpunk2077');
+      assert.equal(snapshot.profileId, event('required-wizard-done').observed.profileId);
+      assert.equal(snapshot.nativeEffects, false);
+      assert.equal(snapshot.diskDeploymentVerified, false);
+    }
+    if (probe.releaseCaptureProbe) {
+      const { captured, recovered } = event('required-wizard-release-capture-verified');
+      const snapshot = read('release-capture/RELEASE-STATE-AND-DISK.json');
+      const disk = read('release-capture/ROOT-DISK-BEFORE.json');
+      assert.deepEqual(recovered, { ...captured, recovered: true });
+      assert.equal(captured.file, path.join(root, 'release-capture/RELEASE-STATE-AND-DISK.json'));
+      assert.equal(fixtureFile(captured.file), captured.sha256);
+      assert.deepEqual(snapshot.candidate, { path: probe.collectionPath, sha256: probe.sha256 });
+      assert.equal(snapshot.disk.path, path.join(root, 'release-capture/ROOT-DISK-BEFORE.json'));
+      assert.equal(fixtureFile(snapshot.disk.path), snapshot.disk.sha256);
+      if (!probe.privateStage?.lifecycle)
+        assert.equal(fixtureFile(path.join(root, 'game/vortex.deployment.json')), disk.manifestSHA256);
+      assert.equal(disk.sourceProof, path.join(root, 'release-disk-input.json'));
+      assert.equal(fixtureFile(disk.sourceProof), disk.sourceProofSHA256);
+      assert.equal(disk.records.length, probe.members.length);
+      assert.equal(disk.noManagedWrites, true);
+      assert.deepEqual(disk.health, snapshot.context);
+      assert.equal(snapshot.context.profileId, event('required-wizard-done').observed.profileId);
+      assert.equal(disk.settings.length, 1);
+      assert.equal(disk.settings[0].path, path.join(root, 'game/fixture-preferences.json'));
+      assert.equal(fixtureFile(disk.settings[0].path), disk.settings[0].sha256);
+      const { members } = event('required-wizard-member-verified');
+      for (const [index, expected] of probe.members.entries()) {
+        const game = path.join(root, 'game', expected.payloadPath);
+        const stage = members[index].staged.path;
+        const record = disk.records.find(row => row.game === game && row.stage === stage);
+        assert.ok(record);
+        for (const file of [game, stage]) {
+          const stat = fs.lstatSync(file, { bigint: true });
+          assert.equal(fixtureFile(file), expected.payloadSha256);
+          assert.equal(record.sha256, expected.payloadSha256);
+          assert.equal(record.nodeId, `${stat.dev}:${stat.ino}`);
+          assert.equal(record.bytes, Number(stat.size));
+          assert.equal(record.links, Number(stat.nlink));
+          assert.ok(stat.nlink >= 2n);
+        }
+      }
+    }
+    if (probe.privateStage) {
+      const { before, rejectedId, requestId, stagedRecipe } = event('required-wizard-private-stage-verified');
+      const { modId, candidate, recipeSHA256, trackedReviewSHA256 } = probe.privateStage;
+      const snapshot = read('private-stage-before/RELEASE-STATE-AND-DISK.json');
+      assert.equal(before.file, path.join(root, 'private-stage-before/RELEASE-STATE-AND-DISK.json'));
+      assert.equal(fixtureFile(before.file), before.sha256);
+      assert.equal(fixtureFile(candidate.path), candidate.sha256);
+      assert.equal(fixtureFile(path.join(root, 'downloads/cyberpunk2077', modId + '.zip')), candidate.sha256);
+      assert.equal(fixtureFile(path.join(root, 'local-state/vortex-agent-build/collection-review', trackedReviewSHA256 + '.json')),
+        trackedReviewSHA256);
+      assert.deepEqual(snapshot.candidate, candidate);
+      assert.equal(fixtureFile(snapshot.disk.path), snapshot.disk.sha256);
+      if (!probe.privateStage.lifecycle)
+        assert.equal(fixtureFile(path.join(root, 'game/vortex.deployment.json')), snapshot.disk.manifestSHA256);
+      const baseline = { candidateSHA256:candidate.sha256, manifestSHA256:snapshot.disk.manifestSHA256,
+        stateSHA256:crypto.createHash('sha256').update(JSON.stringify(snapshot.state)).digest('hex') };
+      assert.deepEqual(before.releaseBaseline, baseline);
+      assert.equal(snapshot.state.raw.mods.some(row => row.id === modId), false);
+      const stem = 'local-state/vortex-agent-build/receipts/';
+      assert.equal(rejectedId, input.runId + '_private_stage_drift');
+      assert.equal(requestId, input.runId + '_private_stage');
+      const rejected = read(stem + rejectedId + '.attempt.json');
+      const failure = read(stem + rejectedId + '.failed.json');
+      assert.ok(receipts.validAttempt(rejected) && receipts.validFailure(failure, rejected));
+      assert.equal(failure.errorCode, 'COLLECTION_WIZARD_PRIVATE_RELEASE_BASELINE_DIFFERS');
+      assert.equal(failure.effectsMayHaveOccurred, false);
+      assert.notEqual(rejected.parameters.releaseBaseline.stateSHA256, baseline.stateSHA256);
+      assert.equal(fs.existsSync(path.join(root, stem + rejectedId + '.completion.json')), false);
+      const attempt = read(stem + requestId + '.attempt.json');
+      const completion = read(stem + requestId + '.completion.json');
+      assert.ok(receipts.validAttempt(attempt) && receipts.validCompletion(completion, attempt));
+      assert.equal(attempt.operation, 'stage_reviewed_collection');
+      assert.deepEqual(attempt.parameters.releaseBaseline, baseline);
+      assert.ok(Date.parse(snapshot.atUTC) <= Date.parse(rejected.at) && Date.parse(failure.at) <= Date.parse(attempt.at));
+      assert.equal(completion.modId, modId);
+      assert.equal(completion.trackedReviewSHA256, trackedReviewSHA256);
+      assert.equal(completion.enabled, false);
+      assert.equal(fs.existsSync(path.join(root, stem + requestId + '.failed.json')), false);
+      assert.equal(stagedRecipe.path, path.join(root, 'staging', modId, 'collection.json'));
+      assert.equal(fixtureFile(stagedRecipe.path), recipeSHA256);
+      if (probe.privateStage.releaseStatusRequired) {
+        const { planSHA256, status } = event('required-wizard-private-release-status');
+        const plan = read('release-chain-plan.json');
+        assert.equal(fixtureFile(path.join(root, 'release-chain-plan.json')), planSHA256);
+        assert.deepEqual(plan.before, {path:before.file,sha256:before.sha256});
+        assert.equal(plan.requests.stage, requestId);
+        assert.equal(plan.requests.start, input.runId + '_private_start');
+        if (plan.root) {
+          const {automated,discardedResponse} = event('required-wizard-private-automated-stage');
+          assert.equal(discardedResponse, true);
+          assert.deepEqual(automated, {status:'restart_required',completed:['stage'],
+            next:{step:'start',requestId:plan.requests.start},replayAllowed:false});
+          assert.deepEqual(read(`private-stage-before/RELEASE-INTENT-${requestId}.json`), {
+            schema:'collection-release-install-intent/1',before:plan.before,requestId,step:'stage',root:plan.root});
+        }
+        assert.deepEqual(status, {status:'awaiting_receipt',completed:['stage'],
+          next:{step:'start',requestId:plan.requests.start}, root:{modId,downloadId:completion.downloadId,trackedReviewSHA256},
+          sessionId:null,nativeEffects:false,replayAllowed:false});
+        if (probe.privateStage.restart) {
+          const restart = read('restart-native-receipt.json');
+          assert.equal(result.restartResult.status, 'passed');
+          assert.notEqual(result.restartResult.pid, result.fixturePid);
+          assert.deepEqual(result.restartResult.terminal, {event:'exit',code:0,signal:null});
+          assert.equal(fixtureFile(path.join(root, 'restart-native-receipt.json')), result.restartResult.receiptSHA256);
+          assert.equal(restart.status, 'passed');
+          assert.notEqual(restart.rendererPid, receipt.rendererPid);
+          assert.ok(hasGracefulFixtureClose(restart));
+          assert.ok(Date.parse(receipt.finished) <= Date.parse(restart.started));
+          const check = restart.events.find(row => row.phase === 'private-release-status-after-native-restart');
+          assert.equal(check.planSHA256, planSHA256);
+          assert.deepEqual(check.status, status);
+          assert.equal(check.recipe.sha256, recipeSHA256);
+          assert.equal(check.manifestSHA256, baseline.manifestSHA256);
+          if (probe.privateStage.lifecycle) {
+            const {qualification,fixtureLookups} = restart.events.find(row => row.phase === 'private-release-native-chain-verified');
+            assert.ok(Number.isSafeInteger(fixtureLookups) && fixtureLookups > 0);
+            assert.equal(restart.nexusReuse.status, 'fixture-only');
+            assert.equal(qualification.status, 'native_chain_ready');
+            assert.deepEqual(qualification.completed, Object.keys(plan.requests));
+            assert.equal(fixtureFile(qualification.chain.file), qualification.chain.sha256);
+            const chain = JSON.parse(fs.readFileSync(qualification.chain.file));
+            assert.deepEqual(chain.before, plan.before);
+            assert.deepEqual(chain.candidate, candidate);
+            assert.equal(fixtureFile(chain.after.path), chain.after.sha256);
+            const final = JSON.parse(fs.readFileSync(chain.after.path));
+            assert.equal(fixtureFile(final.disk.path), final.disk.sha256);
+            assert.equal(fixtureFile(path.join(root,'game/vortex.deployment.json')), final.disk.manifestSHA256);
+            for (const [step,id] of Object.entries(plan.requests)) {
+              const stageAttempt = read(stem + id + '.attempt.json');
+              const stageCompletion = read(stem + id + '.completion.json');
+              assert.ok(receipts.validAttempt(stageAttempt) && receipts.validCompletion(stageCompletion, stageAttempt));
+              const sha = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+              assert.deepEqual(chain.operations[step], {requestId:id,at:stageCompletion.at,
+                attemptSHA256:sha(stageAttempt),completionSHA256:sha(stageCompletion)});
+            }
+          } else {
+            for (const id of Object.values(plan.requests).filter(id => id !== requestId))
+              assert.equal(fs.existsSync(path.join(root, stem + id + '.attempt.json')), false);
+          }
+        }
+      }
+    }
     const finishAction = optional ? 'finish_without_optionals' : 'done';
     if (input.wizardRunner) {
       const { first, resumed, discardedStartAcknowledgement } = event('required-wizard-runner-verified');
@@ -857,6 +1009,11 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(nativeDialogObserved ? ['authenticated native dialog queue read'] : []),
   ...(rendererActivity.length ? ['authenticated background Install Now and Done renderer markers'] : []),
   ...(activityWatch.length ? ['authenticated collection activity observed exact native queue open/close for each reviewed response'] : []),
+  ...(input.wizardProbe?.releaseStateProbe ? ['authenticated release state matches the native installed collection and member records after Done'] : []),
+  ...(input.wizardProbe?.releaseCaptureProbe ? ['combined native and physical release snapshot survives loss of its original response'] : []),
+  ...(input.wizardProbe?.privateStage ? ['private native staging rejects a changed state digest and durably binds the exact before snapshot'] : []),
+  ...(input.wizardProbe?.privateStage?.restart ? ['new stock renderer reconciles the private stage and verifies the disabled root from the original release plan'] : []),
+  ...(input.wizardProbe?.privateStage?.lifecycle ? ['private stock Start, Done, deployment and conflict scan complete the same pinned release chain'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
     : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',
       ...(input.wizardProbe.manualOptional ? ['stock No Thanks followed by one selected member installation with independent archive, manifest and hardlink evidence']
