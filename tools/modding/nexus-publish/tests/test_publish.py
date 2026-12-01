@@ -104,6 +104,23 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(p.Blocked):
                 p.preflight({**self.m, **change})
 
+    def test_preflight_refuses_unpaired_unicode_surrogates(self):
+        path = self.root / "manifest.json"
+        for field in ("description", "changelog"):
+            with self.subTest(field=field):
+                path.write_text(json.dumps({**self.m, field: "\ud800"}), encoding="utf-8")
+                manifest = p.load_manifest(path)
+                with self.assertRaisesRegex(p.Blocked, "Invalid action text metadata"):
+                    p.execute(manifest, state=self.root)
+        self.assertFalse((self.root / "dry-runs").exists())
+
+    def test_reconcile_accepts_historical_nonidentity_metadata(self):
+        self.execute({"ok": False, "version_id": "987"})
+        historical = {**self.m, "description": "\ud800", "changelog": "\udfff"}
+        result = p.reconcile(historical, "mock-secret-never-log", state=self.root, read=self.read)
+        self.assertEqual(result["outcome"], "done")
+        self.assertEqual(result["version_id"], "987")
+
     def test_file_description_limit_is_separate_from_changelog(self):
         description = "\U0001f680" * 255
         manifest = {**self.m, "description": description, "changelog": "x" * 449}
