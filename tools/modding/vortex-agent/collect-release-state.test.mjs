@@ -21,7 +21,10 @@ async function fixture(t, drift) {
   await fs.writeFile(packagePath,'candidate bytes');
   const output = path.join(temp,'evidence');
   const input = path.join(temp,'disk-input.json');
-  const inputSHA256 = sha('disk input');
+  const packet = JSON.stringify({schema:'read-capture-disk-input/1',health:context,observedAtUTC:new Date().toISOString(),
+    manifestSHA256:sha('test manifest'),preferenceCandidates:[path.join(temp,'prefs.json')]});
+  await fs.writeFile(input,packet);
+  const inputSHA256 = sha(packet);
   let reads = 0;
   return {output,args:{
     output, input, inputSHA256, candidate:{path:packagePath,sha256:sha('candidate bytes')},
@@ -142,7 +145,8 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   await assert.rejects(finalizeReleaseCapture({before,after:mismatchedAfter,requests,call}), /DISK_CONTEXT_DIFFERS/);
 });
 
-for (const lostBeforeReceipt of [false,true]) test(`installation reconciles a lost response ${lostBeforeReceipt ? 'without' : 'with'} a receipt`, async t => {
+for (const mode of ['manual checkpoints','automatic checkpoints','missing receipt']) test(`release recovery with ${mode}`, async t => {
+  const lostBeforeReceipt = mode === 'missing receipt';
   const {args,output} = await fixture(t);
   const proof = await collectReleaseState(args);
   const before = {path:proof.file,sha256:proof.sha256};
@@ -212,6 +216,31 @@ for (const lostBeforeReceipt of [false,true]) test(`installation reconciles a lo
     const reviewed = await save('reviewed.json',expected);
     await assert.rejects(runReleaseInstallation({...options,deployment:{snapshot:deployed,expected:invalid}}), /DEPLOYMENT_FILE_DIFFERS/);
     assert.deepEqual(writes,['stage','start','finish','deploy']);
+    if (mode === 'automatic checkpoints') {
+      let captures = 0;
+      const auto = {...options,deployment:{expected:reviewed},async takeSnapshot({input,inputSHA256,candidate,output}) {
+        const packet = await fs.readFile(input);
+        assert.equal(sha(packet),inputSHA256);
+        assert.deepEqual(candidate,snapshot.candidate);
+        const plan = JSON.parse(packet);
+        assert.deepEqual(plan.health,context);
+        assert.equal(plan.manifestSHA256,snapshot.disk.manifestSHA256);
+        assert.deepEqual(plan.preferenceCandidates,JSON.parse(await fs.readFile(args.input)).preferenceCandidates);
+        if (++captures === 1) throw Error('interrupted snapshot');
+        await fs.mkdir(output);
+        const file = path.join(output,'RELEASE-STATE-AND-DISK.json');
+        const bytes = JSON.stringify(observed(writes.length * 100 + 50));
+        await fs.writeFile(file,bytes);
+        return {file,sha256:sha(bytes)};
+      }};
+      await assert.rejects(runReleaseInstallation(auto), /interrupted snapshot/);
+      const final = await runReleaseInstallation(auto);
+      assert.equal(final.status,'native_chain_ready');
+      assert.deepEqual(await runReleaseInstallation(auto),final);
+      assert.equal(captures,3);
+      assert.deepEqual(writes,['stage','start','finish','deploy','conflicts']);
+      return;
+    }
     const qualified = {...options,deployment:{snapshot:deployed,expected:reviewed}};
     assert.equal((await runReleaseInstallation(qualified)).status,'conflicts_verified');
     const after = await save('after-conflicts.json',observed(600));

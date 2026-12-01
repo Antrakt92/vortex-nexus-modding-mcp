@@ -254,9 +254,48 @@ async function checkReviewedDeployment(ref, initial, expected, afterTime) {
   return snapshot;
 }
 
+async function captureDeploymentCheckpoint({before, initial, physical, phase, call, takeSnapshot, validate}) {
+  const dir = path.dirname(before.path);
+  const parents = receiptIO.ancestry(dir);
+  need(parents, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  const checkpoint = path.join(dir,`RELEASE-${phase}.json`);
+  try {
+    const stored = receiptIO.readJSON(checkpoint);
+    need(stored.phase === phase && same(stored.before,before), 'RELEASE_INSTALL_CHECKPOINT_DIFFERS');
+    return stored.snapshot;
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const source = await readPinned({path:physical.sourceProof,sha256:physical.sourceProofSHA256},LIMITS.inputBytes);
+  const context = initial.context;
+  need(source.schema === 'read-capture-disk-input/1' && same(validateContext(source.health),context),
+    'RELEASE_INSTALL_CAPTURE_SCOPE_DIFFERS');
+  need(same(activeContext(await call('health')),context), 'RELEASE_INSTALL_CONTEXT_CHANGED');
+  const manifest = path.join(context.gamePath,'vortex.deployment.json');
+  const descriptor = await fs.open(manifest,'r');
+  let manifestSHA256;
+  try {
+    const stat = await descriptor.stat();
+    need(stat.isFile() && stat.size > 0 && stat.size <= LIMITS.manifestBytes, 'RELEASE_CAPTURE_FILE_REFUSED');
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of descriptor.createReadStream({autoClose:false,start:0,end:stat.size-1})) hash.update(chunk);
+    manifestSHA256 = hash.digest('hex');
+  } finally { await descriptor.close(); }
+  await verifyFile(manifest,manifestSHA256,LIMITS.manifestBytes);
+  receiptIO.sameAncestry(dir,parents);
+  const attempt = await fs.mkdtemp(path.join(dir,`${phase}-`));
+  const packet = saveReceipt(path.join(attempt,'DISK-INPUT.json'), {...source,health:context,manifestSHA256,
+    observedAtUTC:new Date().toISOString()});
+  const proof = await takeSnapshot({input:packet.file,inputSHA256:packet.sha256,output:path.join(attempt,'capture'),
+    candidate:initial.candidate,call});
+  const snapshot = {path:proof.file,sha256:proof.sha256};
+  await validate(snapshot);
+  receiptIO.sameAncestry(dir,parents);
+  saveReceipt(checkpoint,{phase,before,snapshot});
+  return snapshot;
+}
+
 export async function runReleaseInstallation({before, requests, root, deployment, after, restartConfirmed = false,
-    call = createToolCaller()}) {
-  const {snapshot:initial} = await validatedSnapshot(before);
+    call = createToolCaller(), takeSnapshot = collectReleaseState}) {
+  const {snapshot:initial,physical} = await validatedSnapshot(before);
   need(typeof root?.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(root.modId)
     && digest(root.trackedReviewSHA256), 'RELEASE_INSTALL_ROOT_REQUIRED');
   const context = initial.context;
@@ -270,6 +309,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
   need(!deployment || expected?.schema === 'collection-expected-deployment/1'
     && expected.candidateSHA256 === initial.candidate.sha256 && Array.isArray(expected.files)
     && expected.files.length > 0 && expected.files.length <= LIMITS.pairs, 'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  const capture = (phase, validate) => captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
 
   for (;;) {
     const {observed,next} = await observeReleaseChain(initial,requests,call);
@@ -278,9 +318,14 @@ export async function runReleaseInstallation({before, requests, root, deployment
     need(!storedRoot || storedRoot.modId === root.modId && storedRoot.trackedReviewSHA256 === root.trackedReviewSHA256,
       'RELEASE_INSTALL_ROOT_CHANGED');
     if (next === null) {
-      if (!after || !expected) return result('conflicts_verified',observed,next);
-      await checkReviewedDeployment(after,initial,expected,Date.parse(observed.conflicts.completion.at));
-      return {...result('native_chain_ready',observed,next),chain:await finalizeReleaseCapture({before,after,requests,call})};
+      if (!expected || !after && deployment.snapshot) return result('conflicts_verified',observed,next);
+      const validate = async ref => {
+        const snapshot = await checkReviewedDeployment(ref,initial,expected,Date.parse(observed.conflicts.completion.at));
+        need(snapshot.disk.manifestSHA256 === observed.conflicts.completion.manifestSHA256, 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+      };
+      const final = after ?? await capture('AFTER-CONFLICTS',validate);
+      await validate(final);
+      return {...result('native_chain_ready',observed,next),chain:await finalizeReleaseCapture({before,after:final,requests,call})};
     }
     if (next === 'conflicts' && !expected) return result('deployment_receipt_ready',observed,next);
     if (next === 'start' && !restartConfirmed) return result('restart_required',observed,next);
@@ -312,7 +357,9 @@ export async function runReleaseInstallation({before, requests, root, deployment
     }
     if (next === 'deploy') pins = {};
     if (next === 'conflicts') {
-      const deployed = await checkReviewedDeployment(deployment.snapshot,initial,expected,Date.parse(observed.deploy.completion.at));
+      const validate = ref => checkReviewedDeployment(ref,initial,expected,Date.parse(observed.deploy.completion.at));
+      const checkpoint = deployment.snapshot ?? await capture('DEPLOYED',validate);
+      const deployed = await validate(checkpoint);
       pins = {...pins,manifestSHA256:deployed.disk.manifestSHA256};
       await verifyFile(path.join(context.gamePath,'vortex.deployment.json'),pins.manifestSHA256,LIMITS.manifestBytes);
       intent.manifestSHA256 = pins.manifestSHA256;
