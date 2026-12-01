@@ -151,6 +151,36 @@ test('a cancellation at pending capacity stops later plan steps after settling i
   assert.equal(result.completed[0].adapterReceiptVerified, true);
 });
 
+test('cancelling a plan before a write aborts its upstream preflight read', {timeout: 3000}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-plan-read-test-'));
+  t.after(() => fs.rmSync(root, {recursive: true}));
+  const entered = deferred(), release = deferred(), requests = [];
+  const response = value => new Response(JSON.stringify({jsonrpc:'2.0', id:1, result: reply(value)}));
+  t.mock.method(credential, 'readToken', async () => 'fixture-token');
+  t.mock.method(globalThis, 'fetch', async (_url, request) => {
+    const {name} = JSON.parse(request.body).params;
+    requests.push(name);
+    if (name === 'health') return response({protocol: 'vortex-agent/1', ...context});
+    assert.equal(name, 'reconcile_operation');
+    entered.resolve(request.signal);
+    await release.promise;
+    return response(unused());
+  });
+  const handle = handler(undefined, {journal: createPlanJournal({root: path.join(root, 'plans')})});
+  await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});
+  const plan = {version: 1, context, steps: [{operation: 'set_mods_enabled',
+    requestId: 'read_only_plan_step', modIds: ['own'], enabled: true}], deploy: null};
+  const work = handle({jsonrpc: '2.0', id: 'plan', method: 'tools/call',
+    params: {name: 'run_mod_plan', arguments: {plan, apply: true}}});
+  try {
+    const signal = await entered.promise;
+    await handle({jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: 'plan'}});
+    assert.equal((await work).result.structuredContent.code, 'PLAN_CANCELLED');
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(requests, ['health', 'reconcile_operation']);
+  } finally { release.resolve(); }
+});
+
 test('stdio EOF settles Install Now and cancels the remaining wizard workflow', {timeout: 3000}, async () => {
   const entered = deferred(), release = deferred();
   const collection = {modId: 'fixture-owner', archiveId: 'fixture-archive', collectionId: 1, revisionId: 2, revisionNumber: 3};

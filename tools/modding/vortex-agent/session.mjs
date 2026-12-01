@@ -214,7 +214,7 @@ function receiptSummary(value, operation, args) {
     interlockObserved: object(value?.interlock), terminalOperationVerified, receiptIssues};
 }
 
-export async function runPlan(input, {apply = false, call = createToolCaller(), signal, journal} = {}) {
+export async function runPlan(input, {apply = false, call = createToolCaller(), read = call, signal, journal} = {}) {
   const plan = validatePlan(input);
   insist(typeof apply === 'boolean', 'INVALID_APPLY_FLAG');
   insist(signal === undefined || signal instanceof AbortSignal, 'INVALID_PLAN_SIGNAL');
@@ -225,7 +225,7 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
   const checkCancellation = () => insist(!signal?.aborted, 'PLAN_CANCELLED');
   function readBeforeEffect(name, args) {
     checkCancellation();
-    if (!signal) return call(name, args);
+    if (!signal) return read(name, args);
     let onAbort;
     return new Promise((resolve, reject) => {
       onAbort = () => reject(Error('PLAN_CANCELLED'));
@@ -234,7 +234,7 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
       // without allowing it to restart the plan or leave an unhandled error.
       void Promise.resolve().then(() => {
         checkCancellation();
-        return call(name, args);
+        return read(name, args);
       }).then(resolve, reject);
     }).finally(() => signal.removeEventListener('abort', onAbort));
   }

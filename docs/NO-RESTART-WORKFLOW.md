@@ -270,9 +270,10 @@ upgrade or Vortex restart is required. The bridge CLI can also call the tool;
 its ordinary preliminary health check is additional to offline plan validation.
 For long acquisition queues, the session CLI avoids a caller's MCP tool timeout.
 
-MCP `notifications/cancelled` stops the addressed plan before its next write.
-It also cancels `tools/list`, `inspect_session`, `find_collection_downloads` and
-`inspect_mod_plan`. Those reads stop issuing requests and send no result after
+MCP `notifications/cancelled` stops the addressed plan before its next write
+and aborts any in-flight preflight read. It also cancels `tools/list`,
+`inspect_session`, `find_collection_downloads`, `inspect_mod_plan` and
+`wait_for_collection_activity`. Those reads stop issuing requests and send no result after
 cancellation. A normal end of bridge input still drains queued read responses.
 Closing the bridge input/output also cancels pending plans. If a write was
 already invoked, it is allowed to settle and its receipt is checked before the
