@@ -1,0 +1,64 @@
+import {createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {collectReleaseState} from './collect-release-state.mjs';
+
+const sha = data => createHash('sha256').update(data).digest('hex');
+async function fixture(t, drift) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'release-capture-'));
+  t.after(() => fs.rm(temp,{recursive:true,force:true}));
+  const context = {
+    gameId:'cyberpunk2077', profileId:'active', gamePath:temp,
+    stagingPath:path.join(temp,'stage'), downloadPath:path.join(temp,'downloads'),
+    filesystemIds:{gamePath:'1:1',stagingPath:'1:2',downloadPath:'1:3'},
+  };
+  const manifest = path.join(temp,'vortex.deployment.json');
+  await fs.writeFile(manifest,'test manifest');
+  const packagePath = path.join(temp,'candidate.zip');
+  await fs.writeFile(packagePath,'candidate bytes');
+  const output = path.join(temp,'evidence');
+  let reads = 0;
+  return {output,args:{
+    output, candidate:{path:packagePath,sha256:sha('candidate bytes')},
+    async call(tool) {
+      if (tool === 'health') return {...context,protocol:'vortex-agent/1'};
+      if (tool === 'wait_for_collection_activity') return {
+        collectionSession:{available:true,present:false},nativeDialog:{available:true,count:0},
+        renderer:{available:true,prompts:{installNow:false,done:false,downloadUpdate:false}},
+      };
+      assert.equal(tool,'read_collection_release_state');
+      if (++reads === 2 && drift === 'manifest') await fs.writeFile(manifest,'replacement');
+      return {gameId:context.gameId,profileId:context.profileId,nativeEffects:false,diskDeploymentVerified:false,
+        tags:[],raw:{serializationSchema:'sorted-object-keys-arrays-ordered-Date-ISO-v1',
+          mods:[{id:reads > 1 && drift === 'state' ? 'changed' : 'same'}],profiles:[],downloads:[]}};
+    },
+    async capture() {
+      await fs.mkdir(output);
+      const file = path.join(output,'ROOT-DISK-BEFORE.json');
+      const data = JSON.stringify({schema:'root-current-physical-ledger/1',health:context,
+        manifestSHA256:sha('test manifest'),records:[{file:'managed'}]});
+      await fs.writeFile(file,data);
+      return {file,sha256:sha(data),status:'captured',noManagedWrites:true,health:context,manifestPairs:1};
+    },
+  }};
+}
+
+test('capture binds one immutable archive, stable native reads and the exact physical proof', async t => {
+  const {args} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const record = JSON.parse(await fs.readFile(proof.file,'utf8'));
+  assert.equal(record.candidate.sha256,args.candidate.sha256);
+  assert.equal(sha(await fs.readFile(record.disk.path)),record.disk.sha256);
+  assert.equal(proof.manifestPairs,1);
+});
+
+for (const drift of ['state','manifest']) {
+  test('no combined release receipt is created when '+drift+' changes', async t => {
+    const {args,output} = await fixture(t,drift);
+    await assert.rejects(collectReleaseState(args), /RELEASE_CAPTURE_(NATIVE_STATE|FILE)_CHANGED/);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-STATE-AND-DISK.json')), {code:'ENOENT'});
+  });
+}

@@ -228,7 +228,7 @@
     },
     {
       "path": "docs/COLLECTION-RELEASES.md",
-      "sha256_lf": "cef0aa171610e6ae7500dc8087a1073dafd899e98deefc4d58073345f8fcd6b8"
+      "sha256_lf": "9746f34909181b4ea595284869ed022456b7b0c385569fc7ec2f3e907163b4e2"
     },
     {
       "path": "docs/CONFIGURATION.md",
@@ -804,7 +804,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.mjs",
-      "sha256_lf": "dfdcadf872967b2fc0c2f119a81814fdfdc015021bf516199e26265939354edf"
+      "sha256_lf": "95574088322728d39f53f7218c13b4a0b27b880ed886bab6a5d2778698bda39c"
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.test.mjs",
@@ -821,6 +821,14 @@
     {
       "path": "tools/modding/vortex-agent/child-terminal-observer.test.cjs",
       "sha256_lf": "b10f3425548931d517df89416fb6c6eaa8b027c0ba9e16a851c6baf839fc673b"
+    },
+    {
+      "path": "tools/modding/vortex-agent/collect-release-state.mjs",
+      "sha256_lf": "3071e550823d0ce43ff0651746206a8b0d56fbd969af63ce2b141b1bf194985f"
+    },
+    {
+      "path": "tools/modding/vortex-agent/collect-release-state.test.mjs",
+      "sha256_lf": "b23480590d455213f1e6e73958a468e87b604f886b602b2947b8a4c9863bbfde"
     },
     {
       "path": "tools/modding/vortex-agent/collection-dialog-controller.cjs",

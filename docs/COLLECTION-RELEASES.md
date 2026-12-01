@@ -45,6 +45,20 @@ proof. A complete capture must also bind it to the exact candidate and persist
 it before the first installation effect. The metadata read alone does not
 prove installation or satisfy the collection project's publication gate.
 
+Use the collector from the same reviewed adapter checkout and runtime workspace:
+
+```powershell
+node tools/modding/vortex-agent/collect-release-state.mjs --input ABSOLUTE_DISK_INPUT --input-sha256 DISK_INPUT_SHA256 --output ABSOLUTE_LOCAL_STATE_DIR --candidate ABSOLUTE_COLLECTION_ZIP --candidate-sha256 CANDIDATE_SHA256
+```
+
+The input is the existing `read-capture-disk-input/1` plan. A successful
+`RELEASE-STATE-AND-DISK.json` pins the archive, current profile, native
+metadata and hardlink ledger. Native metadata, collection activity and the
+deployment manifest are checked on both sides of the disk capture.
+Run this before any install effect. A disk-only file left after a refusal
+is incomplete evidence. The collector does not acquire an installation lease
+or create the owning project's final before-publish plan.
+
 ## Keep the critical path short
 
 Finish all non-fresh preparation before the last current-state capture. Where
