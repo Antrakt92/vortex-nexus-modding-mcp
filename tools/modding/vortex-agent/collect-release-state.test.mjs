@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture} from './collect-release-state.mjs';
+import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation} from './collect-release-state.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 async function fixture(t, drift) {
@@ -139,4 +139,61 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   const mismatchedAfter = await save('wrong-disk-after.json',{...snapshot,atUTC:time(12),
     disk:{...snapshot.disk,...badDisk}});
   await assert.rejects(finalizeReleaseCapture({before,after:mismatchedAfter,requests,call}), /DISK_CONTEXT_DIFFERS/);
+});
+
+for (const lostBeforeReceipt of [false,true]) test(`installation reconciles a lost response ${lostBeforeReceipt ? 'without' : 'with'} a receipt`, async t => {
+  const {args,output} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const before = {path:proof.file,sha256:proof.sha256};
+  const {context,atUTC} = JSON.parse(await fs.readFile(before.path,'utf8'));
+  const root = {modId:'private',trackedReviewSHA256:'a'.repeat(64)};
+  const owner = {...root,downloadId:'download1'};
+  const requests = {stage:'stage-123',start:'start-123',finish:'finish-123',deploy:'deploy-123',conflicts:'conflict-123'};
+  const entries = {
+    stage:['stage_reviewed_collection',{...owner,enabled:false}],
+    start:['start_reviewed_private_collection',{...owner,started:true,sessionId:'session'}],
+    finish:['finish_reviewed_private_collection',{...owner,sessionId:'session',transition:'finished',nativeTransitionVerified:true}],
+    deploy:['deploy_mods',{deploymentPromiseResolved:true}],
+  };
+  const recorded = new Map(), writes = [];
+  let membersReady = false;
+  const call = async (name, parameters) => {
+    if (name === 'health') return args.call(name);
+    if (name === 'wait_for_collection_activity') return {collectionSession:{available:true,present:true,stalled:false,counters:{
+      totalRequired:1,installedCount:membersReady ? 1 : 0,failedCount:0,ignoredCount:0,totalOptional:0}},
+    nativeDialog:{available:true,count:0},renderer:{prompts:{done:membersReady}}};
+    const empty = {protocol:'vortex-agent/1',attempt:null,completion:null,failure:null,interlock:null,receiptIssues:[],
+      incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,terminalOperationVerified:false};
+    const id = parameters.requestId;
+    if (name === 'reconcile_operation') return recorded.get(id) ?? empty;
+    const step = Object.keys(entries).find(key => entries[key][0] === name);
+    assert.ok(step);
+    assert.equal(id,requests[step]);
+    assert.equal(JSON.parse(await fs.readFile(path.join(output,`RELEASE-INTENT-${id}.json`),'utf8')).step,step);
+    writes.push(step);
+    if (step === 'stage') assert.deepEqual(parameters.releaseBaseline,proof.releaseBaseline);
+    if (step === 'finish') assert.equal(parameters.startRequestId,requests.start);
+    if (step === 'stage' && lostBeforeReceipt) throw Error('connection lost');
+    const at = new Date(Date.parse(atUTC) + writes.length * 100).toISOString();
+    const identity = {operation:name,requestId:id,at};
+    recorded.set(id,{...empty,adapterTerminalReceiptObserved:true,terminalOperationVerified:true,
+      attempt:{...identity,parameters},completion:{...identity,...entries[step][1]}});
+    if (step === 'stage') throw Error('connection lost');
+  };
+  const options = {before,requests,root,call};
+  const first = await runReleaseInstallation(options);
+  if (lostBeforeReceipt) {
+    assert.equal(first.status,'reconciliation_required');
+    assert.deepEqual(await runReleaseInstallation(options),first);
+    assert.deepEqual(writes,['stage']);
+    await assert.rejects(runReleaseInstallation({...options,requests:{...requests,stage:'other-123'}}), /RECEIPT_CHANGED/);
+  } else {
+    assert.equal(first.status,'restart_required');
+    assert.deepEqual(await runReleaseInstallation(options),first);
+    assert.equal((await runReleaseInstallation({...options,restartConfirmed:true})).status,'waiting_for_members');
+    membersReady = true;
+    assert.equal((await runReleaseInstallation(options)).status,'deployment_receipt_ready');
+    assert.equal((await runReleaseInstallation(options)).next.step,'conflicts');
+    assert.deepEqual(writes,['stage','start','finish','deploy']);
+  }
 });

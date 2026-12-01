@@ -231,6 +231,71 @@ export async function inspectReleaseCapture({before, requests, call = createTool
     sessionId:observed.start?.completion.sessionId ?? null, nativeEffects:false, replayAllowed:false};
 }
 
+export async function runReleaseInstallation({before, requests, root, restartConfirmed = false,
+    call = createToolCaller()}) {
+  const {snapshot:initial} = await validatedSnapshot(before);
+  need(typeof root?.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(root.modId)
+    && digest(root.trackedReviewSHA256), 'RELEASE_INSTALL_ROOT_REQUIRED');
+  const context = initial.context;
+  const scope = {gameId:context.gameId,profileId:context.profileId};
+  const dir = path.dirname(before.path), parents = receiptIO.ancestry(dir);
+  need(parents, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
+  root = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256};
+  const result = (status, observed, next) => ({status, completed:Object.keys(observed),
+    next:next ? {step:next,requestId:requests[next]} : null, replayAllowed:false});
+
+  for (;;) {
+    const {observed,next} = await observeReleaseChain(initial,requests,call);
+    saveReceipt(path.join(dir,'RELEASE-INSTALL-PLAN.json'), {before,requests,root});
+    const storedRoot = observed.stage?.completion;
+    need(!storedRoot || storedRoot.modId === root.modId && storedRoot.trackedReviewSHA256 === root.trackedReviewSHA256,
+      'RELEASE_INSTALL_ROOT_CHANGED');
+    if (next === null || next === 'conflicts') return result('deployment_receipt_ready',observed,next);
+    if (next === 'start' && !restartConfirmed) return result('restart_required',observed,next);
+
+    const requestId = requests[next];
+    const intent = {schema:'collection-release-install-intent/1',before,requestId,step:next,root};
+    const intentName = `RELEASE-INTENT-${requestId}.json`;
+    const intentFile = path.join(dir,intentName);
+    try {
+      receiptIO.readJSON(intentFile);
+      return result('reconciliation_required',observed,next);
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    need(same(activeContext(await call('health')),context), 'RELEASE_INSTALL_CONTEXT_CHANGED');
+
+    let pins = root;
+    if (storedRoot) pins = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,downloadId:storedRoot.downloadId};
+    if (next === 'stage') pins = {...root,releaseBaseline:{candidateSHA256:initial.candidate.sha256,
+      manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256}};
+    if (next === 'finish') {
+      const {collectionSession, nativeDialog, renderer} = await call('wait_for_collection_activity',{...scope,timeoutMs:1});
+      const counts = collectionSession?.counters;
+      if (nativeDialog?.available === true && nativeDialog.count > 0) return result('dialog_pending',observed,next);
+      if (collectionSession?.available !== true || collectionSession.present !== true || collectionSession.stalled !== false
+        || nativeDialog?.available !== true || nativeDialog.count !== 0 || renderer?.prompts?.done !== true
+        || !(counts?.totalRequired > 0 && counts.installedCount === counts.totalRequired
+          && counts.ignoredCount === 0 && counts.failedCount === 0 && counts.totalOptional === 0))
+        return result('waiting_for_members',observed,next);
+      pins = {...pins,startRequestId:requests.start,sessionId:observed.start.completion.sessionId};
+    }
+    if (next === 'deploy') pins = {};
+    const bytes = Buffer.from(JSON.stringify(intent));
+    const check = () => receiptIO.sameAncestry(dir,parents);
+    try { receiptIO.publish(dir,intentName,bytes,parents,check); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      return result('reconciliation_required',observed,next);
+    }
+    try { await call(releaseOperations[next],{...context,requestId,...pins}); }
+    catch { /* The original request receipt, rather than its response, determines progress. */ }
+    let confirmed;
+    try { confirmed = await observeReleaseChain(initial,requests,call); }
+    catch { return result('reconciliation_required',observed,next); }
+    if (!confirmed.observed[next]) return result('reconciliation_required',observed,next);
+    if (next === 'stage') return result('restart_required',confirmed.observed,confirmed.next);
+  }
+}
+
 export async function finalizeReleaseCapture({before, after, requests, call = createToolCaller()}) {
   const {snapshot:initial} = await validatedSnapshot(before), {snapshot:final} = await validatedSnapshot(after);
   const context = initial.context;
@@ -253,14 +318,16 @@ export async function finalizeReleaseCapture({before, after, requests, call = cr
 
 async function main(args) {
   const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
-  if (args.length === 3 && ['--inspect','--finalize'].includes(args[0])) {
+  if ((args.length === 3 && ['--inspect','--finalize','--run-install'].includes(args[0]))
+    || (args.length === 4 && args[0] === '--run-install' && args[3] === '--after-restart')) {
     const plan = await readPinned({path:args[1],sha256:args[2]},1024 * 1024);
-    const inspect = args[0] === '--inspect';
-    const capturePath = await fs.realpath(inspect ? plan.before.path : plan.after.path);
+    const capturePath = await fs.realpath(args[0] === '--finalize' ? plan.after.path : plan.before.path);
     const relative = path.relative(await fs.realpath(scratch), capturePath);
     need(relative && !relative.startsWith('..') && !path.isAbsolute(relative)
       && path.basename(capturePath) === 'RELEASE-STATE-AND-DISK.json', 'RELEASE_CAPTURE_OUTPUT_REFUSED');
-    return inspect ? inspectReleaseCapture(plan) : finalizeReleaseCapture(plan);
+    if (args[0] === '--inspect') return inspectReleaseCapture(plan);
+    if (args[0] === '--run-install') return runReleaseInstallation({...plan,restartConfirmed:args.length === 4});
+    return finalizeReleaseCapture(plan);
   }
   const recover = args[0] === '--recover';
   if (recover) args = args.slice(1);

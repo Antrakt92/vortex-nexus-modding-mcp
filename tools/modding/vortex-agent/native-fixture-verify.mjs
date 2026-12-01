@@ -659,6 +659,14 @@ if (input.wizardProbe) {
         assert.deepEqual(plan.before, {path:before.file,sha256:before.sha256});
         assert.equal(plan.requests.stage, requestId);
         assert.equal(plan.requests.start, input.runId + '_private_start');
+        if (plan.root) {
+          const {automated,discardedResponse} = event('required-wizard-private-automated-stage');
+          assert.equal(discardedResponse, true);
+          assert.deepEqual(automated, {status:'restart_required',completed:['stage'],
+            next:{step:'start',requestId:plan.requests.start},replayAllowed:false});
+          assert.deepEqual(read(`private-stage-before/RELEASE-INTENT-${requestId}.json`), {
+            schema:'collection-release-install-intent/1',before:plan.before,requestId,step:'stage',root:plan.root});
+        }
         assert.deepEqual(status, {status:'awaiting_receipt',completed:['stage'],
           next:{step:'start',requestId:plan.requests.start}, root:{modId,downloadId:completion.downloadId,trackedReviewSHA256},
           sessionId:null,nativeEffects:false,replayAllowed:false});

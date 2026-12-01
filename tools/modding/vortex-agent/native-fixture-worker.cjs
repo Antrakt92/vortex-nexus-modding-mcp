@@ -427,7 +427,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     boundary();
     verifyPlanClientSources();
     const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
-    const { collectReleaseState, inspectReleaseCapture, recoverReleaseCapture } = await import(pathToFileURL(collector).href);
+    const { collectReleaseState, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation } = await import(pathToFileURL(collector).href);
     const packet = contained(path.join(root, 'release-disk-input.json'));
     const manifestFile = contained(path.join(input.game, 'vortex.deployment.json'));
     fs.writeFileSync(packet, JSON.stringify({ schema: 'read-capture-disk-input/1',
@@ -448,7 +448,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       const scope = {gameId:G, profileId:P};
       const privateArgs = { ...context, modId:privateModId, trackedReviewSHA256 };
       const rejectedId = input.runId + '_private_stage_drift', requestId = input.runId + '_private_stage';
-      const plan = {before:{path:before.file,sha256:before.sha256}, requests:{stage:requestId,
+      const plan = {before:{path:before.file,sha256:before.sha256},root:{modId:privateModId,trackedReviewSHA256},requests:{stage:requestId,
         start:input.runId + '_private_start', finish:input.runId + '_private_finish',
         deploy:input.runId + '_private_deploy', conflicts:input.runId + '_private_conflicts'}};
       const planFile = contained(path.join(root, 'release-chain-plan.json'));
@@ -468,7 +468,16 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
         && crypto.createHash('sha256').update(JSON.stringify(live)).digest('hex') === stateSHA256
         && sha(manifestFile) === before.releaseBaseline.manifestSHA256,
       'WIZARD_PRIVATE_STAGE_DRIFT_NOT_REFUSED');
-      await rpc(token, 'stage_reviewed_collection', { ...privateArgs, requestId, releaseBaseline:before.releaseBaseline });
+      let discardedResponse = false;
+      const automated = await runReleaseInstallation({...plan,call:async (name,args) => {
+        const response = await rpc(token,name,args);
+        if (name !== 'stage_reviewed_collection') return response;
+        discardedResponse = true;
+        throw Error('FIXTURE_STAGE_RESPONSE_DISCARDED');
+      }});
+      must(discardedResponse && automated.status === 'restart_required' && isDeepStrictEqual(automated.completed,['stage']),
+        'WIZARD_PRIVATE_AUTOMATED_STAGE_UNVERIFIED');
+      note('required-wizard-private-automated-stage', {automated,discardedResponse});
       const observed = await rpc(token, 'reconcile_operation', {requestId});
       const owner = state().persistent.mods[G]?.[privateModId];
       must(observed.terminalOperationVerified === true && observed.interlock === null

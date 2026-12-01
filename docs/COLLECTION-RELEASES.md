@@ -77,6 +77,17 @@ first request without a receipt. A failure, interlock or out-of-order receipt
 causes a refusal. This is a historical read and grants no replay permission.
 For native Start and Done, still verify the current renderer and session.
 
+Include `root` with `modId` and `trackedReviewSHA256` in that plan to use
+`collect-release-state.mjs --run-install ABSOLUTE_PLAN PLAN_SHA256`. It imports
+the disabled root and reports `restart_required`. After the reviewed restart,
+run the same command with `--after-restart`. It starts the private session,
+waits for complete required members on subsequent invocations, finishes the
+exact session and requests deployment. A pending question pauses the runner.
+It uses the original IDs, flushes an intent before each dispatch, and queries
+the original receipt after losing a response. An intent without a verified
+terminal receipt requires reconciliation. Confirm the deployment independently
+before conflict refresh and final evidence collection.
+
 After native Done, run the guarded deployment and conflict refresh, then
 capture the after state. Finalize with
 `collect-release-state.mjs --finalize ABSOLUTE_PLAN PLAN_SHA256`. The pinned plan
