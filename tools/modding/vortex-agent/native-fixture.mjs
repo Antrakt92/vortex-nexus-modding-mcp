@@ -227,6 +227,9 @@ async function main() {
   const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
+  const releaseStateProbe = process.argv.includes('--wizard-release-state-probe');
+  must(!releaseStateProbe || wizardProbe && !skipOptional && !patchProbe,
+    'RELEASE_STATE_REQUIRES_REQUIRED_WIZARD');
   const wizardRunner = process.argv.includes('--wizard-runner');
   must(!wizardRunner || wizardProbe && !skipOptional && !patchProbe, 'WIZARD_RUNNER_REQUIRES_REQUIRED_ONLY_PROBE');
   const crcMismatch = process.argv.includes('--wizard-binary-patch-crc-mismatch');
@@ -413,6 +416,7 @@ async function main() {
         ...(optional ? { optionalMember: { ...memberData(optional), archiveSha256: sha(optional.archive) } } : {}),
         ...(manualOptional ? { manualOptional: true } : {}) };
     input.wizardProbe = { ...probeData, collectionPath, sha256: sha(collectionArchive), recipeSha256: sha(patched?.recipe ?? recipe),
+      ...(releaseStateProbe ? { releaseStateProbe: true } : {}),
       versionSource: wizardVersion.source, versionSha256: wizardVersion.sha256 };
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });

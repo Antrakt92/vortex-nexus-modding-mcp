@@ -406,6 +406,22 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     'WIZARD_PROBE_HISTORY_UNVERIFIED');
   note('required-wizard-member-verified', { sessionId: session.sessionId, rootModId: modId,
     historyVerified: true, members: verifiedMembers });
+  if (probe.releaseStateProbe) {
+    const snapshot = await rpc(token, 'read_collection_release_state', { gameId: G, profileId: P });
+    const owners = [modId, ...verifiedMembers.map(member => member.memberModId)].map(id => {
+      const observed = snapshot.raw?.mods?.find(row => row.id === id);
+      const live = state().persistent.mods[G]?.[id];
+      must(observed?.state === 'installed' && observed.archiveId === live.archiveId
+        && observed.installationPath === live.installationPath
+        && observed.enabled === (state().persistent.profiles[P].modState?.[id]?.enabled === true),
+      'WIZARD_RELEASE_STATE_OWNER_MISMATCH');
+      return { id, archiveId: observed.archiveId, enabled: observed.enabled };
+    });
+    must(snapshot.gameId === G && snapshot.profileId === P && snapshot.nativeEffects === false
+      && snapshot.diskDeploymentVerified === false, 'WIZARD_RELEASE_STATE_SCOPE_MISMATCH');
+    note('required-wizard-release-state-verified', { gameId: snapshot.gameId, profileId: snapshot.profileId,
+      nativeEffects: snapshot.nativeEffects, diskDeploymentVerified: snapshot.diskDeploymentVerified, owners });
+  }
   if (probe.manualOptional) {
     const { runOwnedOptionalMemberProbe } = require('./native-collection-optional-probe.cjs');
     const verifyDeployment = async evidence => {

@@ -566,6 +566,16 @@ if (input.wizardProbe) {
   if (probe.binaryPatchOnly) patchEvidence = verifyOwnedPatchProbe(probe, installed, fixtureFile);
   else {
     const optional = probe.optionalMember;
+    if (probe.releaseStateProbe) {
+      const snapshot = event('required-wizard-release-state-verified');
+      const nativeOwners = event('required-wizard-member-verified').members.map(member => member.memberModId);
+      assert.deepEqual(snapshot.owners.map(owner => owner.id), [installed.modId, ...nativeOwners]);
+      assert.equal(snapshot.owners[0].archiveId, installed.archiveId);
+      assert.equal(snapshot.gameId, 'cyberpunk2077');
+      assert.equal(snapshot.profileId, event('required-wizard-done').observed.profileId);
+      assert.equal(snapshot.nativeEffects, false);
+      assert.equal(snapshot.diskDeploymentVerified, false);
+    }
     const finishAction = optional ? 'finish_without_optionals' : 'done';
     if (input.wizardRunner) {
       const { first, resumed, discardedStartAcknowledgement } = event('required-wizard-runner-verified');
@@ -857,6 +867,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(nativeDialogObserved ? ['authenticated native dialog queue read'] : []),
   ...(rendererActivity.length ? ['authenticated background Install Now and Done renderer markers'] : []),
   ...(activityWatch.length ? ['authenticated collection activity observed exact native queue open/close for each reviewed response'] : []),
+  ...(input.wizardProbe?.releaseStateProbe ? ['authenticated release state matches the native installed collection and member records after Done'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
     : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',
       ...(input.wizardProbe.manualOptional ? ['stock No Thanks followed by one selected member installation with independent archive, manifest and hardlink evidence']

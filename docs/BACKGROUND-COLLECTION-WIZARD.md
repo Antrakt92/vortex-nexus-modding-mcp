@@ -156,6 +156,11 @@ only reads its metadata in the fixture's placeholder game directory. After the
 fixture exits cleanly, run `native-fixture-verify.mjs FIXTURE_ROOT` with the same
 workspace for independent checks.
 
+For a required-only run, add `--wizard-release-state-probe` to compare the
+authenticated `read_collection_release_state` response after Done with the stock
+Vortex profile flags and the installed collection and member records. The
+fixture's physical verification checks the deployed files separately.
+
 The Vortex 2.11.0 source check for Install optional mods covers a fresh bundled
 member that has no imported archive. The button can return to review without
 installing that member. The stock Collection Mods route installed one exact
