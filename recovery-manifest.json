@@ -1128,7 +1128,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/install.test.py",
-      "sha256_lf": "b8cd7bc050beb595b73587c819460f818f42da707fbe5eaec6d62d923d84749c"
+      "sha256_lf": "2c71bb56c2630f943d5c110efa3494c7fd3e85dc01048fefd045366f173c6d1a"
     },
     {
       "path": "tools/modding/vortex-agent/installed-candidate-assessment.cjs",
@@ -1212,7 +1212,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/manage-install.py",
-      "sha256_lf": "152c95b628714dd85a71aa5109c89af6a4cee6553695678d3ae3caafd1809218"
+      "sha256_lf": "71bc9cefb3fac7f81d9615b5c6c9dafd15b547ee82d64de18759cf6ad97bc869"
     },
     {
       "path": "tools/modding/vortex-agent/mod-record-fingerprint-serialization.test.cjs",

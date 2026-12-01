@@ -656,6 +656,89 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(receipt.parent.with_name('retained').joinpath('provenance.json').read_bytes(), original)
         self.assertEqual(list((self.plugins.parent / 'temp').iterdir()), [])
 
+    def test_snapshot_refuses_a_protected_file_changed_before_it_is_read(self):
+        game = self.root / 'game'
+        game.mkdir()
+        protected = game / 'vortex.deployment.json'
+        protected.write_bytes(b'original')
+        output = self.root / 'snapshots'
+        open_file = Path.open
+
+        def mutate_on_open(path, *args, **kwargs):
+            if path == protected and args == ('rb',):
+                with open_file(path, 'wb') as changed:
+                    changed.write(b'updated file')
+            return open_file(path, *args, **kwargs)
+
+        with patch.object(upgrade, 'STATE', output), patch.object(Path, 'open', mutate_on_open):
+            with self.assertRaisesRegex(RuntimeError, 'Protected file changed'):
+                upgrade.snapshot('before', [str(game)])
+        self.assertFalse(output.exists())
+
+    def test_snapshot_uses_a_stable_hardlinked_file(self):
+        game = self.root / 'game'
+        game.mkdir()
+        content = b'protected content'
+        original = self.root / 'preserved'
+        original.write_bytes(content)
+        protected = game / 'vortex.deployment.json'
+        protected.hardlink_to(original)
+        output = self.root / 'snapshots'
+        with patch.object(upgrade, 'STATE', output):
+            upgrade.snapshot('before', [str(game)])
+        baseline = json.loads((output / 'before.snapshot.json').read_text(encoding='utf-8'))
+        self.assertEqual(baseline[str(protected)], {'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()})
+        self.assertEqual(original.read_bytes(), content)
+
+    def test_snapshot_rejects_a_new_protected_file_during_census(self):
+        game = self.root / 'game'
+        game.mkdir()
+        baseline = game / 'vortex.deployment.json'
+        baseline.write_bytes(b'baseline')
+        added = game / 'vortex.deployment.extra.json'
+        output = self.root / 'snapshots'
+        open_file = Path.open
+
+        def add_during_read(path, *args, **kwargs):
+            if path == baseline and args == ('rb',):
+                added.write_bytes(b'new deployment record')
+            return open_file(path, *args, **kwargs)
+
+        with patch.object(upgrade, 'STATE', output), patch.object(Path, 'open', add_during_read):
+            with self.assertRaisesRegex(RuntimeError, 'Protected file inventory changed'):
+                upgrade.snapshot('before', [str(game)])
+        self.assertFalse(output.exists())
+
+    def test_snapshot_refuses_protected_symlink_and_linked_subtree(self):
+        game = self.root / 'game'
+        (game / 'r6').mkdir(parents=True)
+        outside = self.root / 'outside'
+        outside.mkdir()
+        real = outside / 'records.reds'
+        real.write_bytes(b'unchanged')
+        output = self.root / 'snapshots'
+        for alias, target, is_directory in (
+            (game / 'vortex.deployment.json', real, False),
+            (game / 'r6/scripts', outside, True),
+            (self.plugins / 'linked-plugin', outside, True),
+        ):
+            with self.subTest(alias=alias.name):
+                try:
+                    alias.symlink_to(target, target_is_directory=is_directory)
+                except OSError as error:
+                    self.skipTest('Symlink creation unavailable: ' + str(error))
+                try:
+                    with patch.object(upgrade, 'STATE', output):
+                        with self.assertRaisesRegex(RuntimeError, 'Reparse path refused'):
+                            upgrade.snapshot(alias.name, [str(game)])
+                finally:
+                    if is_directory:
+                        alias.rmdir()
+                    else:
+                        alias.unlink()
+                self.assertFalse(output.exists())
+        self.assertEqual(real.read_bytes(), b'unchanged')
+
     def test_snapshot_comparison_requires_distinct_source_files(self):
         report_dir = self.root / 'snapshots'
         report_dir.mkdir()
