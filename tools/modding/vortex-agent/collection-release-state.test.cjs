@@ -1,0 +1,49 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {readCollectionReleaseState} = require('./collection-release-state.cjs');
+const {safe} = require('./serialization.cjs');
+
+const args = {gameId:'cyberpunk2077', profileId:'active'};
+const selectors = {activeGameId:() => args.gameId, activeProfileId:() => args.profileId};
+function fixture() {
+  const state = {
+    settings:{automation:{deploy:true, install:false, enable:false, start:true, minimized:false}},
+    persistent:{
+      mods:{cyberpunk2077:{mod:{state:'installed', attributes:{modId:101,fileId:202,referenceTag:'release-tag',
+        token:'private-mod-secret'},rules:[{type:'before',reference:{id:'another'}}],fileOverrides:['some.file']}},
+        witcher3:{other:{state:'installed', hidden:'private-other-secret'}}},
+      profiles:{active:{gameId:args.gameId,modState:{mod:{enabled:true, private:'private-profile-secret'}}},
+        inactive:{gameId:args.gameId,modState:{mod:{enabled:false}}}},
+      downloads:{files:{dl:{state:'finished',game:[args.gameId],url:'https://private.invalid/archive'}}},
+      nexus:{userInfo:{account:'hidden account name'}},
+    },
+  };
+  return {state, api:{getState:() => state}};
+}
+
+test('capture is from one native state read and keeps only release fields', () => {
+  const {state} = fixture();
+  let reads = 0;
+  const snapshot = readCollectionReleaseState({getState(){ reads++; return state; }},selectors,args);
+  assert.equal(reads,1);
+  assert.equal(snapshot.raw.gameDownloads,1);
+  assert.deepEqual(snapshot.raw.profiles.map(row => row.modState.mod.enabled),[true,false]);
+  assert.deepEqual(snapshot.raw.mods[0].rules,[{type:'before',reference:{id:'another'}}]);
+  assert.deepEqual(snapshot.tags,[{id:'mod',referenceTag:'release-tag',referenceTags:[]}]);
+  assert.equal(snapshot.diskDeploymentVerified,false);
+  const text = JSON.stringify(snapshot);
+  assert.doesNotMatch(text,/private-|private\.invalid|hidden account name/);
+  assert.deepEqual(safe(snapshot,{getState:() => state},'read_collection_release_state'),snapshot);
+  const before = snapshot.raw.mods[0].recordSHA256;
+  state.persistent.mods.cyberpunk2077.mod.attributes.token = 'changed but still private';
+  assert.notEqual(readCollectionReleaseState({getState:() => state},selectors,args).raw.mods[0].recordSHA256,before);
+});
+
+test('wrong active profile or unsupported ordering selectors fail closed', () => {
+  const {state,api} = fixture();
+  assert.throws(() => readCollectionReleaseState(api,selectors,{...args,profileId:'inactive'}),/STALE_ACTIVE_CONTEXT/);
+  state.persistent.mods.cyberpunk2077.mod.rules[0].reference.versionMatch = '*';
+  assert.throws(() => readCollectionReleaseState(api,selectors,args),/COLLECTION_RELEASE_ORDER_RULE_UNSUPPORTED/);
+});

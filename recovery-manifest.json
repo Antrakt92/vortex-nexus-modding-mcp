@@ -228,7 +228,7 @@
     },
     {
       "path": "docs/COLLECTION-RELEASES.md",
-      "sha256_lf": "377affd7ffd73a4936554bcf90e268cbd8277a771b5a2e338bf0343aeb2a0a63"
+      "sha256_lf": "cef0aa171610e6ae7500dc8087a1073dafd899e98deefc4d58073345f8fcd6b8"
     },
     {
       "path": "docs/CONFIGURATION.md",
@@ -851,6 +851,14 @@
       "sha256_lf": "a4a8d6d47aabb09fca8d16c82cf6e3ebf204b82918e8bef46f6b83d4d3f72113"
     },
     {
+      "path": "tools/modding/vortex-agent/collection-release-state.cjs",
+      "sha256_lf": "4b4d317bb0a263ba4b54fcb7aff5e241c9f26aa82b9b5514744eddba5b78b5bc"
+    },
+    {
+      "path": "tools/modding/vortex-agent/collection-release-state.test.cjs",
+      "sha256_lf": "46bedc6b314074ea2dc6c46a58616f634e36feb9c6cabd41154c4a394e54fb45"
+    },
+    {
       "path": "tools/modding/vortex-agent/collection-update-native-source.test.mjs",
       "sha256_lf": "f361d7365161011af8f0be4287c772bd6a4e0a49e52aa8b9ed4859735dda1209"
     },
@@ -972,7 +980,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/extension.cjs",
-      "sha256_lf": "b08f6cdb2fee4b8d8b018b7c9ecc774f21e443b7c05bae2df676fd721469862a"
+      "sha256_lf": "f6c1f21f172b86c5732a3aafb579cd8c6fead205a07a2546a0f1192f8d9a294f"
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-backend.cjs",

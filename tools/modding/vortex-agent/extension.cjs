@@ -13,6 +13,7 @@ const { createPrivateCollectionStart, preparePrivateCollectionActivation, finish
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
+const {readCollectionReleaseState} = require('./collection-release-state.cjs');
 const { proveTrackedDownloads } = require('./collection-wizard-tracked.cjs');
 const { createCollectionDialogController } = require('./collection-dialog-controller.cjs');
 const { getCollectionUpdatePromptController } = require('./collection-update-prompt.cjs');
@@ -134,7 +135,10 @@ function register(server, api, options = {}) {
     const release = ingress.acquire('tool');
     if (!release) return { isError: true, content: [{ type: 'text', text: '{"error":"TOOL_CONCURRENCY_LIMIT"}' }] };
     try {
-      const result = safe(await fn(args, options.requestSignal ?? extra?.signal), api, name, credentials);
+      const response = await fn(args, options.requestSignal ?? extra?.signal);
+      const result = safe(response, api, name, credentials);
+      if (name === 'read_collection_release_state' && JSON.stringify(result) !== JSON.stringify(response))
+        throw Error('COLLECTION_RELEASE_STATE_NOT_CURATED');
       return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(writes ? { structuredContent: result } : {}) };
     }
     catch (error) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({
@@ -184,6 +188,9 @@ function register(server, api, options = {}) {
     'List conflict rules recorded on enabled mods. Target enabled status uses an explicit ID or ID hint. Use list_unsolved_conflicts for the recorded unresolved file pairs in the active profile.');
   add('list_unsolved_conflicts', {}, () => unresolvedConflicts(api, selectors, util));
   add('read_collection_health', {}, () => collectionHealth(api, selectors));
+  add('read_collection_release_state', {gameId:z.literal('cyberpunk2077'), profileId:id},
+    args => readCollectionReleaseState(api, selectors, args), false,
+    'Read the active Cyberpunk profile, enabled flags, record digests and allowlisted stored ordering metadata in a single Vortex state read. No game files, conflict rescan or native effects. Pair with independent disk evidence.');
   add('wait_for_collection_activity', { gameId: id, profileId: id,
     afterCursor: pins.sha256.optional(), timeoutMs: z.number().int().min(1).max(15000).default(12000) },
     (args, signal) => waitForCollectionActivity(api, selectors, args, signal), false,

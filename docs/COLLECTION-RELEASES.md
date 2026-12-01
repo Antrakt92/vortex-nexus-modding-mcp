@@ -36,6 +36,15 @@ For the demonstrated rediscovery timestamps, use the narrowly source-bound
 authoritative; the comparison projection must never be written back or used to
 ignore other preferences. Source changes need fresh admission.
 
+## Read release state before changing the profile
+
+`read_collection_release_state` reads one native Cyberpunk state and returns
+profile enable flags, opaque full-record digests, tags and supported ordering
+selectors. Pair this observation with independent disk and private-settings
+proof. A complete capture must also bind it to the exact candidate and persist
+it before the first installation effect. The metadata read alone does not
+prove installation or satisfy the collection project's publication gate.
+
 ## Keep the critical path short
 
 Finish all non-fresh preparation before the last current-state capture. Where
