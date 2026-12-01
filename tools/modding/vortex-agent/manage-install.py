@@ -91,18 +91,87 @@ def checked_label(label):
     return label
 
 
+def protected_generation(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns,
+            getattr(info, 'st_birthtime_ns', None))
+
+
+def protected_file(file, initial):
+    message = 'Protected file changed while taking snapshot: ' + str(file)
+    expected = protected_generation(initial)
+    digest = hashlib.sha256()
+    remaining = initial.st_size
+    no_reparse(file)
+    with file.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if protected_generation(opened) != expected:
+            raise RuntimeError(message)
+        while remaining:
+            chunk = stream.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                raise RuntimeError(message)
+            remaining -= len(chunk)
+            digest.update(chunk)
+        extra = stream.read(1)
+        finished = os.fstat(stream.fileno())
+        if extra or protected_generation(finished) != expected or finished.st_ctime_ns != opened.st_ctime_ns:
+            raise RuntimeError(message)
+    return {'size': initial.st_size, 'sha256': digest.hexdigest()}
+
+
+def protected_inventory(roots):
+    files = {}
+
+    def observe(file):
+        info = no_reparse(file)
+        if info is None:
+            raise RuntimeError('Protected file inventory changed: ' + str(file))
+        return info
+
+    def walk(root, patterns=()):
+        if no_reparse(root) is None:
+            return
+        pending = [root]
+        while pending:
+            directory = pending.pop()
+            if not stat.S_ISDIR(observe(directory).st_mode):
+                raise RuntimeError('Protected directory changed: ' + str(directory))
+            for file in directory.iterdir():
+                info = observe(file)
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(file)
+                elif stat.S_ISREG(info.st_mode) and (not patterns or any(file.match(pattern) for pattern in patterns)):
+                    files[file] = info
+
+    for game in roots:
+        if not stat.S_ISDIR(observe(game).st_mode):
+            raise RuntimeError('Protected directory changed: ' + str(game))
+        for file in game.glob('vortex.deployment*.json'):
+            info = observe(file)
+            if stat.S_ISREG(info.st_mode):
+                files[file] = info
+        walk(game / 'r6/scripts', ('*.reds',))
+        walk(game / 'r6/tweaks', ('*.yaml', '*.yml'))
+    observe(PLUGINS)
+    for directory in PLUGINS.iterdir():
+        if directory.name != 'vortex-agent' and stat.S_ISDIR(observe(directory).st_mode):
+            walk(directory)
+    return files
+
+
 def snapshot(label, roots=None):
     label = checked_label(label)
-    files = set()
-    for game in game_roots(roots):
-        files.update(game.glob('vortex.deployment*.json'))
-        files.update((game / 'r6/scripts').rglob('*.reds'))
-        files.update((game / 'r6/tweaks').rglob('*.yaml'))
-        files.update((game / 'r6/tweaks').rglob('*.yml'))
-    for directory in PLUGINS.iterdir():
-        if directory.is_dir() and directory.name != 'vortex-agent':
-            files.update(p for p in directory.rglob('*') if p.is_file())
-    values = {str(p): {'size': p.stat().st_size, 'sha256': sha(p)} for p in sorted(files) if p.is_file()}
+    roots = game_roots(roots)
+    census = protected_inventory(roots)
+    values = {str(file): protected_file(file, census[file]) for file in sorted(census)}
+    final = protected_inventory(roots)
+    if final.keys() != census.keys():
+        raise RuntimeError('Protected file inventory changed while taking snapshot')
+    for file, initial in census.items():
+        current = final[file]
+        if (protected_generation(current) != protected_generation(initial)
+                or current.st_ctime_ns != initial.st_ctime_ns):
+            raise RuntimeError('Protected file changed while taking snapshot: ' + str(file))
     destination = STATE / (label + '.snapshot.json')
     no_reparse(destination)
     STATE.mkdir(parents=True, exist_ok=True)
@@ -151,6 +220,8 @@ def no_reparse(file):
             continue
         if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
             raise RuntimeError('Reparse path refused')
+        if parent == file:
+            return info
 
 
 def directory_identity(directory):

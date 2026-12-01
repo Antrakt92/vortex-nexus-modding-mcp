@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {captureDiskBaseline, LIMITS} from './capture-disk-baseline.mjs';
+import {captureDiskBaseline, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
 import {createToolCaller, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {createImmutableRecordIO} from './immutable-records.mjs';
@@ -53,20 +53,30 @@ function checkMetadata(snapshot, context) {
   'RELEASE_CAPTURE_NATIVE_STATE_UNAVAILABLE');
 }
 
-async function verifyFile(file, expected, limit) {
+const fileGeneration = info => [info.dev,info.ino,info.size,info.nlink,info.mtimeNs,info.ctimeNs].join(':');
+
+async function verifyFile(file, expected, limit, retainBytes = false) {
+  const before = await fs.lstat(file, {bigint:true});
+  need(before.isFile() && before.ino > 0n && before.size > 0n && before.size <= BigInt(limit),
+    'RELEASE_CAPTURE_FILE_REFUSED');
   const descriptor = await fs.open(file, 'r');
   try {
-    const stat = await descriptor.stat();
-    need(stat.isFile() && stat.size > 0 && stat.size <= limit, 'RELEASE_CAPTURE_FILE_REFUSED');
+    const stat = await descriptor.stat({bigint:true}), generation = fileGeneration(before);
+    need(stat.isFile() && fileGeneration(stat) === generation, 'RELEASE_CAPTURE_FILE_CHANGED');
+    const size = Number(stat.size);
     const hash = crypto.createHash('sha256');
+    const parts = retainBytes ? [] : null;
     let bytes = 0;
-    for await (const chunk of descriptor.createReadStream({autoClose:false,start:0,end:stat.size-1})) {
+    for await (const chunk of descriptor.createReadStream({autoClose:false,start:0,end:size-1})) {
       bytes += chunk.length;
       hash.update(chunk);
+      parts?.push(chunk);
     }
-    const after = await fs.lstat(file);
-    need(after.isFile() && ['dev','ino','size','mtimeMs','ctimeMs'].every(key => after[key] === stat[key])
-      && bytes === stat.size && hash.digest('hex') === expected, 'RELEASE_CAPTURE_FILE_CHANGED');
+    const after = await fs.lstat(file,{bigint:true});
+    need(after.isFile() && fileGeneration(after) === generation
+      && fileGeneration(await descriptor.stat({bigint:true})) === generation
+      && bytes === size && hash.digest('hex') === expected, 'RELEASE_CAPTURE_FILE_CHANGED');
+    return parts ? Buffer.concat(parts, bytes) : undefined;
   } finally { await descriptor.close(); }
 }
 
@@ -94,9 +104,7 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
     && same(diskContext, context) && digest(disk.sha256)
     && path.resolve(disk.file) === path.resolve(output, 'ROOT-DISK-BEFORE.json'),
   'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
-  await verifyFile(disk.file, disk.sha256, 64 * 1024 * 1024);
-  const diskBytes = await fs.readFile(disk.file);
-  need(sha(diskBytes) === disk.sha256, 'RELEASE_CAPTURE_FILE_CHANGED');
+  const diskBytes = await verifyFile(disk.file, disk.sha256, 64 * 1024 * 1024, true);
   const physical = JSON.parse(diskBytes);
   need(physical.schema === 'root-current-physical-ledger/1'
     && same(validateContext(physical.health), context)
@@ -136,9 +144,7 @@ const releaseOperations = {
 async function readPinned(ref, limit) {
   need(typeof ref?.path === 'string' && path.isAbsolute(ref.path) && digest(ref.sha256),
     'RELEASE_CAPTURE_FILE_PIN_REQUIRED');
-  await verifyFile(ref.path, ref.sha256, limit);
-  const bytes = await fs.readFile(ref.path);
-  need(sha(bytes) === ref.sha256, 'RELEASE_CAPTURE_FILE_CHANGED');
+  const bytes = await verifyFile(ref.path, ref.sha256, limit, true);
   return JSON.parse(bytes);
 }
 
@@ -251,7 +257,7 @@ async function checkReviewedDeployment(ref, initial, expected, afterTime) {
     'RELEASE_INSTALL_DEPLOYMENT_FILE_DIFFERS');
     index.delete(key);
   }
-  return snapshot;
+  return {snapshot, physical};
 }
 
 async function captureDeploymentCheckpoint({before, initial, physical, phase, call, takeSnapshot, validate}) {
@@ -320,7 +326,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
     if (next === null) {
       if (!expected || !after && deployment.snapshot) return result('conflicts_verified',observed,next);
       const validate = async ref => {
-        const snapshot = await checkReviewedDeployment(ref,initial,expected,Date.parse(observed.conflicts.completion.at));
+        const {snapshot} = await checkReviewedDeployment(ref,initial,expected,Date.parse(observed.conflicts.completion.at));
         need(snapshot.disk.manifestSHA256 === observed.conflicts.completion.manifestSHA256, 'RELEASE_CAPTURE_CHAIN_DIFFERS');
       };
       const final = after ?? await capture('AFTER-CONFLICTS',validate);
@@ -340,7 +346,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     need(same(activeContext(await call('health')),context), 'RELEASE_INSTALL_CONTEXT_CHANGED');
 
-    let pins = root;
+    let pins = root, revalidateDeployment;
     if (storedRoot) pins = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,downloadId:storedRoot.downloadId};
     if (next === 'stage') pins = {...root,releaseBaseline:{candidateSHA256:initial.candidate.sha256,
       manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256}};
@@ -359,9 +365,13 @@ export async function runReleaseInstallation({before, requests, root, deployment
     if (next === 'conflicts') {
       const validate = ref => checkReviewedDeployment(ref,initial,expected,Date.parse(observed.deploy.completion.at));
       const checkpoint = deployment.snapshot ?? await capture('DEPLOYED',validate);
-      const deployed = await validate(checkpoint);
-      pins = {...pins,manifestSHA256:deployed.disk.manifestSHA256};
+      const {snapshot, physical:deployed} = await validate(checkpoint);
+      pins = {...pins,manifestSHA256:snapshot.disk.manifestSHA256};
+      try { revalidateDeployment = proveCurrentDeployment(context, deployed.records); }
+      catch { throw Error('RELEASE_INSTALL_DEPLOYMENT_FILE_CHANGED'); }
       await verifyFile(path.join(context.gamePath,'vortex.deployment.json'),pins.manifestSHA256,LIMITS.manifestBytes);
+      try { revalidateDeployment(); }
+      catch { throw Error('RELEASE_INSTALL_DEPLOYMENT_FILE_CHANGED'); }
       intent.manifestSHA256 = pins.manifestSHA256;
     }
     const bytes = Buffer.from(JSON.stringify(intent));
@@ -371,7 +381,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
       if (error.code !== 'EEXIST') throw error;
       return result('reconciliation_required',observed,next);
     }
-    try { await call(releaseOperations[next],{...context,requestId,...pins}); }
+    try { revalidateDeployment?.(); await call(releaseOperations[next],{...context,requestId,...pins}); }
     catch { /* The original request receipt, rather than its response, determines progress. */ }
     let confirmed;
     try { confirmed = await observeReleaseChain(initial,requests,call); }

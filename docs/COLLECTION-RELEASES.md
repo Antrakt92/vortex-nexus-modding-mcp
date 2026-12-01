@@ -92,8 +92,10 @@ the reviewed file list pinned by `path` and `sha256`. The reviewed JSON has sche
 `collection-expected-deployment/1`, the `candidateSHA256`, and a `files` array.
 Each row specifies the exact game-relative `path` using `/`, the staging
 directory name `owner`, file `bytes`, and `sha256`. The runner checks the entire
-file set, owner paths, sizes, hashes and hardlink evidence. It binds the
-conflict request to that manifest and refuses a changed manifest before dispatch.
+file set, owner paths, sizes, hashes and hardlink evidence. Before dispatching
+the conflict request it checks the live manifest and each captured file
+generation on disk. Older checkpoints without file generations require one
+bounded hash per physical file. A changed deployment requires a fresh proof.
 The runner takes fresh snapshots after deployment and after the conflict scan,
 using the original disk input's reviewed preference scope. Each qualified
 checkpoint is retained and reopened on restart. A partial checkpoint never

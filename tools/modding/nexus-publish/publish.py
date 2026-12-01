@@ -148,6 +148,10 @@ def preflight(manifest, *, reconcile_existing=False):
         value = manifest[key]
         if not isinstance(value, str) or len(value) > 20000 or any(ord(c) < 32 and c not in "\r\n\t" for c in value):
             raise Blocked("Invalid action text metadata.")
+        # Reconciliation reads historical receipts and never transmits descriptions or changelogs.
+        if (not reconcile_existing or key not in {"description", "changelog"}) and any(
+                0xD800 <= ord(c) <= 0xDFFF for c in value):
+            raise Blocked("Invalid action text metadata.")
         if value != value.strip(JS_WHITESPACE):
             raise Blocked("Action text options must not contain leading/trailing ECMAScript whitespace.")
         if key == "description" and not reconcile_existing and len(value) > FILE_DESCRIPTION_LIMIT:

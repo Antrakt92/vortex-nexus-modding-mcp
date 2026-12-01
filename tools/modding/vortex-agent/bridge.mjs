@@ -353,7 +353,9 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       || args.apply !== undefined && typeof args.apply !== 'boolean')
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_REQUEST', diskDeploymentVerified: false});
     const {runPlan, createToolCaller} = await import('./session.mjs');
-    try {return localToolResult(await runPlan(args.plan, {apply: args.apply ?? false, call: createToolCaller(transport), signal, journal}));}
+    const readPreflight = signal ? createToolCaller((method, params) => cancellableRead(transport, method, params, signal)) : undefined;
+    try {return localToolResult(await runPlan(args.plan, {apply: args.apply ?? false, call: createToolCaller(transport),
+      read: readPreflight, signal, journal}));}
     catch (error) {
       const code = /^(?:INVALID_PLAN(?:_CONTEXT|_STEPS|_STEP|_SIGNAL)?|INVALID_DEPLOY_STEP|INVALID_APPLY_FLAG|DUPLICATE_REQUEST_ID|EMPTY_PLAN)$/.test(error.message)
         ? error.message : 'PLAN_VALIDATION_FAILED';
