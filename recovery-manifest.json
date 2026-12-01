@@ -3372,7 +3372,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/wire.test.mjs",
-      "sha256_lf": "65e7ae9c7842abacd9c3d80814487986afeeedb47699f9ebf7ad576eff677b2a"
+      "sha256_lf": "3a0bfe75acb7e45acd07d58960156f66b18a0ec00ec603a8c6d30cbe43c69a83"
     },
     {
       "path": "tools/modding/workspace_paths.py",
