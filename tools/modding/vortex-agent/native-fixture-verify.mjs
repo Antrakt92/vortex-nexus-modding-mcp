@@ -652,6 +652,17 @@ if (input.wizardProbe) {
       assert.equal(fs.existsSync(path.join(root, stem + requestId + '.failed.json')), false);
       assert.equal(stagedRecipe.path, path.join(root, 'staging', modId, 'collection.json'));
       assert.equal(fixtureFile(stagedRecipe.path), recipeSHA256);
+      if (probe.privateStage.releaseStatusRequired) {
+        const { planSHA256, status } = event('required-wizard-private-release-status');
+        const plan = read('release-chain-plan.json');
+        assert.equal(fixtureFile(path.join(root, 'release-chain-plan.json')), planSHA256);
+        assert.deepEqual(plan.before, {path:before.file,sha256:before.sha256});
+        assert.equal(plan.requests.stage, requestId);
+        assert.equal(plan.requests.start, input.runId + '_private_start');
+        assert.deepEqual(status, {status:'awaiting_receipt',completed:['stage'],
+          next:{step:'start',requestId:plan.requests.start}, root:{modId,downloadId:completion.downloadId,trackedReviewSHA256},
+          sessionId:null,nativeEffects:false,replayAllowed:false});
+      }
     }
     const finishAction = optional ? 'finish_without_optionals' : 'done';
     if (input.wizardRunner) {

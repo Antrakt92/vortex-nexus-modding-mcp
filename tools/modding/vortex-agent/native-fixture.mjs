@@ -449,7 +449,8 @@ async function main() {
       const reviewBytes = Buffer.from(JSON.stringify(review));
       const trackedReviewSHA256 = sha(reviewBytes);
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
-      input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256};
+      input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256,
+        releaseStatusRequired:true};
     }
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });

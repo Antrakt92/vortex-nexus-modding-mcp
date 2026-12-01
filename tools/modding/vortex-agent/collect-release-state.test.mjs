@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {collectReleaseState, finalizeReleaseCapture, recoverReleaseCapture} from './collect-release-state.mjs';
+import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture} from './collect-release-state.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 async function fixture(t, drift) {
@@ -95,10 +95,14 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
       manifestSHA256:proof.releaseBaseline.manifestSHA256},{}],
   };
   let wrongManifest = true;
+  let retained = Object.keys(requests), interlock = null;
   const call = async (name, {requestId}) => {
     assert.equal(name,'reconcile_operation');
     const key = Object.keys(requests).find(key=> requests[key]===requestId);
     const i = Object.keys(requests).indexOf(key);
+    if (!retained.includes(key)) return {protocol:'vortex-agent/1',attempt:null,completion:null,failure:null,
+      interlock,receiptIssues:[],incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,
+      terminalOperationVerified:false};
     const [operation,status,params] = operations[key];
     return {protocol:'vortex-agent/1',terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
       incompleteCompletionObserved:false,failure:null,interlock:null,receiptIssues:[],
@@ -109,6 +113,17 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   await assert.rejects(finalizeReleaseCapture({before,after,requests,call}),/CHAIN_DIFFERS/);
   await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
   wrongManifest=false;
+  retained = ['stage'];
+  assert.deepEqual(await inspectReleaseCapture({before,requests,call}), {status:'awaiting_receipt',completed:['stage'],
+    next:{step:'start',requestId:requests.start},root,sessionId:null,nativeEffects:false,replayAllowed:false});
+  await assert.rejects(finalizeReleaseCapture({before,after,requests,call}),/OPERATION_UNVERIFIED/);
+  interlock = {requestId:requests.start};
+  await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
+  interlock = null;
+  retained = ['stage','finish'];
+  await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
+  retained = Object.keys(requests);
+  assert.equal((await inspectReleaseCapture({before,requests,call})).status,'receipts_complete');
   const result = await finalizeReleaseCapture({before,after,requests,call});
   const chain = JSON.parse(await fs.readFile(result.file,'utf8'));
   assert.equal(chain.operations.conflicts.requestId,requests.conflicts);

@@ -427,7 +427,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
     boundary();
     verifyPlanClientSources();
     const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
-    const { collectReleaseState, recoverReleaseCapture } = await import(pathToFileURL(collector).href);
+    const { collectReleaseState, inspectReleaseCapture, recoverReleaseCapture } = await import(pathToFileURL(collector).href);
     const packet = contained(path.join(root, 'release-disk-input.json'));
     const manifestFile = contained(path.join(input.game, 'vortex.deployment.json'));
     fs.writeFileSync(packet, JSON.stringify({ schema: 'read-capture-disk-input/1',
@@ -448,6 +448,14 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       const scope = {gameId:G, profileId:P};
       const privateArgs = { ...context, modId:privateModId, trackedReviewSHA256 };
       const rejectedId = input.runId + '_private_stage_drift', requestId = input.runId + '_private_stage';
+      const plan = {before:{path:before.file,sha256:before.sha256}, requests:{stage:requestId,
+        start:input.runId + '_private_start', finish:input.runId + '_private_finish',
+        deploy:input.runId + '_private_deploy', conflicts:input.runId + '_private_conflicts'}};
+      const planFile = contained(path.join(root, 'release-chain-plan.json'));
+      const planHandle = fs.openSync(planFile, 'wx');
+      try { fs.writeFileSync(planHandle, JSON.stringify(plan)); fs.fsyncSync(planHandle); }
+      finally { fs.closeSync(planHandle); }
+      const planSHA256 = sha(planFile);
       const baselineError = 'COLLECTION_WIZARD_PRIVATE_RELEASE_BASELINE_DIFFERS';
       const stateSHA256 = before.releaseBaseline.stateSHA256;
       const differentState = (stateSHA256[0] === '0' ? '1' : '0') + stateSHA256.slice(1);
@@ -471,6 +479,12 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       const stagedRecipe = diskProof(path.join(input.stage, privateModId, 'collection.json'));
       must(stagedRecipe.sha256 === recipeSHA256, 'WIZARD_PRIVATE_STAGE_RECIPE_CHANGED');
       note('required-wizard-private-stage-verified', {before, rejectedId, requestId, stagedRecipe});
+      const status = await inspectReleaseCapture({ ...plan, call: (name, args) => rpc(token, name, args) });
+      must(status.status === 'awaiting_receipt' && isDeepStrictEqual(status.completed, ['stage'])
+        && status.next?.requestId === plan.requests.start && status.root?.modId === privateModId
+        && status.root.downloadId === observed.completion.downloadId && status.replayAllowed === false,
+      'WIZARD_PRIVATE_RELEASE_STATUS_UNVERIFIED');
+      note('required-wizard-private-release-status', {planSHA256, status});
     }
     verifyPlanClientSources();
     boundary();

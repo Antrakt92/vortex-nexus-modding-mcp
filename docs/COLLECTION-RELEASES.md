@@ -69,6 +69,14 @@ receipts retain the pins. Drift blocks the import rather than rebinding the
 earlier evidence. The collector does not acquire an installation lease
 or create the owning project's final before-publish plan.
 
+Before import, save a plan with the pinned `before` snapshot and all five
+`requests` IDs. After an interrupted client or a host restart, run
+`collect-release-state.mjs --inspect ABSOLUTE_PLAN PLAN_SHA256` against the
+same runtime ledger. The command checks the completed prefix and identifies the
+first request without a receipt. A failure, interlock or out-of-order receipt
+causes a refusal. This is a historical read and grants no replay permission.
+For native Start and Done, still verify the current renderer and session.
+
 After native Done, run the guarded deployment and conflict refresh, then
 capture the after state. Finalize with
 `collect-release-state.mjs --finalize ABSOLUTE_PLAN PLAN_SHA256`. The pinned plan

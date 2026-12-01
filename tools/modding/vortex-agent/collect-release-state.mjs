@@ -176,24 +176,29 @@ export async function recoverReleaseCapture({input, inputSHA256, output, candida
       stateSHA256:snapshot.stateSHA256}};
 }
 
-export async function finalizeReleaseCapture({before, after, requests, call = createToolCaller()}) {
-  const {snapshot:initial} = await validatedSnapshot(before), {snapshot:final} = await validatedSnapshot(after);
+async function observeReleaseChain(initial, requests, call) {
   const context = initial.context;
-  need(same(context, final.context) && same(initial.candidate, final.candidate)
-    && Date.parse(initial.atUTC) < Date.parse(final.atUTC), 'RELEASE_CAPTURE_PAIR_DIFFERS');
   const ids = Object.keys(releaseOperations).map(key => requests?.[key]);
   need(ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(id))
     && new Set(ids.map(id => id.toLowerCase())).size === ids.length, 'RELEASE_CAPTURE_BAD_REQUEST_IDS');
   const observed = {};
   let time = Date.parse(initial.atUTC);
+  let next = null;
   for (const [key, operation] of Object.entries(releaseOperations)) {
-    const row = await call('reconcile_operation',{requestId:requests[key]});
-    const {attempt, completion} = row;
-    need(row.protocol === 'vortex-agent/1' && row.terminalOperationVerified === true
-      && row.adapterTerminalReceiptObserved === true && row.incompleteCompletionObserved === false
-      && row.failure === null && row.interlock === null && Array.isArray(row.receiptIssues) && !row.receiptIssues.length
+    const requestId = requests[key];
+    const row = await call('reconcile_operation',{requestId});
+    const {attempt, completion} = row ?? {};
+    const clean = row?.protocol === 'vortex-agent/1' && row.incompleteCompletionObserved === false
+      && row.failure === null && row.interlock === null && Array.isArray(row.receiptIssues) && !row.receiptIssues.length;
+    if (clean && attempt === null && completion === null && row.terminalOperationVerified === false
+      && row.adapterTerminalReceiptObserved === false) {
+      next ??= key;
+      continue;
+    }
+    need(clean && next === null && row.terminalOperationVerified === true
+      && row.adapterTerminalReceiptObserved === true
       && attempt?.operation === operation && completion?.operation === operation
-      && attempt.requestId === requests[key] && completion.requestId === requests[key]
+      && attempt.requestId === requestId && completion.requestId === requestId
       && same(Object.fromEntries(CONTEXT_KEYS.map(field => [field,attempt.parameters?.[field]])), context)
       && Date.parse(attempt.at) >= time && Date.parse(completion.at) >= Date.parse(attempt.at),
     'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
@@ -204,16 +209,36 @@ export async function finalizeReleaseCapture({before, after, requests, call = cr
   const baseline = {candidateSHA256:initial.candidate.sha256,
     manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256};
   const root = ['modId','downloadId','trackedReviewSHA256'];
-  need(same(stage.attempt.parameters.releaseBaseline, baseline)
-    && stage.completion.enabled === false && start.completion.started === true
-    && finish.completion.transition === 'finished' && finish.completion.nativeTransitionVerified === true
-    && finish.attempt.parameters.startRequestId === start.attempt.requestId
-    && finish.completion.sessionId === start.completion.sessionId
-    && [start,finish,conflicts].every(row => root.every(key => row.completion[key] === stage.completion[key]))
-    && deploy.completion.deploymentPromiseResolved === true
-    && conflicts.completion.recalculationVerified === true && conflicts.completion.count === 0
-    && conflicts.completion.hasUnsolvedConflicts === false
-    && conflicts.completion.manifestSHA256 === final.disk.manifestSHA256
+  need((!stage || same(stage.attempt.parameters.releaseBaseline, baseline) && stage.completion.enabled === false)
+    && (!start || start.completion.started === true)
+    && (!finish || finish.completion.transition === 'finished' && finish.completion.nativeTransitionVerified === true
+      && finish.attempt.parameters.startRequestId === start.attempt.requestId
+      && finish.completion.sessionId === start.completion.sessionId)
+    && [start,finish,conflicts].filter(Boolean).every(row => root.every(key => row.completion[key] === stage.completion[key]))
+    && (!deploy || deploy.completion.deploymentPromiseResolved === true)
+    && (!conflicts || conflicts.completion.recalculationVerified === true && conflicts.completion.count === 0
+      && conflicts.completion.hasUnsolvedConflicts === false), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+  return {observed,next,time};
+}
+
+export async function inspectReleaseCapture({before, requests, call = createToolCaller()}) {
+  const {snapshot} = await validatedSnapshot(before);
+  const {observed,next} = await observeReleaseChain(snapshot, requests, call);
+  const stage = observed.stage?.completion;
+  return {status:next ? 'awaiting_receipt' : 'receipts_complete', completed:Object.keys(observed),
+    next:next ? {step:next,requestId:requests[next]} : null,
+    root:stage ? {modId:stage.modId,downloadId:stage.downloadId,trackedReviewSHA256:stage.trackedReviewSHA256} : null,
+    sessionId:observed.start?.completion.sessionId ?? null, nativeEffects:false, replayAllowed:false};
+}
+
+export async function finalizeReleaseCapture({before, after, requests, call = createToolCaller()}) {
+  const {snapshot:initial} = await validatedSnapshot(before), {snapshot:final} = await validatedSnapshot(after);
+  const context = initial.context;
+  need(same(context, final.context) && same(initial.candidate, final.candidate)
+    && Date.parse(initial.atUTC) < Date.parse(final.atUTC), 'RELEASE_CAPTURE_PAIR_DIFFERS');
+  const {observed,next,time} = await observeReleaseChain(initial,requests,call);
+  need(next === null, 'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
+  need(observed.conflicts.completion.manifestSHA256 === final.disk.manifestSHA256
     && time <= Date.parse(final.atUTC), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
   const unrelated = state => state.raw.profiles.filter(profile => profile.id !== context.profileId);
   need(same(unrelated(initial.state), unrelated(final.state)) && same(initial.state.otherGames,final.state.otherGames)
@@ -228,13 +253,14 @@ export async function finalizeReleaseCapture({before, after, requests, call = cr
 
 async function main(args) {
   const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
-  if (args.length === 3 && args[0] === '--finalize') {
+  if (args.length === 3 && ['--inspect','--finalize'].includes(args[0])) {
     const plan = await readPinned({path:args[1],sha256:args[2]},1024 * 1024);
-    const capturePath = await fs.realpath(plan.after.path);
+    const inspect = args[0] === '--inspect';
+    const capturePath = await fs.realpath(inspect ? plan.before.path : plan.after.path);
     const relative = path.relative(await fs.realpath(scratch), capturePath);
     need(relative && !relative.startsWith('..') && !path.isAbsolute(relative)
       && path.basename(capturePath) === 'RELEASE-STATE-AND-DISK.json', 'RELEASE_CAPTURE_OUTPUT_REFUSED');
-    return finalizeReleaseCapture(plan);
+    return inspect ? inspectReleaseCapture(plan) : finalizeReleaseCapture(plan);
   }
   const recover = args[0] === '--recover';
   if (recover) args = args.slice(1);
