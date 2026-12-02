@@ -700,7 +700,7 @@
     },
     {
       "path": "tools/modding/nexus-publish/publish.py",
-      "sha256_lf": "86b8861c6677402526c3f7212ed4530146dddb604d9e8796623149c7e47796d0"
+      "sha256_lf": "b2ba1f123622f06ed601f657e05ef539fbbea2d5f9188d3e9c56653ce735d935"
     },
     {
       "path": "tools/modding/nexus-publish/release-assets.py",
@@ -736,7 +736,7 @@
     },
     {
       "path": "tools/modding/nexus-publish/tests/test_publish.py",
-      "sha256_lf": "10853e1326a2208b07e0a654feb11cee00b227d9d0eba4dd68cf53f17bef754b"
+      "sha256_lf": "1cfcd635ed7ddaeb4cbcab395e7449c430ddb18fcc9a6ef32b36c8d520db4f7c"
     },
     {
       "path": "tools/modding/nexus-publish/tests/test_repair.py",

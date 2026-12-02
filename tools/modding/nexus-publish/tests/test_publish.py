@@ -104,6 +104,13 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(p.Blocked):
                 p.preflight({**self.m, **change})
 
+    def test_invalid_publication_metadata_is_rejected_before_hashing_the_archive(self):
+        manifest = {**self.m, "description": "x" * (p.FILE_DESCRIPTION_LIMIT + 1)}
+        with patch.object(p, "sha256", side_effect=AssertionError("archive read")) as hash_archive:
+            with self.assertRaisesRegex(p.Blocked, "at most 255 characters"):
+                p.preflight(manifest)
+        hash_archive.assert_not_called()
+
     def test_preflight_refuses_unpaired_unicode_surrogates(self):
         path = self.root / "manifest.json"
         for field in ("description", "changelog"):
