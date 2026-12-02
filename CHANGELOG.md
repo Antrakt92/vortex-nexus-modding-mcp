@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.14.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.1) | 2026-12-02 | More reliable MCP disconnect handling, collection recovery, and adapter builds |
 | [0.14.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.0) | 2026-12-01 | Verified private collection installation, deployment checkpoints, and safer recovery |
 | [0.13.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.13.0) | 2026-11-30 | Background collection wizard, private collection workflow, and refreshed dependencies |
 | [0.12.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.12.0) | 2026-11-28 | Scoped Vortex 2.11 collection wizard, stronger update and patch verification, and operation recovery fixes |
@@ -25,6 +26,31 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.14.1 — 2026-12-02
+
+### Fixed
+
+- Stop the bridge when the connection fails during initialization or while
+  it waits for output. Drain pending replies on a normal end of input.
+- Pass the reviewed download proof to Install Now for tracked collections.
+  Wait for profile transitions and a confirmed empty dialog queue before
+  continuing the relevant release steps. Resume deploy with the original ID,
+  and accept verified zero-byte files in deployment checkpoints.
+- Check private import identity before installation and stop on terminal
+  transfer failures. Use elapsed time for install settlement and enforce the
+  deadline through the final receipt.
+- Recheck package files before replacing the adapter, verify the generated
+  entrypoint, and preserve literal dollar signs in workspace paths.
+- Validate Nexus publication metadata before reading the release ZIP.
+  Reject inconsistent directory casing when generating, verifying, or
+  restoring portable recovery inventories.
+
+### Upgrade
+
+Build the adapter from the new source and reconnect the MCP client using the
+[restoration guide](docs/RESTORE.md). The adapter compatibility label remains
+1.1.0.
 
 ## 0.14.0 — 2026-12-01
 
