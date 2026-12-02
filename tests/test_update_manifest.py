@@ -86,6 +86,25 @@ class UpdateManifestTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'differs from the staged source'):
                     u.content()
 
+    def test_manifest_refuses_inconsistent_directory_case_in_git_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = ['docs/guide/first.md', 'docs/Guide/second.md']
+            for name in paths:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'fixture')
+            subprocess.run(['git', 'init', '--quiet'], cwd=root, check=True, capture_output=True)
+            oid = subprocess.check_output(['git', 'hash-object', '-w', paths[0]], cwd=root, text=True).strip()
+            for name in paths:
+                subprocess.run(['git', '-c', 'core.ignorecase=false', 'update-index', '--add',
+                                '--cacheinfo', f'100644,{oid},{name}'], cwd=root, check=True, capture_output=True)
+            staged = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root)
+            self.assertEqual(set(staged.decode().strip(chr(0)).split(chr(0))), set(paths))
+            with mock.patch.object(u, 'ROOT', root):
+                with self.assertRaisesRegex(ValueError, 'Conflicting portable recovery paths'):
+                    u.content()
+
     def test_manifest_symlink_cannot_redirect_write_or_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); repo = root / 'repo'; (repo / 'scripts').mkdir(parents=True)

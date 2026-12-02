@@ -568,11 +568,11 @@
     },
     {
       "path": "scripts/recovery.py",
-      "sha256_lf": "e31b04b126b5abddbfdbf5ede062bcf54d3912b70e2a2b9d6e5d41519f7423bb"
+      "sha256_lf": "a4b8e76b30eb4ee47a998ef41b8c6200d007953ea255420c85eff51915fad7ae"
     },
     {
       "path": "scripts/update_manifest.py",
-      "sha256_lf": "271139c910081ac093eb305659ac875dde45a1cabbd5f1616b98e2ca98be0be4"
+      "sha256_lf": "308bddd0a7d70ae0e05afa0a6857c9cb4c9371dcaa57f16a9a587e14588d555d"
     },
     {
       "path": "source-lock.json",
@@ -596,7 +596,7 @@
     },
     {
       "path": "tests/test_recovery.py",
-      "sha256_lf": "48078dec71366437fb4d2eb3a2ad14853b50a2db96385899c3d4512267d4c770"
+      "sha256_lf": "1733cd3a527eeb7d70ebd4f25b9c232ba15ca4bb8454c864291a4695d581a061"
     },
     {
       "path": "tests/test_release_metadata.py",
@@ -608,7 +608,7 @@
     },
     {
       "path": "tests/test_update_manifest.py",
-      "sha256_lf": "68e3085433c506f158408c0324b74128bec7972a347f7bfce9563551c2429b3b"
+      "sha256_lf": "e0be47289c6d46847a6df0abaf105f75a331a93e33a9dcf4ced17f33c4fb1b19"
     },
     {
       "path": "tools/modding/AGENT-TOOLS.md",

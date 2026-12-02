@@ -3,13 +3,12 @@ import argparse
 import hashlib
 from io import BytesIO
 import json
-import ntpath
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from recovery import no_links, relative
+from recovery import add_portable_path, no_links, relative
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT_SUFFIXES = {'.cjs', '.mjs', '.js', '.ts', '.tsx', '.py', '.ps1', '.json',
@@ -35,7 +34,7 @@ def content():
         raise ValueError('Stage or preserve pending source changes before regenerating the manifest')
     index = subprocess.check_output(['git', 'ls-files', '--stage', '-z'], cwd=ROOT)
     entries = {}
-    portable_names = set()
+    files, directories = set(), {}
     for record in filter(None, index.split(b'\0')):
         metadata, name = record.split(b'\t', 1)
         mode, object_id, stage = metadata.split()
@@ -46,10 +45,7 @@ def content():
             continue
         if mode not in {b'100644', b'100755'}:
             raise ValueError('Expected ordinary staged source file: ' + name)
-        normalized_name = ntpath.normcase(relative(name).as_posix())
-        if normalized_name in portable_names:
-            raise ValueError('Duplicate portable recovery path: ' + name)
-        portable_names.add(normalized_name)
+        add_portable_path(relative(name).parts, files, directories, 'Conflicting portable recovery paths')
         entries[name] = object_id
     names = sorted(entries)
     objects = BytesIO(subprocess.check_output(
