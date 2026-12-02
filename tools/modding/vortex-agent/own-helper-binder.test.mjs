@@ -95,8 +95,10 @@ const privateStageCases = [
   { title: 'does not install an import carrying a collection revision', importInfo: {ids:{revisionId:42}}, failure: 'IMPORTED_IDENTITY_CHANGED' },
   { title: 'does not install an import carrying a Nexus file ID', importInfo: {meta:{details:{fileId:42}}}, failure: 'IMPORTED_IDENTITY_CHANGED' },
   { title: 'stops polling an import reported failed by Vortex', importState: 'failed', failure: 'IMPORT_REQUIRES_USER_ATTENTION' },
+  { title: 'refuses a successful callback past the native deadline', expireDuring: 'callback', failure: 'NATIVE_TIMEOUT' },
+  { title: 'refuses a finished import first read past its settlement deadline', expireDuring: 'import-read', failure: 'IMPORT_NOT_SETTLED' },
 ];
-for (const {title,retainFlag,importInfo,importState = 'finished',failure} of privateStageCases) test(`private native stage ${title}`, async t => {
+for (const {title,retainFlag,importInfo,importState = 'finished',expireDuring,failure} of privateStageCases) test(`private native stage ${title}`, async t => {
   const root = fixtureDirectory(t, scratch, 'reviewed-stage-');
   const gamePath = path.join(root, 'game'), stagingPath = path.join(root, 'stage');
   const downloadPath = path.join(root, 'downloads'), inbox = path.join(root, 'collection-inbox');
@@ -118,9 +120,12 @@ for (const {title,retainFlag,importInfo,importState = 'finished',failure} of pri
       ...(retainFlag ? { [modId]: { enabled: false, enabledTime: 17 } } : {}),
     } }, dev: { gameId, modState: { keep: { enabled: true } } } } } };
   const events = new EventEmitter();
+  let time = 0;
+  if (expireDuring) t.mock.method(performance, 'now', () => time);
   events.on('import-downloads', ([file], cb, copy) => {
     assert.equal(file, path.join(inbox, name)); assert.equal(copy, true);
     state.persistent.downloads.files[downloadId] = { state: importState, game: [gameId], localPath: name, modInfo: importInfo };
+    if (expireDuring === 'callback') time = 45000;
     cb([downloadId]);
   });
   events.on('start-install-download', (id, options, cb) => {
@@ -138,6 +143,7 @@ for (const {title,retainFlag,importInfo,importState = 'finished',failure} of pri
   admit.revalidate = () => {};
   let terminalReads = 0;
   const stage = createPrivateCollectionStage({ getState() {
+    if (expireDuring === 'import-read' && state.persistent.downloads.files[downloadId]) time = 15000;
     if (state.persistent.downloads.files[downloadId]?.state === 'failed')
       assert.equal(++terminalReads, 1, 'a terminal transfer should not be polled again');
     return state;
@@ -173,6 +179,14 @@ for (const {title,retainFlag,importInfo,importState = 'finished',failure} of pri
   state.persistent.profiles.dev.modState[modId] = { enabled: true };
   await assert.rejects(apply(), /ROOT_NOT_DISABLED/);
   delete state.persistent.profiles.dev.modState[modId];
+  for (const [file, code] of [
+    [path.join(stagingPath, modId + '.installing'), 'ROOT_COLLISION'],
+    [path.join(downloadPath, name + '.part'), 'DOWNLOAD_COLLISION'],
+  ]) {
+    fs.mkdirSync(file);
+    try { await assert.rejects(apply(), { message: 'COLLECTION_WIZARD_PRIVATE_' + code }); }
+    finally { fs.rmdirSync(file); }
+  }
   assert.equal(effectCount, 0);
   const result = await apply();
   assert.equal(result.enabled, false);

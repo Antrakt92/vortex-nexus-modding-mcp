@@ -126,6 +126,19 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
   return { validate, verifyFiles, targets, rules, review, profilesBefore, votesBefore, proveReused };
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function waitForObservation(read, now, pause, timeoutMs, pollMs, timeoutCode) {
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    need(now() < deadline, timeoutCode);
+    const result = read();
+    const remaining = deadline - now();
+    need(remaining > 0, timeoutCode);
+    if (result !== undefined) return result;
+    await pause(Math.min(pollMs, Math.ceil(remaining)));
+  }
+}
+
 // Create this once at extension startup. Vortex 2.11 retains remote revision
 // metadata on its InstallDriver between sessions, even after the wizard closes.
 function createPrivateCollectionStart(api, selectors, voteGuard) {
@@ -156,40 +169,46 @@ function createPrivateCollectionStart(api, selectors, voteGuard) {
     fresh = false;
   });
 
-  return async function start(args, prepared, effect, beforeCompletion, { waitMs = 15000 } = {}) {
+  return async function start(args, prepared, effect, beforeCompletion, onRelease, {
+    waitMs = 15000, now = () => performance.now(), pause = sleep,
+  } = {}) {
     need(voteGuard && fresh && !inFlight, 'FRESH_DRIVER_REQUIRED');
     const ticket = { gameId: args.gameId, modId: args.modId, dispatching: false,
       resumeEvents: 0, startedEvents: 0, interfered: false };
     inFlight = ticket;
-    let lease;
+    let lease, observeVote = true;
+    onRelease(() => {
+      try { lease?.release(); } finally { inFlight = undefined; }
+    });
+    const verify = () => {
+      const observed = lease.observe();
+      const state = api.getState();
+      const session = state.session?.collections?.activeSession;
+      need(matchesPrivateOrigin(state, selectors, args)
+        && isDeepStrictEqual(state.persistent.collections?.pendingVotes, prepared.votesBefore),
+      'ACTIVATION_CONTEXT_CHANGED');
+      const profiles = structuredClone(state.persistent.profiles);
+      const ownFlag = profiles[args.profileId]?.modState?.[args.modId];
+      if (ownFlag) {
+        const beforeFlag = prepared.profilesBefore[args.profileId].modState?.[args.modId];
+        if (beforeFlag === undefined) delete profiles[args.profileId].modState[args.modId];
+        else profiles[args.profileId].modState[args.modId] = beforeFlag;
+      }
+      need(isDeepStrictEqual(profiles, prepared.profilesBefore), 'ACTIVATION_PROFILE_DRIFT');
+      need(observed.armed && !ticket.interfered && !observed.validationFailed && observed.rejected <= 1
+        && ticket.resumeEvents === 1 && ticket.startedEvents <= 1, 'ACTIVATION_EVENT_DRIFT');
+      if (session === undefined) return undefined;
+      need(ticket.startedEvents === 1 && observed.rejected === 1 && ownFlag?.enabled === true
+        && session.gameId === args.gameId && session.profileId === args.profileId
+        && session.collectionId === args.modId && typeof session.sessionId === 'string' && session.sessionId.length > 0
+        && session.totalRequired === prepared.targets.length && session.totalOptional === 0,
+      'ACTIVATION_SESSION_CHANGED');
+      return session.sessionId;
+    };
+    let sessionId;
     try {
-      const verify = () => {
-        const observed = lease.observe();
-        const state = api.getState();
-        const session = state.session?.collections?.activeSession;
-        need(matchesPrivateOrigin(state, selectors, args)
-          && isDeepStrictEqual(state.persistent.collections?.pendingVotes, prepared.votesBefore),
-        'ACTIVATION_CONTEXT_CHANGED');
-        const profiles = structuredClone(state.persistent.profiles);
-        const ownFlag = profiles[args.profileId]?.modState?.[args.modId];
-        if (ownFlag) {
-          const beforeFlag = prepared.profilesBefore[args.profileId].modState?.[args.modId];
-          if (beforeFlag === undefined) delete profiles[args.profileId].modState[args.modId];
-          else profiles[args.profileId].modState[args.modId] = beforeFlag;
-        }
-        need(isDeepStrictEqual(profiles, prepared.profilesBefore), 'ACTIVATION_PROFILE_DRIFT');
-        need(!ticket.interfered && !observed.validationFailed && observed.rejected <= 1
-          && ticket.resumeEvents === 1 && ticket.startedEvents <= 1, 'ACTIVATION_EVENT_DRIFT');
-        if (session === undefined) return undefined;
-        need(ticket.startedEvents === 1 && observed.rejected === 1 && ownFlag?.enabled === true
-          && session.gameId === args.gameId && session.profileId === args.profileId
-          && session.collectionId === args.modId && typeof session.sessionId === 'string'
-          && session.totalRequired === prepared.targets.length && session.totalOptional === 0,
-        'ACTIVATION_SESSION_CHANGED');
-        return session.sessionId;
-      };
       await effect(() => {
-        lease = voteGuard.arm(state => !ticket.interfered && ticket.resumeEvents === 1
+        lease = voteGuard.arm(state => observeVote && !ticket.interfered && ticket.resumeEvents === 1
           && state.session?.collections?.activeSession === undefined
           && matchesPrivateOrigin(state, selectors, args));
         try {
@@ -203,27 +222,20 @@ function createPrivateCollectionStart(api, selectors, voteGuard) {
         need(fresh && inFlight === ticket, 'FRESH_DRIVER_REQUIRED');
         prepared.validate();
       });
-      const deadline = performance.now() + waitMs;
-      let sessionId = verify();
-      while (!sessionId) {
-        need(performance.now() < deadline, 'ACTIVATION_SESSION_TIMEOUT');
-        await new Promise(resolve => setTimeout(resolve, 100));
-        sessionId = verify();
-      }
-      beforeCompletion(() => need(verify() === sessionId, 'ACTIVATION_SESSION_CHANGED'));
-      return { modId: args.modId, downloadId: args.downloadId,
-        trackedReviewSHA256: args.trackedReviewSHA256, sessionId, started: true,
-        rejectedUnaddressableVote: true, requiredCount: prepared.targets.length, installationCompleted: false };
+      sessionId = await waitForObservation(verify, now, pause, waitMs, 100, 'ACTIVATION_SESSION_TIMEOUT');
     } finally {
-      lease?.release();
-      inFlight = undefined;
+      observeVote = false;
     }
+    beforeCompletion(() => need(verify() === sessionId, 'ACTIVATION_SESSION_CHANGED'));
+    return { modId: args.modId, downloadId: args.downloadId,
+      trackedReviewSHA256: args.trackedReviewSHA256, sessionId, started: true,
+      rejectedUnaddressableVote: true, requiredCount: prepared.targets.length, installationCompleted: false };
   };
 }
 
-async function finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion, {
+async function finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion, onRelease, {
   getDocument = () => typeof document === 'object' ? document : null, inspectDOM = inspect, waitMs = 10000,
-  controlWaitMs = 2500,
+  controlWaitMs = 2500, now = () => performance.now(), pause = sleep,
 } = {}) {
   need(binding?.sessionId === args.sessionId && binding.gameId === args.gameId
     && binding.profileId === args.profileId && binding.modId === args.modId
@@ -276,16 +288,13 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     return {button:matches && view.buttons[0].enabled === true ? view.candidate?.element : undefined,
       pending:view.reason === 'wizard_not_visible' || matches && view.buttons[0].enabled === false};
   }
-  const controlDeadline = performance.now() + controlWaitMs;
-  let observed = control();
-  while (observed.pending && performance.now() < controlDeadline) {
-    await new Promise(resolve => setTimeout(resolve, 50));
+  const { button } = await waitForObservation(() => {
     verifyContext();
     const current = collections().activeSession;
     need(matchesSession(current) && completedSessionProof(current) === snapshot, 'FINISH_CONTROL_CHANGED');
-    observed = control();
-  }
-  const {button} = observed;
+    const observed = control();
+    return observed.pending ? undefined : observed;
+  }, now, pause, controlWaitMs, 50, 'FINISH_CONTROL_UNVERIFIED');
   need(button, 'FINISH_CONTROL_UNVERIFIED');
   const revalidateFiles = () => { prepared.verifyFiles(); plan.revalidate(); reused.revalidate(); patches(); };
   function validate() {
@@ -300,36 +309,29 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   const onClose = (game, mod) => {
     if (dispatched && game === args.gameId && mod === args.modId) closeEvents++;
   };
+  onRelease(() => api.events.removeListener('did-install-collection', onClose));
   api.events.on('did-install-collection', onClose);
-  try {
-    await effect(() => { dispatched = true; button.click(); }, validate);
-    function finished() {
-      verifyContext();
-      const current = collections();
-      if (current.activeSession !== undefined) {
-        need(matchesSession(current.activeSession)
-          && completedSessionProof(current.activeSession) === snapshot, 'FINISH_SESSION_CHANGED');
-        return false;
-      }
-      const history = current.sessionHistory?.[args.sessionId];
-      need(closeEvents === 1 && current.lastActiveSessionId === args.sessionId
-        && matchesSession(history) && completedSessionProof(history) === snapshot, 'FINISH_HISTORY_UNVERIFIED');
-      return dom().status === 'idle';
+  await effect(() => { dispatched = true; button.click(); }, validate);
+  function finished() {
+    verifyContext();
+    const current = collections();
+    if (current.activeSession !== undefined) {
+      need(matchesSession(current.activeSession)
+        && completedSessionProof(current.activeSession) === snapshot, 'FINISH_SESSION_CHANGED');
+      return false;
     }
-    const deadline = performance.now() + waitMs;
-    while (!finished()) {
-      need(performance.now() < deadline, 'FINISH_TIMEOUT');
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    beforeCompletion(() => {
-      revalidateFiles();
-      need(finished(), 'FINISH_HISTORY_UNVERIFIED');
-    });
-    return { modId: args.modId, downloadId: args.downloadId, trackedReviewSHA256: args.trackedReviewSHA256,
-      sessionId: args.sessionId, nativeTransitionVerified: true, transition: 'finished' };
-  } finally {
-    api.events.removeListener('did-install-collection', onClose);
+    const history = current.sessionHistory?.[args.sessionId];
+    need(closeEvents === 1 && current.lastActiveSessionId === args.sessionId
+      && matchesSession(history) && completedSessionProof(history) === snapshot, 'FINISH_HISTORY_UNVERIFIED');
+    return dom().status === 'idle';
   }
+  await waitForObservation(() => finished() ? true : undefined, now, pause, waitMs, 100, 'FINISH_TIMEOUT');
+  beforeCompletion(() => {
+    revalidateFiles();
+    need(finished(), 'FINISH_HISTORY_UNVERIFIED');
+  });
+  return { modId: args.modId, downloadId: args.downloadId, trackedReviewSHA256: args.trackedReviewSHA256,
+    sessionId: args.sessionId, nativeTransitionVerified: true, transition: 'finished' };
 }
 
 module.exports = { matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,

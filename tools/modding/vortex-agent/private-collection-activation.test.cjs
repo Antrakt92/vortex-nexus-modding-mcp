@@ -10,7 +10,7 @@ const { createPrivateCollectionStart, finishPrivateCollection, privateRootDownlo
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { resolveDownload } = require('./download-identity.cjs');
 
-function fixture({ dropVote = false, changeOtherProfile = false } = {}) {
+function fixture({ dropVote = false, changeOtherProfile = false, scheduleStart = queueMicrotask } = {}) {
   const args = { gameId: 'cyberpunk2077', profileId: 'live', modId: 'LocalRoot', downloadId: 'download',
     trackedReviewSHA256: 'a'.repeat(64) };
   const { gameId, profileId, modId, downloadId } = args;
@@ -22,13 +22,13 @@ function fixture({ dropVote = false, changeOtherProfile = false } = {}) {
   const events = new EventEmitter();
   const api = { getState: () => state, events };
   const selectors = { activeGameId: () => gameId, activeProfileId: () => profileId };
-  let voteCheck, resumeCalls = 0, complete = null, completionChecks = 0;
+  let voteCheck, resumeCalls = 0, complete = null, completionChecks = 0, releaseStart;
   const guard = createPrivateCollectionVoteGuard({ registerActionCheck: (_, check) => { voteCheck = check; } });
   events.on('resume-collection', (actualGame, actualOwner) => {
     assert.equal(actualGame, gameId);
     assert.equal(actualOwner, modId);
     resumeCalls++;
-    queueMicrotask(() => {
+    scheduleStart(() => {
       if (!dropVote) assert.equal(voteCheck(state, { type: 'SET_REVISION_PENDING_VOTE',
         payload: { revisionId: undefined, collectionSlug: undefined, revisionNumber: undefined, time: 1 } }), false);
       events.emit('will-install-collection', gameId, modId);
@@ -42,8 +42,10 @@ function fixture({ dropVote = false, changeOtherProfile = false } = {}) {
   const prepared = { targets: [{}, {}], votesBefore: undefined,
     profilesBefore: structuredClone(profiles), validate() { completionChecks++; } };
   return {
-    args, api, selectors, prepared, events, state, start: () => start(args, prepared, async (run, check) => { check(); run(); },
-      check => { complete = check; }, { waitMs: 500 }),
+    args, api, selectors, prepared, events, state,
+    start: options => start(args, prepared, async (run, check) => { check(); run(); },
+      check => { complete = check; }, cleanup => { releaseStart = cleanup; }, { waitMs: 500, ...options }),
+    releaseStart: () => releaseStart?.(),
     get resumeCalls() { return resumeCalls; },
     get completionChecks() { return completionChecks; },
     verifyCompletion: () => complete(),
@@ -60,7 +62,24 @@ test('native resume binds the one suppressed vote and exact active session befor
   assert.doesNotThrow(f.verifyCompletion);
   f.state.session.collections.activeSession.profileId = 'dev';
   assert.throws(f.verifyCompletion, /ACTIVATION_SESSION_CHANGED/);
+  f.state.session.collections.activeSession.profileId = f.args.profileId;
+  f.events.emit('will-install-collection', f.args.gameId, f.args.modId);
+  assert.throws(f.verifyCompletion, /ACTIVATION_EVENT_DRIFT/);
+  f.releaseStart();
   await assert.rejects(f.start(), /FRESH_DRIVER_REQUIRED/);
+  assert.equal(f.resumeCalls, 1);
+});
+
+test('private activation refuses a session that only becomes visible at the observation deadline', async t => {
+  let completeStart;
+  const f = fixture({ scheduleStart: complete => { completeStart = complete; } });
+  t.after(f.releaseStart);
+  let time = 0;
+  await assert.rejects(f.start({ waitMs: 20, now: () => time, async pause(delay) {
+    assert.equal(delay, 20);
+    completeStart();
+    time += delay;
+  } }), /ACTIVATION_SESSION_TIMEOUT/);
   assert.equal(f.resumeCalls, 1);
 });
 
@@ -89,9 +108,11 @@ test('local root admits the exact owned archive with an unresolvable catalog hin
   assert.equal(privateRootDownloadProjection(state, args).ambiguous, true);
 });
 
-async function finishFixture() {
+async function finishFixture({ scheduleFinish = run => run() } = {}) {
   const f = fixture();
   const start = await f.start();
+  f.verifyCompletion();
+  f.releaseStart();
   const { gameId, modId } = f.args;
   const active = f.state.session.collections.activeSession;
   const rules = new Map(), bindings = [];
@@ -108,23 +129,26 @@ async function finishFixture() {
   f.state.session.notifications = { dialogs: [] };
   f.prepared.verifyFiles = () => {};
   f.prepared.proveReused = async () => ({ owners: new Map(), revalidate() {} });
-  let shown = true, clicks = 0, completion;
+  let shown = true, clicks = 0, completion, releaseFinish;
   const view = { status: 'observed', phase: 'finish', name: 'Private Collection', revisionLabel: 'Revision 0',
     buttons: [{ action: 'done', enabled: true }],
     candidate: { element: { click() {
       clicks++;
-      f.events.emit('did-install-collection', gameId, modId);
-      Object.assign(f.state.session.collections, { activeSession: undefined, lastActiveSessionId: active.sessionId,
-        sessionHistory: { [active.sessionId]: active } });
-      shown = false;
+      scheduleFinish(() => {
+        f.events.emit('did-install-collection', gameId, modId);
+        Object.assign(f.state.session.collections, { activeSession: undefined, lastActiveSessionId: active.sessionId,
+          sessionHistory: { [active.sessionId]: active } });
+        shown = false;
+      });
     } } } };
   const binding = { ...f.args, sessionId: start.sessionId, prepared: f.prepared,
     plan: { bindings, rules, augmentedRules: rules, patches: [], revalidate() {} } };
   return { ...f, active, view, get clicks() { return clicks; }, validate: () => completion(),
-    finish: (override = {}) => finishPrivateCollection(f.api, f.selectors, { renderModName: () => 'Private Collection' },
+    releaseFinish: () => releaseFinish?.(),
+    finish: (override = {}, options) => finishPrivateCollection(f.api, f.selectors, { renderModName: () => 'Private Collection' },
       { ...f.args, sessionId: start.sessionId, ...override }, binding,
       async (run, check) => { check(); run(); }, check => { completion = check; },
-      { inspectDOM: () => shown ? view : { status: 'idle' } }) };
+      cleanup => { releaseFinish = cleanup; }, { inspectDOM: () => shown ? view : { status: 'idle' }, ...options }) };
 }
 
 test('private Done requires the exact completed start session and observes native history', async () => {
@@ -171,6 +195,45 @@ test('private Done waits for the mounted control to become visible and enabled',
   f.view.buttons[0].enabled = true;
   assert.equal((await finishing).transition,'finished');
   assert.equal(f.clicks,1);
+});
+
+test('private Done refuses a control that first becomes visible at the observation deadline', async t => {
+  const f = await finishFixture();
+  t.after(f.releaseFinish);
+  f.view.buttons[0].enabled = false;
+  let time = 0;
+  await assert.rejects(f.finish({}, { controlWaitMs: 20, now: () => time, async pause(delay) {
+    assert.equal(delay, 20);
+    f.view.buttons[0].enabled = true;
+    time += delay;
+  } }), /FINISH_CONTROL_UNVERIFIED/);
+  assert.equal(f.clicks, 0);
+});
+
+test('private Done cannot certify a native closure first observed at the deadline', async t => {
+  let completeFinish;
+  const f = await finishFixture({ scheduleFinish: complete => { completeFinish = complete; } });
+  t.after(f.releaseFinish);
+  let time = 0;
+  await assert.rejects(f.finish({}, { waitMs: 20, now: () => time, async pause(delay) {
+    assert.equal(delay, 20);
+    completeFinish();
+    time += delay;
+  } }), /FINISH_TIMEOUT/);
+  assert.equal(f.clicks, 1);
+});
+
+test('private Done observes another matching close through the final receipt verification', async () => {
+  const f = await finishFixture();
+  assert.equal(f.events.listenerCount('did-install-collection'), 0);
+  assert.equal((await f.finish()).transition, 'finished');
+  assert.equal(f.events.listenerCount('did-install-collection'), 1);
+  try {
+    assert.doesNotThrow(f.validate);
+    f.events.emit('did-install-collection', f.args.gameId, f.args.modId);
+    assert.throws(f.validate, /FINISH_HISTORY_UNVERIFIED/);
+  } finally { f.releaseFinish(); }
+  assert.equal(f.events.listenerCount('did-install-collection'), 0);
 });
 
 test('reviewed private reuse pins the full tree and the historical archive owner', async t => {

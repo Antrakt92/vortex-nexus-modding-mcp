@@ -84,6 +84,25 @@ test('MCP initialize gate applies to the local tool and preserves request IDs', 
   assert.equal(result.id, 42); assert.equal(result.result.structuredContent.status, 'ok'); assert.equal(calls, 7);
 });
 
+test('session inventory preserves capped rows and discards an oversized adapter reply', async () => {
+  const mods = Array.from({length: 500}, (_, i) => ({id: 'mod-' + i}));
+  const downloads = Array.from({length: 501}, (_, i) => ({id: 'download-' + i}));
+  const reply = await clientRemote('tools/call', {name: 'inspect_session'}, async (_method, {name}) => {
+    if (name === 'health') return content(health());
+    if (name === 'list_mods') return content(mods);
+    if (name === 'list_downloads') return content(downloads);
+    return content([]);
+  });
+  assert.equal(reply.isError, true);
+  assert.equal(reply.structuredContent.status, 'partial');
+  assert.deepEqual(reply.structuredContent.errors, [
+    {tool: 'list_mods', code: 'INVENTORY_LIMIT_REACHED'},
+    {tool: 'list_downloads', code: 'INVALID_INVENTORY_RESPONSE'},
+  ]);
+  assert.deepEqual(reply.structuredContent.results.list_mods, mods);
+  assert.equal(reply.structuredContent.results.list_downloads, undefined);
+});
+
 test('diagnostic CLI opts in, returns nonzero for partial and rejects unrelated flags', async () => {
   const names = [], output = [];
   const code = await main(['inspect', '--diagnostics'], {call: async name => {

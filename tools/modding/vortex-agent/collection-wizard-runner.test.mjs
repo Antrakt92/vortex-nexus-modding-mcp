@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runCollectionWizard} from './collection-wizard-runner.mjs';
 import {clientRemote} from './bridge.mjs';
+import receipts from './receipts.cjs';
 
 const context = {gameId: 'cyberpunk2077', profileId: 'fixture', gamePath: 'F:/fixture/game',
   stagingPath: 'F:/fixture/staging', downloadPath: 'F:/fixture/download',
@@ -29,11 +30,15 @@ function fixture() {
         assert.equal(action, state.phase);
         assert.equal(records.has(requestId), false);
         writes.push(action);
-        const record = {...unused, attempt: {operation, parameters: structuredClone(input)}};
+        const common = {protocol: 'vortex-agent/1', receiptVersion: receipts.VERSION, operation, requestId,
+          gameId: input.gameId, profileId: input.profileId, at: '2026-01-01T00:00:00.000Z'};
+        const record = {...unused, attempt: {...common, parameters: structuredClone(input)}};
         records.set(requestId, record);
         if (!state.hold) {
           Object.assign(record, {terminalOperationVerified: true, adapterTerminalReceiptObserved: true,
-            completion: {operation, requestId, action, nativeTransitionVerified: true,
+            completion: {...common, ...state.identity, action, nativeTransitionVerified: true,
+              trackedReviewSHA256: input.trackedReviewSHA256, verificationRequired: receipts.VERIFICATION,
+              operationCompleted: true, diskDeploymentVerified: false,
               transition: action === 'install_now' ? 'started' : 'finished'}});
           state.phase = action === 'install_now' ? 'done' : 'closed';
         }
@@ -109,6 +114,29 @@ test('uncertain native acceptance halts both the immediate run and subsequent re
   assert.equal((await runCollectionWizard(args, f)).code, 'WIZARD_EFFECT_UNVERIFIED');
   assert.equal((await runCollectionWizard(args, f)).code, 'WIZARD_RECEIPT_UNCERTAIN');
   assert.deepEqual(f.writes, ['install_now']);
+});
+
+test('a contradictory terminal wizard receipt blocks Done even if the host marks it verified', async () => {
+  for (const change of [
+    record => {record.attempt.requestId = 'wrong_attempt';},
+    record => {record.completion.profileId = 'wrong-profile';},
+    record => {record.completion.revisionId++;},
+    record => {record.completion.archiveId = 'wrong-archive';},
+    record => {record.completion.trackedReviewSHA256 = 'a'.repeat(64);},
+    record => {record.completion.diskDeploymentVerified = true;},
+  ]) {
+    const f = fixture();
+    const call = async (name, input) => {
+      const value = await f.call(name, input);
+      if (name === operation && input.action === 'install_now') change(f.records.get(input.requestId));
+      return value;
+    };
+    const result = await runCollectionWizard(args, {call});
+    assert.equal(result.code, 'WIZARD_EFFECT_UNVERIFIED');
+    assert.deepEqual(result.verified, []);
+    assert.equal((await runCollectionWizard(args, f)).code, 'WIZARD_RECEIPT_UNCERTAIN');
+    assert.deepEqual(f.writes, ['install_now']);
+  }
 });
 
 test('a native dialog pauses after verified Install Now and can be resumed with the same IDs', async () => {

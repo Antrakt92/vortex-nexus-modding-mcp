@@ -1,5 +1,6 @@
 import {isDeepStrictEqual} from 'node:util';
 import {validateContext} from './plan-contract.mjs';
+import receipts from './receipts.cjs';
 
 const operation = 'advance_collection_wizard';
 const identityKeys = ['modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber'];
@@ -38,9 +39,7 @@ async function receipt(call, args) {
   const {attempt, completion} = record;
   if (record.terminalOperationVerified === true && record.adapterTerminalReceiptObserved === true
     && attempt?.operation === operation && isDeepStrictEqual(attempt.parameters, args)
-    && completion?.operation === operation && completion.requestId === args.requestId
-    && completion.action === args.action && completion.nativeTransitionVerified === true
-    && completion.transition === (args.action === 'install_now' ? 'started' : 'finished')) return 'verified';
+    && receipts.validCompletion(completion, attempt)) return 'verified';
   return 'held';
 }
 
