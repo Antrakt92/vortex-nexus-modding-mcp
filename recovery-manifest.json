@@ -1116,15 +1116,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/install-settlement.cjs",
-      "sha256_lf": "ac576dd4492b1e8e32a4695eaed8503aaa41d037f0725357f4a1a354f0801b58"
+      "sha256_lf": "d15c3dfb4727a821700986f10d5ff0846f6c0a2f8f61e6127dc02c5fbad145f7"
     },
     {
       "path": "tools/modding/vortex-agent/install-settlement.md",
-      "sha256_lf": "83b6286157aeca7f414794c67be8461467ff4f5fe4c8e488ffc1ac2a2aff5b7c"
+      "sha256_lf": "9c9d7dfbf54390e85eec1a336c1f0df7fae00d3156bc965eaa4c691263ac0a10"
     },
     {
       "path": "tools/modding/vortex-agent/install-settlement.test.cjs",
-      "sha256_lf": "76ddb2d97370a6ce2f8422745291b81931bf79f9c33fd45f6d2c3beedeff18b9"
+      "sha256_lf": "0f23b70bc47e450013fe4f043dfb32c385d0ad1c1c853318970ae074e15f6f30"
     },
     {
       "path": "tools/modding/vortex-agent/install.test.py",

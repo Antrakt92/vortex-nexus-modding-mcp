@@ -156,7 +156,9 @@ async function waitForInstallSettlement(options = {}) {
         // the pre-guard result when its flags or record changed in that interval.
         current = observe(await bounded(read, 'read'));
         if (current.ready) {
+          timeLeft();
           emit({ phase: 'install_settlement_ready', ...current, waiting: [] });
+          timeLeft();
           return current;
         }
       }
