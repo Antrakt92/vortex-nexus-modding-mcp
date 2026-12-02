@@ -249,7 +249,7 @@ async function checkReviewedDeployment(ref, initial, expected, afterTime) {
     const relative = typeof entry?.path === 'string' ? entry.path.split('/') : [];
     need(relative.length && relative.every(part => part && !/[\\:\x00-\x1f]/.test(part) && !['.','..'].includes(part))
       && typeof entry.owner === 'string' && entry.owner && !/[\\/:\x00-\x1f]/.test(entry.owner)
-      && !['.','..'].includes(entry.owner) && digest(entry.sha256) && Number.isSafeInteger(entry.bytes) && entry.bytes > 0,
+      && !['.','..'].includes(entry.owner) && digest(entry.sha256) && Number.isSafeInteger(entry.bytes) && entry.bytes >= 0,
     'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
     const key = path.join(...relative).toLowerCase(), row = index.get(key);
     need(row?.game === path.join(gamePath,...relative) && row.stage === path.join(stagingPath,entry.owner,...relative)
@@ -350,12 +350,17 @@ export async function runReleaseInstallation({before, requests, root, deployment
     if (storedRoot) pins = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,downloadId:storedRoot.downloadId};
     if (next === 'stage') pins = {...root,releaseBaseline:{candidateSHA256:initial.candidate.sha256,
       manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256}};
+    const activity = next === 'finish' || next === 'deploy'
+      ? await call('wait_for_collection_activity',{...scope,timeoutMs:1}) : null;
+    const queue = activity?.nativeDialog;
+    const count = queue?.available === true && Number.isSafeInteger(queue.count) && queue.count >= 0 ? queue.count : null;
+    if (count !== null && count > 0) return result('dialog_pending',observed,next);
+    if (next === 'deploy' && count === null) return result('deployment_readiness_unavailable',observed,next);
     if (next === 'finish') {
-      const {collectionSession, nativeDialog, renderer} = await call('wait_for_collection_activity',{...scope,timeoutMs:1});
+      const {collectionSession, renderer} = activity ?? {};
       const counts = collectionSession?.counters;
-      if (nativeDialog?.available === true && nativeDialog.count > 0) return result('dialog_pending',observed,next);
       if (collectionSession?.available !== true || collectionSession.present !== true || collectionSession.stalled !== false
-        || nativeDialog?.available !== true || nativeDialog.count !== 0 || renderer?.prompts?.done !== true
+        || count !== 0 || renderer?.prompts?.done !== true
         || !(counts?.totalRequired > 0 && counts.installedCount === counts.totalRequired
           && counts.ignoredCount === 0 && counts.failedCount === 0 && counts.totalOptional === 0))
         return result('waiting_for_members',observed,next);

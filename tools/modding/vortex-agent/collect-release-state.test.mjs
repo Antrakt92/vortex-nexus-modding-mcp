@@ -7,7 +7,7 @@ import test from 'node:test';
 import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation} from './collect-release-state.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
-async function fixture(t, drift) {
+async function fixture(t, drift, payload = 'x') {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'release-capture-'));
   t.after(() => fs.rm(temp,{recursive:true,force:true}));
   const context = {
@@ -22,7 +22,7 @@ async function fixture(t, drift) {
     context.filesystemIds[key] = `${info.dev}:${info.ino}`;
   }
   const game = path.join(temp,'managed'), stage = path.join(context.stagingPath,'owner','managed');
-  await fs.writeFile(stage,'x');
+  await fs.writeFile(stage,payload);
   await fs.link(stage,game);
   const managed = await fs.lstat(game,{bigint:true});
   const manifest = path.join(temp,'vortex.deployment.json');
@@ -55,7 +55,7 @@ async function fixture(t, drift) {
       const file = path.join(output,'ROOT-DISK-BEFORE.json');
       const data = JSON.stringify({schema:'root-current-physical-ledger/1',health:context,
         manifestSHA256:sha('test manifest'),records:[{game,stage,nodeId:`${managed.dev}:${managed.ino}`,
-          bytes:1,sha256:sha('x'),links:2}],noManagedWrites:true,
+          bytes:Buffer.byteLength(payload),sha256:sha(payload),links:2}],noManagedWrites:true,
         sourceProof:input,sourceProofSHA256:inputSHA256});
       await fs.writeFile(file,data);
       return {file,sha256:sha(data),status:'captured',noManagedWrites:true,health:context,manifestPairs:1};
@@ -161,9 +161,11 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   await assert.rejects(finalizeReleaseCapture({before,after:mismatchedAfter,requests,call}), /DISK_CONTEXT_DIFFERS/);
 });
 
-for (const mode of ['manual checkpoints','automatic checkpoints','missing receipt']) test(`release recovery with ${mode}`, async t => {
+for (const mode of ['manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
+  'unavailable deployment dialog queue','missing receipt']) test(`release recovery with ${mode}`, async t => {
   const lostBeforeReceipt = mode === 'missing receipt';
-  const {args,output,game} = await fixture(t);
+  const payload = mode === 'empty managed file' ? '' : 'x';
+  const {args,output,game} = await fixture(t,undefined,payload);
   const proof = await collectReleaseState(args);
   const before = {path:proof.file,sha256:proof.sha256};
   const {context,atUTC} = JSON.parse(await fs.readFile(before.path,'utf8'));
@@ -180,11 +182,13 @@ for (const mode of ['manual checkpoints','automatic checkpoints','missing receip
   };
   const recorded = new Map(), writes = [];
   let membersReady = false;
+  let deployDialog = mode === 'pending deployment dialog' ? {available:true,count:1} : null;
   const call = async (name, parameters) => {
     if (name === 'health') return args.call(name);
     if (name === 'wait_for_collection_activity') return {collectionSession:{available:true,present:true,stalled:false,counters:{
       totalRequired:1,installedCount:membersReady ? 1 : 0,failedCount:0,ignoredCount:0,totalOptional:0}},
-    nativeDialog:{available:true,count:0},renderer:{prompts:{done:membersReady}}};
+    nativeDialog:writes.includes('finish') && deployDialog ? deployDialog : {available:true,count:0},
+    renderer:{prompts:{done:membersReady}}};
     const empty = {protocol:'vortex-agent/1',attempt:null,completion:null,failure:null,interlock:null,receiptIssues:[],
       incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,terminalOperationVerified:false};
     const id = parameters.requestId;
@@ -215,6 +219,26 @@ for (const mode of ['manual checkpoints','automatic checkpoints','missing receip
     assert.deepEqual(await runReleaseInstallation(options),first);
     assert.equal((await runReleaseInstallation({...options,restartConfirmed:true})).status,'waiting_for_members');
     membersReady = true;
+    if (mode === 'pending deployment dialog') {
+      assert.deepEqual(await runReleaseInstallation(options),{status:'dialog_pending',completed:['stage','start','finish'],
+        next:{step:'deploy',requestId:requests.deploy},replayAllowed:false});
+      assert.deepEqual(writes,['stage','start','finish']);
+      await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.deploy}.json`)),{code:'ENOENT'});
+      deployDialog = null;
+    }
+    if (mode === 'unavailable deployment dialog queue') {
+      deployDialog = {available:false,count:null};
+      const held = {status:'deployment_readiness_unavailable',completed:['stage','start','finish'],
+        next:{step:'deploy',requestId:requests.deploy},replayAllowed:false};
+      assert.deepEqual(await runReleaseInstallation(options),held);
+      for (const count of [null, -1, 0.5, '0', '1']) {
+        deployDialog = {available:true,count};
+        assert.deepEqual(await runReleaseInstallation(options),held);
+      }
+      assert.deepEqual(writes,['stage','start','finish']);
+      await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.deploy}.json`)),{code:'ENOENT'});
+      deployDialog = null;
+    }
     assert.equal((await runReleaseInstallation(options)).status,'deployment_receipt_ready');
     assert.equal((await runReleaseInstallation(options)).next.step,'conflicts');
     assert.deepEqual(writes,['stage','start','finish','deploy']);
@@ -225,7 +249,7 @@ for (const mode of ['manual checkpoints','automatic checkpoints','missing receip
       return {path:file,sha256:sha(bytes)};
     }
     const expected = {schema:'collection-expected-deployment/1',candidateSHA256:proof.releaseBaseline.candidateSHA256,
-      files:[{path:'managed',owner:'owner',bytes:1,sha256:sha('x')}]};
+      files:[{path:'managed',owner:'owner',bytes:Buffer.byteLength(payload),sha256:sha(payload)}]};
     const observed = offset => ({...snapshot,atUTC:new Date(Date.parse(atUTC)+offset).toISOString()});
     const deployed = await save('deployed.json',observed(450));
     const invalid = await save('wrong-owner.json',{...expected,files:[{...expected.files[0],owner:'other'}]});

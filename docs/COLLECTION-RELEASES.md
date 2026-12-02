@@ -82,7 +82,11 @@ Include `root` with `modId` and `trackedReviewSHA256` in that plan to use
 the disabled root and reports `restart_required`. After the reviewed restart,
 run the same command with `--after-restart`. It starts the private session,
 waits for complete required members on subsequent invocations, finishes the
-exact session and requests deployment. A pending question pauses the runner.
+exact session and requests deployment. A pending native question pauses the
+runner before Done or deployment without writing that step's intent.
+If the dialog queue is unavailable before deployment, the runner returns
+`deployment_readiness_unavailable` and retains the original deployment request
+ID. Run the same plan again once Vortex can report the queue.
 It uses the original IDs, flushes an intent before each dispatch, and queries
 the original receipt after losing a response. An intent without a verified
 terminal receipt requires reconciliation.
@@ -91,8 +95,9 @@ For automatic conflict refresh and finalization, add `deployment.expected`,
 the reviewed file list pinned by `path` and `sha256`. The reviewed JSON has schema
 `collection-expected-deployment/1`, the `candidateSHA256`, and a `files` array.
 Each row specifies the exact game-relative `path` using `/`, the staging
-directory name `owner`, file `bytes`, and `sha256`. The runner checks the entire
-file set, owner paths, sizes, hashes and hardlink evidence. Before dispatching
+directory name `owner`, file `bytes` (which can be zero), and `sha256`. The
+runner checks the entire file set, owner paths, sizes, hashes and hardlink
+evidence. Before dispatching
 the conflict request it checks the live manifest and each captured file
 generation on disk. Older checkpoints without file generations require one
 bounded hash per physical file. A changed deployment requires a fresh proof.
