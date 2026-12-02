@@ -532,7 +532,13 @@ export async function runStdio(input, output, handle, maxPending = 100) {
     input.destroy?.();
   };
   const onOutputClose = () => failBridge(new Error('MCP output closed'));
+  const onInputClose = () => {
+    if (input.readableEnded === false) failBridge(new Error('MCP input closed before EOF'));
+  };
   output.on('close', onOutputClose); output.on('error', failBridge);
+  // The iterator cannot report input failures while the loop awaits output drain.
+  input.on?.('error', failBridge);
+  input.on?.('close', onInputClose);
   try {
     if (output.destroyed) throw new Error('MCP output closed');
     for await (const line of boundedLines(input)) {
@@ -583,6 +589,8 @@ export async function runStdio(input, output, handle, maxPending = 100) {
   } finally {
     cancelPlans();
     await Promise.allSettled(pending);
+    input.off?.('error', failBridge);
+    input.off?.('close', onInputClose);
     output.off('close', onOutputClose); output.off('error', failBridge);
   }
   if (failure !== undefined) throw failure;
