@@ -772,7 +772,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge-audit.test.mjs",
-      "sha256_lf": "ffce7bf4336829b655a83b89c0fad0b75825f9303727cf1c14c841cf4489407e"
+      "sha256_lf": "479ab4b1dac90b4bc412b43bfdd914987b0efb6bc5c2f8179983a964855664bd"
     },
     {
       "path": "tools/modding/vortex-agent/bridge-cli.test.mjs",
@@ -792,7 +792,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge.mjs",
-      "sha256_lf": "0459cfea1d673622526b5997db68035d32c042c240a7f79b14b897ae19478e2f"
+      "sha256_lf": "f4460cb390eb7a1504513bec4e607e7d4940b1bbb237f6972fd249e64e6a170e"
     },
     {
       "path": "tools/modding/vortex-agent/build.mjs",
