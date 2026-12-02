@@ -1092,7 +1092,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/inspection.cjs",
-      "sha256_lf": "390939d064ee356fa09501dc1b2ebeb09716497015b5339a237f771e6c0eec8b"
+      "sha256_lf": "a4c150eae3e442b9f24554e1b0c04f8f2b8779ff8b054911e4a141fecb6d7cc7"
     },
     {
       "path": "tools/modding/vortex-agent/install-diagnostics.cjs",
@@ -1312,7 +1312,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-conflicts.test.mjs",
-      "sha256_lf": "3bb2f3fb81b62b909fb29804d4984c0ccb3237f07836033411b865219778b23b"
+      "sha256_lf": "e55cc3793aea7effbfdabaca876b17991291c25aba04e0981aa9a83c2ac3d4c7"
     },
     {
       "path": "tools/modding/vortex-agent/native-copy-error-patch.test.mjs",
