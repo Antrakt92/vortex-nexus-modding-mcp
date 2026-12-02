@@ -89,6 +89,44 @@ class UpgradeTests(unittest.TestCase):
             upgrade.install(self.new, '0' * 64)
         self.assertEqual(upgrade.sha(self.plugins / 'vortex-agent/index.js'), self.old)
 
+    def test_upgrade_preserves_plugin_changed_during_last_process_check(self):
+        target = self.plugins / 'vortex-agent'
+        original_directory = upgrade.directory_identity(target)
+        changed = b'independent update during the process check'
+        reached_boundary = False
+
+        def finish_process_check():
+            nonlocal reached_boundary
+            if list(upgrade.UPGRADES.glob('*/upgrade.json.pending')):
+                reached_boundary = True
+                (target / 'index.js').write_bytes(changed)
+
+        with patch.object(upgrade, 'stopped', side_effect=finish_process_check):
+            with self.assertRaisesRegex(RuntimeError, 'bundle pin mismatch'):
+                upgrade.install(self.new, self.old)
+        self.assertTrue(reached_boundary)
+        self.assertEqual(upgrade.directory_identity(target), original_directory)
+        self.assertEqual((target / 'index.js').read_bytes(), changed)
+        self.assertEqual(list(upgrade.UPGRADES.glob('*/upgrade.json')), [])
+
+    def test_upgrade_keeps_installed_plugin_when_candidate_changes_during_last_process_check(self):
+        target = self.plugins / 'vortex-agent'
+        original_directory = upgrade.directory_identity(target)
+        changed = b'independent candidate edit'
+
+        def finish_process_check():
+            if list(upgrade.UPGRADES.glob('*/upgrade.json.pending')):
+                staged, = (self.plugins.parent / 'temp').glob('vortex-agent-upgrade-*')
+                (staged / 'index.js').write_bytes(changed)
+
+        with patch.object(upgrade, 'stopped', side_effect=finish_process_check):
+            with self.assertRaisesRegex(RuntimeError, 'bundle pin mismatch'):
+                upgrade.install(self.new, self.old)
+        self.assertEqual(upgrade.directory_identity(target), original_directory)
+        self.assertEqual(upgrade.sha(target / 'index.js'), self.old)
+        self.assertEqual(list(upgrade.UPGRADES.glob('*/upgrade.json')), [])
+        self.assertFalse(list((self.plugins.parent / 'temp').glob('vortex-agent-old-*')))
+
     def test_upgrade_receipt_publication_failure_restores_original_and_can_retry(self):
         target = self.plugins / 'vortex-agent'
         original = {file.name: file.read_bytes() for file in target.iterdir()}
