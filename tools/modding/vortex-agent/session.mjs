@@ -122,26 +122,31 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
     if (expectedGameId !== undefined) insist(health.gameId === expectedGameId, 'REQUESTED_GAME_NOT_ACTIVE');
     results.health = health;
   } catch (error) { return {status: 'partial', snapshotAtomic: false, results, errors: [{tool: 'health', code: errorCode(error)}]}; }
+  const inventoryLimit = 500;
+  const inventoryTools = ['list_mods', 'list_downloads'];
   const game = {gameId: results.health.gameId};
   const reads = await readPool(names.map(name => async () => {
-    const value = await call(name, ['list_mods', 'list_downloads'].includes(name) ? {...game, limit: 500} : {});
+    const inventory = inventoryTools.includes(name);
+    const value = await call(name, inventory ? {...game, limit: inventoryLimit} : {});
     if (name === 'read_collection_health') {
       insist(validCollectionHealth(value), 'INVALID_COLLECTION_HEALTH_RESPONSE');
-    } else insist(Array.isArray(value), 'INVALID_INVENTORY_RESPONSE');
+    } else {
+      insist(Array.isArray(value) && (!inventory || value.length <= inventoryLimit), 'INVALID_INVENTORY_RESPONSE');
+    }
     return value;
   }), concurrency);
   for (let i = 0; i < names.length; ++i) {
     if (reads[i].error) errors.push({tool: names[i], code: reads[i].error});
     else {
       results[names[i]] = reads[i].value;
-      if (['list_mods', 'list_downloads'].includes(names[i]) && reads[i].value.length >= 500) errors.push({tool: names[i], code: 'INVENTORY_LIMIT_REACHED'});
+      if (inventoryTools.includes(names[i]) && reads[i].value.length === inventoryLimit) errors.push({tool: names[i], code: 'INVENTORY_LIMIT_REACHED'});
     }
   }
   try {
     const after = await call('health', {});
     insist(after?.protocol === PROTOCOL && same(CONTEXT_KEYS.map(key => after[key]), CONTEXT_KEYS.map(key => results.health[key])), 'INSPECTION_CONTEXT_DRIFT');
   } catch (error) { errors.push({tool: 'health', code: errorCode(error)}); }
-  return {status: errors.length ? 'partial' : 'ok', snapshotAtomic: false, inventoryLimit: 500, results, errors};
+  return {status: errors.length ? 'partial' : 'ok', snapshotAtomic: false, inventoryLimit, results, errors};
 }
 
 function cleanUnusedReceipt(value) {

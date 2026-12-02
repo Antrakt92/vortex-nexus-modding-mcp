@@ -9,6 +9,7 @@ const { ACTIVE, TERMINAL, positiveId, validDownloadId } = require('./download-id
 const { readTrackedReview, provePrivateCollectionRoot, proveStagedReview, reviewedTrackedPins } = require('./collection-wizard-tracked.cjs');
 
 const need = (condition, code) => { if (!condition) throw Error('COLLECTION_WIZARD_PRIVATE_' + code); };
+const pathAbsent = file => fs.lstatSync(file, { throwIfNoEntry: false }) === undefined;
 const busyDownload = new Set([...ACTIVE, 'pending', 'queued']);
 const revisionKeys = ['collectionId', 'collectionSlug', 'revisionId', 'revisionNumber'];
 
@@ -43,13 +44,17 @@ function verifyRootInventory(root, expected) {
 }
 
 async function nativeCallback(api, event, args) {
+  const timeoutMs = 45000;
+  const deadline = performance.now() + timeoutMs;
   let timer;
   try {
-    return await new Promise((resolve, reject) => {
-      timer = setTimeout(() => reject(Error('COLLECTION_WIZARD_PRIVATE_NATIVE_TIMEOUT')), 45000);
+    const result = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(Error('COLLECTION_WIZARD_PRIVATE_NATIVE_TIMEOUT')), timeoutMs);
       const callback = (error, value) => error ? reject(Error('COLLECTION_WIZARD_PRIVATE_NATIVE_FAILED')) : resolve(value);
       need(api.events.emit(event, ...args(callback)), 'NATIVE_LISTENER_MISSING');
     });
+    need(performance.now() < deadline, 'NATIVE_TIMEOUT');
+    return result;
   } finally { clearTimeout(timer); }
 }
 
@@ -104,34 +109,38 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
         'DEPLOYMENT_CHANGED');
     }
     function noOwner() {
-      need(!fs.existsSync(ownerPath) && !fs.existsSync(ownerPath + '.installing')
+      need(pathAbsent(ownerPath) && pathAbsent(ownerPath + '.installing')
         && !Object.keys(capture().mods).some(id => id.toLowerCase() === args.modId.toLowerCase()),
       'ROOT_COLLISION');
+    }
+    function noDownloadFiles() {
+      need(pathAbsent(path.join(args.downloadPath, name)) && pathAbsent(path.join(args.downloadPath, name + '.part')),
+        'DOWNLOAD_COLLISION');
     }
     quiet();
     noOwner();
     need(!Object.values(initial.downloads).some(row => row.localPath?.toLowerCase() === name.toLowerCase()),
       'DOWNLOAD_COLLISION');
-    need(!fs.existsSync(path.join(args.downloadPath, name)) && !fs.existsSync(path.join(args.downloadPath, name + '.part')),
-      'DOWNLOAD_COLLISION');
+    noDownloadFiles();
     const ids = await effect(() => nativeCallback(api, 'import-downloads', cb => [[source.file], rows => cb(null, rows), true]), () => {
       quiet(); noOwner(); need(isDeepStrictEqual(capture(), initial), 'BASELINE_CHANGED');
       if (args.releaseBaseline !== undefined)
         verifyReleaseBaseline(args.releaseBaseline, review.candidateArchiveSHA256, deploymentManifest(),
           readReleaseState && (() => readReleaseState(args)));
-      need(!fs.existsSync(path.join(args.downloadPath, name)) && !fs.existsSync(path.join(args.downloadPath, name + '.part')),
-        'DOWNLOAD_COLLISION');
+      noDownloadFiles();
     });
     need(Array.isArray(ids) && ids.length === 1 && validDownloadId(ids[0]) && !Object.hasOwn(initial.downloads, ids[0]),
       'IMPORT_ID_UNVERIFIED');
     const [downloadId] = ids;
     const deadline = performance.now() + 15000;
     for (;;) {
+      need(performance.now() < deadline, 'IMPORT_NOT_SETTLED');
       const state = capture().downloads[downloadId]?.state;
+      const remaining = deadline - performance.now();
+      need(remaining > 0, 'IMPORT_NOT_SETTLED');
       if (state === 'finished') break;
       need(!TERMINAL.has(state), 'IMPORT_REQUIRES_USER_ATTENTION');
-      need(performance.now() < deadline, 'IMPORT_NOT_SETTLED');
-      await new Promise(resolve => setTimeout(resolve, 150));
+      await new Promise(resolve => setTimeout(resolve, Math.min(150, remaining)));
     }
     const verifyArchive = await proveArchive({ downloadId, size: review.candidateArchiveBytes, sha256: review.candidateArchiveSHA256 });
     function verifyState(expectRoot) {
@@ -146,7 +155,7 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
         const flags = snapshot.profiles[args.profileId]?.modState;
         const flag = flags?.[args.modId];
         need(root?.state === 'installed' && root.type === 'collection' && root.archiveId === downloadId
-          && root.installationPath === args.modId && !fs.existsSync(ownerPath + '.installing')
+          && root.installationPath === args.modId && pathAbsent(ownerPath + '.installing')
           && (flag === undefined || flag.enabled === false), 'ROOT_NOT_DISABLED');
         reviewedTrackedPins(review, root.rules);
         delete snapshot.mods[args.modId];

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const { isDeepStrictEqual } = require('node:util');
 const { build } = require('./paths.cjs');
 const { matchesPrivateOrigin } = require('./private-collection-activation.cjs');
@@ -43,7 +44,9 @@ function pinManifest(args) {
 }
 
 async function refreshPrivateCollectionConflicts(api, selectors, args, admit, witness,
-    effect, beforeCompletion, onRelease, { reviewRoot = path.join(build, 'collection-review'), timeoutMs = 30000 } = {}) {
+    effect, beforeCompletion, onRelease, {
+      reviewRoot = path.join(build, 'collection-review'), timeoutMs = 30000, now = () => performance.now(),
+    } = {}) {
   need(witness && typeof api.store?.subscribe === 'function' && typeof api.emitAndAwait === 'function', 'WITNESS_UNAVAILABLE');
   const admission = await admit();
   need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
@@ -82,16 +85,17 @@ async function refreshPrivateCollectionConflicts(api, selectors, args, admit, wi
     staged();
     verifyRootInventory(path.join(args.stagingPath, owner.installationPath), review.stagedRootFiles);
   }
-  let lease, unsubscribe, drift = false, timer;
+  let lease, unsubscribe, drift = false, timer, nativeDeadline;
   onRelease(() => {
     clearTimeout(timer);
     try { unsubscribe?.(); } finally { lease?.release(); }
   });
   const pending = await effect(() => {
+    nativeDeadline = now() + timeoutMs;
     const result = api.emitAndAwait(EVENT, false);
     need(typeof result?.then === 'function', 'NATIVE_PROMISE_REQUIRED');
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error('CONFLICT_REFRESH_NATIVE_TIMEOUT')), timeoutMs);
+      timer = setTimeout(() => reject(Error('CONFLICT_REFRESH_NATIVE_TIMEOUT')), Math.max(0, Math.ceil(nativeDeadline - now())));
     });
     return Promise.race([result, deadline]);
   }, () => {
@@ -105,6 +109,7 @@ async function refreshPrivateCollectionConflicts(api, selectors, args, admit, wi
     });
   });
   clearTimeout(timer);
+  need(now() < nativeDeadline, 'NATIVE_TIMEOUT');
   // The stock handler returns void and emitAndAwait filters void values.
   need(Array.isArray(pending) && pending.length === 0, 'NATIVE_RESULT_UNRECOGNIZED');
   const result = () => {

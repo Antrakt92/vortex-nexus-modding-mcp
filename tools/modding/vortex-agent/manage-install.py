@@ -232,6 +232,22 @@ def directory_identity(directory):
     return value.st_dev, value.st_ino
 
 
+def package_generation(directory):
+    """Recheck a verified package cheaply across an external process census."""
+    directory_info = no_reparse(directory)
+    if directory_info is None:
+        raise FileNotFoundError(directory)
+    if not stat.S_ISDIR(directory_info.st_mode):
+        raise RuntimeError('Plugin package directory generation unavailable')
+    files = {}
+    for path in sorted(directory.iterdir()):
+        info = no_reparse(path)
+        if info is None or not stat.S_ISREG(info.st_mode):
+            raise RuntimeError('Plugin package file generation unavailable')
+        files[path.name] = (*protected_generation(info), info.st_ctime_ns, info.st_nlink)
+    return (*protected_generation(directory_info), directory_info.st_ctime_ns, directory_info.st_nlink), files
+
+
 def package(directory, expected_sha, target_version=None, *, allow_historical=False):
     if not expected_sha or not re.fullmatch('[a-f0-9]{64}', expected_sha):
         raise RuntimeError('Explicit frozen bundle SHA-256 required')
@@ -502,6 +518,7 @@ def install(expected_sha, from_sha=None, package_root=None):
     no_reparse(PLUGINS)
     if not PLUGINS.is_dir():
         raise RuntimeError('Confirmed plugins parent missing')
+    plugins_identity = directory_identity(PLUGINS)
     no_reparse(target)
     present = target.exists()
     if present and not from_sha:
@@ -510,6 +527,12 @@ def install(expected_sha, from_sha=None, package_root=None):
         raise RuntimeError('Upgrade requires the existing owned plugin')
     prior_identity = directory_identity(target) if present else None
     prior_package = package(target, from_sha, allow_historical=True) if present else None
+
+    def target_generation():
+        try:
+            return package_generation(target)
+        except FileNotFoundError as error:
+            raise RuntimeError('Upgrade target disappeared') from error
 
     def check_target():
         no_reparse(target)
@@ -540,6 +563,18 @@ def install(expected_sha, from_sha=None, package_root=None):
         temp_parent = PLUGINS.parent / 'temp'
         no_reparse(temp_parent)
         temp_parent.mkdir(exist_ok=True)
+        temp_identity = directory_identity(temp_parent)
+
+        def check_swap_parents():
+            try:
+                unchanged = (directory_identity(PLUGINS) == plugins_identity
+                             and directory_identity(temp_parent) == temp_identity)
+            except (OSError, RuntimeError) as error:
+                raise RuntimeError('Plugin installation parent changed; retained packages require inspection') from error
+            if not unchanged:
+                raise RuntimeError('Plugin installation parent changed; retained packages require inspection')
+
+        check_swap_parents()
         staged = temp_parent / ('vortex-agent-upgrade-' + run.name)
         old = temp_parent / ('vortex-agent-old-' + run.name)
         shutil.copytree(source, staged)
@@ -576,22 +611,39 @@ def install(expected_sha, from_sha=None, package_root=None):
         stopped()
         # Preparing a receipt and checking processes can both take time. Verify
         # the same candidate and prior package again at the actual swap boundary.
+        staged_generation = package_generation(staged)
+        prior_generation = target_generation() if prior_identity is not None else None
         if directory_identity(staged) != staged_identity or package(staged, expected_sha, '1.1.0') != staged_provenance:
             raise RuntimeError('Staged package changed before swap')
+        check_target()
+        # A host may start during either hash verification. Follow the census
+        # with generation checks so neither check opens another hashing window.
+        stopped()
+        check_swap_parents()
+        if package_generation(staged) != staged_generation:
+            raise RuntimeError('Staged package changed before swap')
+        if prior_generation is None:
+            no_reparse(target)
+            if os.path.lexists(target):
+                raise RuntimeError('Plugin target appeared during installation')
+        elif target_generation() != prior_generation:
+            raise RuntimeError('Upgrade target changed')
         if os.path.lexists(old):
             raise RuntimeError('Upgrade rollback destination already exists')
-        check_target()
         publication_attempted = False
         try:
+            check_swap_parents()
             if prior_identity is not None:
                 target.rename(old)
                 if directory_identity(old) != prior_identity:
                     raise RuntimeError('Upgrade target changed during swap')
+                check_swap_parents()
             staged.rename(target)
             if directory_identity(target) != staged_identity or package(target, expected_sha, '1.1.0') != staged_provenance:
                 raise RuntimeError('Staged package changed during swap')
             if receipt_pins() != pins:
                 raise RuntimeError('Receipt pins changed during upgrade')
+            check_swap_parents()
             # Only the final name is a success receipt. A publication failure
             # must recover the same plugin state as any post-swap failure.
             if os.path.lexists(receipt_final):
@@ -621,21 +673,47 @@ def install(expected_sha, from_sha=None, package_root=None):
                     raise RuntimeError('Upgrade receipt publication uncertain; plugin state retained') from error
             # Recover an interrupted swap, but never move a concurrent foreign
             # target just because it occupies the installation pathname.
-            if target.exists() or target.is_symlink():
+            check_swap_parents()
+            saved_exists = os.path.lexists(old)
+            quarantine = None
+            if os.path.lexists(target):
                 if directory_identity(target) == staged_identity:
-                    target.rename(temp_parent / ('vortex-agent-failed-' + run.name))
-                elif old.exists():
+                    quarantine = temp_parent / ('vortex-agent-failed-' + run.name)
+                elif saved_exists:
                     raise RuntimeError('Plugin target changed during failed swap; rollback refused; old plugin retained')
-            if os.path.lexists(old):
+                else:
+                    raise
+            if prior_identity is not None and not saved_exists:
+                raise RuntimeError('Saved prior plugin unavailable; rollback refused; retained packages require inspection') from error
+            if saved_exists:
+                saved_generation = package_generation(old)
                 if prior_identity is None or directory_identity(old) != prior_identity \
                         or package(old, from_sha, allow_historical=True) != prior_package:
                     raise RuntimeError('Saved plugin changed during failed swap; rollback refused')
+            if quarantine is not None or saved_exists:
+                try:
+                    stopped()
+                except RuntimeError as process_error:
+                    raise RuntimeError(f'Plugin rollback refused; {process_error}; retained packages require inspection') from error
+                check_swap_parents()
+                if saved_exists and package_generation(old) != saved_generation:
+                    raise RuntimeError('Saved plugin changed during failed swap; rollback refused')
+                if quarantine is not None:
+                    if directory_identity(target) != staged_identity or os.path.lexists(quarantine):
+                        raise RuntimeError('Plugin target or quarantine changed during failed swap; rollback refused')
+                    target.rename(quarantine)
+                    check_swap_parents()
+            if saved_exists:
+                if os.path.lexists(target):
+                    raise RuntimeError('Plugin target appeared during failed swap; rollback refused; old plugin retained')
                 old.rename(target)
+                check_swap_parents()
             raise
         # A returned rename is not a readback. Keep both packages for inspection
         # if the terminal receipt no longer binds the exact prepared file.
         if not receipt_committed():
             raise RuntimeError('Upgrade receipt publication uncertain; plugin state retained')
+        check_swap_parents()
         print(json.dumps(result))
 
 def sync_provenance(expected_sha, package_root=None):

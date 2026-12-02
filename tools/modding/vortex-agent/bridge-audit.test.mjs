@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import credential from './credential.cjs';
+import receiptContract from './receipts.cjs';
 import {handler, main, remote, runStdio} from './bridge.mjs';
 import {createPlanJournal} from './plan-journal.mjs';
 
@@ -198,10 +199,13 @@ test('stdio EOF settles Install Now and cancels the remaining wizard workflow', 
     assert.equal(input.action, phase);
     writes.push(input.requestId);
     if (phase === 'install_now') {entered.resolve(); await release.promise;}
-    const completion = {operation, requestId: input.requestId, action: phase, nativeTransitionVerified: true,
+    const common = {protocol: 'vortex-agent/1', receiptVersion: receiptContract.VERSION, operation, requestId: input.requestId,
+      gameId: input.gameId, profileId: input.profileId, at: '2026-01-01T00:00:00.000Z'};
+    const completion = {...common, ...collection, action: phase, nativeTransitionVerified: true,
+      operationCompleted: true, diskDeploymentVerified: false, verificationRequired: receiptContract.VERIFICATION,
       transition: phase === 'install_now' ? 'started' : 'finished'};
     receipts.set(input.requestId, {...unused(), terminalOperationVerified: true, adapterTerminalReceiptObserved: true,
-      attempt: {operation, parameters: input}, completion});
+      attempt: {...common, parameters: input}, completion});
     return reply(completion);
   });
   await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});

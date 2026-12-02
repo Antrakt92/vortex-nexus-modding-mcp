@@ -199,3 +199,63 @@ test('real dialog controller and guard commit exact response with repeated compl
 
 test('update prompt named guard commits dismissal through shared durable intent with two checks',async t=>{const f=await fixture(t);const args={...f.common,requestId:'update_prompt_01',oldModId:'old-owner',collectionId:123,collectionSlug:'some-slug',revisionNumber:13,action:'download_update'};let clicks=0,checks=0,commits=0;const result={oldModId:args.oldModId,collectionId:123,collectionSlug:args.collectionSlug,revisionNumber:13,action:args.action,nativePromptDismissalVerified:true,installationCompleted:false};const updatePrompt={async prepare(){await fs.access(path.join(f.dir,'receipts/mutation.lock'));},validate(){},click(){assert.ok(require('fs').existsSync(path.join(f.dir,'receipts/unresolved.json')));clicks++;},async waitForTransition(){return result;},verifyTransition(a,r){assert.equal(a,args);assert.equal(r,result);checks++;},committed(){commits++;}};const ops=createOperations(f.api,{},f.selectors,{updatePrompt,receipts:path.join(f.dir,'receipts'),stopped:()=>{}});const status=await ops.advance_collection_update_prompt(args);assert.equal(clicks,1);assert.equal(checks,2);assert.equal(commits,1);assert.equal(status.installationCompleted,false);const a=await f.read(args.requestId+'.attempt.json'),c=await f.read(args.requestId+'.completion.json');assert.equal(receipts.validCompletion(c,a),true);await assert.rejects(fs.access(path.join(f.dir,'receipts/unresolved.json')));});
 test('update prompt uncertainty does not call committed and blocks other shared writes',async t=>{const f=await fixture(t);let commits=0;const updatePrompt={async prepare(){},validate(){},click(){},async waitForTransition(){throw Error('COLLECTION_UPDATE_PROMPT_TRANSITION_TIMEOUT');},verifyTransition(){},committed(){commits++;}};const ops=createOperations(f.api,{},f.selectors,{updatePrompt,receipts:path.join(f.dir,'receipts'),stopped:()=>{}});await assert.rejects(ops.advance_collection_update_prompt({...f.common,requestId:'update_prompt_02',oldModId:'old-owner',collectionId:123,collectionSlug:'some-slug',revisionNumber:13,action:'download_update'}),/TRANSITION_TIMEOUT/);assert.equal(commits,0);await assert.rejects(f.ops.set_mods_enabled({...f.common,requestId:'update_prompt_other',modIds:['other'],enabled:true}),/UNRESOLVED_OPERATION_INTERLOCK/);});
+
+for (const [outcome, failsFinalProof, failsRelease] of [
+  ['completed', false, false],
+  ['failed', true, false],
+  ['cleanup_held', false, true],
+  ['primary_failure', true, true],
+]) {
+  test(`private Done witness and receipt status remain consistent after ${outcome}`, async t => {
+    const f = await fixture(t);
+    const args = { ...f.common, requestId: 'private_done_' + outcome, startRequestId: 'private_start_01',
+      modId: 'LocalCollection', downloadId: 'local-archive', trackedReviewSHA256: 'a'.repeat(64), sessionId: 'session' };
+    const { modId, downloadId, trackedReviewSHA256, sessionId } = args;
+    const receiptPath = name => path.join(f.dir, 'receipts', name);
+    const { existsSync } = require('node:fs');
+    let active = false, checks = 0, releases = 0, committed = false;
+    const ops = createOperations(f.api, {}, f.selectors, {
+      receipts: receiptPath(''), stopped: () => {},
+      async privateCollectionFinish(_input, effect, beforeCompletion, onRelease) {
+        onRelease(async () => {
+          assert.equal(active, true);
+          assert.equal(existsSync(receiptPath('mutation.lock')), true);
+          active = false;
+          releases++;
+          if (failsRelease) throw Error('SYNTHETIC_RELEASE_FAILURE');
+        });
+        await effect(() => { active = true; });
+        beforeCompletion(() => {
+          assert.equal(active, true);
+          if (++checks === 2 && failsFinalProof) throw Error('SYNTHETIC_LATE_CLOSE');
+        });
+        return { modId, downloadId, trackedReviewSHA256, sessionId, transition: 'finished', nativeTransitionVerified: true };
+      },
+      privateCollectionFinishCommitted() { committed = true; },
+    });
+
+    if (failsFinalProof) {
+      await assert.rejects(ops.finish_reviewed_private_collection(args), /SYNTHETIC_LATE_CLOSE/);
+      assert.equal((await f.read(args.requestId + '.failed.json')).effectsMayHaveOccurred, true);
+      assert.equal(existsSync(receiptPath(args.requestId + '.completion.json')), false);
+      assert.equal(existsSync(receiptPath('unresolved.json')), true);
+    } else {
+      if (failsRelease) {
+        await assert.rejects(ops.finish_reviewed_private_collection(args), /COMPLETION_PUBLISHED_CLEANUP_PENDING/);
+        const reconciled = await ops.reconcile_operation({ requestId: args.requestId });
+        assert.equal(reconciled.completion.transition, 'finished');
+        assert.equal(reconciled.failure, null);
+        assert.equal(reconciled.interlock.requestId, args.requestId);
+      } else {
+        assert.equal((await ops.finish_reviewed_private_collection(args)).transition, 'finished');
+      }
+      assert.equal(existsSync(receiptPath(args.requestId + '.completion.json')), true);
+      assert.equal(existsSync(receiptPath('unresolved.json')), failsRelease);
+    }
+    assert.equal(checks, 2);
+    assert.equal(active, false);
+    assert.equal(releases, 1);
+    assert.equal(committed, !failsFinalProof && !failsRelease);
+    assert.equal(existsSync(receiptPath('mutation.lock')), false);
+  });
+}

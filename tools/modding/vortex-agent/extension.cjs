@@ -54,7 +54,7 @@ function register(server, api, options = {}) {
     privateCollectionStage: (...args) => createPrivateCollectionStage(api,
       createWizardHostAdmission(api, util, { requiredBundledWizard: true }), undefined,
       input => readCollectionReleaseState(api, selectors, input))(...args),
-    privateCollectionStart: async (args, effect, beforeCompletion, proveArchive) => {
+    privateCollectionStart: async (args, effect, beforeCompletion, proveArchive, onRelease) => {
       const start = privateStarts.get(api);
       if (!start) throw Error('COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       const admit = createWizardHostAdmission(api, util, { requiredBundledWizard: true });
@@ -65,7 +65,7 @@ function register(server, api, options = {}) {
         pins: prepared.targets, proveArchive });
       const verify = prepared.validate;
       prepared.validate = () => { verify(); originals.revalidate(); };
-      const result = await start(args, prepared, effect, beforeCompletion);
+      const result = await start(args, prepared, effect, beforeCompletion, onRelease);
       privateBindings.set(api, { ...args, ...result, prepared, committed: false,
         plan: { ...originals, rules: byTag, augmentedRules: byTag, patches: prepared.review.patches } });
       return result;
@@ -74,11 +74,11 @@ function register(server, api, options = {}) {
       const binding = privateBindings.get(api);
       if (binding?.requestId === args.requestId) binding.committed = true;
     },
-    privateCollectionFinish: (args, effect, beforeCompletion) => {
+    privateCollectionFinish: (args, effect, beforeCompletion, onRelease) => {
       const binding = privateBindings.get(api);
       if (!binding?.committed || binding.requestId !== args.startRequestId)
         throw Error('COLLECTION_WIZARD_PRIVATE_FINISH_START_BINDING_REQUIRED');
-      return finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion);
+      return finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion, onRelease);
     },
     privateCollectionFinishCommitted: () => privateBindings.delete(api),
     refreshPrivateCollectionConflicts: (args, effect, beforeCompletion, onRelease) =>

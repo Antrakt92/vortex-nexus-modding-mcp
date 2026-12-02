@@ -299,6 +299,12 @@ function createOperations(api, actions, selectors, options = {}) {
       const key = diagnosticKey(dir, args.requestId);
       if (diagnostics) liveInstallDiagnostics.set(key, {attemptAt: receipt.at, diagnostics});
       let effects = false, armed = false, completionPublished = false, diagnosticFinished = false;
+      let release;
+      const releaseResources = () => {
+        const cleanup = release;
+        release = undefined;
+        return cleanup?.();
+      };
       const effect = async (fn, eligible = () => {}) => {
         diagnostics?.assertWork();
         // One operation can have several native stages (import, then install).
@@ -312,7 +318,8 @@ function createOperations(api, actions, selectors, options = {}) {
       try {
         diagnostics?.assertWork();
         let verifyCompletion;
-        const result = await run(effect, verify => { verifyCompletion = verify; }, diagnostics, measuredCheck, measuredContextCheck);
+        const result = await run(effect, verify => { verifyCompletion = verify; }, diagnostics, measuredCheck, measuredContextCheck,
+          cleanup => { release = cleanup; });
         if (diagnostics) measuredContextCheck(); else measuredCheck();
         if (verifyCompletion) verifyCompletion();
         const status = { protocol: PROTOCOL, requestId: args.requestId, operation: name,
@@ -326,6 +333,9 @@ function createOperations(api, actions, selectors, options = {}) {
           await commitCompletion(path.join(dir, args.requestId + '.completion.json'), completion,
             verifyCompletion || diagnostics ? () => { measuredCheck(); verifyCompletion?.(); } : undefined,
             () => { completionPublished = true; });
+          // Hold the original interlock if controller cleanup fails after a
+          // valid completion. A client must reconcile that exact receipt.
+          if (release) await releaseResources();
           if (armed) await fs.unlink(path.join(dir, 'unresolved.json'));
         };
         if (diagnostics) await diagnostics.measure('receipt_commit', commit); else await commit();
@@ -365,6 +375,8 @@ function createOperations(api, actions, selectors, options = {}) {
         diagnosticFinished = true;
         throw error;
       } finally {
+        try { if (release) await releaseResources(); }
+        catch { /* Preserve the operation error and any retained interlock. */ }
         if (diagnostics) {
           try {
             const snapshot = diagnosticFinished ? diagnostics.snapshot()
@@ -414,23 +426,21 @@ function createOperations(api, actions, selectors, options = {}) {
       return options.privateCollectionStage(args, effect, beforeCompletion,
         ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog));
     }),
-    start_reviewed_private_collection: args => mutate('start_reviewed_private_collection', args, (effect, beforeCompletion) => {
+    start_reviewed_private_collection: args => mutate('start_reviewed_private_collection', args, (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
       insist(typeof options.privateCollectionStart === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionStart(args, effect, beforeCompletion,
         ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog,
-          downloadId === args.downloadId));
+          downloadId === args.downloadId), onRelease);
     }).then(result => { options.privateCollectionStartCommitted?.(args); return result; }),
-    finish_reviewed_private_collection: args => mutate('finish_reviewed_private_collection', args, (effect, beforeCompletion) => {
+    finish_reviewed_private_collection: args => mutate('finish_reviewed_private_collection', args, (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
       insist(typeof options.privateCollectionFinish === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
-      return options.privateCollectionFinish(args, effect, beforeCompletion);
+      return options.privateCollectionFinish(args, effect, beforeCompletion, onRelease);
     }).then(result => { options.privateCollectionFinishCommitted?.(args); return result; }),
-    refresh_private_collection_conflicts: args => {
-      let release;
-      return mutate('refresh_private_collection_conflicts', args, (effect, beforeCompletion) => {
+    refresh_private_collection_conflicts: args => mutate('refresh_private_collection_conflicts', args,
+      (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
         insist(typeof options.refreshPrivateCollectionConflicts === 'function', 'CONFLICT_REFRESH_WITNESS_UNAVAILABLE');
-        return options.refreshPrivateCollectionConflicts(args, effect, beforeCompletion, cleanup => { release = cleanup; });
-      }).finally(() => release?.());
-    },
+        return options.refreshPrivateCollectionConflicts(args, effect, beforeCompletion, onRelease);
+      }),
     advance_collection_update_prompt: args => {
       const prompt = options.updatePrompt;
       insist(prompt && ['prepare','validate','click','waitForTransition','verifyTransition'].every(key=>typeof prompt[key] === 'function'),

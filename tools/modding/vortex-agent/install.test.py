@@ -499,6 +499,76 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(upgrade.sha(target / 'index.js'), self.old)
         self.assertEqual(list((self.root / 'upgrades').glob('*/upgrade.json')), [])
 
+    def test_upgrade_refuses_host_started_during_final_package_verification(self):
+        target = self.plugins / 'vortex-agent'
+        original_directory = upgrade.directory_identity(target)
+        actual = upgrade.package
+        checks = 0
+        host_started = False
+
+        def verify_package(directory, expected, *args, **kwargs):
+            nonlocal host_started
+            result = actual(directory, expected, *args, **kwargs)
+            if directory == target and expected == self.old and checks >= 3:
+                host_started = True
+            return result
+
+        def stopped():
+            nonlocal checks
+            checks += 1
+            if host_started:
+                raise RuntimeError('Synthetic host started while verifying packages')
+
+        with patch.object(upgrade, 'package', side_effect=verify_package), patch.object(upgrade, 'stopped', stopped):
+            with self.assertRaisesRegex(RuntimeError, 'host started while verifying packages'):
+                upgrade.install(self.new, self.old)
+        self.assertEqual(upgrade.directory_identity(target), original_directory)
+        self.assertEqual(upgrade.sha(target / 'index.js'), self.old)
+        self.assertFalse(list((self.plugins.parent / 'temp').glob('vortex-agent-old-*')))
+        self.assertFalse(list(upgrade.UPGRADES.glob('*/upgrade.json')))
+
+    def test_upgrade_refuses_package_change_during_final_process_census(self):
+        target = self.plugins / 'vortex-agent'
+        original_directory = upgrade.directory_identity(target)
+        checks = 0
+
+        def stopped():
+            nonlocal checks
+            checks += 1
+            if checks == 4:
+                staged, = (self.plugins.parent / 'temp').glob('vortex-agent-upgrade-*')
+                (staged / 'index.js').write_bytes(b'Synthetic late candidate change')
+
+        with patch.object(upgrade, 'stopped', stopped):
+            with self.assertRaisesRegex(RuntimeError, 'Staged package changed before swap'):
+                upgrade.install(self.new, self.old)
+        self.assertEqual(upgrade.directory_identity(target), original_directory)
+        self.assertEqual(upgrade.sha(target / 'index.js'), self.old)
+        self.assertFalse(list(upgrade.UPGRADES.glob('*/upgrade.json')))
+
+    def test_fresh_install_refuses_replaced_plugins_parent(self):
+        plugins = self.root / 'fresh-plugins'
+        plugins.mkdir()
+        retained = plugins.with_name('retained-plugins')
+        (plugins / 'sentinel').write_bytes(b'original plugins parent')
+        checks = 0
+
+        def stopped():
+            nonlocal checks
+            checks += 1
+            if checks == 4:
+                plugins.rename(retained)
+                plugins.mkdir()
+                (plugins / 'sentinel').write_bytes(b'replacement plugins parent')
+
+        with patch.object(upgrade, 'PLUGINS', plugins), patch.object(upgrade, 'stopped', stopped):
+            with self.assertRaisesRegex(RuntimeError, 'Plugin installation parent changed'):
+                upgrade.install(self.new)
+        self.assertEqual((retained / 'sentinel').read_bytes(), b'original plugins parent')
+        self.assertEqual((plugins / 'sentinel').read_bytes(), b'replacement plugins parent')
+        self.assertFalse((plugins / 'vortex-agent').exists())
+        self.assertFalse(list(upgrade.UPGRADES.glob('*/upgrade.json')))
+
     def test_failed_post_swap_validation_restores_exact_old_plugin(self):
         actual = upgrade.package
         def validate(directory, expected, version=None, **kwargs):
@@ -510,6 +580,49 @@ class UpgradeTests(unittest.TestCase):
                 upgrade.install(self.new, self.old)
         self.assertEqual(upgrade.sha(self.plugins / 'vortex-agent/index.js'), self.old)
         self.assertTrue(self.marker.exists())
+
+    def test_failed_post_swap_validation_preserves_packages_when_host_has_started(self):
+        target = self.plugins / 'vortex-agent'
+        original_directory = upgrade.directory_identity(target)
+        host_started = False
+
+        def fail_receipt(_source, _destination):
+            nonlocal host_started
+            host_started = True
+            raise OSError('synthetic receipt publication failure')
+
+        def stopped():
+            if host_started:
+                raise RuntimeError('Vortex/game still running')
+
+        with patch.object(upgrade, 'publish_upgrade_receipt', side_effect=fail_receipt), patch.object(upgrade, 'stopped', stopped):
+            with self.assertRaisesRegex(RuntimeError, 'rollback refused.*Vortex/game still running'):
+                upgrade.install(self.new, self.old)
+        saved, = (self.plugins.parent / 'temp').glob('vortex-agent-old-*')
+        self.assertEqual(upgrade.directory_identity(saved), original_directory)
+        self.assertEqual(upgrade.sha(saved / 'index.js'), self.old)
+        self.assertEqual(upgrade.sha(target / 'index.js'), self.new)
+        self.assertFalse(list(upgrade.UPGRADES.glob('*/upgrade.json')))
+        self.assertTrue(self.marker.exists())
+
+    def test_failed_receipt_keeps_candidate_when_prior_package_is_no_longer_in_rollback_slot(self):
+        target = self.plugins / 'vortex-agent'
+        retained = self.root / 'moved-prior-package'
+        original_directory = upgrade.directory_identity(target)
+
+        def fail_receipt(_source, _destination):
+            saved, = (self.plugins.parent / 'temp').glob('vortex-agent-old-*')
+            saved.rename(retained)
+            raise OSError('synthetic receipt publication failure')
+
+        with patch.object(upgrade, 'publish_upgrade_receipt', side_effect=fail_receipt):
+            with self.assertRaisesRegex(RuntimeError, 'Saved prior plugin unavailable; rollback refused'):
+                upgrade.install(self.new, self.old)
+        self.assertEqual(upgrade.directory_identity(retained), original_directory)
+        self.assertEqual(upgrade.sha(retained / 'index.js'), self.old)
+        self.assertEqual(upgrade.sha(target / 'index.js'), self.new)
+        self.assertFalse(list((self.plugins.parent / 'temp').glob('vortex-agent-failed-*')))
+        self.assertFalse(list(upgrade.UPGRADES.glob('*/upgrade.json')))
 
     def test_keyboard_interrupt_after_swap_restores_old_plugin(self):
         actual = upgrade.package
