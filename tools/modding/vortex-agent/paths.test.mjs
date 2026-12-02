@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import paths from './paths.cjs';
-import { adaptedConfig, assertCompileReceipt, compileInputs, runtimeWorkspace, verifyPinnedSnapshot, PIN } from './build.mjs';
+import { adaptedConfig, ADAPTED_ENTRYPOINT, assertCompileReceipt, compileInputs, runtimeWorkspace, verifyPinnedSnapshot, PIN } from './build.mjs';
 
 const require = createRequire(import.meta.url);
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -135,8 +135,9 @@ test('compile proof binds the selected runtime and refuses an override changed a
   const config = 'export default defineConfig({ entry: { index: "src/index.ts" }, outDir: "dist" });';
   await fs.mkdir(path.join(temp, 'src'));
   const inventory = JSON.parse(await fs.readFile(new URL('./maintained-sources.json', import.meta.url), 'utf8'));
-  const modules = [...inventory.bundleModules, 'adapted.cjs', 'vortexControl.ts'];
+  const modules = [...inventory.bundleModules, 'vortexControl.ts'];
   for (const name of modules) await fs.writeFile(path.join(temp, 'src', name), 'fixture input');
+  await fs.writeFile(path.join(temp, 'src', 'adapted.cjs'), ADAPTED_ENTRYPOINT);
   for (const name of ['package.json', 'pnpm-lock.yaml']) await fs.writeFile(path.join(temp, name), 'fixture input');
   await fs.writeFile(path.join(temp, 'tsup.config.ts'), config);
   await fs.writeFile(path.join(temp, 'tsup.adapted.config.ts'), adaptedConfig(config, runtime));
@@ -147,6 +148,8 @@ test('compile proof binds the selected runtime and refuses an override changed a
   await fs.writeFile(path.join(temp, 'tsup.adapted.config.ts'), adaptedConfig(config, other));
   const changed = await compileInputs(temp, other);
   assert.throws(() => assertCompileReceipt(receipt, changed, 'a'.repeat(64)), /proof differs/);
+  await fs.writeFile(path.join(temp, 'src', 'adapted.cjs'), '// Accidental edit to generated entrypoint\n');
+  await assert.rejects(compileInputs(temp, other), /generated build entrypoint changed; patch again/);
 });
 
 test('vendored restore validates original and accepted content pins before using files', async t => {
