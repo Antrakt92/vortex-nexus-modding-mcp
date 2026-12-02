@@ -550,11 +550,6 @@ def install(expected_sha, from_sha=None, package_root=None):
         verify_sources(staged_provenance)
         if receipt_pins() != pins:
             raise RuntimeError('Receipt pins changed before swap')
-        if directory_identity(staged) != staged_identity or package(staged, expected_sha, '1.1.0') != staged_provenance:
-            raise RuntimeError('Staged package changed before swap')
-        if os.path.lexists(old):
-            raise RuntimeError('Upgrade rollback destination already exists')
-        check_target()
         result = {'installed': str(target), 'version': '1.1.0', 'sha256': expected_sha, 'oldBundleBackup': str(run / 'old-plugin') if from_sha else None,
                   'receiptPins': str(run / 'receipt-pins.json'), 'receiptsUnchanged': True, 'restartPerformed': False}
         receipt_pending = run / 'upgrade.json.pending'
@@ -579,6 +574,13 @@ def install(expected_sha, from_sha=None, package_root=None):
                     and prepared_receipt_generation(receipt_pending, receipt_bytes, links=2) == linked_generation)
 
         stopped()
+        # Preparing a receipt and checking processes can both take time. Verify
+        # the same candidate and prior package again at the actual swap boundary.
+        if directory_identity(staged) != staged_identity or package(staged, expected_sha, '1.1.0') != staged_provenance:
+            raise RuntimeError('Staged package changed before swap')
+        if os.path.lexists(old):
+            raise RuntimeError('Upgrade rollback destination already exists')
+        check_target()
         publication_attempted = False
         try:
             if prior_identity is not None:

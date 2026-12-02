@@ -35,6 +35,21 @@ test('unrelated record metadata and flag timestamps do not prolong settlement', 
   assert(!JSON.stringify(f.state.events).includes('never log this'));
 });
 
+test('default settlement measures its quiet period despite a wall-clock correction', async t => {
+  const f = fixture();
+  delete f.options.now;
+  f.options.sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  f.options.timeoutMs = 1000;
+  f.options.quietMs = 20;
+  f.options.pollMs = 5;
+  const wallStart = Date.now();
+  t.mock.method(Date, 'now', () => wallStart + (f.state.reads === 0 ? 0 : 10000));
+  const result = await wait(f.options);
+  assert.equal(result.ready, true);
+  assert.ok(result.quietForMs >= f.options.quietMs);
+  assert.ok(result.elapsedMs < f.options.timeoutMs);
+});
+
 test('native mod IDs retain spaces, punctuation and Unicode while archive IDs stay opaque', async () => {
   const ids = ['ArchiveXL 4198 1.28.4 2026-10-29T11-02Z aI50IAsDC',
     'Fast Travel (2.5) - native', 'Мод — été 1.0', 'x'.repeat(255)];

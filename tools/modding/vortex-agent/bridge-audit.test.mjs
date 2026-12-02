@@ -332,3 +332,34 @@ test('broken output cancels outstanding allowlisted reads without waiting for th
   try {await assert.rejects(work, /MCP output closed/);}
   finally {release.resolve({tools: []});}
 });
+
+test('broken output cancels health during bridge initialization', {timeout: 2000}, async () => {
+  const entered = deferred(), release = deferred(), input = new PassThrough(), output = new PassThrough();
+  const handle = handler(async (_method, params) => {
+    assert.equal(params.name, 'health');
+    entered.resolve();
+    return release.promise;
+  });
+  let settled;
+  const work = runStdio(input, output, handle).catch(error => {settled = error;});
+  input.write(JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize'}) + '\n');
+  await entered.promise;
+  output.destroy();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(settled?.message || '', /MCP output closed/);
+  } finally {
+    release.resolve(reply({protocol: 'vortex-agent/1'}));
+    await work;
+  }
+});
+
+test('a client cancellation notification does not cancel bridge initialization', {timeout: 2000}, async () => {
+  const entered = deferred(), release = deferred();
+  const handle = handler(async () => {entered.resolve(); return release.promise;});
+  const pending = handle({jsonrpc:'2.0', id:'init', method:'initialize'});
+  await entered.promise;
+  await handle({jsonrpc:'2.0', method:'notifications/cancelled', params:{requestId:'init'}});
+  release.resolve(reply({protocol:'vortex-agent/1'}));
+  assert.equal((await pending)?.result?.protocolVersion, '2025-11-25');
+});

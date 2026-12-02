@@ -88,7 +88,15 @@ test('reviewed collection ZIP refuses unexpected members, unsafe paths and unfla
   ]) assert.throws(() => inspectCollectionZip(zip([recipe, entry])), /COLLECTION_ZIP_|OWN_BINDER_UNSAFE_PAYLOAD_PATH/);
 });
 
-for (const retainFlag of [false, true]) test(`private native stage installs only its disabled root (retained flag: ${retainFlag})`, async t => {
+const privateStageCases = [
+  { title: 'installs only its disabled root (new flag)' },
+  { title: 'installs only its disabled root (retained flag)', retainFlag: true, importInfo: {meta:{gameId:3333}} },
+  { title: 'does not install an import resolved to Nexus', importInfo: {source:'nexus'}, failure: 'IMPORTED_IDENTITY_CHANGED' },
+  { title: 'does not install an import carrying a collection revision', importInfo: {ids:{revisionId:42}}, failure: 'IMPORTED_IDENTITY_CHANGED' },
+  { title: 'does not install an import carrying a Nexus file ID', importInfo: {meta:{details:{fileId:42}}}, failure: 'IMPORTED_IDENTITY_CHANGED' },
+  { title: 'stops polling an import reported failed by Vortex', importState: 'failed', failure: 'IMPORT_REQUIRES_USER_ATTENTION' },
+];
+for (const {title,retainFlag,importInfo,importState = 'finished',failure} of privateStageCases) test(`private native stage ${title}`, async t => {
   const root = fixtureDirectory(t, scratch, 'reviewed-stage-');
   const gamePath = path.join(root, 'game'), stagingPath = path.join(root, 'stage');
   const downloadPath = path.join(root, 'downloads'), inbox = path.join(root, 'collection-inbox');
@@ -112,7 +120,7 @@ for (const retainFlag of [false, true]) test(`private native stage installs only
   const events = new EventEmitter();
   events.on('import-downloads', ([file], cb, copy) => {
     assert.equal(file, path.join(inbox, name)); assert.equal(copy, true);
-    state.persistent.downloads.files[downloadId] = { state: 'finished', game: [gameId], localPath: name };
+    state.persistent.downloads.files[downloadId] = { state: importState, game: [gameId], localPath: name, modInfo: importInfo };
     cb([downloadId]);
   });
   events.on('start-install-download', (id, options, cb) => {
@@ -128,7 +136,12 @@ for (const retainFlag of [false, true]) test(`private native stage installs only
   });
   const admit = async () => ({ hostVersion: '2.11.0' });
   admit.revalidate = () => {};
-  const stage = createPrivateCollectionStage({ getState: () => state, events }, admit, root);
+  let terminalReads = 0;
+  const stage = createPrivateCollectionStage({ getState() {
+    if (state.persistent.downloads.files[downloadId]?.state === 'failed')
+      assert.equal(++terminalReads, 1, 'a terminal transfer should not be polled again');
+    return state;
+  }, events }, admit, root);
   let effectCount = 0, completion;
   const args = { gameId, profileId, gamePath, stagingPath, downloadPath, modId, trackedReviewSHA256 };
   const proveArchive = async proof => {
@@ -138,6 +151,13 @@ for (const retainFlag of [false, true]) test(`private native stage installs only
   const apply = (beforeEffect = () => {}) => stage(args, (run, eligible) => {
     beforeEffect(); eligible(); effectCount++; return run();
   }, verify => { completion = verify; }, proveArchive);
+  if (failure) {
+    await assert.rejects(apply(), {message:'COLLECTION_WIZARD_PRIVATE_' + failure});
+    assert.equal(effectCount, 1);
+    assert.equal(completion, undefined);
+    assert.equal(state.persistent.mods[gameId]?.[modId], undefined);
+    return;
+  }
   for (const transferState of ['init', 'started', 'finalizing', 'pending', 'queued']) {
     state.persistent.downloads.files.other = { state: transferState };
     await assert.rejects(apply(), /HOST_BUSY/);

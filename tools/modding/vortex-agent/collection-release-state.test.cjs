@@ -50,6 +50,14 @@ test('wrong active profile or unsupported ordering selectors fail closed', () =>
   assert.throws(() => readCollectionReleaseState(api,selectors,args),/COLLECTION_RELEASE_ORDER_RULE_UNSUPPORTED/);
 });
 
+test('capture refuses a pending profile switch until the active context is settled', () => {
+  const {state,api} = fixture();
+  state.settings.profiles = {nextProfileId:'inactive'};
+  assert.throws(() => readCollectionReleaseState(api,selectors,args), /PROFILE_TRANSITION_PENDING/);
+  state.settings.profiles.nextProfileId = args.profileId;
+  assert.equal(readCollectionReleaseState(api,selectors,args).profileId, args.profileId);
+});
+
 test('stage validates the exact archive, manifest and native state together', () => {
   const {state,api} = fixture();
   const read = () => readCollectionReleaseState(api,selectors,args);

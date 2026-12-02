@@ -120,27 +120,6 @@ def preflight(manifest, *, reconcile_existing=False):
         raise Blocked("Expected SHA256 must be 64 lowercase hex characters.")
     if not isinstance(manifest["archive"], str):
         raise Blocked("Archive must be an absolute ZIP path.")
-    archive = Path(manifest["archive"])
-    try:
-        if not archive.is_absolute() or archive.suffix.lower() != ".zip" or not archive.is_file() or archive.is_symlink():
-            raise Blocked("Archive must be an existing absolute regular ZIP file, not a symlink.")
-        if archive.stat().st_size == 0 or sha256(archive) != manifest["sha256"]:
-            raise Blocked("Archive is empty or does not match expected SHA256.")
-    except OSError:
-        raise Blocked("Archive could not be read.") from None
-    # Validate container integrity without extracting or inspecting payload source.
-    try:
-        with zipfile.ZipFile(archive) as z:
-            entries = z.infolist()
-            if not any(not entry.is_dir() for entry in entries):
-                raise Blocked("ZIP contains no files.")
-            # Read each exact entry rather than looking it up again by name.
-            for entry in entries:
-                with z.open(entry) as stream:
-                    while stream.read(1024 * 1024):
-                        pass
-    except (zipfile.BadZipFile, EOFError, RuntimeError, OSError, UnicodeError, zlib.error, lzma.LZMAError):
-        raise Blocked("ZIP integrity validation failed.") from None
     for key in BOOL_FIELDS & set(manifest):
         if type(manifest[key]) is not bool:
             raise Blocked("Action boolean options must be JSON booleans.")
@@ -160,9 +139,30 @@ def preflight(manifest, *, reconcile_existing=False):
         raise Blocked("Archive path must not be altered by action input trimming.")
     if (manifest.get("category") or "main") not in {"main", "optional", "miscellaneous"}:
         raise Blocked("Unsupported new-file category.")
-    result = {**manifest, "archive": str(archive.resolve())}
-    if not re.fullmatch(r"[A-Za-z0-9 _'().\-]{1,50}", effective_display_name(result)):
-        raise Blocked("Effective display name must contain 1-50 ASCII letters, digits, spaces or _'().-.")
+    archive = Path(manifest["archive"])
+    try:
+        if not archive.is_absolute() or archive.suffix.lower() != ".zip" or not archive.is_file() or archive.is_symlink():
+            raise Blocked("Archive must be an existing absolute regular ZIP file, not a symlink.")
+        result = {**manifest, "archive": str(archive.resolve())}
+        if not re.fullmatch(r"[A-Za-z0-9 _'().\-]{1,50}", effective_display_name(result)):
+            raise Blocked("Effective display name must contain 1-50 ASCII letters, digits, spaces or _'().-.")
+        if archive.stat().st_size == 0 or sha256(archive) != manifest["sha256"]:
+            raise Blocked("Archive is empty or does not match expected SHA256.")
+    except OSError:
+        raise Blocked("Archive could not be read.") from None
+    # Validate container integrity without extracting or inspecting payload source.
+    try:
+        with zipfile.ZipFile(archive) as z:
+            entries = z.infolist()
+            if not any(not entry.is_dir() for entry in entries):
+                raise Blocked("ZIP contains no files.")
+            # Read each exact entry rather than looking it up again by name.
+            for entry in entries:
+                with z.open(entry) as stream:
+                    while stream.read(1024 * 1024):
+                        pass
+    except (zipfile.BadZipFile, EOFError, RuntimeError, OSError, UnicodeError, zlib.error, lzma.LZMAError):
+        raise Blocked("ZIP integrity validation failed.") from None
     return result
 
 

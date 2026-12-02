@@ -9,6 +9,10 @@ const CACHE = paths.cache;
 const BUILD = paths.build;
 const source = path.dirname(fileURLToPath(import.meta.url));
 const vendor = path.join(source, '../../../dependencies/vortex-mcp');
+export const ADAPTED_ENTRYPOINT = `const { start, initializePrivateCollectionActivation } = require('./extension.cjs');
+module.exports = function(context) { initializePrivateCollectionActivation(context); context.once(() => start(context.api)); return true; };
+module.exports.start = start;
+`;
 const packageInputs = {
   'index.js': 'adapted-dist/index.js',
   'LICENSE.md': 'LICENSE.md',
@@ -129,6 +133,8 @@ export async function compileInputs(tree, workspace = runtimeWorkspace()) {
     throw Error('Workspace or generated build configuration changed; patch again');
   const inputs = {};
   for (const name of names) inputs[name] = await sha(path.join(tree, name));
+  if (inputs['src/adapted.cjs'] !== crypto.createHash('sha256').update(ADAPTED_ENTRYPOINT).digest('hex'))
+    throw Error('The generated build entrypoint changed; patch again');
   return { workspaceRoot: runtime, inputs };
 }
 
@@ -391,7 +397,7 @@ if (phase === '--prepare') {
   const tree = path.join(BUILD, 'upstream');
   await checkBuildTree(tree);
   for (const name of modules) await fs.copyFile(path.join(source, name), path.join(tree, 'src', name));
-  await fs.writeFile(path.join(tree, 'src', 'adapted.cjs'), "const { start, initializePrivateCollectionActivation } = require('./extension.cjs');\nmodule.exports = function(context) { initializePrivateCollectionActivation(context); context.once(() => start(context.api)); return true; };\nmodule.exports.start = start;\n");
+  await fs.writeFile(path.join(tree, 'src', 'adapted.cjs'), ADAPTED_ENTRYPOINT);
   const config = await fs.readFile(path.join(tree, 'tsup.config.ts'), 'utf8');
   await fs.writeFile(path.join(tree, 'tsup.adapted.config.ts'), adaptedConfig(config));
 } else if (phase === '--compile') {

@@ -384,7 +384,11 @@ export function handler(call = remote, {journal} = {}) {
       || request.jsonrpc !== '2.0' || typeof request.method !== 'string' || hasId && !validId)
       return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
     if (!hasId) {
-      if (request.method === 'notifications/cancelled') active.get(request.params?.requestId)?.controller?.abort();
+      if (request.method === 'notifications/cancelled') {
+        const entry = active.get(request.params?.requestId);
+        // MCP permits transport shutdown during initialize, but no client notification can cancel it.
+        if (entry?.method !== 'initialize') entry?.controller?.abort();
+      }
       return undefined;
     }
     const isPlan = request.method === 'tools/call' && request.params?.name === 'run_mod_plan';
@@ -396,7 +400,7 @@ export function handler(call = remote, {journal} = {}) {
       message: isPlan && existing.isPlan ? 'DUPLICATE_ACTIVE_PLAN_REQUEST' : 'DUPLICATE_ACTIVE_REQUEST'}};
     const cancellable = request.method === 'tools/list'
       || request.method === 'tools/call' && CANCELLABLE_READS.has(request.params?.name);
-    const entry = {isPlan, isWorkflow, controller: undefined};
+    const entry = {method: request.method, isPlan, isWorkflow, controller: undefined};
     active.set(request.id, entry);
     const release = () => active.delete(request.id);
     try {
@@ -406,7 +410,12 @@ export function handler(call = remote, {journal} = {}) {
         const versions = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
         // SDK2 stateless upstream has no initialize; terminate the legacy handshake
         // here and speak only tools/list and tools/call to HTTP.
-        const health = await call('tools/call', { name: 'health', arguments: {} });
+        const controller = new AbortController();
+        entry.controller = controller;
+        const health = await cancellableRead(call, 'tools/call', { name: 'health', arguments: {} }, controller.signal)
+          .catch(error => { if (!controller.signal.aborted) throw error; })
+          .finally(() => { entry.controller = undefined; });
+        if (controller.signal.aborted) return undefined;
         requireHealth(health);
         initialized = true;
         result = { protocolVersion: versions.includes(request.params?.protocolVersion) ? request.params.protocolVersion : '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'vortex-agent-bridge', version: '1.1.0' } };

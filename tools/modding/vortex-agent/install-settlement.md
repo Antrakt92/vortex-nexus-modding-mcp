@@ -82,7 +82,7 @@ unrelated owners/flags/settings and protected byte/hardlink checks. This module
 does not justify replacing it with a context-only check. It checks the guard
 before every sample and once more before success, re-reading the target after
 the final awaited guard. Defaults are 1s polls, 3s sampled quiet and a 30s total
-deadline. Injected asynchronous operations share the remaining deadline; a
+deadline, measured with a monotonic clock. Injected asynchronous operations share the remaining deadline; a
 post-return clock check rejects synchronous adapters that overrun it. A timer
 cannot interrupt synchronous blocking code or cancel underlying native work.
 

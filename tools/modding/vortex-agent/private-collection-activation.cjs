@@ -5,29 +5,21 @@ const { isDeepStrictEqual } = require('node:util');
 const { inspect } = require('./collection-wizard-dom.cjs');
 const { completedSessionProof } = require('./collection-wizard-native.cjs');
 const { build } = require('./paths.cjs');
-const { validDownloadId, positiveId } = require('./download-identity.cjs');
+const { validDownloadId } = require('./download-identity.cjs');
 const {
   readTrackedReview, reviewedTrackedPins, proveStagedReview, proveTrackedPatchTargets,
   trackedSessionMismatch,
 } = require('./collection-wizard-tracked.cjs');
-const { verifyRootInventory } = require('./private-collection-stage.cjs');
+const { matchesPrivateRootDownload, verifyRootInventory } = require('./private-collection-stage.cjs');
 
 const need = (condition, code) => { if (!condition) throw Error('COLLECTION_WIZARD_PRIVATE_' + code); };
 const busyDownload = new Set(['started', 'init', 'finalizing', 'pending', 'queued']);
-const revisionKeys = ['collectionId', 'collectionSlug', 'revisionId', 'revisionNumber'];
 
 function privateRootDownloadProjection(state, args) {
   const download = state.persistent?.downloads?.files?.[args.downloadId];
   const owner = state.persistent?.mods?.[args.gameId]?.[args.modId];
-  const info = download?.modInfo;
   const exact = owner?.state === 'installed' && owner.type === 'collection' && owner.archiveId === args.downloadId
-    && owner.installationPath === args.modId && download?.state === 'finished'
-    && download.localPath === args.modId + '.zip'
-    && isDeepStrictEqual(download.game, [args.gameId])
-    && info?.nexus == null && info?.source !== 'nexus'
-    && revisionKeys.every(key => info?.ids?.[key] == null && info?.[key] == null)
-    && [info, info?.ids, info?.meta?.details].every(value =>
-      !positiveId(value?.modId) && !positiveId(value?.fileId));
+    && owner.installationPath === args.modId && matchesPrivateRootDownload(download, args.gameId, args.modId);
   return exact ? { state: download.state, localPath: download.localPath, gameId: args.gameId,
     ambiguous: false, ownerId: args.modId, archiveId: args.downloadId } : { ambiguous: true };
 }
