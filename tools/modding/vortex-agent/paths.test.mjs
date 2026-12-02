@@ -103,6 +103,8 @@ test('generated esbuild define follows relocated workspace and rejects unexpecte
   assert(generated.includes('__NEXUS_WORKSPACE__: ' + JSON.stringify(JSON.stringify(relocated))));
   assert(generated.includes('src/adapted.cjs'));
   assert(generated.includes('outDir: "adapted-dist"'));
+  const withDollar = absoluteFixture('workspace-budget$$');
+  assert(adaptedConfig(config, withDollar).includes('__NEXUS_WORKSPACE__: ' + JSON.stringify(JSON.stringify(withDollar))));
   assert.throws(() => adaptedConfig('unknown config', relocated), /Unexpected upstream/);
 });
 
