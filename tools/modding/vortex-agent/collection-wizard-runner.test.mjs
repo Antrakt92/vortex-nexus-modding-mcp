@@ -70,6 +70,38 @@ test('lost acknowledgements and a repeated client invocation reconcile both orig
   assert.equal(f.writes.length, 2);
 });
 
+const trackedPreflightRequired = 'COLLECTION_WIZARD_REQUIRED_TRACKED_DISK_PROOF_REQUIRED';
+
+function trackedFixture() {
+  const f = fixture();
+  const read = async (name, input) => {
+    const response = await f.call(name, input);
+    if (name !== 'read_collection_wizard' || f.state.phase !== 'install_now') return response;
+    return {...response, status: 'held', phase: 'start', sourceAdmitted: true, bindingReady: true,
+      writesAvailable: false, reason: trackedPreflightRequired};
+  };
+  return {...f, read};
+}
+
+test('a pinned tracked wizard proceeds from native disk-proof-required readiness to guarded advance', async () => {
+  const f = trackedFixture();
+  const digest = 'b'.repeat(64);
+  const result = await runCollectionWizard({...args, trackedReviewSHA256: digest, waitMs: 1000}, f);
+  assert.equal(result.status, 'complete');
+  assert.deepEqual(result.verified, ['install_now', 'done']);
+  assert.deepEqual(f.writes, ['install_now', 'done']);
+  for (const record of f.records.values()) assert.equal(record.attempt.parameters.trackedReviewSHA256, digest);
+});
+
+test('tracked disk preflight requires a digest and the same collection identity', async () => {
+  const f = trackedFixture();
+  assert.equal((await runCollectionWizard({...args, waitMs: 1000}, f)).code, trackedPreflightRequired);
+  f.state.identity = {...collection, revisionId: 99};
+  assert.equal((await runCollectionWizard({...args, trackedReviewSHA256: 'b'.repeat(64), waitMs: 1000}, f)).code,
+    'WIZARD_IDENTITY_CHANGED');
+  assert.deepEqual(f.writes, []);
+});
+
 test('uncertain native acceptance halts both the immediate run and subsequent resumption', async () => {
   const f = fixture();
   f.state.hold = true;
