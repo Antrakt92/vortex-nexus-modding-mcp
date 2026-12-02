@@ -87,8 +87,10 @@ request offline. Set `apply: true` for an authorized install, with an
 optional observation window `waitMs` (1–90 seconds, default 45).
 
 The bridge waits for the fixed stock controls and checks the collection and
-profile before calling the guarded actions. It advances only after an exact
-terminal receipt for each original ID. If a call times out, loses its reply,
+profile before calling the guarded actions. If the matching Install Now prompt
+requires tracked disk proof, the bridge passes the supplied review digest to
+the guarded advance, which verifies that proof before clicking. Each step
+requires an exact terminal receipt for its original ID. If a call times out, loses its reply,
 or stops for a native question, resume with the same two IDs. Inspect and
 answer the exact native question with the typed native-dialog tools before
 resuming. A present but unverified attempt or interlock requires manual
@@ -432,8 +434,8 @@ bytes match the recipe, or whether the game works.
 
 Read the terminal result with `reconcile_operation` using the same
 request ID. In case of a lost or held result, keep the original request.
-`read_collection_health` reports current stored conflicts separately and
-does not claim a fresh recalculation.
+`read_collection_health` reports stored conflicts once the active profile has
+settled. It does not claim a fresh recalculation.
 
 ## Stock Download update prompt
 

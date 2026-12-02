@@ -203,6 +203,51 @@ test('stdio settles a failed input stream while a reply is backpressured', async
   }
 });
 
+for (const [label, frame, expectedDispatches, inputError, expectedError] of [
+  ['standalone parse error', 'bad-json\n', 0, 'synthetic input failure', /synthetic input failure/],
+  ['full response queue', '{"jsonrpc":"2.0","id":1,"method":"ping"}\n', 1, 'synthetic input failure', /synthetic input failure/],
+  ['standalone parse error on premature close', 'bad-json\n', 0, undefined, /closed|premature close/i],
+]) {
+  test(`stdio observes input failure behind a backpressured ${label}`, async t => {
+    const input = new PassThrough();
+    const output = new PassThrough({highWaterMark: 1});
+    t.after(() => { input.destroy(); output.destroy(); });
+    let dispatched = 0;
+    const work = bridge.runStdio(input, output, async request => {
+      dispatched++;
+      return {jsonrpc: '2.0', id: request.id, result: {}};
+    }, 1);
+    const readable = once(output, 'readable');
+    input.write(frame);
+    await readable;
+    input.destroy(inputError && new Error(inputError));
+    let timeout;
+    try {
+      await assert.rejects(Promise.race([work, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error('Bridge kept waiting for stdout')), 250);
+      })]), expectedError);
+      assert.equal(dispatched, expectedDispatches);
+    } finally {
+      clearTimeout(timeout);
+      output.resume();
+      await work.catch(() => {});
+    }
+  });
+}
+
+test('stdio drains a backpressured response after normal input EOF', async t => {
+  const input = new PassThrough();
+  const output = new PassThrough({highWaterMark: 1});
+  t.after(() => { input.destroy(); output.destroy(); });
+  const work = bridge.runStdio(input, output, async request => ({jsonrpc: '2.0', id: request.id, result: {}}), 1);
+  const readable = once(output, 'readable');
+  input.end('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+  await readable;
+  const frame = JSON.parse(String(output.read()));
+  await work;
+  assert.deepEqual(frame, {jsonrpc: '2.0', id: 1, result: {}});
+});
+
 test('stdio refuses malformed UTF-8 before dispatch and accepts split valid Unicode afterward', async () => {
   const invalid = Buffer.concat([Buffer.from('{"jsonrpc":"2.0","id":1,"method":"'), Buffer.from([0xff]), Buffer.from('"}\n')]);
   const valid = Buffer.from('{"jsonrpc":"2.0","id":2,"method":"проверка"}\n');

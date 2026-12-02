@@ -248,6 +248,17 @@ test('an adapter that crosses the deadline cannot return success', async () => {
   await assert.rejects(wait(f.options), { code: 'INSTALL_SETTLEMENT_TIMEOUT_RECONCILE' });
 });
 
+test('a synchronous ready receipt that crosses the deadline requires reconciliation', async () => {
+  const f = fixture(), record = f.options.record;
+  f.options.record = event => {
+    record(event);
+    if (event.phase === 'install_settlement_ready') f.state.clock += 8000;
+  };
+  await assert.rejects(wait(f.options), { code: 'INSTALL_SETTLEMENT_TIMEOUT_RECONCILE' });
+  assert.equal(f.state.events.at(-1).phase, 'install_settlement_failed');
+  assert.equal(f.state.events.at(-1).noReplay, true);
+});
+
 test('diagnostics separate guard/read/sleep costs and retain the operation that timed out', async () => {
   const f = fixture(), read = f.options.read;
   f.options.assertOperationalState = () => { f.state.clock += 200; };

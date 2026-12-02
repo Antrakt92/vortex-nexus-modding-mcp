@@ -61,6 +61,8 @@ function collectionHealthFromState(state, selectors) {
   const gameId = selectors.activeGameId(state), profileId = selectors.activeProfileId(state);
   insist(typeof gameId === 'string' && gameId.length > 0
     && state.persistent?.profiles?.[profileId]?.gameId === gameId, 'CONFLICT_READ_REQUIRES_ACTIVE_GAME');
+  const next = state.settings?.profiles?.nextProfileId;
+  insist(next === undefined || next === profileId, 'NATIVE_CONFLICT_CONTEXT_UNSETTLED');
   const collections = state.session?.collections;
   const raw = collections?.activeSession;
   const record = value => value != null && typeof value === 'object' && !Array.isArray(value);

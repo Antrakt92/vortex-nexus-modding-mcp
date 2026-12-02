@@ -119,7 +119,7 @@ export function adaptedConfig(config, workspace = runtimeWorkspace()) {
   const root = paths.absolute(workspace, 'NEXUS_WORKSPACE');
   return config.replace('src/index.ts', 'src/adapted.cjs').replace('outDir: "dist"', 'outDir: "adapted-dist"')
     .replace('external: ["electron", "@nexusmods/vortex-api"]', 'external: ["electron", "original-fs", "@nexusmods/vortex-api"]')
-    .replace('export default defineConfig({', 'export default defineConfig({\n  define: { __NEXUS_WORKSPACE__: '
+    .replace('export default defineConfig({', () => 'export default defineConfig({\n  define: { __NEXUS_WORKSPACE__: '
       + JSON.stringify(JSON.stringify(root)) + ' },');
 }
 

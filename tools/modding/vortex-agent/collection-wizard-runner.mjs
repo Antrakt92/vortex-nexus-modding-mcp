@@ -5,6 +5,7 @@ const operation = 'advance_collection_wizard';
 const identityKeys = ['modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber'];
 const requestIdPattern = /^[A-Za-z0-9_-]{8,80}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
+const trackedPreflightRequired = 'COLLECTION_WIZARD_REQUIRED_TRACKED_DISK_PROOF_REQUIRED';
 const id = value => typeof value === 'string' && /^[^\x00-\x1f\x7f]{1,200}$/.test(value);
 
 function prepare(input) {
@@ -60,10 +61,16 @@ async function waitReady(args, {read, signal, deadline}) {
     if (activity.nativeDialog.count > 0) return 'NATIVE_DIALOG_PENDING';
     if (activity.renderer.prompts[marker]) {
       const wizard = await read('read_collection_wizard');
-      if (wizard.status === 'ready') {
+      // Tracked readiness can establish UI/session identity before it has the
+      // reviewed digest. The guarded advance performs all disk proofs.
+      const needsTrackedProof = args.action === 'install_now' && wizard.status === 'held'
+        && wizard.phase === 'start' && wizard.reason === trackedPreflightRequired
+        && wizard.sourceAdmitted === true && wizard.bindingReady === true;
+      if (wizard.status === 'ready' || needsTrackedProof) {
         if (wizard.action !== args.action) return 'WIZARD_ACTION_CHANGED';
         if (!['gameId', 'profileId', ...identityKeys].every(key => wizard[key] === args[key]))
           return 'WIZARD_IDENTITY_CHANGED';
+        if (needsTrackedProof && args.trackedReviewSHA256 === undefined) return trackedPreflightRequired;
         return null;
       }
     }

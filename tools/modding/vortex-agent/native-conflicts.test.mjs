@@ -174,6 +174,14 @@ test('health only projects safe numeric/boolean session observations, never infe
   delete f.state.session.collections;
   assert.equal(collectionHealth(f.api, f.selectors).collectionSession.present, null);
 });
+test('collection health waits for a queued profile transition to settle', () => {
+  const f = fixture();
+  f.state.settings = {...f.state.settings, profiles: {nextProfileId: 'other'}};
+  assert.throws(() => collectionHealth(f.api, f.selectors), /NATIVE_CONFLICT_CONTEXT_UNSETTLED/);
+  f.state.settings.profiles.nextProfileId = 'p';
+  assert.equal(collectionHealth(f.api, f.selectors).nativeConflicts.conflictsCalculated, true);
+});
+
 test('collection health attributes native counters to the active profile only', () => {
   const f = fixture(), collections = f.state.session.collections;
   const observe = () => collectionHealth(f.api, f.selectors).collectionSession;
