@@ -408,6 +408,39 @@ class RecoveryTests(unittest.TestCase):
                 r.restore_skills(snapshot, destination, apply=True)
             self.assertFalse(destination.exists())
 
+    def test_source_verify_refuses_case_aliases_in_shared_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = ['docs/guide/first.md', 'docs/Guide/second.md']
+            data = b'fixture'
+            for name in paths:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            manifest = {
+                'schema': 1, 'digest': 'SHA-256 after CRLF-to-LF normalization',
+                'files': [{'path': name, 'sha256_lf': r.digest(data)} for name in paths],
+            }
+            (root / 'recovery-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Conflicting recovery input paths'):
+                r.verify(root)
+
+    def test_skill_restore_refuses_case_aliases_in_shared_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot, destination = root / 'snapshot', root / 'restore'
+            data = b'fixture content'
+            paths = ['skills/example/templates/first.md', 'skills/example/Templates/second.md']
+            for name in paths:
+                source = snapshot / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(data)
+            (snapshot / 'manifest.json').write_text(json.dumps({'skills': [
+                {'path': name, 'sha256': r.digest(data)} for name in paths]}))
+            with self.assertRaisesRegex(ValueError, 'Conflicting skill snapshot paths'):
+                r.restore_skills(snapshot, destination, apply=True)
+            self.assertFalse(destination.exists())
+
     def test_skill_parent_file_conflict_is_rejected_before_any_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); snapshot = root / 'snapshot'; dest = root / 'skills'

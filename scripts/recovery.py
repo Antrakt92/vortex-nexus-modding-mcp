@@ -31,6 +31,17 @@ def relative(value):
     return PurePosixPath(*parts)
 
 
+def add_portable_path(parts, files, directories, conflict):
+    key = tuple(ntpath.normcase(part) for part in parts)
+    parents = {key[:length]: parts[:length] for length in range(1, len(parts))}
+    if (key in files or key in directories or files.intersection(parents)
+            or any(parent in directories and directories[parent] != spelling
+                   for parent, spelling in parents.items())):
+        raise ValueError(f"{conflict}: {'/'.join(parts)}")
+    files.add(key)
+    directories.update(parents)
+
+
 def no_links(path):
     for p in (*reversed(path.parents), path):
         # exists() follows links and hides dangling reparse points.
@@ -63,23 +74,20 @@ def verify(root=ROOT):
             or manifest['digest'] != 'SHA-256 after CRLF-to-LF normalization'
             or not isinstance(manifest['files'], list) or not manifest['files']):
         raise ValueError('Invalid or unsupported recovery manifest')
-    seen = set()
+    files, directories = set(), {}
     for row in manifest['files']:
         if (not isinstance(row, dict) or set(row) != {'path', 'sha256_lf'}
                 or not isinstance(row['path'], str)
                 or not isinstance(row['sha256_lf'], str)
                 or not re.fullmatch(r'[a-f0-9]{64}', row['sha256_lf'])):
             raise ValueError('Invalid recovery manifest file entry')
-        rel = relative(row['path']).as_posix()
-        normalized = ntpath.normcase(rel)
-        if normalized in seen:
-            raise ValueError('Duplicate recovery input')
-        seen.add(normalized)
+        rel = relative(row['path'])
+        add_portable_path(rel.parts, files, directories, 'Conflicting recovery input paths')
         p = root / rel
         no_links(p)
         if not p.is_file() or digest(p.read_bytes().replace(b'\r\n', b'\n')) != row['sha256_lf']:
-            raise ValueError('Recovery source differs: ' + rel)
-    return {'verified_files': len(seen), 'integrity_verified': True}
+            raise ValueError('Recovery source differs: ' + rel.as_posix())
+    return {'verified_files': len(files), 'integrity_verified': True}
 
 
 def file_matches(path, expected):
@@ -137,17 +145,12 @@ def restore_skills(snapshot, destination, apply=False):
     no_links(manifest_path)
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     plan = []
-    files, directories = set(), set()
+    files, directories = set(), {}
     for row in manifest['skills']:
         rel = relative(row['path'])
         if rel.parts[0] != 'skills' or len(rel.parts) < 3:
             raise ValueError('Unexpected skill snapshot scope')
-        key = tuple(part.lower() for part in rel.parts[1:])
-        parents = {key[:length] for length in range(1, len(key))}
-        if key in files or key in directories or files.intersection(parents):
-            raise ValueError('Conflicting skill snapshot paths')
-        files.add(key)
-        directories.update(parents)
+        add_portable_path(rel.parts[1:], files, directories, 'Conflicting skill snapshot paths')
         src = snapshot / rel
         no_links(src)
         data = src.read_bytes()

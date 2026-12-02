@@ -228,7 +228,7 @@
     },
     {
       "path": "docs/COLLECTION-RELEASES.md",
-      "sha256_lf": "5876aaf85b3707df2e1be928665bbdfb2709f857bbd40590cc7eb25e92e7a021"
+      "sha256_lf": "0dcfa62f44ac8314808bac503d2f8381ff7bfe2cf3a8c3a9d8bf377797b58cb5"
     },
     {
       "path": "docs/CONFIGURATION.md",
@@ -568,11 +568,11 @@
     },
     {
       "path": "scripts/recovery.py",
-      "sha256_lf": "e31b04b126b5abddbfdbf5ede062bcf54d3912b70e2a2b9d6e5d41519f7423bb"
+      "sha256_lf": "a4b8e76b30eb4ee47a998ef41b8c6200d007953ea255420c85eff51915fad7ae"
     },
     {
       "path": "scripts/update_manifest.py",
-      "sha256_lf": "271139c910081ac093eb305659ac875dde45a1cabbd5f1616b98e2ca98be0be4"
+      "sha256_lf": "308bddd0a7d70ae0e05afa0a6857c9cb4c9371dcaa57f16a9a587e14588d555d"
     },
     {
       "path": "source-lock.json",
@@ -596,7 +596,7 @@
     },
     {
       "path": "tests/test_recovery.py",
-      "sha256_lf": "48078dec71366437fb4d2eb3a2ad14853b50a2db96385899c3d4512267d4c770"
+      "sha256_lf": "1733cd3a527eeb7d70ebd4f25b9c232ba15ca4bb8454c864291a4695d581a061"
     },
     {
       "path": "tests/test_release_metadata.py",
@@ -608,7 +608,7 @@
     },
     {
       "path": "tests/test_update_manifest.py",
-      "sha256_lf": "68e3085433c506f158408c0324b74128bec7972a347f7bfce9563551c2429b3b"
+      "sha256_lf": "e0be47289c6d46847a6df0abaf105f75a331a93e33a9dcf4ced17f33c4fb1b19"
     },
     {
       "path": "tools/modding/AGENT-TOOLS.md",
@@ -824,11 +824,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/collect-release-state.mjs",
-      "sha256_lf": "889379c4d8dca9b3338a3edda5ff8d5cdcd91b00504f149136edbdd3305ad9ed"
+      "sha256_lf": "bdbc3765586e695beacd02b0a00b0c620c629b4d9bf8c91e3bed80ce0d66a84a"
     },
     {
       "path": "tools/modding/vortex-agent/collect-release-state.test.mjs",
-      "sha256_lf": "958b9d04382209ae841005bb7d177c9913d2ebe1a77b4e1370f51e487f348a4e"
+      "sha256_lf": "1d5eaebdce47a0ec81def6f46b2aa10f132503e62fe01cbf4db5dd64eef2e360"
     },
     {
       "path": "tools/modding/vortex-agent/collection-dialog-controller.cjs",
