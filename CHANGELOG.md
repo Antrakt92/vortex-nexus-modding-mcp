@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.14.2](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.2) | 2026-12-02 | Reliable collection completion, bounded diagnostics, and safer Windows adapter upgrades |
 | [0.14.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.1) | 2026-12-02 | More reliable MCP disconnect handling, collection recovery, and adapter builds |
 | [0.14.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.0) | 2026-12-01 | Verified private collection installation, deployment checkpoints, and safer recovery |
 | [0.13.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.13.0) | 2026-11-30 | Background collection wizard, private collection workflow, and refreshed dependencies |
@@ -26,6 +27,26 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.14.2 — 2026-12-02
+
+### Fixed
+
+- Enforce elapsed-time limits during private collection import, Start, Done,
+  and conflict recalculation. Keep native observations active until the
+  terminal receipt is recorded. Preserve the receipt and operation hold
+  when final cleanup fails.
+- Verify the original wizard receipt before advancing. Reject inventory
+  responses above the inspection limit and mark an exact-limit result partial.
+- Recheck package, process, and directory identities before replacing the
+  Windows adapter. Keep the installed package if verified rollback inputs
+  become unavailable.
+
+### Upgrade
+
+Build the adapter from the new source and reconnect the MCP client using the
+[restoration guide](docs/RESTORE.md). The adapter compatibility label remains
+1.1.0.
 
 ## 0.14.1 — 2026-12-02
 
