@@ -49,6 +49,8 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId}) {
   requireData(gameId === 'cyberpunk2077' && selectors.activeGameId(state) === gameId
     && selectors.activeProfileId(state) === profileId && native?.profiles?.[profileId]?.gameId === gameId,
     'STALE_ACTIVE_CONTEXT');
+  const nextProfileId = state.settings?.profiles?.nextProfileId;
+  requireData(nextProfileId === undefined || nextProfileId === profileId, 'PROFILE_TRANSITION_PENDING');
   const automation = Object.fromEntries(AUTOMATION.map(key => [key, state.settings?.automation?.[key]]));
   requireData(Object.values(automation).every(value => typeof value === 'boolean'));
   const allMods = entries(native.mods);

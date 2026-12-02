@@ -5,11 +5,22 @@ const {createHash} = require('node:crypto');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { build } = require('./paths.cjs');
-const { ACTIVE, validDownloadId } = require('./download-identity.cjs');
+const { ACTIVE, TERMINAL, positiveId, validDownloadId } = require('./download-identity.cjs');
 const { readTrackedReview, provePrivateCollectionRoot, proveStagedReview, reviewedTrackedPins } = require('./collection-wizard-tracked.cjs');
 
 const need = (condition, code) => { if (!condition) throw Error('COLLECTION_WIZARD_PRIVATE_' + code); };
 const busyDownload = new Set([...ACTIVE, 'pending', 'queued']);
+const revisionKeys = ['collectionId', 'collectionSlug', 'revisionId', 'revisionNumber'];
+
+function matchesPrivateRootDownload(download, gameId, modId) {
+  const info = download?.modInfo;
+  return download?.state === 'finished' && download.localPath === modId + '.zip'
+    && isDeepStrictEqual(download.game, [gameId])
+    && info?.nexus == null && info?.source !== 'nexus'
+    && revisionKeys.every(key => info?.ids?.[key] == null && info?.[key] == null)
+    && [info, info?.ids, info?.meta?.details].every(value =>
+      !positiveId(value?.modId) && !positiveId(value?.fileId));
+}
 
 function verifyRootInventory(root, expected) {
   const paths = new Set(Object.keys(expected));
@@ -115,7 +126,10 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
       'IMPORT_ID_UNVERIFIED');
     const [downloadId] = ids;
     const deadline = performance.now() + 15000;
-    while (capture().downloads[downloadId]?.state !== 'finished') {
+    for (;;) {
+      const state = capture().downloads[downloadId]?.state;
+      if (state === 'finished') break;
+      need(!TERMINAL.has(state), 'IMPORT_REQUIRES_USER_ATTENTION');
       need(performance.now() < deadline, 'IMPORT_NOT_SETTLED');
       await new Promise(resolve => setTimeout(resolve, 150));
     }
@@ -125,9 +139,7 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
       verifyArchive();
       const snapshot = structuredClone(capture());
       const download = snapshot.downloads[downloadId];
-      need(download?.state === 'finished' && download.localPath === name
-        && isDeepStrictEqual(download.game, [game])
-        && !download.modInfo?.nexus && !download.modInfo?.revisionId, 'IMPORTED_IDENTITY_CHANGED');
+      need(matchesPrivateRootDownload(download, game, args.modId), 'IMPORTED_IDENTITY_CHANGED');
       delete snapshot.downloads[downloadId];
       if (expectRoot) {
         const root = snapshot.mods[args.modId];
@@ -157,4 +169,4 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
   };
 }
 
-module.exports = { createPrivateCollectionStage, verifyRootInventory, verifyReleaseBaseline };
+module.exports = { createPrivateCollectionStage, matchesPrivateRootDownload, verifyRootInventory, verifyReleaseBaseline };
