@@ -1,4 +1,5 @@
 'use strict';
+const { performance } = require('node:perf_hooks');
 
 // Observation only. Native invocation, byte proof and durable no-replay ownership
 // remain with the reviewed one-shot; this module has no Vortex or filesystem API.
@@ -24,7 +25,7 @@ const fields = ['id', 'archiveId', 'installationPath', 'type'];
 
 async function waitForInstallSettlement(options = {}) {
   const { expected, assertOperationalState, read, record,
-    now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    now = () => Math.floor(performance.now()), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
     timeoutMs = 30000, quietMs = 3000, pollMs = 1000, sizeSource = 'native-metadata' } = options;
   if (!object(expected) || !object(expected.record) || !nativeId(expected.record.id)
       || Object.keys(expected).sort().join(',') !== 'bytes,disabledModIds,enabled,record'
