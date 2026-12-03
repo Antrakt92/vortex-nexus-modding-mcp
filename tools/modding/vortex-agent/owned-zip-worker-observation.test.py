@@ -4,7 +4,6 @@ import importlib.util
 import json
 import ntpath
 from pathlib import Path
-import queue
 import re
 import types
 import unittest

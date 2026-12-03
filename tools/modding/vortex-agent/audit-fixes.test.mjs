@@ -230,6 +230,17 @@ test('audit: deploy cannot publish success after becoming dirty during receipt s
   await assert.rejects(f.ops.deploy_mods(f.args), /DEPLOYMENT_UNVERIFIED/);
   await fs.access(path.join(f.dir, 'receipts/unresolved.json'));
 });
+test('audit: deploy cannot publish success after a second deployment during receipt sync', async t => {
+  const f = await fixture(t, async file => {
+    if (file.includes('.completion.json.pending-')) f.api.events.emit('mods-did-deploy', f.args.profileId, {});
+  });
+  deploymentFixture(f);
+  await assert.rejects(f.ops.deploy_mods(f.args), /DEPLOYMENT_UNVERIFIED/);
+  const receipts = path.join(f.dir, 'receipts');
+  await fs.access(path.join(receipts, 'unresolved.json'));
+  await assert.rejects(fs.access(path.join(receipts, f.args.requestId + '.completion.json')), { code: 'ENOENT' });
+  assert.equal(f.api.events.listenerCount('mods-did-deploy'), 0);
+});
 test('audit: download cannot publish success after an installed record changes during receipt sync', async t => {
   const f = await fixture(t, async (file, state) => {
     if (file.includes('.completion.json.pending-')) state.persistent.mods.cyberpunk2077.m.archiveId = 'updated';

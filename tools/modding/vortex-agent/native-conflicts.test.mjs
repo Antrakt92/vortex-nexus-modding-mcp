@@ -38,6 +38,19 @@ test('raw staging scan refuses a pending switch before walking the outgoing prof
   await assert.rejects(conflicts(f.api, selectors, {}), /STALE_SCAN_CONTEXT/);
 });
 
+test('raw staging scan refuses a result after the final context read exhausts the elapsed budget', async t => {
+  const f = fixture();
+  f.state.persistent.profiles.p.modState = {};
+  let time = 0, reads = 0;
+  t.mock.method(performance, 'now', () => time);
+  f.api.getState = () => {
+    if (++reads === 2) time = 10_000;
+    return f.state;
+  };
+  const selectors = { ...f.selectors, installPathForGame: () => fs.realpathSync('.') };
+  await assert.rejects(conflicts(f.api, selectors, {}), /CONFLICT_SCAN_LIMIT/);
+});
+
 test('tag/MD5 portable rule delegates to native predicate rather than ID-only lookup', () => {
   const f = fixture();
   assert.equal(f.addon.rules.some(r => r.reference.id === f.base.id || r.reference.idHint === f.base.id), false);
@@ -283,6 +296,36 @@ test('collection observers leave capacity for guarded native operations', async 
   await Promise.all(rejected);
   assert.equal(f.subscribers.size, 0);
   assert.equal((await f.wait(initial.cursor)).status, 'timeout');
+});
+
+test('collection observation settles and releases the subscription when observer cleanup throws', { timeout: 500 }, async () => {
+  const f = watchFixture();
+  class MutationObserver {
+    observe() {}
+    disconnect() { throw Error('observer cleanup failed'); }
+  }
+  const document = {documentElement:{}, defaultView:{MutationObserver}, querySelector:() => null};
+  const args = {gameId:'game',profileId:'p',timeoutMs:100};
+  const initial = waitForCollectionActivity(f.api, f.selectors, args, undefined, document);
+  const waiting = waitForCollectionActivity(f.api, f.selectors, {...args,afterCursor:initial.cursor}, undefined, document);
+  f.state.session.notifications.dialogs = [{id:'new-dialog'}];
+  f.notify();
+  await assert.rejects(waiting, /COLLECTION_ACTIVITY_CLEANUP_FAILED/);
+  assert.equal(f.subscribers.size, 0);
+});
+
+test('collection observation retains a cancellation when cleanup also fails', { timeout: 500 }, async () => {
+  const f = watchFixture();
+  const subscribe = f.api.store.subscribe;
+  f.api.store.subscribe = listener => {
+    const unsubscribe = subscribe(listener);
+    return () => { unsubscribe(); throw Error('subscription cleanup failed'); };
+  };
+  const controller = new AbortController();
+  const waiting = f.wait(f.wait().cursor, controller.signal);
+  controller.abort();
+  await assert.rejects(waiting, /COLLECTION_ACTIVITY_CANCELLED/);
+  assert.equal(f.subscribers.size, 0);
 });
 test('collection observation wakes on renderer-only mount and replacement, then disconnects', async () => {
   const f = watchFixture(), observers = new Set(), nodes = new Map();

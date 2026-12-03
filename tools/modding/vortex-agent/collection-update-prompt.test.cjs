@@ -45,7 +45,7 @@ function prompt(doc) {
   const later = footer.add(new Element('button', {}, 'Later')), button = footer.add(new Element('button', {}, 'Download Update'));
   return { modal, title, body, card, name, revision, heading, changelog, footer, later, button };
 }
-async function fixture(hostVersion) {
+async function fixture(hostVersion, awaitUI = async () => {}) {
   const doc = documentFixture(), gameId = 'cyberpunk2077', profileId = 'profile';
   const state = { settings: { profiles: { nextProfileId: profileId } }, persistent: {
     profiles: { profile: { gameId } }, mods: { [gameId]: { old: { id: 'old', state: 'installed', type: 'collection',
@@ -53,7 +53,7 @@ async function fixture(hostVersion) {
       attributes: { collectionId: 123, collectionSlug: 'ours', version: '12', customFileName: 'Our Collection' } } } } },
     session: { collections: {}, notifications: { dialogs: [] } } };
   let clicks = 0, sourceValid = true, ui = null, prepareHook = () => {};
-  const api = { events: new EventEmitter(), getState: () => state, awaitUI: async () => {},
+  const api = { events: new EventEmitter(), getState: () => state, awaitUI,
     translate: (key, opts) => key.replace(/\{\{(\w+)\}\}/g, (_, k) => opts.replace[k]) };
   const signalContinuation = ({ mutate = () => {}, options = { allowInstall: false }, redownload = 'never' } = {}) => {
     const info = { game: gameId, source: 'nexus', nexus: {
@@ -82,6 +82,15 @@ async function fixture(hostVersion) {
   return { doc, state, api, options, controller, args, emit, bind, signalContinuation, get ui() { return ui; }, get clicks() { return clicks; },
     set sourceValid(v) { sourceValid = v; }, set prepareHook(v) { prepareHook = v; }, set clickHook(v) { clickHook = v; } };
 }
+
+test('late UI initialization cannot bind a collection update prompt', async t => {
+  let elapsed = 1000;
+  t.mock.method(require('node:perf_hooks').performance, 'now', () => elapsed);
+  const f = await fixture(undefined, async () => { elapsed += 180000; });
+  f.bind();
+  await assert.rejects(f.controller.prepare(f.args), /BINDING_UNAVAILABLE/);
+  assert.equal(f.clicks, 0);
+});
 
 test('a delayed poll cannot certify an update prompt dismissal at the deadline', async t => {
   const f = await fixture(); f.bind(); await f.controller.prepare(f.args);

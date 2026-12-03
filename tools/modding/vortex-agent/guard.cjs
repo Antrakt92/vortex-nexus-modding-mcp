@@ -498,7 +498,7 @@ function createOperations(api, actions, selectors, options = {}) {
       });
       return { modIds: args.modIds, enabled: args.enabled, enabledFlagsVerified: true };
     }),
-    deploy_mods: args => mutate('deploy_mods', args, async (effect, beforeCompletion) => {
+    deploy_mods: args => mutate('deploy_mods', args, async (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
       const before = flags(args);
       insist(typeof api.ext.awaitModsDeployment === 'function' &&
         typeof api.events?.on === 'function' && typeof api.events?.removeListener === 'function', 'DEPLOY_API_UNAVAILABLE');
@@ -510,13 +510,10 @@ function createOperations(api, actions, selectors, options = {}) {
           beforeSettlement = pending();
         }
       };
-      await effect(async () => {
+      await effect(() => {
+        onRelease(() => api.events.removeListener('mods-did-deploy', deployed));
         api.events.on('mods-did-deploy', deployed);
-        try {
-          await api.ext.awaitModsDeployment(args.profileId, () => { started = true; }, { failOnError: true });
-        } finally {
-          api.events.removeListener('mods-did-deploy', deployed);
-        }
+        return api.ext.awaitModsDeployment(args.profileId, () => { started = true; }, { failOnError: true });
       });
       // Stock Vortex publishes mods-did-deploy before baking settings, then replaces
       // needToDeploy even when it was already false. 2.9.1 may resolve after errors
@@ -530,7 +527,7 @@ function createOperations(api, actions, selectors, options = {}) {
       }
       beforeCompletion(() => {
         unchangedFlags(args, before);
-        insist(pending()?.[args.gameId] === false, 'DEPLOYMENT_UNVERIFIED');
+        insist(observed === 1 && pending()?.[args.gameId] === false, 'DEPLOYMENT_UNVERIFIED');
       });
       return { deploymentPromiseResolved: true };
     }),

@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { safe } = require('./serialization.cjs');
+const { VERIFICATION } = require('./receipts.cjs');
 const api = (secret = 'private-credential', userInfo = {}) => ({ getState: () => ({ confidential: { apiKey: secret }, persistent: { nexus: { userInfo } } }) });
 const identity = () => ({ gameId: 'cyberpunk2077', profileId: 'profile', modId: 'collection-owner', archiveId: 'collection-archive', collectionId: 123, revisionId: 456, revisionNumber: 13, action: 'install_now' });
 const completion = () => ({ protocol: 'vortex-agent/1', operation: 'advance_collection_wizard', requestId: 'wizard_request_01',
@@ -15,6 +16,18 @@ test('wizard operation, parameters and completion retain exact operational field
   assert.deepEqual(safe(value, api(undefined, account), 'receipt'), value);
   assert.deepEqual(safe(completion(), api(undefined, account), 'advance_collection_wizard'), completion());
   assert.deepEqual(safe({ completion: completion() }, api(undefined, account), 'reconcile_operation'), { completion: completion() });
+});
+test('only the fixed receipt verification instruction survives a benign display-name overlap', () => {
+  const adapter = api(undefined, {name: 'verification'});
+  const current = {...completion(), verificationRequired: VERIFICATION};
+  const response = {operation: 'respond_native_dialog', verificationRequired: VERIFICATION};
+  for (const kind of ['receipt', 'operation_status', 'advance_collection_wizard'])
+    assert.deepEqual(safe(current, adapter, kind), current);
+  assert.deepEqual(safe({completion: current}, adapter, 'reconcile_operation'), {completion: current});
+  assert.deepEqual(safe({completion: {response}}, adapter, 'read_native_dialog_operation'), {completion: {response}});
+  assert.notEqual(safe({verificationRequired: VERIFICATION}, adapter, 'display').verificationRequired, VERIFICATION);
+  for (const verificationRequired of ['different instruction', null, {value: VERIFICATION}])
+    assert.throws(() => safe({...current, verificationRequired}, adapter, 'receipt'), /OPERATIONAL_VALUE_NOT_CURATED/);
 });
 test('flat readiness retains finite schema, phase, reason and identities', () => {
   const value = readiness(); const account = { name: 'collection', label: 'ready', phase: 'start', id: 'collection-wizard-readiness/1' };

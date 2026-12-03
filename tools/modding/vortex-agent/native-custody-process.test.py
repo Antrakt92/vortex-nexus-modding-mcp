@@ -242,7 +242,7 @@ def load_plan(run):
 def keeper(run, job):
     """Private fixed-role subprocess. No arbitrary executable or command option."""
     run, k = validate_run(run), api()
-    plan = load_plan(run)
+    load_plan(run)
     need(k.SetHandleInformation(job, 1, 0), 'JOB_INHERIT_CLEAR_FAILED')
     context = json.loads((run/'CONTEXT.json').read_text('utf-8'))
     need(identity(run/'temps/Extract') == context['tempIdentity'], 'LAUNCH_TEMP_IDENTITY_MISMATCH')

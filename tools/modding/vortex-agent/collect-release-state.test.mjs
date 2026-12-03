@@ -5,8 +5,21 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation} from './collect-release-state.mjs';
+import receipts from './receipts.cjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
+function completedReceipt(operation, parameters, at, result, completedAt = at) {
+  const {requestId,gameId,profileId} = parameters;
+  const identity = {protocol:'vortex-agent/1',receiptVersion:receipts.VERSION,operation,requestId,gameId,profileId};
+  return {
+    attempt:{...identity,at,parameters},
+    completion:{...identity,at:completedAt,operationCompleted:true,diskDeploymentVerified:false,
+      verificationRequired:receipts.VERIFICATION,...result},
+  };
+}
+const staged = {enabled:false,installedRecordVerified:true,payloadFilesVerified:1};
+const started = {started:true,sessionId:'session',rejectedUnaddressableVote:true,requiredCount:1,
+  installationCompleted:false};
 async function fixture(t, drift, payload = 'x') {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'release-capture-'));
   t.after(() => fs.rm(temp,{recursive:true,force:true}));
@@ -106,15 +119,16 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   const root = {modId:'private',downloadId:'download1',trackedReviewSHA256:'a'.repeat(64)};
   const requests = {stage:'stage-123',start:'start-123',finish:'finish-123',deploy:'deploy-123',conflicts:'conflict-123'};
   const operations = {
-    stage:['stage_reviewed_collection',{...root,enabled:false},{releaseBaseline:proof.releaseBaseline}],
-    start:['start_reviewed_private_collection',{...root,started:true,sessionId:'session'},{}],
+    stage:['stage_reviewed_collection',{...root,...staged},{modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,
+      releaseBaseline:proof.releaseBaseline}],
+    start:['start_reviewed_private_collection',{...root,...started},root],
     finish:['finish_reviewed_private_collection',{...root,transition:'finished',nativeTransitionVerified:true,sessionId:'session'},
-      {startRequestId:requests.start}],
+      {...root,startRequestId:requests.start,sessionId:'session'}],
     deploy:['deploy_mods',{deploymentPromiseResolved:true},{}],
     conflicts:['refresh_private_collection_conflicts',{...root,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
       manifestSHA256:proof.releaseBaseline.manifestSHA256},{}],
   };
-  let wrongManifest = true;
+  let wrongManifest = true, malformedCompletion = {};
   let retained = Object.keys(requests), interlock = null;
   const call = async (name, {requestId}) => {
     assert.equal(name,'reconcile_operation');
@@ -124,11 +138,13 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
       interlock,receiptIssues:[],incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,
       terminalOperationVerified:false};
     const [operation,status,params] = operations[key];
+    const manifestSHA256 = wrongManifest ? 'b'.repeat(64) : proof.releaseBaseline.manifestSHA256;
+    const observed = completedReceipt(operation,{...snapshot.context,requestId,...params,
+      ...(key === 'conflicts' ? {...root,manifestSHA256} : {})},time(2*i+1),
+    {...status,...(key === 'conflicts' ? {manifestSHA256} : {}),...(key === 'deploy' ? malformedCompletion : {})},time(2*i+2));
     return {protocol:'vortex-agent/1',terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
       incompleteCompletionObserved:false,failure:null,interlock:null,receiptIssues:[],
-      attempt:{operation,requestId,at:time(2*i+1),parameters:{...snapshot.context,...params}},
-      completion:{operation,requestId,at:time(2*i+2),...status,
-        ...(key==='conflicts' && wrongManifest ? {manifestSHA256:'b'.repeat(64)} : {})}};
+      ...observed};
   };
   await assert.rejects(finalizeReleaseCapture({before,after,requests,call}),/CHAIN_DIFFERS/);
   await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
@@ -143,6 +159,12 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   retained = ['stage','finish'];
   await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
   retained = Object.keys(requests);
+  for (const mismatch of [{profileId:'other'}, {diskDeploymentVerified:true}, {operationCompleted:false}]) {
+    malformedCompletion = mismatch;
+    await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
+  }
+  malformedCompletion = {};
   assert.equal((await inspectReleaseCapture({before,requests,call})).status,'receipts_complete');
   const result = await finalizeReleaseCapture({before,after,requests,call});
   const chain = JSON.parse(await fs.readFile(result.file,'utf8'));
@@ -173,8 +195,8 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
   const owner = {...root,downloadId:'download1'};
   const requests = {stage:'stage-123',start:'start-123',finish:'finish-123',deploy:'deploy-123',conflicts:'conflict-123'};
   const entries = {
-    stage:['stage_reviewed_collection',{...owner,enabled:false}],
-    start:['start_reviewed_private_collection',{...owner,started:true,sessionId:'session'}],
+    stage:['stage_reviewed_collection',{...owner,...staged}],
+    start:['start_reviewed_private_collection',{...owner,...started}],
     finish:['finish_reviewed_private_collection',{...owner,sessionId:'session',transition:'finished',nativeTransitionVerified:true}],
     deploy:['deploy_mods',{deploymentPromiseResolved:true}],
     conflicts:['refresh_private_collection_conflicts',{...owner,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
@@ -202,9 +224,8 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     if (step === 'finish') assert.equal(parameters.startRequestId,requests.start);
     if (step === 'stage' && lostBeforeReceipt) throw Error('connection lost');
     const at = new Date(Date.parse(atUTC) + writes.length * 100).toISOString();
-    const identity = {operation:name,requestId:id,at};
     recorded.set(id,{...empty,adapterTerminalReceiptObserved:true,terminalOperationVerified:true,
-      attempt:{...identity,parameters},completion:{...identity,...entries[step][1]}});
+      ...completedReceipt(name,parameters,at,entries[step][1])});
     if (step === 'stage') throw Error('connection lost');
   };
   const options = {before,requests,root,call};

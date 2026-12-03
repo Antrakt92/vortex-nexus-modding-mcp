@@ -57,9 +57,11 @@ function server({beforeCall = () => {}, downloadId = 'tracked-download'} = {}) {
     writes.push({name, args: structuredClone(args)});
     // Actual Zod/serializer output need not preserve the caller's object key order.
     const reversed = Object.fromEntries(Object.entries(args).reverse());
+    const identity = {protocol: result.protocol, receiptVersion: receiptSchema.VERSION, operation: name,
+      requestId: args.requestId, gameId: args.gameId, profileId: args.profileId, at: new Date().toISOString()};
     receipts.set(args.requestId, {...unused(), adapterTerminalReceiptObserved: true, terminalOperationVerified: true,
-      attempt: {operation: name, requestId: args.requestId, gameId: args.gameId, profileId: args.profileId, parameters: reversed},
-      completion: {...result, gameId: args.gameId, profileId: args.profileId}});
+      attempt: {...identity, parameters: reversed},
+      completion: {...result, ...identity, verificationRequired: receiptSchema.VERIFICATION}});
     --activeWrites;
     return result;
   }
@@ -171,6 +173,28 @@ test('missing or contradictory terminal receipts never become completed', async 
     }});
     const result = await runPlan(plan(), {apply: true, call: s.call});
     assert.equal(result.status, 'stopped'); assert.equal(result.code, 'TERMINAL_RECEIPT_UNCERTAIN'); assert.equal(s.writes.length, 1);
+  }
+});
+
+test('ordinary plan operations require canonical terminal receipt metadata before advancing', async () => {
+  const cases = [
+    ['set_mods_enabled', value => { delete value.attempt.receiptVersion; }],
+    ['download_nexus', value => { value.completion.at = '2026-02-31T12:00:00.000Z'; }],
+    ['deploy_mods', value => { value.attempt.at = '2999-01-01T00:00:00.000Z'; }],
+  ];
+  for (const [operation, change] of cases) {
+    const p = acquisitionPlan();
+    const s = server({beforeCall: (name, args, {receipts}) => {
+      if (name !== 'reconcile_operation' || receipts.get(args.requestId)?.attempt.operation !== operation) return;
+      const received = structuredClone(receipts.get(args.requestId));
+      change(received);
+      return received;
+    }});
+    const result = await runPlan(p, {apply: true, call: s.call});
+    assert.equal(result.status, 'stopped', operation);
+    assert.equal(result.code, 'TERMINAL_RECEIPT_UNCERTAIN');
+    assert.equal(result.reconciliation.terminalOperationVerified, false);
+    assert.equal(s.writes.at(-1).name, operation);
   }
 });
 
@@ -364,12 +388,9 @@ test('download IDs use the same bounds in the resident receipt and plan acknowle
   assert.equal(result.status, 'completed');
   assert.equal(result.completed[0].downloadId, downloadId);
   const {attempt, completion} = s.receipts.get(download().requestId);
-  const at = new Date().toISOString(), receiptVersion = receiptSchema.VERSION;
-  const saved = {...completion, at, receiptVersion, verificationRequired: receiptSchema.VERIFICATION};
-  const identity = {...attempt, at, receiptVersion, protocol: completion.protocol};
-  assert.equal(receiptSchema.validCompletion(saved, identity), true);
+  assert.equal(receiptSchema.validCompletion(completion, attempt), true);
   for (const invalid of [downloadId + 'd', 'bad\x7f', '']) {
-    assert.equal(receiptSchema.validCompletion({...saved, downloadId: invalid}, identity), false);
+    assert.equal(receiptSchema.validCompletion({...completion, downloadId: invalid}, attempt), false);
     const bad = server({downloadId: invalid});
     const stopped = await runPlan(acquisitionPlan(), {apply: true, call: bad.call});
     assert.equal(stopped.code, 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');

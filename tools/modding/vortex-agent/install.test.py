@@ -1113,16 +1113,28 @@ class UpgradeTests(unittest.TestCase):
             upgrade.sync_provenance(self.new, package_root=str(self.source))
         self.assertEqual(target.read_bytes(), original); self.assertEqual(upgrade.receipt_pins(), receipts)
 
-    def test_package_root_cli_scope_includes_metadata_sync_only_with_install_and_upgrade(self):
+    def test_metadata_sync_accepts_an_external_package_root(self):
         with patch.object(upgrade, 'sync_provenance') as sync:
             upgrade.main(['sync-provenance', '--expected-sha', self.new, '--package-root', str(self.source)])
         sync.assert_called_once_with(self.new, package_root=str(self.source))
-        for operation, labels in [('snapshot', ['one']), ('compare', ['one', 'two'])]:
-            for root in [str(self.source), '']:
-                with self.subTest(operation=operation, root=root), patch.object(upgrade, operation) as invoke:
-                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                        upgrade.main([operation, *labels, '--package-root', root])
-                    self.assertEqual(error.exception.code, 2); invoke.assert_not_called()
+
+    def test_cli_rejects_options_outside_the_selected_mode_before_dispatch(self):
+        cases = [
+            (['snapshot', 'one'], ('--expected-sha', '--from-sha', '--package-root'), 'snapshot'),
+            (['compare', 'one', 'two'], ('--expected-sha', '--from-sha', '--package-root', '--game-root'), 'compare'),
+            (['install', '--expected-sha', self.new], ('--from-sha', '--game-root'), 'install'),
+            (['upgrade', '--expected-sha', self.new, '--from-sha', self.old], ('--game-root',), 'install'),
+            (['sync-provenance', '--expected-sha', self.new], ('--from-sha', '--game-root'), 'sync_provenance'),
+        ]
+        for arguments, unsupported, handler in cases:
+            for flag in unsupported:
+                for value in (str(self.source), ''):
+                    with self.subTest(mode=arguments[0], flag=flag, value=value), patch.object(upgrade, handler) as invoke:
+                        with contextlib.redirect_stderr(io.StringIO()) as output, self.assertRaises(SystemExit) as error:
+                            upgrade.main([*arguments, flag, value])
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertIn(flag + ' is not supported for ' + arguments[0], output.getvalue())
+                        invoke.assert_not_called()
 
     def test_installer_lock_cleanup_does_not_delete_a_replacement_owner(self):
         with self.assertRaisesRegex(RuntimeError, 'ownership changed'):
