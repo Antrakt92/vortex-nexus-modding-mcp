@@ -17,7 +17,7 @@ test('bridge advertises each local tool once and keeps unsupported installation 
   };
   const result = await clientRemote('tools/list', {}, transport);
   assert.deepEqual(result.tools.map(t => t.name), ['health', 'inspect_session', 'find_collection_downloads',
-    'run_mod_plan', 'inspect_mod_plan', 'run_collection_wizard']);
+    'run_mod_plan', 'preflight_mod_plan', 'inspect_mod_plan', 'run_collection_wizard']);
   assert.equal(result.tools[1].annotations.readOnlyHint, true);
   assert.equal(result.tools[1].inputSchema.additionalProperties, false);
   assert.equal(result.tools.at(-1).inputSchema.properties.apply.default, false);

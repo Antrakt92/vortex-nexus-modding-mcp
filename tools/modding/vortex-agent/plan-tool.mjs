@@ -36,6 +36,13 @@ export const RUN_PLAN_TOOL = {
   annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true},
 };
 
+export const PREFLIGHT_PLAN_TOOL = {
+  name: 'preflight_mod_plan',
+  description: 'Check a reviewed plan against live Vortex without applying it. Checks local journal absence, the pinned game/profile/filesystem context, unused request IDs and adapter interlock, and own-local install readiness when applicable. Observations can become stale. Does not verify archive contents, individual mod eligibility or deployed files.',
+  inputSchema: strict({plan: RUN_PLAN_TOOL.inputSchema.properties.plan}),
+  annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false},
+};
+
 export const INSPECT_PLAN_TOOL = {
   name: 'inspect_mod_plan',
   description: 'Read a durable local plan journal by its full planId and reconcile only its exact recorded intent request IDs, with at most four reads in flight. Reports historical adapter receipts and uncertainty; never resumes, retries or clears a lock. Missing local history does not prove no effects in another workspace. Not current-state or disk deployment proof.',

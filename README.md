@@ -45,7 +45,7 @@ and current-profile version questions. See [supported flows and live acceptance
 limits](docs/BACKGROUND-COLLECTION-WIZARD.md) before using them.
 
 The MCP bridge exposes `inspect_session`, `find_collection_downloads`,
-`run_mod_plan`, `inspect_mod_plan` and `run_collection_wizard`. Before changing
+`run_mod_plan`, `preflight_mod_plan`, `inspect_mod_plan` and `run_collection_wizard`. Before changing
 mods, the adapter checks the active profile and folder identities. It records
 each operation so an interrupted request can be
 checked before retrying it.
