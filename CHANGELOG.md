@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.15.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.15.0) | 2026-12-03 | Live mod-plan preflight and stalled collection diagnosis |
 | [0.14.2](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.2) | 2026-12-02 | Reliable collection completion, bounded diagnostics, and safer Windows adapter upgrades |
 | [0.14.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.1) | 2026-12-02 | More reliable MCP disconnect handling, collection recovery, and adapter builds |
 | [0.14.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.0) | 2026-12-01 | Verified private collection installation, deployment checkpoints, and safer recovery |
@@ -27,6 +28,35 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.15.0 — 2026-12-03
+
+### Added
+
+- Use `preflight_mod_plan` to check a reviewed plan against live Vortex. It
+  checks profile and filesystem identities, request IDs, the local journal,
+  and host readiness for own-local ZIP installs. Applying the plan is separate.
+- Use `diagnose_collection_install` to identify unresolved collection members,
+  disabled required mods, and the front installation dialog from Vortex metadata.
+  The result points to the next read and distinguishes idle or unavailable state
+  from verified completion.
+
+### Fixed
+
+- Bind collection recovery to the original request evidence and reviewed
+  baseline. Report event and deployment outcomes only when the corresponding
+  native transitions and recorded state support them.
+- Keep conflict scanning and collection observation bounded. Reject inconsistent
+  file-proof counters and enforce wizard and native-dialog operation deadlines.
+- Keep a verified archive open through Nexus publication validation. Publish
+  recovered source checkouts without replacing another writer's destination,
+  and verify source and package hashes through adapter build and replacement.
+
+### Upgrade
+
+Build the adapter from the new source, update the local extension, and reconnect
+the MCP client using the [restoration guide](docs/RESTORE.md). The adapter
+compatibility label remains 1.1.0.
 
 ## 0.14.2 — 2026-12-02
 
