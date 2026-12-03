@@ -65,7 +65,7 @@ function createNativeDialogController(api,{selectors,assertRead,assertRespond,pe
    const target=classify(current.front);observed={...current,at:now(),family:target.family,actions:target.actions};return{schema:'native-dialog-readiness/1',status:'ready',gameId:a.gameId,profileId:a.profileId,dialogId:current.front.id,fingerprint:current.fingerprint,family:target.family,title:current.front.title,queueSize:current.ids.length,eligibleActions:Object.keys(target.actions),...evidence()};
   }finally{busy=false;}
   },
-  async respond(args,context){need(!busy,'ACTION_PENDING');busy=true;let attempted=false;try{
+  async respond(args,context,retainDismissalProof=()=>{}){need(!busy,'ACTION_PENDING');busy=true;let attempted=false;try{
    const a=request(args,true),r=observed;need(r&&r.front.id===a.dialogId&&r.fingerprint===a.fingerprint&&now()-r.at>=0&&now()-r.at<=30000,'FRESH_OBSERVATION_REQUIRED');
    need(Object.hasOwn(r.actions,a.action),'ACTION_FAMILY_MISMATCH');const key=a.dialogId+':'+a.fingerprint;need(!used.has(key),'REPLAY_REFUSED');
    // The captured caller implements source qualification and operation ownership.
@@ -83,12 +83,20 @@ function createNativeDialogController(api,{selectors,assertRead,assertRespond,pe
    // guarded effect; no API request can provide or retain either capability.
    try{await performResponse(invoke,eligible,context,scope);}finally{delegateOpen=false;}
    need(invokeCalls===1&&attempted,'RESPONSE_NOT_INVOKED');
-   const deadline=now()+transitionTimeoutMs;while(true){await bounded(()=>assertRead({gameId:a.gameId,profileId:a.profileId}),deadline);const current=capture(a);need(digest(current.context)===digest(r.context),'CONTEXT_CHANGED');
+   const checkQueue=()=>{
+    const current=capture(a);need(digest(current.context)===digest(r.context),'CONTEXT_CHANGED');
     // A response can enqueue a follow-up anywhere. Preserve every other
     // question observed before dispatch in its original relative order.
     retainTail(latest,current);
+    return current;
+   };
+   const deadline=now()+transitionTimeoutMs;
+   while(true){
+    await bounded(()=>assertRead({gameId:a.gameId,profileId:a.profileId}),deadline);
+    const current=checkQueue();
     need(now()<deadline,'DISMISSAL_TIMEOUT');
     if(!current.ids.includes(a.dialogId)){
+     retainDismissalProof(()=>need(!checkQueue().ids.includes(a.dialogId),'DISMISSAL_UNVERIFIED'));
      return{schema:'native-dialog-response/1',action:a.action,dialogId:a.dialogId,nativeDialogDismissalVerified:true,remember:false,abortOnly:scope.abortOnly,...evidence()};
     }
     need(current.fingerprint===r.fingerprint,'FRONT_CHANGED');await bounded(()=>sleep(Math.min(pollMs,Math.ceil(deadline-now()))),deadline);

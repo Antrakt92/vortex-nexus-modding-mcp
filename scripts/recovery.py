@@ -1,12 +1,14 @@
 """Verify source recovery inputs and prepare local configuration without credentials."""
 from __future__ import annotations
 import argparse
+import errno
 import hashlib
 import json
 import ntpath
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -194,6 +196,41 @@ def verify_bundle(bundle, row):
     return data
 
 
+def directory_identity(path):
+    no_links(path)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or not info.st_ino:
+        raise ValueError('Recovery directory identity unavailable')
+    return info.st_dev, info.st_ino, getattr(info, 'st_birthtime_ns', None)
+
+
+def publish_checkout(source, target):
+    if os.name == 'nt':
+        source.rename(target)
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    # POSIX rename can replace a competing empty directory. Require a native
+    # no-replace operation so the verified checkout is still published atomically.
+    if sys.platform.startswith('linux') and hasattr(libc, 'renameat2'):
+        rename = libc.renameat2
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        args = (-100, os.fsencode(source), -100, os.fsencode(target), 1)  # AT_FDCWD, RENAME_NOREPLACE
+    elif sys.platform == 'darwin' and hasattr(libc, 'renamex_np'):
+        rename = libc.renamex_np
+        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        args = (os.fsencode(source), os.fsencode(target), 4)  # RENAME_EXCL
+    else:
+        raise OSError(errno.ENOTSUP, 'Atomic no-replace recovery publication is unavailable', target)
+    rename.restype = ctypes.c_int
+    if rename(*args) != 0:
+        code = ctypes.get_errno()
+        if code in {errno.ENOSYS, errno.ENOTSUP, errno.EINVAL}:
+            raise OSError(errno.ENOTSUP, 'Filesystem does not support atomic no-replace recovery publication', target)
+        raise OSError(code, os.strerror(code), target)
+
+
 def fetch_sources(workspace, archive_dir=None, apply=False):
     workspace = absolute(workspace)
     lock = json.loads((ROOT / 'source-lock.json').read_text(encoding='utf-8'))
@@ -253,14 +290,37 @@ def fetch_sources(workspace, archive_dir=None, apply=False):
         verified = verify_bundle(bundle, row)
         # Publish a checkout only after verification, so failed Git operations
         # cannot strand an incomplete repository at the final recovery path.
+        no_links(target)
         target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='source-restore-', dir=target.parent) as tmp:
-            private = Path(tmp)
+        parent_pin = directory_identity(target.parent)
+        private = Path(tempfile.mkdtemp(prefix='source-restore-', dir=target.parent))
+        private_pin = directory_identity(private)
+
+        def verify_parents():
+            if directory_identity(target.parent) != parent_pin or directory_identity(private) != private_pin:
+                raise ValueError('Recovery publication parent changed')
+
+        def retry_readonly(remove, name, error):
+            if os.name != 'nt' or remove is not os.unlink or not isinstance(error[1], PermissionError):
+                raise error[1]
+            leaf = Path(name)
+            verify_parents()
+            no_links(leaf)
+            info = leaf.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & stat.S_IWRITE:
+                raise error[1]
+            leaf.chmod(info.st_mode | stat.S_IWRITE)
+            remove(leaf)
+
+        action_error = None
+        try:
+            verify_parents()
             frozen = private / 'verified.bundle'
             if write_matching(frozen, verified, True) != 'created':
                 raise ValueError('Private recovery bundle already exists')
             candidate = private / 'checkout'
             candidate.mkdir()
+            candidate_pin = directory_identity(candidate)
             run_git(['init', '--quiet'], candidate)
             no_links(frozen)
             if not file_matches(frozen, verified):
@@ -270,7 +330,28 @@ def fetch_sources(workspace, archive_dir=None, apply=False):
             run_git(['checkout', '--quiet', '--detach', row['commit']], candidate)
             if run_git(['rev-parse', 'HEAD'], candidate) != row['commit']:
                 raise ValueError('Recovered upstream commit mismatch')
-            candidate.rename(target)
+            verify_parents()
+            no_links(target)
+            if directory_identity(candidate) != candidate_pin:
+                raise ValueError('Prepared recovery checkout changed')
+            publish_checkout(candidate, target)
+            verify_parents()
+            if directory_identity(target) != candidate_pin:
+                raise ValueError('Recovered checkout publication could not be verified')
+        except BaseException as error:
+            action_error = error
+            raise
+        finally:
+            try:
+                # Leave a changed or displaced staging directory untouched.
+                verify_parents()
+                shutil.rmtree(private, onerror=retry_readonly)
+            except (OSError, ValueError) as cleanup_error:
+                if action_error is None:
+                    raise RuntimeError('Source recovery cleanup uncertain; inspect the published checkout and staging') from cleanup_error
+                action_error.add_note('Private source recovery cleanup failed: ' + str(cleanup_error))
+        if directory_identity(target.parent) != parent_pin or directory_identity(target) != candidate_pin:
+            raise ValueError('Recovered checkout publication could not be verified')
         result['state'] = 'restored'
     return report
 

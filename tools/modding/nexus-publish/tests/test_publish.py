@@ -106,7 +106,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_invalid_publication_metadata_is_rejected_before_hashing_the_archive(self):
         manifest = {**self.m, "description": "x" * (p.FILE_DESCRIPTION_LIMIT + 1)}
-        with patch.object(p, "sha256", side_effect=AssertionError("archive read")) as hash_archive:
+        with patch.object(p.hashlib, "file_digest", side_effect=AssertionError("archive read")) as hash_archive:
             with self.assertRaisesRegex(p.Blocked, "at most 255 characters"):
                 p.preflight(manifest)
         hash_archive.assert_not_called()
@@ -187,8 +187,20 @@ class RunnerTests(unittest.TestCase):
                     p.execute(self.m, publish=True, state=self.root, credential=lambda: self.fail("key read"))
 
     def test_archive_read_errors_have_a_specific_message(self):
-        with patch.object(p, "sha256", side_effect=PermissionError("fixture")):
+        with patch.object(p.hashlib, "file_digest", side_effect=PermissionError("fixture")):
             with self.assertRaisesRegex(p.Blocked, "^Archive could not be read\\.$"):
+                p.preflight(self.m)
+
+    def test_preflight_refuses_archive_generation_change_during_crc_validation(self):
+        open_member = zipfile.ZipFile.open
+        initial = self.archive.stat()
+
+        def move_mtime(archive, *args, **kwargs):
+            os.utime(self.archive, ns=(initial.st_atime_ns, initial.st_mtime_ns + 2_000_000_000))
+            return open_member(archive, *args, **kwargs)
+
+        with patch.object(zipfile.ZipFile, "open", autospec=True, side_effect=move_mtime):
+            with self.assertRaisesRegex(p.Blocked, "Archive changed during validation"):
                 p.preflight(self.m)
 
     def test_version_id_requires_reconciliation_before_reading_manifest(self):

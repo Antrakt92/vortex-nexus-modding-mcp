@@ -55,8 +55,18 @@ function createClient(options, factory, clock = performance) {
       need(core.exact(metrics, ['reads', 'hashes', 'cacheHits', 'bytesHashed'])
         && Object.values(metrics).every(n => Number.isSafeInteger(n) && n >= 0) && metrics.reads === request.rows.length
         && metrics.hashes + metrics.cacheHits === metrics.reads
-        && (!request.fresh || metrics.hashes > 0)
         && BigInt(metrics.bytesHashed) <= request.rows.reduce((n, row) => n + BigInt(row.expected.bytes), 0n), 'FILE_PROOF_MALFORMED_REPLY');
+      if (request.fresh) {
+        // A fresh worker cache can only reuse reads of the same physical generation in this request.
+        const freshGenerations = new Set();
+        let freshBytes = 0n;
+        for (const { generation, stat } of active.before) {
+          if (freshGenerations.has(generation)) continue;
+          freshGenerations.add(generation);
+          freshBytes += stat.size;
+        }
+        need(metrics.hashes === freshGenerations.size && BigInt(metrics.bytesHashed) === freshBytes, 'FILE_PROOF_MALFORMED_REPLY');
+      }
       core.assertDirectories(rootPins);
       for (const [index, proof] of value.proofs.entries()) {
         timely(active.deadline, clock);

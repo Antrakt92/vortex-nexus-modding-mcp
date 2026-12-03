@@ -50,7 +50,10 @@ python scripts/recovery.py sources --workspace "$env:NEXUS_WORKSPACE" --apply
 `source-lock.json` records release-bundle URLs, exact sizes, hashes and commits.
 The helper verifies a bundle and gives Git an isolated copy of the verified
 bytes. The supplied archive is preserved. It publishes a new repository under
-`<workspace>/local-state/upstream-sources` only after verifying its commit.
+`<workspace>/local-state/upstream-sources` atomically after verifying its commit.
+The filesystem must support a native rename that refuses an occupied destination.
+This is supported through Windows rename, Linux `renameat2` and macOS
+`renamex_np`. A directory created by another process during recovery is preserved.
 It rejects an existing checkout with
 a different commit or tracked modifications. It never copies a developer's
 uncommitted working tree. An offline bundle directory can be supplied with

@@ -194,6 +194,41 @@ test('published completion survives cleanup errors without conflicting failure r
   await assert.rejects(f.ops.respond_native_dialog(f.args(r)),/COMPLETION_PUBLISHED_CLEANUP_PENDING/);
   const ledger=await f.ops.read_native_dialog_operation({requestId:'request_0001'});assert.equal(ledger.status,'complete');assert.equal(ledger.held,null);assert.equal(f.calls.length,1);
 });
+for (const {action,controlWrite,drift,ordinaryStatus} of [
+  {action:'cancel',controlWrite:true,drift:'original',ordinaryStatus:'absent'},
+  {action:'ignore_dependencies',controlWrite:false,drift:'tail',ordinaryStatus:'failed'},
+  {action:'ignore_dependencies',controlWrite:true,drift:'original',ordinaryStatus:'complete'},
+]) test(`dialog receipt holds when the ${drift} changes during ${action} ${controlWrite?'control':'ordinary'} flush`,async t=>{
+  const f=await fixture(t,{close(state){state.session.notifications.dialogs.shift();}});
+  const original=f.state.session.notifications.dialogs[0],tail={...dialog(),id:'tail'};
+  f.state.session.notifications.dialogs.push(tail);
+  const a=f.args(await f.read(),action);
+  const control=path.join(f.receipts,'native-dialog-control');
+  const prefix=path.join(controlWrite?control:f.receipts,a.requestId+'.completion.json.pending-');
+  const open=fs.open;
+  t.mock.method(fs,'open',async(file,...options)=>{
+    const handle=await open(file,...options);
+    if(String(file).startsWith(prefix)) {
+      const sync=handle.sync.bind(handle);
+      handle.sync=async()=>{
+        await sync();
+        if(drift==='original') f.state.session.notifications.dialogs.unshift(original);
+        else f.state.session.notifications.dialogs.shift();
+      };
+    }
+    return handle;
+  });
+  await assert.rejects(f.ops.respond_native_dialog(a),/DISMISSAL_UNVERIFIED|OTHER_DIALOG_CHANGED/);
+  const observed=await f.ops.read_native_dialog_operation({requestId:a.requestId});
+  assert.equal(observed.status,'held');
+  assert.equal(observed.held.effectsMayHaveOccurred,true);
+  assert.equal(observed.completion,null);
+  const ordinary=await f.ops.reconcile_operation({requestId:a.requestId});
+  assert.equal(ordinary.terminalOperationVerified,ordinaryStatus==='complete');
+  assert.equal(!!ordinary.interlock,ordinaryStatus==='failed');
+  assert.equal(!!ordinary.failure,ordinaryStatus==='failed');
+  assert.equal(f.calls.length,1);
+});
 test('control ledger never reports a completion for a different dialog, action or verification scope',async t=>{
   const f=await fixture(t),r=await f.read();
   await f.ops.respond_native_dialog(f.args(r));

@@ -146,13 +146,34 @@ def preflight(manifest, *, reconcile_existing=False):
         result = {**manifest, "archive": str(archive.resolve())}
         if not re.fullmatch(r"[A-Za-z0-9 _'().\-]{1,50}", effective_display_name(result)):
             raise Blocked("Effective display name must contain 1-50 ASCII letters, digits, spaces or _'().-.")
-        if archive.stat().st_size == 0 or sha256(archive) != manifest["sha256"]:
-            raise Blocked("Archive is empty or does not match expected SHA256.")
+        expected = archive.stat()
+        with archive.open("rb") as source:
+            opened = os.fstat(source.fileno())
+            if not os.path.samestat(expected, opened):
+                raise Blocked("Archive changed during validation.")
+            if opened.st_size == 0 or hashlib.file_digest(source, "sha256").hexdigest() != manifest["sha256"]:
+                raise Blocked("Archive is empty or does not match expected SHA256.")
+            # Validate the same opened generation whose bytes supplied the digest.
+            source.seek(0)
+            verify_zip_contents(source)
+            finished = os.fstat(source.fileno())
+            current = archive.stat()
+            if (not os.path.samestat(opened, current) or archive.is_symlink()
+                    or archive.resolve() != Path(result["archive"])
+                    or (finished.st_size, finished.st_mtime_ns, finished.st_ctime_ns)
+                    != (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns)
+                    or (current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+                    != (expected.st_size, expected.st_mtime_ns, expected.st_ctime_ns)):
+                raise Blocked("Archive changed during validation.")
     except OSError:
         raise Blocked("Archive could not be read.") from None
+    return result
+
+
+def verify_zip_contents(source):
     # Validate container integrity without extracting or inspecting payload source.
     try:
-        with zipfile.ZipFile(archive) as z:
+        with zipfile.ZipFile(source) as z:
             entries = z.infolist()
             if not any(not entry.is_dir() for entry in entries):
                 raise Blocked("ZIP contains no files.")
@@ -163,7 +184,6 @@ def preflight(manifest, *, reconcile_existing=False):
                         pass
     except (zipfile.BadZipFile, EOFError, RuntimeError, OSError, UnicodeError, zlib.error, lzma.LZMAError):
         raise Blocked("ZIP integrity validation failed.") from None
-    return result
 
 
 def effective_display_name(manifest):
