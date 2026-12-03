@@ -33,7 +33,7 @@ function collectionControllers(api) {
   const updatePrompt = getCollectionUpdatePromptController(api, { selectors, util });
   return { wizard, dialog: dialogControllers.get(api), updatePrompt };
 }
-const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity } = require('./inspection.cjs');
+const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
 const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./installed-candidate-assessment.cjs');
@@ -192,6 +192,9 @@ function register(server, api, options = {}) {
   add('read_collection_release_state', {gameId:z.literal('cyberpunk2077'), profileId:id},
     args => readCollectionReleaseState(api, selectors, args), false,
     'Read the active Cyberpunk profile, enabled flags, record digests and allowlisted stored ordering metadata in a single Vortex state read. No game files, conflict rescan or native effects. Pair with independent disk evidence.');
+  add('diagnose_collection_install', {gameId: id, profileId: id, collectionModId: z.string().min(1).max(512).optional(),
+    limit: z.number().int().min(1).max(100).default(50)}, args => diagnoseCollectionInstall(api, selectors, args), false,
+    'Explain the active collection install using one Vortex metadata snapshot. Optionally pin the local collection mod ID. Reports exact native member states, required members with missing or disabled owners, front dialog and known renderer prompts, and which read to call next. No actions, completion claim or game file verification.');
   add('wait_for_collection_activity', { gameId: id, profileId: id,
     afterCursor: pins.sha256.optional(), timeoutMs: z.number().int().min(1).max(15000).default(12000) },
     (args, signal) => waitForCollectionActivity(api, selectors, args, signal), false,
