@@ -8,6 +8,7 @@ import {pathToFileURL, fileURLToPath} from 'node:url';
 import {runPlan, inspectPlan, main} from './session.mjs';
 import {canonicalPlanId, createPlanJournal} from './plan-journal.mjs';
 import {clientRemote} from './bridge.mjs';
+import receiptSchema from './receipts.cjs';
 
 const context = {gameId: 'cyberpunk2077', profileId: 'test-profile', gamePath: 'F:/Game',
   stagingPath: 'F:/Stage', downloadPath: 'D:/Downloads',
@@ -33,9 +34,11 @@ function server({lostAck = false, interlock = false} = {}) {
     const ack = {protocol: 'vortex-agent/1', requestId: args.requestId, operation: name,
       operationCompleted: true, diskDeploymentVerified: false, modIds: args.modIds,
       enabled: args.enabled, enabledFlagsVerified: true};
+    const identity = {protocol: ack.protocol, receiptVersion: receiptSchema.VERSION, operation: name,
+      requestId: args.requestId, gameId: args.gameId, profileId: args.profileId, at: new Date().toISOString()};
     receipts.set(args.requestId, {...unused(), adapterTerminalReceiptObserved: true, terminalOperationVerified: true,
-      attempt: {operation: name, requestId: args.requestId, gameId: args.gameId, profileId: args.profileId, parameters: structuredClone(args)},
-      completion: {...ack, gameId: args.gameId, profileId: args.profileId}});
+      attempt: {...identity, parameters: structuredClone(args)},
+      completion: {...ack, ...identity, verificationRequired: receiptSchema.VERIFICATION}});
     if (lostAck) throw Error('LOST_ACK');
     return ack;
   };
@@ -82,11 +85,12 @@ test('all original steps must have exact receipts for historical completion afte
   assert.deepEqual(s.reads.sort(), p.steps.map(step => step.requestId).sort()); assert.equal(s.writes.length, 2);
 });
 
-test('receipt parameter drift or a current unrelated interlock is conservatively uncertain', async t => {
-  for (const mode of ['parameters', 'interlock']) {
+test('receipt parameter drift, noncanonical metadata or a current interlock is conservatively uncertain', async t => {
+  for (const mode of ['parameters', 'metadata', 'interlock']) {
     const {journal} = storage(t), p = plan(1), s = server();
     const result = await runPlan(p, {apply: true, call: s.call, journal});
     if (mode === 'parameters') s.receipts.get(p.steps[0].requestId).attempt.parameters.enabled = false;
+    else if (mode === 'metadata') delete s.receipts.get(p.steps[0].requestId).completion.receiptVersion;
     else s.receipts.get(p.steps[0].requestId).interlock = {requestId: 'unrelated'};
     const status = await inspectPlan(result.planId, {call: s.call, journal});
     assert.equal(status.status, 'partial'); assert.equal(status.steps[0].state, 'uncertain');

@@ -97,11 +97,12 @@ export async function verifyPinnedSnapshot(tree) {
   return provenance;
 }
 
-async function checkBuildTree(tree) {
+async function checkBuildTree(tree, { allowGitFallback = false } = {}) {
   let snapshot = false;
   try { await fs.access(path.join(tree, 'UPSTREAM-PROVENANCE.json')); snapshot = true; }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (snapshot) return verifyPinnedSnapshot(tree);
+  if (!allowGitFallback) throw Error('Adapter build requires the complete reviewed upstream snapshot');
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: tree, encoding: 'utf8' }).trim();
   if (head !== PIN) throw Error('Upstream pin differs');
   execFileSync('git', ['diff', '--exit-code', 'HEAD', '--', 'package.json', 'pnpm-lock.yaml', 'src/vortexControl.ts'], { cwd: tree, stdio: 'pipe' });
@@ -320,7 +321,7 @@ async function materializeBuildTree(target, snapshot) {
     run('git', ['clone', '--no-hardlinks', CACHE, target]);
     run('git', ['checkout', '--detach', PIN], target);
   }
-  const prepared = await checkBuildTree(target);
+  const prepared = await checkBuildTree(target, { allowGitFallback: snapshot === null });
   if (snapshot && prepared.acceptedSourceTreeSHA256 !== snapshot.acceptedSourceTreeSHA256)
     throw Error('Pinned upstream source changed while copying');
 }
@@ -393,9 +394,9 @@ if (phase === '--prepare') {
 } else if (phase === '--regression') {
   await fs.copyFile(path.join(source, 'regression.test.ts'), path.join(BUILD, 'upstream', 'src', 'regression.test.ts'));
 } else if (phase === '--patch') {
-  await preservePreviousBuild(path.join(BUILD, 'plugin/vortex-agent'));
   const tree = path.join(BUILD, 'upstream');
   await checkBuildTree(tree);
+  await preservePreviousBuild(path.join(BUILD, 'plugin/vortex-agent'));
   for (const name of modules) await fs.copyFile(path.join(source, name), path.join(tree, 'src', name));
   await fs.writeFile(path.join(tree, 'src', 'adapted.cjs'), ADAPTED_ENTRYPOINT);
   const config = await fs.readFile(path.join(tree, 'tsup.config.ts'), 'utf8');
@@ -432,7 +433,7 @@ if (phase === '--prepare') {
   const licenseFileSHA256 = {};
   for (const name of ['LICENSE.md', 'THIRD-PARTY-NOTICES.md']) {
     licenseFileSHA256[name] = hash(packageFiles[name]);
-    if (upstream.currentFileSHA256 && licenseFileSHA256[name] !== upstream.currentFileSHA256[name])
+    if (licenseFileSHA256[name] !== upstream.currentFileSHA256[name])
       throw Error('Pinned upstream content differs: ' + name);
   }
   packageFiles['info.json'] = JSON.stringify({ id: 'vortex-agent', name: 'Vortex Agent (guarded MCP)', author: 'Alan Tse; local adapted fork', version: '1.1.0', description: 'DPAPI-authenticated curated MCP adapter; reviewed own-local ZIP installation; external deployment verification required', type: 'extension' }, null, 2);

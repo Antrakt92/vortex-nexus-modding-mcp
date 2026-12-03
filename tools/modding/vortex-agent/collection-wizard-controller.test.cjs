@@ -69,14 +69,14 @@ test('a changed staged patch prevents the prepared native Install Now click',asy
  assert.throws(()=>f.c.click(start),/TRACKED_REVIEW_STAGED_CHANGED/);
  assert.equal(f.clicks,0);
 });
-function fixture(hostVersion,extraOptions={}){
+function fixture(hostVersion,extraOptions={},awaitUI=async()=>{}){
  const gameId='cyberpunk2077',profileId='profile';
  const s={persistent:{profiles:{profile:{gameId,name:'DEV'}},mods:{[gameId]:{}},downloads:{files:{}},nexus:{userInfo:{userId:1}}},
  settings:{profiles:{nextProfileId:profileId}},session:{collections:{sessionHistory:{}},notifications:{dialogs:[]}}};
  const owner={state:'installed',type:'collection',archiveId:'archive',rules:[],attributes:{collectionId:123,revisionId:456,revisionNumber:13,version:'13',customFileName:'Our Collection'}};
  const revision={id:456,revisionNumber:13,collection:{id:123,slug:'ours',game:{domainName:gameId}},gameVersions:[{reference:'2.31'}],modFiles:[]};
  let mode='idle',clicks=0,version='2.31',source=true,changeDuringFetch=()=>{};
- const api={events:new EventEmitter(),getState:()=>s,awaitUI:async()=>{},translate:(key,opts)=>key.replace(/\{\{(\w+)\}\}/g,(_,k)=>opts.replace[k]),
+ const api={events:new EventEmitter(),getState:()=>s,awaitUI,translate:(key,opts)=>key.replace(/\{\{(\w+)\}\}/g,(_,k)=>opts.replace[k]),
  ext:{nexusGetCollectionRevision:async()=>{changeDuringFetch();return revision;}}};
  let emitClose=true;
  const session=()=>{
@@ -133,6 +133,22 @@ for(const [label,change,pattern] of [
  ['context drift during metadata request',f=>{f.changeDuringFetch=()=>{f.s.settings.profiles.nextProfileId='other';};},/ACTIVE_CONTEXT_CHANGED/],
  ['owner drift during metadata request',f=>{f.changeDuringFetch=()=>{f.owner.attributes.collectionId=999;};},/NATIVE_DOWNLOAD_IDENTITY_CONFLICT/],
 ])test(`refuses ${label} before click`,async()=>{const f=fixture();await f.c.initialized;f.install();change(f);await assert.rejects(f.c.prepare(f.args),pattern);assert.equal(f.clicks,0);});
+test('a late native game-version observation cannot prepare Install Now',async t=>{
+ let elapsed=1000;
+ t.mock.method(require('node:perf_hooks').performance,'now',()=>elapsed);
+ const f=fixture();await f.c.initialized;f.install();
+ f.changeDuringFetch=()=>{elapsed+=5000;};
+ await assert.rejects(f.c.prepare(f.args),/GAME_VERSION_TIMEOUT/);
+ assert.equal(f.clicks,0);
+});
+test('late UI initialization cannot bind a newly installed owner',async t=>{
+ let elapsed=1000;
+ t.mock.method(require('node:perf_hooks').performance,'now',()=>elapsed);
+ const f=fixture(undefined,{},async()=>{elapsed+=180000;});
+ await f.c.initialized;f.install();
+ await assert.rejects(f.c.prepare(f.args),/BINDING_UNAVAILABLE/);
+ assert.equal(f.clicks,0);
+});
 test('same event twice invalidates rather than rebinding',async()=>{const f=fixture();await f.c.initialized;f.install();f.api.events.emit('did-install-mod','cyberpunk2077','archive','owner');await assert.rejects(f.c.prepare(f.args),/BINDING_UNAVAILABLE/);});
 test('resume cannot manufacture query binding',async()=>{const f=fixture();await f.c.initialized;f.install();f.api.events.emit('resume-collection','cyberpunk2077','owner');await assert.rejects(f.c.prepare(f.args),/BINDING_UNAVAILABLE/);});
 test('preexisting owner is not a new installation even after same ID event',async()=>{const f=fixture();f.s.persistent.mods.cyberpunk2077.owner=f.owner;await f.c.initialized;f.install();await assert.rejects(f.c.prepare(f.args),/BINDING_UNAVAILABLE/);});

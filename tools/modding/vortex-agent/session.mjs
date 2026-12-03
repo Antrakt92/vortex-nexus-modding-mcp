@@ -159,7 +159,7 @@ function cleanUnusedReceipt(value) {
 const INSTALL_AUTHORITY_KEYS = ['protocol', 'requestId', 'operation', 'operationCompleted', 'diskDeploymentVerified',
   'verificationRequired', 'modId', 'downloadId', 'installedRecordVerified', 'enabled', 'archiveSha256Verified', 'payloadFilesVerified'];
 function installAuthority(value) {return Object.fromEntries(INSTALL_AUTHORITY_KEYS.map(key => [key, value[key]]));}
-function verifiedAcknowledgement(value, operation, args, receipt = false) {
+function verifiedAcknowledgement(value, operation, args) {
   insist(object(value) && value.protocol === PROTOCOL && value.operation === operation && value.requestId === args.requestId
     && value.operationCompleted === true && value.diskDeploymentVerified === false, 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
   if (operation === 'deploy_mods') insist(value.deploymentPromiseResolved === true, 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
@@ -167,7 +167,7 @@ function verifiedAcknowledgement(value, operation, args, receipt = false) {
     && (!args.reuseOnly || value.reused) && value.autoInstall === false && value.archiveSha256Verified === true
     && value.archiveCRCVerified === false && value.size === args.size, 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
   else if (operation === 'install_local_archive') {
-    const allowed = [...INSTALL_AUTHORITY_KEYS, ...(receipt ? ['receiptVersion', 'gameId', 'profileId', 'at'] : ['installDiagnostics'])];
+    const allowed = [...INSTALL_AUTHORITY_KEYS, 'installDiagnostics'];
     insist(Object.keys(value).every(key => allowed.includes(key))
       && INSTALL_AUTHORITY_KEYS.every(key => Object.hasOwn(value, key))
       && value.verificationRequired === receipts.VERIFICATION
@@ -175,9 +175,6 @@ function verifiedAcknowledgement(value, operation, args, receipt = false) {
       && value.installedRecordVerified === true && value.enabled === false && value.archiveSha256Verified === true
       && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified > 0 && value.payloadFilesVerified <= 4096,
     'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
-    if (receipt) insist(value.receiptVersion === receipts.VERSION && value.gameId === args.gameId && value.profileId === args.profileId
-      && typeof value.at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value.at)
-      && Number.isFinite(Date.parse(value.at)), 'TERMINAL_RECEIPT_UNCERTAIN');
   } else insist(value.enabledFlagsVerified === true && value.enabled === args.enabled && same(value.modIds, args.modIds), 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
 }
 export function validateLocalInstallAcknowledgement(value, args) {
@@ -189,13 +186,9 @@ function verifiedReceipt(value, operation, args, acknowledgement) {
   insist(object(value) && value.protocol === PROTOCOL && value.terminalOperationVerified === true
     && value.adapterTerminalReceiptObserved === true && value.incompleteCompletionObserved === false
     && Array.isArray(value.receiptIssues) && value.receiptIssues.length === 0 && value.failure === null && value.interlock === null
-    && value.attempt?.operation === operation && value.attempt?.requestId === args.requestId
-    && value.attempt?.gameId === args.gameId && value.attempt?.profileId === args.profileId
-    && value.completion?.gameId === args.gameId && value.completion?.profileId === args.profileId
-    && same(value.attempt?.parameters, args), 'TERMINAL_RECEIPT_UNCERTAIN');
-  verifiedAcknowledgement(value.completion, operation, args, true);
+    && value.attempt?.operation === operation && same(value.attempt.parameters, args)
+    && receipts.validCompletion(value.completion, value.attempt), 'TERMINAL_RECEIPT_UNCERTAIN');
   if (operation === 'install_local_archive') {
-    insist(receipts.validCompletion(value.completion, value.attempt), 'TERMINAL_RECEIPT_UNCERTAIN');
     insist(same(installAuthority(acknowledgement), installAuthority(value.completion)), 'ACK_RECEIPT_MISMATCH');
   } else insist(same(acknowledgement, Object.fromEntries(Object.keys(acknowledgement).map(key => [key, value.completion[key]]))), 'ACK_RECEIPT_MISMATCH');
 }

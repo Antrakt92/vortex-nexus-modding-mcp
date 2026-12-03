@@ -791,16 +791,24 @@ def sync_provenance(expected_sha, package_root=None):
     print(json.dumps({'provenance_synced': True, 'runtime_bundle_changed': False, 'sha256': expected_sha}))
 
 def main(argv=None):
+    allowed_options = {
+        'snapshot': {'game_root'},
+        'compare': set(),
+        'install': {'expected_sha', 'package_root'},
+        'upgrade': {'expected_sha', 'from_sha', 'package_root'},
+        'sync-provenance': {'expected_sha', 'package_root'},
+    }
     parser = argparse.ArgumentParser()
-    parser.add_argument('operation', choices=['snapshot', 'compare', 'install', 'upgrade', 'sync-provenance'])
+    parser.add_argument('operation', choices=allowed_options)
     parser.add_argument('--expected-sha')
     parser.add_argument('--from-sha')
     parser.add_argument('--package-root', help='Absolute verified package directory; runtime workspace must still match NEXUS_WORKSPACE')
     parser.add_argument('--game-root', action='append', help='Absolute game directory protected by snapshot; repeat for every game')
     parser.add_argument('labels', nargs='*')
     args = parser.parse_args(argv)
-    if args.package_root is not None and args.operation not in {'install', 'upgrade', 'sync-provenance'}:
-        parser.error('--package-root is supported only for install/upgrade/sync-provenance')
+    for option, value in vars(args).items():
+        if option not in {'operation', 'labels'} and value is not None and option not in allowed_options[args.operation]:
+            parser.error('--' + option.replace('_', '-') + ' is not supported for ' + args.operation)
     if args.operation == 'snapshot' and len(args.labels) == 1:
         snapshot(args.labels[0], args.game_root)
     elif args.operation == 'compare' and len(args.labels) == 2:

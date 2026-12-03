@@ -125,8 +125,10 @@ test('a cancellation at pending capacity stops later plan steps after settling i
       operationCompleted: true, diskDeploymentVerified: false, modIds: args.modIds,
       enabled: args.enabled, enabledFlagsVerified: true};
     receipts.set(args.requestId, {...unused(), adapterTerminalReceiptObserved: true, terminalOperationVerified: true,
-      attempt: {operation: name, requestId: args.requestId, gameId: args.gameId, profileId: args.profileId, parameters: args},
-      completion: {...result, gameId: args.gameId, profileId: args.profileId}});
+      attempt: {protocol: result.protocol, receiptVersion: receiptContract.VERSION, operation: name, requestId: args.requestId,
+        gameId: args.gameId, profileId: args.profileId, at: '2026-01-01T12:00:00.000Z', parameters: args},
+      completion: {...result, receiptVersion: receiptContract.VERSION, gameId: args.gameId, profileId: args.profileId,
+        at: '2026-01-01T12:00:01.000Z', verificationRequired: receiptContract.VERIFICATION}});
     return reply(result);
   }, {journal: createPlanJournal({root: path.join(root, 'plans')})});
   await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});

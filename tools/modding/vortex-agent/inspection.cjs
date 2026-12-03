@@ -137,36 +137,40 @@ function waitForCollectionActivity(api, selectors, args, signal, document = glob
   insist(collectionWatchers < 4, 'COLLECTION_ACTIVITY_WAIT_LIMIT');
   collectionWatchers++;
   return new Promise((resolve, reject) => {
-    let unsubscribe, timer, observer, done = false;
+    let unsubscribe, timer, observer, ready = false, done = false;
     const finish = (error, snapshot) => {
       if (done) return;
       done = true;
       collectionWatchers--;
       clearTimeout(timer);
-      signal?.removeEventListener('abort', cancel);
-      observer?.disconnect();
-      unsubscribe?.();
+      for (const cleanup of [() => signal?.removeEventListener('abort', cancel),
+        () => observer?.disconnect(), () => unsubscribe?.()]) {
+        try { cleanup(); }
+        catch { error ??= Error('COLLECTION_ACTIVITY_CLEANUP_FAILED'); }
+      }
       if (error) reject(error);
       else resolve(snapshot);
     };
     const cancel = () => finish(Error('COLLECTION_ACTIVITY_CANCELLED'));
     const check = (timedOut = false) => {
+      if (done) return;
       try {
         const value = collectionActivitySnapshot(api, selectors, args, document);
         if (value.cursor !== args.afterCursor) finish(null, { ...value, status: 'changed' });
         else if (timedOut) finish(null, { ...value, status: 'timeout' });
       } catch (error) { finish(error); }
     };
+    const changed = () => { if (ready) check(); };
     try {
-      unsubscribe = api.store.subscribe(() => check());
-      if (done) { unsubscribe(); return; }
+      unsubscribe = api.store.subscribe(changed);
       if (initial.renderer.available) {
-        observer = new document.defaultView.MutationObserver(() => check());
+        observer = new document.defaultView.MutationObserver(changed);
         observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true,
           attributeFilter: ['id', 'class'] });
       }
       timer = setTimeout(() => check(true), args.timeoutMs);
       signal?.addEventListener('abort', cancel, { once: true });
+      ready = true;
       if (signal?.aborted) cancel();
       else check(); // Cover a change between the initial read and subscription.
     } catch (error) { finish(error); }
@@ -240,6 +244,8 @@ function unresolvedConflicts(api, selectors, util) {
   return candidates.map(candidate => ({ ...candidate, files: [...candidate.files] }));
 }
 async function conflicts(api, selectors, args) {
+  const deadline = performance.now() + 10_000;
+  const checkBudget = () => insist(performance.now() < deadline, 'CONFLICT_SCAN_LIMIT');
   const state = api.getState(), profileId = selectors.activeProfileId(state);
   const activeGameId = selectors.activeGameId(state);
   const gameId = args.gameId ?? activeGameId;
@@ -254,15 +260,17 @@ async function conflicts(api, selectors, args) {
   const scope = scanScope(state, gameId, profileId);
   const configured = selectors.installPathForGame(state, gameId);
   insist(typeof configured === 'string' && path.isAbsolute(configured), 'ABSOLUTE_STAGING_REQUIRED');
+  checkBudget();
   const root = await fs.realpath(configured);
   const rootIdentity = identity(root);
   const owners = new Map(); let entries = 0;
-  const deadline = Date.now() + 10000;
   async function walk(dir, modRoot, modId, depth = 0) {
-    insist(depth <= 32 && Date.now() <= deadline, 'CONFLICT_SCAN_LIMIT');
+    insist(depth <= 32, 'CONFLICT_SCAN_LIMIT');
+    checkBudget();
     // opendir streams entries instead of allocating an unbounded directory array.
     for await (const item of await fs.opendir(dir)) {
-      insist(++entries <= 20000 && Date.now() <= deadline, 'CONFLICT_SCAN_LIMIT');
+      insist(++entries <= 20000, 'CONFLICT_SCAN_LIMIT');
+      checkBudget();
       const file = path.join(dir, item.name);
       const stat = await fs.lstat(file), real = await fs.realpath(file);
       insist(!stat.isSymbolicLink() && normalized(real) === normalized(file)
@@ -279,13 +287,14 @@ async function conflicts(api, selectors, args) {
   const mods = Object.entries(state.persistent?.mods?.[gameId] || {}).filter(([id]) => profile.modState?.[id]?.enabled === true);
   insist(mods.length <= 500, 'CONFLICT_SCAN_LIMIT');
   for (const [id, mod] of mods) {
+    checkBudget();
     const name = mod.installationPath;
     insist(typeof name === 'string' && name.length > 0 && !/[\\/<>:"|?*]/.test(name) && name !== '.' && name !== '..', 'INSTALLATION_PATH_TRAVERSAL');
     const dir = path.join(root, name), stat = await fs.lstat(dir), real = await fs.realpath(dir);
     insist(stat.isDirectory() && !stat.isSymbolicLink() && normalized(dir) === normalized(real), 'STAGING_REPARSE_OR_ESCAPE');
     await walk(dir, dir, id);
   }
-  insist(Date.now() <= deadline, 'CONFLICT_SCAN_LIMIT');
+  checkBudget();
   const live = api.getState();
   const liveConfigured = selectors.installPathForGame(live, gameId);
   insist(selectors.activeProfileId(live) === profileId && selectors.activeGameId(live) === gameId
@@ -295,6 +304,7 @@ async function conflicts(api, selectors, args) {
   insist(live.persistent?.profiles?.[profileId]?.gameId === gameId && scanScope(live, gameId, profileId) === scope, 'STALE_SCAN_SCOPE');
   const all = [...owners.values()].filter(item => item.modIds.length > 1
     && (!args.nameFilter || item.path.toLowerCase().includes(args.nameFilter.toLowerCase())));
+  checkBudget();
   return { conflicts: all.slice(0, args.limit || 100), totalCount: all.length,
     truncated: all.length > (args.limit || 100), entriesScanned: entries, winnerVerified: false };
 }

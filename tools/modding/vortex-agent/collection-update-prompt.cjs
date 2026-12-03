@@ -72,10 +72,17 @@ function inspectPrompt(doc, expected, t, hostVersion) {
       ? error.message : 'COLLECTION_UPDATE_PROMPT_DOM_UNAVAILABLE', candidate: null };
   }
 }
-async function bounded(promise, milliseconds) {
+async function bounded(run, milliseconds) {
+  const deadline = performance.now() + milliseconds;
   let timer;
-  try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('COLLECTION_UPDATE_PROMPT_UI_TIMEOUT')), milliseconds); })]); }
-  finally { clearTimeout(timer); }
+  try {
+    const result = await Promise.race([
+      Promise.resolve().then(run),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('COLLECTION_UPDATE_PROMPT_UI_TIMEOUT')), milliseconds); }),
+    ]);
+    need(performance.now() < deadline, 'UI_TIMEOUT');
+    return result;
+  } finally { clearTimeout(timer); }
 }
 function createCollectionUpdatePromptController(api, options) {
   const { selectors, util } = options;
@@ -104,7 +111,7 @@ function createCollectionUpdatePromptController(api, options) {
       ? 'MODAL_NOT_VISIBLE' : 'DOM_UNAVAILABLE');
     return current;
   }
-  const initialized = bounded(Promise.resolve().then(() => api.awaitUI()), 180000).then(() => {
+  const initialized = bounded(() => api.awaitUI(), 180000).then(() => {
     need(inspect().status === 'idle', 'PREEXISTING_PROMPT'); ready = true;
   }).catch(() => { invalidated = true; });
   api.events.on('collection-update', (gameId, slug, revisionNumber, source, oldModId) => {

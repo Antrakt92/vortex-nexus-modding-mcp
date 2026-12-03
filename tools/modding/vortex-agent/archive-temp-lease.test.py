@@ -1,5 +1,4 @@
 """Native own scratch custody tests; no extractor, Vortex or managed paths."""
-import ctypes
 import hashlib
 import importlib.util
 import os

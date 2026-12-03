@@ -215,6 +215,31 @@ test('build refusal preserves files aliased to a generated regression fixture', 
   assert.equal(await fs.readFile(keeper, 'utf8'), 'protected bytes');
 });
 
+test('a pinned Git inspection fallback cannot run adaptation phases', async t => {
+  const {build, runIntercepted} = await buildFixture(t);
+  const tree = path.join(build, 'upstream');
+  await fs.mkdir(path.join(tree, 'src'), { recursive: true });
+  const checkout = `
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    childProcess.execFileSync = (file, args) => {
+      if (file !== 'git') throw Error('A build process was unexpectedly started');
+      if (args[0] === 'rev-parse') return 'd10277b8858ad6d411765aa93131219f4a24533e';
+      if (args[0] === 'diff') return '';
+      throw Error('Unexpected Git command');
+    };
+    syncBuiltinESMExports();
+  `;
+  for (const phase of ['--patch', '--compile', '--package']) {
+    const result = await runIntercepted(checkout, phase);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /requires the complete reviewed upstream snapshot/);
+    assert.deepEqual(await fs.readdir(build), ['upstream']);
+    assert.deepEqual(await fs.readdir(tree), ['src']);
+    assert.deepEqual(await fs.readdir(path.join(tree, 'src')), []);
+  }
+});
+
 test('package preflight preserves the prior package when frozen compile sources differ from maintained sources', async t => {
   const {root, build, run} = await buildFixture(t);
   for (const flag of ['--prepare', '--patch']) {
@@ -427,6 +452,8 @@ test('packaging refuses an existing output with unrelated contents before writin
 
 test('legacy rollback provenance refuses traversal before making any archive', async t => {
   const {root, build, run} = await buildFixture(t);
+  const prepared = run('--prepare');
+  assert.equal(prepared.status, 0, prepared.stderr);
   const plugin = path.join(build, 'plugin/vortex-agent');
   await fs.mkdir(plugin, { recursive: true });
   await fs.writeFile(path.join(plugin, 'index.js'), 'prior usable bundle');

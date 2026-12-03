@@ -40,9 +40,17 @@ function uniqueReferences(rules){
   need(!keys.has(key),'DUPLICATE_RULE_REFERENCE');keys.add(key);
  }
 }
-async function bounded(promise,milliseconds,code){
- let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('COLLECTION_WIZARD_'+code)),milliseconds);})]);}
- finally{clearTimeout(timer);}
+async function bounded(run,milliseconds,code){
+ const deadline=performance.now()+milliseconds;
+ let timer;
+ try{
+  const result=await Promise.race([
+   Promise.resolve().then(run),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('COLLECTION_WIZARD_'+code)),milliseconds);}),
+  ]);
+  need(performance.now()<deadline,code);
+  return result;
+ }finally{clearTimeout(timer);}
 }
 function createCollectionWizardController(api,options){
  const {selectors,util}=options;
@@ -90,7 +98,7 @@ function createCollectionWizardController(api,options){
    }
   }catch(_){invalidate();}
  });
- const initialized=bounded(Promise.resolve().then(()=>api.awaitUI()),180000,'UI_TIMEOUT').then(()=>{
+ const initialized=bounded(()=>api.awaitUI(),180000,'UI_TIMEOUT').then(()=>{
   const s=state();
   need(s.session?.collections&&s.session.collections.activeSession===undefined,'PREEXISTING_SESSION');
   need(inspectDOM(doc(),{t}).status==='idle','PREEXISTING_WIZARD');
@@ -182,7 +190,7 @@ function createCollectionWizardController(api,options){
    &&Array.isArray(revision.modFiles),'REVISION_METADATA_UNAVAILABLE');
   const game=util.getGame(args.gameId),discovery=selectors.discoveryByGame(state(),args.gameId);
   need(typeof game?.getInstalledVersion==='function'&&discovery,'GAME_VERSION_UNAVAILABLE');
-  const version=await bounded(game.getInstalledVersion(discovery),5000,'GAME_VERSION_TIMEOUT');
+  const version=await bounded(()=>game.getInstalledVersion(discovery),5000,'GAME_VERSION_TIMEOUT');
   need(typeof version==='string'&&version!=='0.0.0'&&version.length>0,'GAME_VERSION_UNAVAILABLE');
   need(!revision.gameVersions.length||revision.gameVersions.some(v=>v.reference===version),'GAME_VERSION_MISMATCH');
   return revision;

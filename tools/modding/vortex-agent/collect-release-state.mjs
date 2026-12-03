@@ -6,6 +6,7 @@ import {captureDiskBaseline, LIMITS, proveCurrentDeployment} from './capture-dis
 import {createToolCaller, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {createImmutableRecordIO} from './immutable-records.mjs';
+import receipts from './receipts.cjs';
 
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -203,27 +204,23 @@ async function observeReleaseChain(initial, requests, call) {
     }
     need(clean && next === null && row.terminalOperationVerified === true
       && row.adapterTerminalReceiptObserved === true
-      && attempt?.operation === operation && completion?.operation === operation
-      && attempt.requestId === requestId && completion.requestId === requestId
-      && same(Object.fromEntries(CONTEXT_KEYS.map(field => [field,attempt.parameters?.[field]])), context)
-      && Date.parse(attempt.at) >= time && Date.parse(completion.at) >= Date.parse(attempt.at),
+      && attempt?.operation === operation && attempt.requestId === requestId
+      && receipts.validCompletion(completion,attempt)
+      && same(Object.fromEntries(CONTEXT_KEYS.map(field => [field,attempt.parameters[field]])), context)
+      && Date.parse(attempt.at) >= time,
     'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
     observed[key] = {attempt, completion};
     time = Date.parse(completion.at);
   }
-  const {stage, start, finish, deploy, conflicts} = observed;
+  const {stage, start, finish, conflicts} = observed;
   const baseline = {candidateSHA256:initial.candidate.sha256,
     manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256};
   const root = ['modId','downloadId','trackedReviewSHA256'];
-  need((!stage || same(stage.attempt.parameters.releaseBaseline, baseline) && stage.completion.enabled === false)
-    && (!start || start.completion.started === true)
-    && (!finish || finish.completion.transition === 'finished' && finish.completion.nativeTransitionVerified === true
-      && finish.attempt.parameters.startRequestId === start.attempt.requestId
+  need((!stage || same(stage.attempt.parameters.releaseBaseline, baseline))
+    && (!finish || finish.attempt.parameters.startRequestId === start.attempt.requestId
       && finish.completion.sessionId === start.completion.sessionId)
     && [start,finish,conflicts].filter(Boolean).every(row => root.every(key => row.completion[key] === stage.completion[key]))
-    && (!deploy || deploy.completion.deploymentPromiseResolved === true)
-    && (!conflicts || conflicts.completion.recalculationVerified === true && conflicts.completion.count === 0
-      && conflicts.completion.hasUnsolvedConflicts === false), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+    && (!conflicts || conflicts.completion.count === 0), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
   return {observed,next,time};
 }
 
