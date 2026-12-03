@@ -264,7 +264,18 @@ MCP `isError`; successful validation and completion retain structured results.
 The tool is advertised as mutating and non-idempotent, even though its default
 is validation. Discovery does not grant permission for effects.
 
-The tool uses the same executor and receipt checks as `session.mjs plan`.
+Call `preflight_mod_plan` with `{ "plan": PLAN }` to check a reviewed plan
+against the running Vortex session before applying it. It checks for an existing
+local journal, verifies the pinned game, profile, and filesystem identities before
+and after the live reads, and checks for unused request IDs and adapter interlocks.
+Plans with own-local installs also check whether the host admits that operation.
+A `blocked` result includes a code and, for failed receipt checks, the operation
+and request ID. The preflight creates no plan journal and makes no native changes.
+A `ready` result is a point-in-time observation. It does not reserve anything,
+inspect archive bytes, validate individual mod eligibility, or verify deployed files.
+The executor runs its own checks when applying the plan.
+
+`run_mod_plan` uses the same executor and receipt checks as `session.mjs plan`.
 Existing MCP sessions must reload their bridge to discover it. No host-extension
 upgrade or Vortex restart is required. The bridge CLI can also call the tool;
 its ordinary preliminary health check is additional to offline plan validation.
@@ -272,7 +283,7 @@ For long acquisition queues, the session CLI avoids a caller's MCP tool timeout.
 
 MCP `notifications/cancelled` stops the addressed plan before its next write
 and aborts any in-flight preflight read. It also cancels `tools/list`,
-`inspect_session`, `find_collection_downloads`, `inspect_mod_plan` and
+`inspect_session`, `find_collection_downloads`, `preflight_mod_plan`, `inspect_mod_plan` and
 `wait_for_collection_activity`. Those reads stop issuing requests and send no result after
 cancellation. A normal end of bridge input still drains queued read responses.
 Closing the bridge input/output also cancels pending plans. If a write was

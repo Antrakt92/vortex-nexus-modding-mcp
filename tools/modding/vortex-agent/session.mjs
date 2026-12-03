@@ -212,6 +212,40 @@ function receiptSummary(value, operation, args) {
     interlockObserved: object(value?.interlock), terminalOperationVerified, receiptIssues};
 }
 
+function requireLocalInstallReadiness(readiness) {
+  insist(object(readiness) && readiness.localArchiveInstallSupported === true && readiness.sourceAdmissionVerified === true
+    && hosts.officialLocalInstallHost(readiness.hostVersion) !== undefined && readiness.nativeEffects === false
+    && Number.isSafeInteger(readiness.reviewedDynamicExtensions) && readiness.reviewedDynamicExtensions >= 0
+    && readiness.reviewedDynamicExtensions <= 256, 'LOCAL_INSTALL_READINESS_UNCERTAIN');
+}
+
+export async function preflightPlan(input, {call = createToolCaller(), journal} = {}) {
+  const plan = validatePlan(input), queue = planQueue(plan), planId = canonicalPlanId(plan);
+  const base = {planId, operationCount: queue.length, applied: false, nativeEffects: false,
+    diskDeploymentVerified: false, snapshotAtomic: false};
+  try {
+    const store = journal ?? createPlanJournal();
+    insist(synchronousJournal(store.read(planId)) === null, 'PLAN_JOURNAL_EXISTS_HOLD');
+    freshContext(await call('health', {}), plan.context);
+    const results = await readPool(queue.map(({args}) => async () => {
+      cleanUnusedReceipt(await call('reconcile_operation', {requestId: args.requestId}));
+    }), 4, {stopOnError: true});
+    const failed = results.findIndex(result => result?.error);
+    if (failed !== -1) {
+      const {operation, args: {requestId}} = queue[failed];
+      return {...base, status: 'blocked', code: results[failed].error, operation, requestId};
+    }
+    const localInstallChecked = queue.some(item => item.operation === 'install_local_archive');
+    if (localInstallChecked) requireLocalInstallReadiness(await call('read_local_install_readiness', {}));
+    freshContext(await call('health', {}), plan.context);
+    insist(synchronousJournal(store.read(planId)) === null, 'PLAN_JOURNAL_EXISTS_HOLD');
+    return {...base, status: 'ready', localInstallChecked,
+      message: 'Preflight checks passed. Apply still checks its own guards and can refuse if state changes.'};
+  } catch (error) {
+    return {...base, status: 'blocked', code: errorCode(error)};
+  }
+}
+
 export async function runPlan(input, {apply = false, call = createToolCaller(), read = call, signal, journal} = {}) {
   const plan = validatePlan(input);
   insist(typeof apply === 'boolean', 'INVALID_APPLY_FLAG');
@@ -253,11 +287,7 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
     }
     if (queue.some(item => item.operation === 'install_local_archive')) {
       checkCancellation();
-      const readiness = await readBeforeEffect('read_local_install_readiness', {});
-      insist(object(readiness) && readiness.localArchiveInstallSupported === true && readiness.sourceAdmissionVerified === true
-        && hosts.officialLocalInstallHost(readiness.hostVersion) !== undefined && readiness.nativeEffects === false
-        && Number.isSafeInteger(readiness.reviewedDynamicExtensions) && readiness.reviewedDynamicExtensions >= 0
-        && readiness.reviewedDynamicExtensions <= 256, 'LOCAL_INSTALL_READINESS_UNCERTAIN');
+      requireLocalInstallReadiness(await readBeforeEffect('read_local_install_readiness', {}));
       checkCancellation();
     }
     for (const [index, item] of queue.entries()) {

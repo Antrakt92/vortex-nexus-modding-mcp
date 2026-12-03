@@ -480,6 +480,67 @@ test('published plan schema describes drive paths, own ZIPs and deploy-only plan
   assert.throws(() => validatePlan({...deployOnly, deploy: null}), /EMPTY_PLAN/);
 });
 
+test('MCP preflight checks live conditions without opening a journal or dispatching a write', async () => {
+  const name = 'preflight_mod_plan', proposed = acquisitionPlan();
+  const inventory = await clientRemote('tools/list', {}, async () => ({tools: []}));
+  const definition = inventory.tools.find(tool => tool.name === name);
+  assert.equal(definition.annotations.readOnlyHint, true);
+  assert.deepEqual(definition.inputSchema.properties.plan,
+    inventory.tools.find(tool => tool.name === 'run_mod_plan').inputSchema.properties.plan);
+
+  const s = server(), journalReads = [];
+  let existing = false;
+  const journal = {read(id) {journalReads.push(id); return existing ? {} : null;}};
+  const check = (args, transport = async (_method, params) => reply(await s.call(params.name, params.arguments))) =>
+    rawClientRemote('tools/call', {name, arguments: args}, transport, {journal});
+  const ready = (await check({plan: proposed})).structuredContent;
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.nativeEffects, false);
+  assert.equal(ready.snapshotAtomic, false);
+  assert.equal(ready.planId, (await runPlan(proposed)).planId);
+  assert.deepEqual(journalReads, [ready.planId, ready.planId]);
+  assert.deepEqual(s.calls.map(({name}) => name),
+    ['health', ...Array(4).fill('reconcile_operation'), 'health']);
+
+  s.receipts.set(proposed.deploy.requestId, {...unused(), interlock: {}});
+  const blocked = (await check({plan: proposed})).structuredContent;
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.code, 'REQUEST_ID_USED_OR_RECEIPT_UNCERTAIN');
+  assert.equal(blocked.requestId, proposed.deploy.requestId);
+  assert.equal(blocked.operation, 'deploy_mods');
+  assert.deepEqual(s.writes, []);
+
+  existing = true;
+  const replay = (await check({plan: proposed}, () => assert.fail('journal hold must short circuit'))).structuredContent;
+  assert.equal(replay.code, 'PLAN_JOURNAL_EXISTS_HOLD');
+  assert.equal((await check({plan: proposed, apply: true}, () => assert.fail('invalid call'))).isError, true);
+});
+
+test('MCP preflight checks local install admission and rejects drift during reads', async () => {
+  const proposed = plan();
+  proposed.steps.unshift({operation: 'install_local_archive', requestId: 'preflight_local_install',
+    archivePath: 'F:/Work/Fixture.zip', size: 123, sha256: 'a'.repeat(64)});
+  let readings = 0, drift = false, admitted = false;
+  const s = server({beforeCall(name) {
+    if (name === 'health' && ++readings === 2 && drift) {
+      return {...health(), filesystemIds: {...context().filesystemIds, gamePath: '1:8'}};
+    }
+    if (name === 'read_local_install_readiness') return {hostVersion: '2.11.0', localArchiveInstallSupported: admitted,
+      sourceAdmissionVerified: true, reviewedDynamicExtensions: 0, nativeEffects: false};
+  }});
+  const check = async () => (await clientRemote('tools/call', {name: 'preflight_mod_plan', arguments: {plan: proposed}},
+    async (_method, params) => reply(await s.call(params.name, params.arguments)))).structuredContent;
+  assert.equal((await check()).code, 'LOCAL_INSTALL_READINESS_UNCERTAIN');
+  admitted = true;
+  const ready = await check();
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.localInstallChecked, true);
+  readings = 0;
+  drift = true;
+  assert.equal((await check()).code, 'PLAN_CONTEXT_DRIFT');
+  assert.deepEqual(s.writes, []);
+});
+
 test('MCP plan validation is offline by default, and malformed/failed plans return tool errors', async () => {
   const inventory = await clientRemote('tools/list', {}, async () => ({tools: []}));
   const definition = inventory.tools.find(tool => tool.name === 'run_mod_plan');

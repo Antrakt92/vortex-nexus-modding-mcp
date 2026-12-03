@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import credential from './credential.cjs';
-import {RUN_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
+import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import diagnostics from './install-diagnostics.cjs';
 import strictJSON from './strict-json.cjs';
 export const ENDPOINT = 'http://127.0.0.1:3701/mcp';
@@ -285,12 +285,12 @@ const COLLECTION_DOWNLOADS_TOOL = {
   }},
   annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false},
 };
-const LOCAL_TOOLS = [INSPECT_TOOL, COLLECTION_DOWNLOADS_TOOL, RUN_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL];
+const LOCAL_TOOLS = [INSPECT_TOOL, COLLECTION_DOWNLOADS_TOOL, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL];
 function localToolResult(result) {
   return {content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(['partial', 'stopped'].includes(result.status) ? {isError: true} : {})};
 }
 
-const CANCELLABLE_READS = new Set([INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, INSPECT_PLAN_TOOL.name, 'wait_for_collection_activity']);
+const CANCELLABLE_READS = new Set([INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, PREFLIGHT_PLAN_TOOL.name, INSPECT_PLAN_TOOL.name, 'wait_for_collection_activity']);
 async function cancellableRead(transport, method, params, signal) {
   signal.throwIfAborted();
   let abort;
@@ -346,16 +346,20 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       read: (name, args, observationSignal) => createToolCaller((method, params) =>
         cancellableRead(transport, method, params, observationSignal))(name, args), signal: signal ?? readSignal}));
   }
-  if (method === 'tools/call' && params.name === 'run_mod_plan') {
+  if (method === 'tools/call' && [RUN_PLAN_TOOL.name, PREFLIGHT_PLAN_TOOL.name].includes(params.name)) {
+    const preflight = params.name === PREFLIGHT_PLAN_TOOL.name;
     const args = params.arguments;
     if (!args || typeof args !== 'object' || Array.isArray(args) || !Object.hasOwn(args, 'plan')
-      || Object.keys(args).some(key => !['plan', 'apply'].includes(key))
+      || Object.keys(args).some(key => key !== 'plan' && (preflight || key !== 'apply'))
       || args.apply !== undefined && typeof args.apply !== 'boolean')
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_REQUEST', diskDeploymentVerified: false});
-    const {runPlan, createToolCaller} = await import('./session.mjs');
+    const {runPlan, preflightPlan, createToolCaller} = await import('./session.mjs');
     const readPreflight = signal ? createToolCaller((method, params) => cancellableRead(transport, method, params, signal)) : undefined;
-    try {return localToolResult(await runPlan(args.plan, {apply: args.apply ?? false, call: createToolCaller(transport),
-      read: readPreflight, signal, journal}));}
+    try {
+      if (preflight) return localToolResult(await preflightPlan(args.plan, {call: createToolCaller(read), journal}));
+      return localToolResult(await runPlan(args.plan, {apply: args.apply ?? false, call: createToolCaller(transport),
+        read: readPreflight, signal, journal}));
+    }
     catch (error) {
       const code = /^(?:INVALID_PLAN(?:_CONTEXT|_STEPS|_STEP|_SIGNAL)?|INVALID_DEPLOY_STEP|INVALID_APPLY_FLAG|DUPLICATE_REQUEST_ID|EMPTY_PLAN)$/.test(error.message)
         ? error.message : 'PLAN_VALIDATION_FAILED';

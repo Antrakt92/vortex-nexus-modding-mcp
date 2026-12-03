@@ -29,7 +29,7 @@ test('HTTP metadata guidance survives client composition once and retains unsupp
  assert.equal(fetchCalls,2);
 });
 test('stdio tool discovery includes bridge tools once across resident cursor pages',async()=>{
- const localNames=['inspect_session','find_collection_downloads','run_mod_plan','inspect_mod_plan'];
+ const localNames=['inspect_session','find_collection_downloads','run_mod_plan','preflight_mod_plan','inspect_mod_plan'];
  const write={name:'resident_write',inputSchema:{type:'object'},
   annotations:{readOnlyHint:false,destructiveHint:true}};
  const shadow={name:'run_mod_plan',description:'resident shadow'};
