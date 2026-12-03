@@ -196,7 +196,7 @@
     },
     {
       "path": "docs/AGENT-WORKFLOW.md",
-      "sha256_lf": "f458afa2a72efed3afa465c6ce0b011d80e3e77209842518e311ccfb30b9f1e7"
+      "sha256_lf": "8f3a087cec9d27013adc55c7989b96eeb6b47b66e7056ca738548e08087a9bd7"
     },
     {
       "path": "docs/ARCHIVE-TEMP-CUSTODY.md",
@@ -216,7 +216,7 @@
     },
     {
       "path": "docs/BACKGROUND-COLLECTION-WIZARD.md",
-      "sha256_lf": "3c43b99b17a922728d5e84bc86c48e73158204ee6c4f257249fb7c6bc20e548c"
+      "sha256_lf": "96e3537e5fe3d515590b777970d00fafc7602eb90152e14e2c3e3361068762fb"
     },
     {
       "path": "docs/CHILD-TERMINAL-OBSERVER.md",
@@ -768,7 +768,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/audit-fixes.test.mjs",
-      "sha256_lf": "2cdf21cccd4162e1412a7cd7ca6ec1aac8d5c2b4f1d6c7dac0f9d74844b53257"
+      "sha256_lf": "5cd6f4c1e1275e7e62ed08d83e582fd4f40ddbbfcd7613144261cb9de29dc502"
     },
     {
       "path": "tools/modding/vortex-agent/bridge-audit.test.mjs",
@@ -992,7 +992,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/extension.cjs",
-      "sha256_lf": "62202ffddea7a472652dcdde4f73ae761adfbe16f5d09fcb857aefc8e607cd6f"
+      "sha256_lf": "dfce5aa741289c6b855459fe5f4122b7698058902a3232300df24584acf03434"
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-backend.cjs",
@@ -1096,7 +1096,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/inspection.cjs",
-      "sha256_lf": "73cf3465f8719f72ec74428ebba4a344b63d79d5903e6e4345dccb6bed7e95a6"
+      "sha256_lf": "f564c049138ccd771e495630fd36b44809e2968c3fb99a6f8feda0ae4b46735e"
     },
     {
       "path": "tools/modding/vortex-agent/install-diagnostics.cjs",
@@ -3376,7 +3376,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/wire.test.mjs",
-      "sha256_lf": "3a0bfe75acb7e45acd07d58960156f66b18a0ec00ec603a8c6d30cbe43c69a83"
+      "sha256_lf": "89a7f0020424e3a11f9f8c12352e16f153a1fadbbc3606b0908704ba55341f7e"
     },
     {
       "path": "tools/modding/workspace_paths.py",

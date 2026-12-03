@@ -4,7 +4,8 @@ const fs = require('node:fs/promises');
 const disk = require('node:fs');
 const path = require('node:path');
 const { insist, normalized, identity } = require('./guard.cjs');
-const { resolveDownload, catalogSnapshot } = require('./download-identity.cjs');
+const { resolveDownload, catalogSnapshot, positiveId } = require('./download-identity.cjs');
+const { normalizeSession } = require('./collection-wizard-native.cjs');
 function externalChanges(api) {
   const scalar = value => ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined;
   return (api.getState().session?.mods?.changes || []).map(item => Object.fromEntries(
@@ -105,6 +106,93 @@ function rendererCollectionActivity(document) {
     identities.push(node ? rendererNodes.get(node) : null);
   }
   return { renderer: { available, prompts }, identities };
+}
+
+const INSTALL_DIAGNOSIS_LIMIT = 1024;
+
+function diagnosisId(value) {
+  return typeof value === 'string' && value.length <= 512 && /^[^\x00-\x1f\x7f\\/<>:]+$/.test(value) ? value : null;
+}
+
+function displayLabel(value) {
+  return diagnosisId(typeof value === 'string' ? value.trim().slice(0, 200) : null);
+}
+
+function collectionMemberIssue(state, gameId, profileId, memberKey, type, status, modId, row) {
+  const owner = modId && Object.hasOwn(state.persistent?.mods?.[gameId] ?? {}, modId)
+    ? state.persistent.mods[gameId][modId] : undefined;
+  const profileMods = state.persistent.profiles[profileId].modState ?? {};
+  const enabled = modId && Object.hasOwn(profileMods, modId) ? profileMods[modId]?.enabled : undefined;
+  let issue = status;
+  if (status === 'installed') {
+    if (type !== 'requires') return null;
+    if (owner?.state !== 'installed' || owner.type === 'collection') issue = 'required_owner_unverified';
+    else if (enabled !== true) issue = enabled === false ? 'required_disabled' : 'required_flag_unknown';
+    else return null;
+  } else if (status === 'ignored' && type === 'recommends') return null;
+
+  const rule = row?.rule, reference = rule?.reference, repo = reference?.repo;
+  const nexusModId = positiveId(repo?.modId), nexusFileId = positiveId(repo?.fileId);
+  const nexus = rule?.type === type && repo?.repository === 'nexus' && repo.gameId === gameId
+    && nexusModId !== null && nexusFileId !== null ? {nexusModId, nexusFileId} : null;
+  return {memberKey: diagnosisId(memberKey), type, nativeStatus: status, issue, installedModId: diagnosisId(modId),
+    label: displayLabel(owner?.attributes?.customFileName) ?? displayLabel(owner?.attributes?.name)
+      ?? displayLabel(rule?.extra?.name) ?? displayLabel(reference?.logicalFileName), nexus};
+}
+
+function diagnoseCollectionInstall(api, selectors, {gameId, profileId, collectionModId, limit = 50}, document = globalThis.document) {
+  const state = api.getState();
+  const {collectionSession} = collectionHealthFromState(state, selectors);
+  insist(selectors.activeGameId(state) === gameId && selectors.activeProfileId(state) === profileId,
+    'COLLECTION_ACTIVITY_CONTEXT_CHANGED');
+
+  const dialogs = state.session?.notifications?.dialogs;
+  const front = Array.isArray(dialogs) ? dialogs[0] : undefined;
+  const {renderer} = rendererCollectionActivity(document);
+  const base = {gameId, profileId, nativeEffects: false, installationCompleted: false, diskDeploymentVerified: false,
+    collectionSession, renderer,
+    dialogQueue: {count: Array.isArray(dialogs) ? dialogs.length : null, frontTitle: displayLabel(front?.title)}};
+  const next = (reason, ...readTools) => ({reason, readTools});
+  const raw = state.session?.collections?.activeSession;
+  if (!collectionSession.available) return {...base, status: 'unavailable', next: next('session_unavailable', 'health')};
+  if (!collectionSession.present) {
+    return {...base, status: 'idle',
+      next: renderer.prompts.downloadUpdate ? next('update_prompt_observed', 'read_collection_update_prompt')
+        : renderer.prompts.installNow || renderer.prompts.done ? next('wizard_prompt_observed', 'read_collection_wizard')
+        : front ? next('dialog_observed', 'read_native_dialog') : next('no_active_session', 'wait_for_collection_activity')};
+  }
+  if (collectionModId !== undefined && raw.collectionId !== collectionModId) {
+    const {collectionSession, renderer, dialogQueue, ...scope} = base;
+    return {...scope, status: 'unavailable', next: next('collection_mismatch', 'health')};
+  }
+
+  const total = raw.totalRequired + raw.totalOptional;
+  if (!Number.isSafeInteger(total) || total < 0 || total > INSTALL_DIAGNOSIS_LIMIT
+    || (raw.mods && Object.keys(raw.mods).length > INSTALL_DIAGNOSIS_LIMIT)) {
+    return {...base, status: 'unavailable', next: next('member_inventory_limit_or_unknown', 'read_collection_health')};
+  }
+  let session;
+  try { session = normalizeSession(raw, true); }
+  catch { return {...base, status: 'unavailable', next: next('member_metadata_unavailable', 'read_collection_health')}; }
+
+  const priority = {failed: 0, ignored: 1, required_owner_unverified: 2, required_disabled: 3, required_flag_unknown: 4,
+    installing: 5, downloaded: 6, downloading: 7, pending: 8, optional: 9};
+  const issues = session.memberIdentity.map(([key, type, status, modId]) =>
+    collectionMemberIssue(state, gameId, profileId, key, type, status, modId, raw.mods[key]))
+    .filter(Boolean).sort((a, b) => Number(b.type === 'requires') - Number(a.type === 'requires') || priority[a.issue] - priority[b.issue]);
+  const requiredIssues = issues.filter(row => row.type === 'requires');
+  const requiresAttention = requiredIssues.some(row => priority[row.issue] <= priority.required_flag_unknown);
+  let guidance = next('observe_progress', 'wait_for_collection_activity');
+  if (front) guidance = next('dialog_observed', 'read_collection_dialog', 'read_native_dialog');
+  else if (renderer.prompts.downloadUpdate) guidance = next('update_prompt_observed', 'read_collection_update_prompt');
+  else if (renderer.prompts.installNow) guidance = next('wizard_prompt_observed', 'read_collection_wizard');
+  else if (requiresAttention) guidance = next('required_members_need_review', 'read_collection_health');
+  else if (requiredIssues.length === 0 && Array.isArray(dialogs) && renderer.prompts.done) guidance = next('done_prompt_observed', 'read_collection_wizard');
+  else if (session.stalled) guidance = next('native_stall_observed', 'wait_for_collection_activity');
+  return {...base, status: 'observed', collectionModId: diagnosisId(session.collectionId), sessionId: diagnosisId(session.sessionId),
+    memberCounts: {...session.statuses, total: session.totalMembers}, issueCount: issues.length,
+    requiredIssueCount: requiredIssues.length, issuesTruncated: issues.length > limit,
+    issues: issues.slice(0, limit), next: guidance};
 }
 
 function collectionActivitySnapshot(api, selectors, { gameId, profileId }, document) {
@@ -308,4 +396,4 @@ async function conflicts(api, selectors, args) {
   return { conflicts: all.slice(0, args.limit || 100), totalCount: all.length,
     truncated: all.length > (args.limit || 100), entriesScanned: entries, winnerVerified: false };
 }
-module.exports = { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity };
+module.exports = { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall };

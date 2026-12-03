@@ -344,7 +344,7 @@ async function server(t, options = {}) {
     throw error;
   }
   const endpoint = `http://127.0.0.1:${listener.address().port}/mcp`, headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer ' + '7'.repeat(64) };
-  return { listener, endpoint, headers };
+  return { listener, endpoint, headers, state: f.state };
 }
 const HTTP_PHASE_MS = 5000;
 async function closeServer(listener) {
@@ -383,6 +383,92 @@ test('audit: HTTP preparse byte/batch limits and explicit external-change projec
     assert.ok(!result.text.includes('not-curated'));
   } finally { await closeServer(s.listener); }
 });
+function diagnosisSession() {
+  const member = (status, type, extra = {}) => ({status, type, ...extra});
+  return {gameId: 'cyberpunk2077', profileId: 'p', collectionId: 'collection-r14', sessionId: 'active-install',
+    totalRequired: 5, totalOptional: 2, installedCount: 2, downloadedCount: 6, stalled: true,
+    mods: {
+      failed: member('failed', 'requires', {rule: {type: 'requires', extra: {name: 'Missing Framework', private: 'hidden-rule'},
+        reference: {repo: {repository: 'nexus', gameId: 'cyberpunk2077', modId: '42', fileId: 77}}}}),
+      installing: member('installing', 'requires'),
+      downloaded: member('downloaded', 'requires'),
+      disabled: member('installed', 'requires', {modId: 'm'}),
+      wrongOwner: member('installed', 'requires', {modId: 'missing'}),
+      recommended: member('ignored', 'recommends'),
+      optionalFailed: member('failed', 'recommends'),
+    }};
+}
+
+test('collection diagnosis serves bounded native member and dialog metadata over authenticated MCP', async t => {
+  const s = await server(t);
+  try {
+    s.state.session.collections = {activeSession: diagnosisSession()};
+    s.state.session.notifications = {dialogs: [{title: 'Updating may break dependencies',
+      content: {message: 'hidden-dialog-text', input: [{value: 'hidden-input'}]}}]};
+    s.state.persistent.profiles.p.modState.m = {enabled: false};
+    const before = structuredClone(s.state);
+    async function read(args = {}) {
+      const result = await fetchText(s, JSON.stringify({jsonrpc:'2.0', id: 1, method: 'tools/call',
+        params: {name:'diagnose_collection_install', arguments:{gameId:'cyberpunk2077',profileId:'p',...args}}}), 'DIAGNOSIS');
+      assert.equal(result.status, 200);
+      assert.doesNotMatch(result.text, /hidden-(?:dialog-text|input|rule)/);
+      const payload = result.text.split(/\r?\n/).find(line => line.startsWith('data: '));
+      return JSON.parse(payload ? payload.slice(6) : result.text).result;
+    }
+    const result = await read({collectionModId: 'collection-r14', limit: 3});
+    assert.notEqual(result.isError, true);
+    const data = JSON.parse(result.content[0].text);
+    assert.deepEqual(data.memberCounts, {installed: 2, failed: 2, ignored: 1, pending: 2, total: 7});
+    assert.deepEqual(data.issues.map(row => row.issue), ['failed', 'required_owner_unverified', 'required_disabled']);
+    assert.equal(data.issues[0].label, 'Missing Framework');
+    assert.deepEqual(data.issues[0].nexus, {nexusModId:42, nexusFileId:77});
+    assert.equal(data.requiredIssueCount, 5);
+    assert.equal(data.issueCount, 6);
+    assert.equal(data.issuesTruncated, true);
+    assert.deepEqual(data.dialogQueue, {count: 1, frontTitle: 'Updating may break dependencies'});
+    assert.deepEqual(data.next.readTools, ['read_collection_dialog', 'read_native_dialog']);
+    assert.equal(data.nativeEffects, false);
+    assert.equal(data.installationCompleted, false);
+    assert.equal(data.diskDeploymentVerified, false);
+    assert.deepEqual(s.state, before);
+    assert.equal((await read({limit: 101})).isError, true);
+    assert.equal((await read({profileId: 'other'})).isError, true);
+    const wrong = JSON.parse((await read({collectionModId:'other'})).content[0].text);
+    assert.equal(wrong.next.reason, 'collection_mismatch');
+    assert.equal('issues' in wrong || 'dialogQueue' in wrong, false);
+  } finally { await closeServer(s.listener); }
+});
+
+test('collection diagnosis separates idle, malformed, stalled and exact Done observations', async t => {
+  const f = await fixture(t);
+  const marker = '#install-finished-dialog';
+  const document = {documentElement: {}, querySelector: selector => selector === marker ? {} : null,
+    defaultView: {MutationObserver: function () {}}};
+  const diagnose = () => inspection.diagnoseCollectionInstall(f.api, f.selectors,
+    {gameId:'cyberpunk2077',profileId:'p'}, document);
+  const raw = diagnosisSession();
+  f.state.session = {collections: {}, notifications: {dialogs: []}};
+  assert.equal(diagnose().status, 'idle');
+  assert.equal(diagnose().installationCompleted, false);
+  f.state.session.collections.activeSession = raw;
+  raw.totalRequired++;
+  assert.equal(diagnose().next.reason, 'member_metadata_unavailable');
+  raw.totalRequired = 1025;
+  assert.equal(diagnose().next.reason, 'member_inventory_limit_or_unknown');
+  raw.totalRequired = 1;
+  raw.totalOptional = 0;
+  raw.mods = {pending: raw.mods.installing};
+  assert.equal(diagnose().next.reason, 'native_stall_observed');
+  raw.mods = {required: {status:'installed',type:'requires',modId:'m'}};
+  f.state.persistent.profiles.p.modState.m = {enabled: true};
+  assert.equal(diagnose().next.reason, 'done_prompt_observed');
+  delete f.state.session.notifications;
+  assert.equal(diagnose().dialogQueue.count, null);
+  assert.notEqual(diagnose().next.reason, 'done_prompt_observed');
+  raw.profileId = 'other';
+  assert.equal(diagnose().next.reason, 'session_unavailable');
+});
+
 test('audit: process-wide ingress concurrency and abort release', async t => {
   const a = await server(t), requests = [];
   let b;

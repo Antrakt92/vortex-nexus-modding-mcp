@@ -52,6 +52,22 @@ markers mounting, disappearing or being replaced in the renderer. The wait retur
 read releases its subscription. A profile switch invalidates the wait.
 The cursor is tied to the running adapter and can be replaced after a restart.
 
+If progress stalls (for example, 100% downloaded and 98% installed), call
+`diagnose_collection_install` with the same `gameId` and `profileId`. Pass
+`collectionModId` to restrict the result to one exact local collection.
+The report shows reported member states, required members with missing or
+disabled owners, the front queued dialog title and known renderer markers.
+Member names and exact Nexus file IDs appear when present in the native
+records. It reports the full issue count and at most `limit` rows (default 50,
+maximum 100), with required members first. An unavailable or capped inventory
+never implies that the other members are installed.
+
+Follow `next.readTools` to verify the current blocker. A queued dialog is
+reported independently of member status. The report does not associate an
+arbitrary dialog with one member, authorize a response, or claim completion.
+An absent session is only an idle observation, even if an old progress bar is
+visible. This tool requires an adapter build that advertises it.
+
 On native-dialog activity, use `read_native_dialog` to get the fresh approved
 controls and fingerprint. Answer only with the matching typed operation and
 its normal context and authorization. Renderer-only collection wizard or
