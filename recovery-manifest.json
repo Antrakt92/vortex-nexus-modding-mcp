@@ -484,7 +484,7 @@
     },
     {
       "path": "docs/RESTORE.md",
-      "sha256_lf": "c49807c5b75d250286551c1074d5a0125d87aca193e0e109eba6739a5d601cec"
+      "sha256_lf": "38e4df1ace8b304e29b5d7832cb75c066a49da10301e9a96c548f97b94ebd395"
     },
     {
       "path": "docs/STOCK-LOCAL-INSTALL.md",
@@ -568,7 +568,7 @@
     },
     {
       "path": "scripts/recovery.py",
-      "sha256_lf": "a4b8e76b30eb4ee47a998ef41b8c6200d007953ea255420c85eff51915fad7ae"
+      "sha256_lf": "38b1b5ccf6ee1b692cbc32946798dd7c9ef0294a826992b9aab7546beadcdd99"
     },
     {
       "path": "scripts/update_manifest.py",
@@ -596,7 +596,7 @@
     },
     {
       "path": "tests/test_recovery.py",
-      "sha256_lf": "1733cd3a527eeb7d70ebd4f25b9c232ba15ca4bb8454c864291a4695d581a061"
+      "sha256_lf": "2e8ae6563f83d3b3864ea05d46a309deb34a3fd939051f96bcd0d88cf97a0b5d"
     },
     {
       "path": "tests/test_release_metadata.py",
@@ -700,7 +700,7 @@
     },
     {
       "path": "tools/modding/nexus-publish/publish.py",
-      "sha256_lf": "b2ba1f123622f06ed601f657e05ef539fbbea2d5f9188d3e9c56653ce735d935"
+      "sha256_lf": "d32ee578b9047866ddc8f718a4d12f2946c12c175d28527a8a33b8e01330e444"
     },
     {
       "path": "tools/modding/nexus-publish/release-assets.py",
@@ -736,7 +736,7 @@
     },
     {
       "path": "tools/modding/nexus-publish/tests/test_publish.py",
-      "sha256_lf": "1cfcd635ed7ddaeb4cbcab395e7449c430ddb18fcc9a6ef32b36c8d520db4f7c"
+      "sha256_lf": "4fcb0e98f79ca23cf393f4493bb643bf8849a17e17c3c1a41cfdb7f1b937dad7"
     },
     {
       "path": "tools/modding/nexus-publish/tests/test_repair.py",
@@ -1020,7 +1020,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-client.cjs",
-      "sha256_lf": "837dbc72438bad16fb3345478b47b66de2243942133608f717e24650a972973c"
+      "sha256_lf": "1145ac26acadac4ddea26652d2eecd22b067b6ee2894f31523a9c9bedb2262c1"
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-client.mjs",
@@ -1032,7 +1032,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-worker.test.mjs",
-      "sha256_lf": "40b3ef5271ee6c96168327e666c1d1276b3bab2b3c3390247bdd8145f67514d3"
+      "sha256_lf": "2133c59874cfcfa738c7891c18ca69dc5ce3bd1da3d530feeb20d38633ba0147"
     },
     {
       "path": "tools/modding/vortex-agent/fixture-process-inventory.ps1",
@@ -1340,7 +1340,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-dialog-controller.cjs",
-      "sha256_lf": "a20bc0832c844b3f19fda9faa26b0260b4dd20ab0b2e60b601c3f140f5109b82"
+      "sha256_lf": "6dec1567063b92bf2a6cfc5d3b9b120a1fe027291d932603631e347287e6195e"
     },
     {
       "path": "tools/modding/vortex-agent/native-dialog-controller.test.cjs",
@@ -1356,11 +1356,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-dialog-operations.cjs",
-      "sha256_lf": "d4e7a80381ddf5d004c0639d82161bc6d95018a41af3cdc0e75efd4b874992e6"
+      "sha256_lf": "0ff8cdd9e52bbf28e4951836c4249cfad5aa5bd53ee400e9d70feb27fbb4497c"
     },
     {
       "path": "tools/modding/vortex-agent/native-dialog-operations.test.cjs",
-      "sha256_lf": "5ab26e7cb23e293eee1db2f71cd814015eaafe1fbe64db27e005b8e0aa578dc7"
+      "sha256_lf": "58c3927f5ae46a8ccf47666809fcc2fe718774419e1d3008705c292a299cc261"
     },
     {
       "path": "tools/modding/vortex-agent/native-dialog-serialization.test.cjs",

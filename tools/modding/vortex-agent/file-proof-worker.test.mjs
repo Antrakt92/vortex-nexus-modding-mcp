@@ -60,12 +60,29 @@ test('fixed real worker proves bytes and uses checkpoint-local cache, with expli
     assert.equal(value.diskDeploymentVerified, false); assert.equal(value.directoryInventoryVerified, false);
   }
 });
-test('hardlink aliases share a hash within cold/fresh batches while all paths receive observations', async t => {
+test('fresh batches count hardlink aliases once, identical separate files twice, and empty files as hashes', async t => {
   const f = fixture(t); fs.linkSync(f.file, path.join(f.root, 'alias.bin'));
-  const client = createFileProofClient(f.options); t.after(() => client.close()); const rows = [f.row(), f.row('alias.bin')];
-  for (const fresh of [false, true]) {
+  fs.copyFileSync(f.file, path.join(f.root, 'copy.bin'));
+  fs.writeFileSync(path.join(f.root, 'empty.bin'), '');
+  const client = createFileProofClient(f.options); t.after(() => client.close());
+  const rows = [f.row(), f.row('alias.bin'), f.row('copy.bin'), f.row('empty.bin')];
+  for (const fresh of [false, true, true]) {
     const result = await client.prove(rows, { fresh });
-    assert.deepEqual(result.metrics, { reads: 2, hashes: 1, cacheHits: 1, bytesHashed: 7 });
+    assert.deepEqual(result.metrics, { reads: 4, hashes: 3, cacheHits: 1, bytesHashed: 14 });
+  }
+});
+test('fresh proof metrics must match the pinned generations and byte counts', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.root, 'empty.bin'), '');
+  const rows = [f.row(), f.row('empty.bin')];
+  const wrongMetrics = [
+    { reads: 2, hashes: 1, cacheHits: 1, bytesHashed: 7 },
+    { reads: 2, hashes: 2, cacheHits: 0, bytesHashed: 6 },
+  ];
+  for (const metrics of wrongMetrics) {
+    const { client } = fake(f.options, value => ({ ...value, metrics }));
+    try { await assert.rejects(client.prove(rows, { fresh: true }), /FILE_PROOF_MALFORMED_REPLY/); }
+    finally { await client.close(); }
   }
 });
 test('mtime-only changes, content changes and hardlink-count changes invalidate generations', async t => {

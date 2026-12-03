@@ -1,5 +1,7 @@
 import importlib.util
 import io
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -318,7 +320,52 @@ class RecoveryTests(unittest.TestCase):
                             r.fetch_sources(workspace, archive, True)
                     self.assertFalse(target.exists(), 'failed recovery must not occupy the final checkout path')
                     self.assertEqual(list(target.parent.iterdir()), [], 'temporary checkout must be cleaned')
-                self.assertEqual(r.fetch_sources(workspace, archive, True)['sources'][0]['state'], 'restored')
+
+                cleanup_workspace = workspace.with_name('cleanup-failure')
+                cleanup_target = cleanup_workspace / 'local-state/upstream-sources/fixture'
+                with mock.patch.object(r, 'run_git', side_effect=fail_recovery), \
+                        mock.patch.object(r.shutil, 'rmtree', side_effect=ValueError('cleanup identity changed')):
+                    with self.assertRaisesRegex(RuntimeError, 'Simulated Git failure') as failure:
+                        r.fetch_sources(cleanup_workspace, archive, True)
+                self.assertIn('cleanup identity changed', failure.exception.__notes__[0])
+                self.assertFalse(cleanup_target.exists())
+                retained, = cleanup_target.parent.iterdir()
+                self.assertTrue(retained.name.startswith('source-restore-'))
+
+                publish = r.publish_checkout
+                identities = []
+                def competing_checkout(candidate, destination):
+                    self.assertEqual(destination, target)
+                    destination.mkdir()
+                    identities.append(destination.stat().st_ino)
+                    return publish(candidate, destination)
+                with mock.patch.object(r, 'publish_checkout', side_effect=competing_checkout):
+                    with self.assertRaises(FileExistsError):
+                        r.fetch_sources(workspace, archive, True)
+                self.assertEqual(list(target.parent.iterdir()), [target])
+                self.assertEqual(list(target.iterdir()), [])
+                self.assertEqual(target.stat().st_ino, identities[0])
+                target.rmdir()
+
+                identity = r.directory_identity
+                detached = target.parent / 'displaced-staging'
+
+                def displace_after_publication(directory):
+                    observed = identity(directory)
+                    if directory == target and not detached.exists():
+                        staging, = target.parent.glob('source-restore-*')
+                        staging.rename(detached)
+                    return observed
+
+                try:
+                    raise RuntimeError('unrelated caller error')
+                except RuntimeError as caller_error:
+                    with mock.patch.object(r, 'directory_identity', side_effect=displace_after_publication):
+                        with self.assertRaisesRegex(RuntimeError, 'Source recovery cleanup uncertain'):
+                            r.fetch_sources(workspace, archive, True)
+                    self.assertFalse(hasattr(caller_error, '__notes__'))
+                self.assertEqual((detached / 'verified.bundle').read_bytes(), data)
+                self.assertEqual((target / 'code.py').read_bytes().replace(b'\r\n', b'\n'), b'original source\n')
                 self.assertEqual(r.fetch_sources(workspace, archive, True)['sources'][0]['state'], 'already_verified')
                 self.assertEqual(r.fetch_sources(workspace, archive / 'unused')['sources'][0],
                                  {'name': 'fixture', 'state': 'already_verified'})
@@ -334,6 +381,58 @@ class RecoveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Existing upstream checkout differs'):
                     r.fetch_sources(workspace, archive, True)
                 self.assertEqual((target / 'code.py').read_text(), 'keep my modification\n')
+
+    def test_posix_checkout_publication_requires_native_no_replace(self):
+        source, target = Path('/fixture/prepared'), Path('/fixture/final')
+        platform_calls = [
+            ('linux', 'renameat2', (-100, os.fsencode(source), -100, os.fsencode(target), 1)),
+            ('darwin', 'renamex_np', (os.fsencode(source), os.fsencode(target), 4)),
+        ]
+        for platform, function, arguments in platform_calls:
+            filesystem = mock.Mock(wraps=os)
+            filesystem.name = 'posix'
+            rename = mock.Mock(return_value=-1)
+            libc = type('Library', (), {})()
+            setattr(libc, function, rename)
+            with self.subTest(platform=platform), mock.patch.object(r, 'os', filesystem), \
+                    mock.patch.object(r.sys, 'platform', platform), mock.patch.object(ctypes, 'CDLL', return_value=libc):
+                with mock.patch.object(ctypes, 'get_errno', return_value=errno.EEXIST):
+                    with self.assertRaises(FileExistsError):
+                        r.publish_checkout(source, target)
+                rename.assert_called_once_with(*arguments)
+                with mock.patch.object(ctypes, 'get_errno', return_value=errno.EINVAL):
+                    with self.assertRaisesRegex(OSError, 'does not support atomic no-replace'):
+                        r.publish_checkout(source, target)
+                filesystem.rename.assert_not_called()
+
+    def test_source_recovery_retains_displaced_staging_if_parent_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / 'archives'
+            archive.mkdir()
+            bundle = archive / 'source.bundle'
+            data, commit = b'verified bundle fixture', 'a' * 40
+            bundle.write_bytes(data)
+            (root / 'source-lock.json').write_text(json.dumps({'upstreams': [{
+                'name': 'fixture', 'bundle': bundle.name, 'commit': commit,
+                'bytes': len(data), 'sha256': r.digest(data)}]}))
+            workspace = root / 'workspace'
+            parent = workspace / 'local-state/upstream-sources'
+            displaced = parent.with_name('displaced-sources')
+
+            def git(args, cwd=None):
+                if args == ['rev-parse', 'HEAD']:
+                    parent.rename(displaced)
+                    parent.mkdir()
+                return commit
+
+            with mock.patch.object(r, 'ROOT', root), mock.patch.object(r, 'run_git', side_effect=git):
+                with self.assertRaisesRegex(ValueError, 'Recovery publication parent changed'):
+                    r.fetch_sources(workspace, archive, True)
+            self.assertEqual(list(parent.iterdir()), [])
+            retained, = displaced.iterdir()
+            self.assertEqual((retained / 'verified.bundle').read_bytes(), data)
+            self.assertTrue((retained / 'checkout').is_dir())
 
     @unittest.skipUnless(os.name == 'nt', 'Git for Windows long-path behavior')
     def test_source_bundle_restores_long_windows_paths_without_changing_git_configs(self):

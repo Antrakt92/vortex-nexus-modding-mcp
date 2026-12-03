@@ -174,16 +174,24 @@ function createNativeDialogSession(api, selectors, {receipts,controllerOptions={
             gameId:a.gameId,profileId:a.profileId,action:a.action,dialogId:a.dialogId,fingerprint:a.fingerprint};
           await hooks.commitCompletion(file(a.requestId,'attempt'),{...base,at:new Date().toISOString(),noReplay:true});
           let returned=false,published=false;
+          let verifyDismissal;
+          const verifyCurrent=()=>{
+            readContext(a,hooks);
+            need(typeof verifyDismissal==='function','DISMISSAL_PROOF_REQUIRED');
+            verifyDismissal();
+          };
           try {
             const respond=async (effect,beforeCompletion)=>{
               need(operation===owned,'CURRENT_GUARD_CHANGED');operation.ordinary=ordinary;operation.effect=effect;
-              const result=await getController().respond(Object.fromEntries(['gameId','profileId','dialogId','fingerprint','action'].map(k=>[k,a[k]])),a);
-              returned=true;beforeCompletion?.(()=>readContext(a,hooks));return {...result,gameId:a.gameId,profileId:a.profileId};
+              const result=await getController().respond(Object.fromEntries(['gameId','profileId','dialogId','fingerprint','action'].map(k=>[k,a[k]])),a,
+                verify=>{verifyDismissal=verify;});
+              returned=true;beforeCompletion?.(verifyCurrent);return {...result,gameId:a.gameId,profileId:a.profileId};
             };
             const result=ordinary?await hooks.ordinaryMutation(a,respond):await respond();
             const response={protocol:PROTOCOL,requestId:a.requestId,operation:OP,status:'complete',operationCompleted:true,
               diskDeploymentVerified:false,verificationRequired:VERIFICATION,...result};
-            await hooks.commitCompletion(file(a.requestId,'completion'),{...base,at:new Date().toISOString(),response},()=>{hooks.checkContext(a);readContext(a,hooks);},()=>{published=true;});
+            await hooks.commitCompletion(file(a.requestId,'completion'),{...base,at:new Date().toISOString(),response},
+              ()=>{hooks.checkContext(a);verifyCurrent();},()=>{published=true;});
             return response;
           } catch(error) {
             // A linked completion remains authoritative even if temporary-name cleanup fails.
