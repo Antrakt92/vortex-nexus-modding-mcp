@@ -40,7 +40,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "0dfa40132e788f64d5c1eb85f0c59d001037366e9e1ced0866836fdb46222f7f"
+      "sha256_lf": "3a4a2af2ab1ab6e38cfde1b53b3f347a2dc6be36639da7d9d6f957d1830f8c4e"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -60,7 +60,7 @@
     },
     {
       "path": "VERSION",
-      "sha256_lf": "232cca15f9cab0453d820d20649067576ec18d279ce3b1dc6d2931d1eb638721"
+      "sha256_lf": "f8405a7330c287028d470c3ee3506f878f1ad85ed79c1d1adc19df2ff7398915"
     },
     {
       "path": "dependencies/vortex-mcp/.gitattributes",
