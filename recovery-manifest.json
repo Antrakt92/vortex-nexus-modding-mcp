@@ -324,7 +324,7 @@
     },
     {
       "path": "docs/NATIVE-DIALOGS.md",
-      "sha256_lf": "1e0d527573786f509364ff9aac28e2743863950d2ca0bdb322099d28940fc8fa"
+      "sha256_lf": "f5b121e9c366807c3fe937640fd5c4fb2b5c3dbf6cbfd367b866dd4d2f75925b"
     },
     {
       "path": "docs/NATIVE-DISPATCH-CONTRACT.md",
@@ -1715,6 +1715,14 @@
       "sha256_lf": "68dfa32a753e835d813a42692bae1bb7920e8c0dc1c9642c23199bcb03373ddf"
     },
     {
+      "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/previous-version-profile.json",
+      "sha256_lf": "6410de3859d6d42f72f92345b174d95b159db9d9a86e741f8c6669c823f9dd31"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/previous-version-profile.patch",
+      "sha256_lf": "d7c6fd1ff0834622110f7868a4c2512722609c1460ac5d17d7f5181c06f33e18"
+    },
+    {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.9.1/activation-join.json",
       "sha256_lf": "c2666e62fa437f5454449c2e0e7c1acf5c882c3104cbf72619a523afd2f06f7f"
     },
@@ -2837,6 +2845,10 @@
     {
       "path": "tools/modding/vortex-agent/native-preflight.test.cjs",
       "sha256_lf": "1184eab1dcf715609ebb314fe526bee9ecd200be163dc916988f06e014cfdcfc"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-previous-version-profile-patch.test.mjs",
+      "sha256_lf": "5bcbfcebbfefd6a7a87da026fb5700c12347c7466318050dfd7d2724380f79cd"
     },
     {
       "path": "tools/modding/vortex-agent/native-promise-preload.test.mjs",

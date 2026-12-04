@@ -132,3 +132,35 @@ unchanged flags and bytes in both profiles. The future hook fixture must prove
 that a queued competing install or profile switch cannot cause a wrong-profile
 response, that stale IDs cannot be reused, and that only the profile actually
 bound to a valid answer changes.
+
+### Native profile witness candidate
+
+The [2.11.0 source patch](../tools/modding/vortex-agent/native-patches/vortex-2.11.0/previous-version-profile.patch)
+takes the profile from the same install closure as **Update current profile**.
+It associates the native dialog ID with the installation generation, dependency
+run, source root, archive, and old and candidate owner IDs. The getter returns a
+copy for the front dialog only while the matching installation and dependency
+run are still active. Answering or dismissing the prompt retires the witness.
+
+The source fixture applies the exact patch to the pinned upstream commit and
+executes the stock dialog and immediate version-choice action. Its tests cover
+competing prompts, an inactive DEV owner, profile switching, retired and
+replaced installations, and the callback's profile-specific disable step.
+
+```powershell
+node --test tools/modding/vortex-agent/native-previous-version-profile-patch.test.mjs
+```
+
+This candidate still requires a built renderer, source admission and a
+same-turn MCP response guard. The guard must validate the witness against the
+approved session, member, archive, owners and profile before dispatch. The
+subsequent dependency settlement separately reads a shared profile context.
+Full installation qualification must check that path and every protected
+profile's flags as well. The original stock renderer cannot attest to a dialog
+it already created.
+
+The stock Pause route also clears the shared install queues and removes
+tracking for the running member. The pause promise proves neither dismissal
+of the native question nor settlement of the install closure waiting on it.
+Keep mid-question recovery separate from the existing MCP Pause route for
+settled collections.

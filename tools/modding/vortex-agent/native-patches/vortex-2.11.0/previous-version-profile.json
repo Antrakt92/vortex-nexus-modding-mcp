@@ -1,0 +1,19 @@
+{
+  "schema": "native-source-patch/1",
+  "upstreamCommit": "9c785f8ae3741def2421d6a1ed66cf52b1035414",
+  "patchSHA256": "d7c6fd1ff0834622110f7868a4c2512722609c1460ac5d17d7f5181c06f33e18",
+  "preparedOnly": true,
+  "nativeAcceptanceVerified": false,
+  "files": [
+    {
+      "upstreamPath": "src/renderer/src/extensions/mod_management/InstallManager.ts",
+      "inputSHA256": "85c5316e1082a0a4b3573e2b552cb3b4f796a959d007ae8093805694fc590169",
+      "outputSHA256": "f7c89abd777b4d8970dad3b2081a0487698df10f21729dede69a8f5586d13223"
+    },
+    {
+      "upstreamPath": "src/renderer/src/extensions/mod_management/index.ts",
+      "inputSHA256": "2a1e48799d25b19874b8cf86dfe9965592e62f3250f8c377795b71cb6fd21dac",
+      "outputSHA256": "6b28a3d90a3a6ba047f5724694734c46a96642c03c8b5527171893d0d42c0fa6"
+    }
+  ]
+}
