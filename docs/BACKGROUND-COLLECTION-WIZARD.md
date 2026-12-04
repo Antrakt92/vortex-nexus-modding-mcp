@@ -68,9 +68,8 @@ reuses an owner associated with another archive, `privateReview` reports the
 tag, installed mod ID, selected download ID, and owner archive ID as soon as
 that member is installed. The report lists any mismatches outside the reviewed
 reuse declarations. Check it during installation and before native Done.
-An archive mismatch requires independent original and staged-tree evidence
-before adding a reuse declaration to a subsequent immutable review. This
-observation does not amend the active review or certify an owner's bytes.
+An archive mismatch requires independent original and staged-tree evidence.
+This read does not amend the active review or certify an owner's bytes.
 
 Follow `next.readTools` to verify the current blocker. A queued dialog is
 reported independently of member status. The report does not associate an
@@ -502,11 +501,30 @@ cannot recover the old active session.
    receipt alone do not establish that a fresh scan completed. Gameplay
    and collection publication have separate gates.
 
-For a reused-archive refusal, compare the complete selected owner tree to
-a reviewed canonical stock installation, including patch postimages. A
-matching manifest or filename alone is insufficient. Preserve the original
-archive record and the start binding. A renderer restart loses the binding
-for that session.
+### Complete the same session when Vortex reuses a different archive
+
+1. Read the mismatch rows with `diagnose_collection_install`. Match the
+   exact installed owner tree to an independently reviewed canonical stock
+   installation, including every patch postimage. Keep the original archive
+   and the Start receipt.
+2. Save a separate digest-named review in `collection-review/` using the
+   same schema as the original review. Preserve every original field and
+   existing reuse row. Add only the proven mismatch rows to `reusedOwners`,
+   with the exact `tag`, `modId`, `archiveId` and complete file hash map.
+3. Keep the renderer running, and wait for `privateReview.postprocessVerified`.
+   Call `finish_reviewed_private_collection` with the original
+   `trackedReviewSHA256`, Start request and session, and the supplemental
+   `reuseReviewSHA256`. Use a new finish request only after reconciliation
+   establishes that an earlier finish refusal had no effect and no interlock.
+   The receipt records both digests. Native Done and independent deployment
+   verification still apply.
+
+`--run-install` reports `reuse_review_required` before it writes a finish
+intent when diagnosis finds archive mismatches. Add `reuseReviewSHA256` to
+the runner input, keeping the planned request IDs. It waits for the native
+postprocess witness before binding the digest to its finish intent. If a
+previous runner version already wrote a finish intent and refused, keep that
+intent and use the explicitly reconciled direct MCP path above.
 
 ### Verify a fresh conflict scan
 

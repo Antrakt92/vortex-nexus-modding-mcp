@@ -296,11 +296,13 @@ async function captureDeploymentCheckpoint({before, initial, physical, phase, ca
   return snapshot;
 }
 
-export async function runReleaseInstallation({before, requests, root, deployment, after, restartConfirmed = false,
+export async function runReleaseInstallation({before, requests, root, deployment, after, reuseReviewSHA256, restartConfirmed = false,
     call = createToolCaller(), takeSnapshot = collectReleaseState}) {
   const {snapshot:initial,physical} = await validatedSnapshot(before);
   need(typeof root?.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(root.modId)
     && digest(root.trackedReviewSHA256), 'RELEASE_INSTALL_ROOT_REQUIRED');
+  need(reuseReviewSHA256 === undefined || digest(reuseReviewSHA256) && reuseReviewSHA256 !== root.trackedReviewSHA256,
+    'RELEASE_INSTALL_REUSE_REVIEW_INVALID');
   const context = initial.context;
   const scope = {gameId:context.gameId,profileId:context.profileId};
   const dir = path.dirname(before.path), parents = receiptIO.ancestry(dir);
@@ -316,6 +318,8 @@ export async function runReleaseInstallation({before, requests, root, deployment
 
   for (;;) {
     const {observed,next} = await observeReleaseChain(initial,requests,call);
+    need(reuseReviewSHA256 === undefined || !observed.finish
+      || observed.finish.completion.reuseReviewSHA256 === reuseReviewSHA256, 'RELEASE_INSTALL_REUSE_REVIEW_DIFFERS');
     saveReceipt(path.join(dir,'RELEASE-INSTALL-PLAN.json'), {before,requests,root});
     const storedRoot = observed.stage?.completion;
     need(!storedRoot || storedRoot.modId === root.modId && storedRoot.trackedReviewSHA256 === root.trackedReviewSHA256,
@@ -362,6 +366,18 @@ export async function runReleaseInstallation({before, requests, root, deployment
           && counts.ignoredCount === 0 && counts.failedCount === 0 && counts.totalOptional === 0))
         return result('waiting_for_members',observed,next);
       pins = {...pins,startRequestId:requests.start,sessionId:observed.start.completion.sessionId};
+      const diagnosis = await call('diagnose_collection_install', {...scope,collectionModId:root.modId,limit:20});
+      const review = diagnosis?.privateReview;
+      if (diagnosis?.status !== 'observed' || diagnosis.sessionId !== pins.sessionId
+        || (review && review.startRequestId !== pins.startRequestId))
+        return result('waiting_for_members',observed,next);
+      if (review?.archiveMismatchCount > 0 && reuseReviewSHA256 === undefined)
+        return {...result('reuse_review_required',observed,next),privateReview:review};
+      if (reuseReviewSHA256 !== undefined) {
+        if (review?.postprocessVerified !== true) return result('waiting_for_postprocess',observed,next);
+        pins.reuseReviewSHA256 = reuseReviewSHA256;
+        intent.reuseReviewSHA256 = reuseReviewSHA256;
+      }
     }
     if (next === 'deploy') pins = {};
     if (next === 'conflicts') {

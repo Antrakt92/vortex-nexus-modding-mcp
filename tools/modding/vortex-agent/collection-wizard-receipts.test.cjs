@@ -139,3 +139,25 @@ test('private conflict refresh binds the exact manifest and a consistent native 
   assert.equal(R.validCompletion({...c,...change},a),false);
  }
 });
+
+test('private Done carries the exact reuse review digest from attempt to terminal receipt', () => {
+  const a = attempt();
+  a.operation = 'finish_reviewed_private_collection';
+  for (const key of ['archiveId','collectionId','revisionId','revisionNumber','action']) delete a.parameters[key];
+  const root = {modId:a.parameters.modId, downloadId:'tracked-root', sessionId:'session-a',
+    trackedReviewSHA256:'a'.repeat(64), reuseReviewSHA256:'b'.repeat(64)};
+  Object.assign(a.parameters, root, {startRequestId:'start-request-a'});
+  const c = {protocol:a.protocol, receiptVersion:a.receiptVersion, requestId:a.requestId, operation:a.operation,
+    gameId:a.gameId, profileId:a.profileId, at:'2030-01-01T00:00:01.000Z', operationCompleted:true,
+    diskDeploymentVerified:false, verificationRequired:R.VERIFICATION, ...root,
+    transition:'finished', nativeTransitionVerified:true};
+  assert.equal(R.validAttempt(a),true);
+  assert.equal(R.validCompletion(c,a),true);
+  assert.equal(R.validCompletion({...c,reuseReviewSHA256:'c'.repeat(64)},a),false);
+  const {reuseReviewSHA256: omitted, ...legacyCompletion} = c;
+  assert.equal(R.validCompletion(legacyCompletion,a),false);
+  assert.equal(R.validParameters({...a.parameters,reuseReviewSHA256:a.parameters.trackedReviewSHA256},a.operation),false);
+  assert.equal(R.validParameters(a.parameters,'pause_collection_install'),false);
+  delete a.parameters.reuseReviewSHA256;
+  assert.equal(R.validCompletion(legacyCompletion,a),true);
+});

@@ -156,13 +156,54 @@ async function finishFixture({ scheduleFinish = run => run() } = {}) {
     } } } };
   const binding = { ...f.args, sessionId: start.sessionId, prepared: f.prepared,
     plan: { bindings, rules, augmentedRules: rules, patches: [], revalidate() {} } };
-  return { ...f, active, view, get clicks() { return clicks; }, validate: () => completion(),
+  return { ...f, active, binding, view, get clicks() { return clicks; }, validate: () => completion(),
     releaseFinish: () => releaseFinish?.(),
     finish: (override = {}, options) => finishPrivateCollection(f.api, f.selectors, { renderModName: () => 'Private Collection' },
       { ...f.args, sessionId: start.sessionId, ...override }, binding,
       async (run, check) => { check(); run(); }, check => { completion = check; },
       cleanup => { releaseFinish = cleanup; }, { inspectDOM: () => shown ? view : { status: 'idle' }, ...options }) };
 }
+
+test('private Done can prove reviewed reuse and complete the original session without another Start', async t => {
+  const f = await finishFixture();
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-finish-reuse-'));
+  t.after(() => fs.rmSync(staging, { recursive: true, force: true }));
+  const root = path.join(staging, 'Installed Owner');
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, 'payload.txt'), 'known bytes');
+  const files = {'payload.txt':createHash('sha256').update('known bytes').digest('hex')};
+  const mods = f.state.persistent.mods.cyberpunk2077;
+  Object.assign(mods.one, {archiveId:'previous-archive', installationPath:'Installed Owner'});
+  const original = {required:[{tag:'one'}, {tag:'two'}], recipeSHA256:'original-recipe'};
+  const amendment = {...original, reusedOwners:[{tag:'one',modId:'one',archiveId:'previous-archive',files}]};
+  const digest = 'b'.repeat(64);
+  f.prepared.review = original;
+  let review = amendment;
+  f.prepared.readReview = pin => {assert.equal(pin, digest); return review;};
+  f.prepared.proveReused = input => provePrivateReusedOwners(staging, input, () => mods);
+  f.binding.postprocessVerified = () => false;
+  const recover = () => f.finish({reuseReviewSHA256:digest});
+  await assert.rejects(recover(), /FINISH_REUSE_POSTPROCESS_REQUIRED/);
+  f.binding.postprocessVerified = () => true;
+  review = {...amendment, recipeSHA256:'different-recipe'};
+  await assert.rejects(recover(), /FINISH_REUSE_REVIEW_SCOPE_CHANGED/);
+  review = {...amendment, reusedOwners:[{...amendment.reusedOwners[0], modId:'two'}]};
+  await assert.rejects(recover(), /FINISH_REUSE_OWNER_MISMATCH/);
+  review = amendment;
+  fs.writeFileSync(path.join(root, 'payload.txt'), 'wrong bytes');
+  await assert.rejects(recover(), /TRACKED_REVIEW_STAGED_CHANGED/);
+  assert.equal(f.clicks, 0);
+  assert.equal(f.state.session.collections.activeSession, f.active);
+  fs.writeFileSync(path.join(root, 'payload.txt'), 'known bytes');
+  const result = await recover();
+  assert.equal(result.reuseReviewSHA256, digest);
+  assert.equal(result.trackedReviewSHA256, f.args.trackedReviewSHA256);
+  assert.equal(result.sessionId, f.active.sessionId);
+  assert.equal(f.clicks, 1);
+  assert.doesNotThrow(f.validate);
+  mods.one.archiveId = 'changed-after-done';
+  assert.throws(f.validate, /REUSED_OWNER_CHANGED/);
+});
 
 test('private Done requires the exact completed start session and observes native history', async () => {
   const f = await finishFixture();

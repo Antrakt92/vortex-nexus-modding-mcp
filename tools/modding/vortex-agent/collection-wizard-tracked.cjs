@@ -367,12 +367,13 @@ function verifyTrackedSession(session, plan, installedMods, options) {
 }
 
 async function proveTrackedPatchTargets(stagingPath, session, plan, readInstalledMods, reusedOwners) {
-  requireProof(verifyTrackedSession(session, plan, readInstalledMods(), { complete: true, reusedOwners }),
+  const installed = readInstalledMods();
+  requireProof(verifyTrackedSession(session, plan, installed, { complete: true, reusedOwners }),
     'TRACKED_SESSION_UNVERIFIED');
   const owners = new Map();
   for (const patch of plan.patches) {
     const id = session.mods['requires_' + patch.tag].modId;
-    const owner = readInstalledMods()[id];
+    const owner = installed[id];
     if (!owners.has(id)) owners.set(id, { installationPath: owner.installationPath,
       stagedRootFiles: Object.create(null) });
     owners.get(id).stagedRootFiles[patch.destination.replaceAll('\\', '/')] = patch.targetSHA256;
@@ -380,13 +381,17 @@ async function proveTrackedPatchTargets(stagingPath, session, plan, readInstalle
   const proofs = [];
   for (const [id, owner] of owners) {
     const revalidate = await proveStagedReview(stagingPath, owner.installationPath, owner);
-    proofs.push(() => {
-      requireProof(readInstalledMods()[id]?.installationPath === owner.installationPath,
+    proofs.push(current => {
+      requireProof(current[id]?.installationPath === owner.installationPath,
         'TRACKED_REVIEW_OWNER_PATH_CHANGED');
       revalidate();
     });
   }
-  return () => proofs.forEach(revalidate => revalidate());
+  return () => {
+    if (proofs.length === 0) return;
+    const current = readInstalledMods();
+    proofs.forEach(revalidate => revalidate(current));
+  };
 }
 
 module.exports = { trackedDownloadReadiness, proveTrackedDownloads, verifyTrackedSession, trackedSessionMismatch, readTrackedReview, reviewedTrackedPins, proveStagedReview, provePrivateCollectionRoot, proveTrackedPatchTargets };

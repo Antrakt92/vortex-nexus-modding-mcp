@@ -250,7 +250,7 @@ function operational(kind, trail) {
   if (kind === 'parameters') {
     if (trail.length === 2 && trail[0] === 'releaseBaseline'
         && ['candidateSHA256','manifestSHA256','stateSHA256'].includes(trail[1])) return 'sha256';
-    if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256'].includes(trail[0])) return 'sha256';
+    if (trail.length === 1 && ['trackedReviewSHA256','reuseReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'startRequestId') return 'requestId';
     if (trail.length === 1 && trail[0] === 'sessionId') return 'dialogIdentity';
     if (trail.length === 1 && trail[0] === 'archivePath') return 'absolutePath';
@@ -267,7 +267,7 @@ function operational(kind, trail) {
   if (kind === 'receipt' || kind === 'operation_status' || OPERATIONS.has(kind)) {
     if (trail.length === 1 && trail[0] === 'verificationRequired') return 'verificationRequired';
     if (trail.length === 1 && trail[0] === 'startRequestId') return 'requestId';
-    if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256'].includes(trail[0])) return 'sha256';
+    if (trail.length === 1 && ['trackedReviewSHA256','reuseReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'oldModIds') return 'dialogOldModIds';
     if (trail.length === 2 && trail[0] === 'oldModIds' && /^\d+$/.test(trail[1])) return 'modId';
     if (trail[0] === 'parameters') return operational('parameters', trail.slice(1));

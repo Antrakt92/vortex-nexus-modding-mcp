@@ -184,7 +184,7 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
 });
 
 for (const mode of ['manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
-  'unavailable deployment dialog queue','missing receipt']) test(`release recovery with ${mode}`, async t => {
+  'unavailable deployment dialog queue','missing receipt','reviewed archive reuse']) test(`release recovery with ${mode}`, async t => {
   const lostBeforeReceipt = mode === 'missing receipt';
   const payload = mode === 'empty managed file' ? '' : 'x';
   const {args,output,game} = await fixture(t,undefined,payload);
@@ -203,10 +203,16 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
       manifestSHA256:proof.releaseBaseline.manifestSHA256}],
   };
   const recorded = new Map(), writes = [];
+  const reuseReviewSHA256 = 'b'.repeat(64);
+  const privateReview = {startRequestId:requests.start,archiveMismatchCount:1,
+    postprocessVerified:false,
+    archiveMismatches:[{tag:'tag',installedModId:'owner',actualArchiveId:'previous',expectedArchiveId:'selected'}]};
   let membersReady = false;
   let deployDialog = mode === 'pending deployment dialog' ? {available:true,count:1} : null;
   const call = async (name, parameters) => {
     if (name === 'health') return args.call(name);
+    if (name === 'diagnose_collection_install') return {status:'observed',sessionId:'session',
+      ...(mode === 'reviewed archive reuse' ? {privateReview} : {})};
     if (name === 'wait_for_collection_activity') return {collectionSession:{available:true,present:true,stalled:false,counters:{
       totalRequired:1,installedCount:membersReady ? 1 : 0,failedCount:0,ignoredCount:0,totalOptional:0}},
     nativeDialog:writes.includes('finish') && deployDialog ? deployDialog : {available:true,count:0},
@@ -218,14 +224,22 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     const step = Object.keys(entries).find(key => entries[key][0] === name);
     assert.ok(step);
     assert.equal(id,requests[step]);
-    assert.equal(JSON.parse(await fs.readFile(path.join(output,`RELEASE-INTENT-${id}.json`),'utf8')).step,step);
+    const intent = JSON.parse(await fs.readFile(path.join(output,`RELEASE-INTENT-${id}.json`),'utf8'));
+    assert.equal(intent.step,step);
     writes.push(step);
     if (step === 'stage') assert.deepEqual(parameters.releaseBaseline,proof.releaseBaseline);
-    if (step === 'finish') assert.equal(parameters.startRequestId,requests.start);
+    if (step === 'finish') {
+      assert.equal(parameters.startRequestId,requests.start);
+      if (mode === 'reviewed archive reuse') {
+        assert.equal(intent.reuseReviewSHA256,reuseReviewSHA256);
+        assert.equal(parameters.reuseReviewSHA256,reuseReviewSHA256);
+      }
+    }
     if (step === 'stage' && lostBeforeReceipt) throw Error('connection lost');
     const at = new Date(Date.parse(atUTC) + writes.length * 100).toISOString();
     recorded.set(id,{...empty,adapterTerminalReceiptObserved:true,terminalOperationVerified:true,
-      ...completedReceipt(name,parameters,at,entries[step][1])});
+      ...completedReceipt(name,parameters,at,{...entries[step][1],
+        ...(step === 'finish' && parameters.reuseReviewSHA256 ? {reuseReviewSHA256:parameters.reuseReviewSHA256} : {})})});
     if (step === 'stage') throw Error('connection lost');
   };
   const options = {before,requests,root,call};
@@ -240,6 +254,19 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     assert.deepEqual(await runReleaseInstallation(options),first);
     assert.equal((await runReleaseInstallation({...options,restartConfirmed:true})).status,'waiting_for_members');
     membersReady = true;
+    if (mode === 'reviewed archive reuse') {
+      const blocked = await runReleaseInstallation(options);
+      assert.equal(blocked.status,'reuse_review_required');
+      assert.deepEqual(blocked.privateReview,privateReview);
+      assert.equal((await runReleaseInstallation({...options,reuseReviewSHA256})).status,'waiting_for_postprocess');
+      await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.finish}.json`)),{code:'ENOENT'});
+      privateReview.postprocessVerified = true;
+      assert.equal((await runReleaseInstallation({...options,reuseReviewSHA256})).status,'deployment_receipt_ready');
+      assert.deepEqual(writes,['stage','start','finish','deploy']);
+      await assert.rejects(runReleaseInstallation({...options,reuseReviewSHA256:'c'.repeat(64)}),
+        /REUSE_REVIEW_DIFFERS/);
+      return;
+    }
     if (mode === 'pending deployment dialog') {
       assert.deepEqual(await runReleaseInstallation(options),{status:'dialog_pending',completed:['stage','start','finish'],
         next:{step:'deploy',requestId:requests.deploy},replayAllowed:false});

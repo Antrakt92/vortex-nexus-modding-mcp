@@ -87,6 +87,11 @@ runner before Done or deployment without writing that step's intent.
 If the dialog queue is unavailable before deployment, the runner returns
 `deployment_readiness_unavailable` and retains the original deployment request
 ID. Run the same plan again once Vortex can report the queue.
+If the active session reused an archive outside the review, the runner reports
+`reuse_review_required` without creating a Done intent. Keep the existing IDs,
+build the [supplemental reuse review](BACKGROUND-COLLECTION-WIZARD.md#complete-the-same-session-when-vortex-reuses-a-different-archive),
+and submit its digest as `reuseReviewSHA256`. The runner waits for the native
+postprocess witness before submitting Done in the original renderer.
 It uses the original IDs, flushes an intent before each dispatch, and queries
 the original receipt after losing a response. An intent without a verified
 terminal receipt requires reconciliation.

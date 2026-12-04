@@ -247,9 +247,9 @@ function register(server, api, options = {}) {
     'Pause one settled private collection session from its exact original Start in the current renderer. Verifies the stock paused transition and preserves member mods, downloads, profiles, settings and manifest. Does not finish installation or restart Vortex.');
   add('finish_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256,
-    startRequestId: write.requestId, sessionId: z.string().min(1).max(512) },
+    startRequestId: write.requestId, sessionId: z.string().min(1).max(512), reuseReviewSHA256: pins.sha256.optional() },
     operations.finish_reviewed_private_collection, true,
-    'Confirm native Done for the exact private collection started in this host generation. Requires every selected native member and reviewed staged patch output. Verifies terminal native history. Verify deployed bytes separately.');
+    'Confirm native Done for the exact private collection started in this host generation. Optional reuseReviewSHA256 adds independently reviewed staged owner evidence for exact archive mismatches after native postprocessing. All original recipe and archive pins still apply. Verifies terminal native history. Verify deployed bytes separately.');
   add('refresh_private_collection_conflicts', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, manifestSHA256: pins.sha256 },
     operations.refresh_private_collection_conflicts, true,

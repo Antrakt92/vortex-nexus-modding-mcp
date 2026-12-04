@@ -80,7 +80,8 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
     && validDownloadId(args.downloadId), 'ACTIVATION_ID_INVALID');
   const admission = await admit();
   need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
-  const review = readTrackedReview(path.join(root, 'collection-review'), args.trackedReviewSHA256);
+  const readReview = digest => readTrackedReview(path.join(root, 'collection-review'), digest);
+  const review = readReview(args.trackedReviewSHA256);
   const initial = api.getState();
   need(matchesPrivateOrigin(initial, selectors, args), 'LOCAL_ORIGIN_CHANGED');
   const profilesBefore = structuredClone(initial.persistent.profiles);
@@ -91,7 +92,7 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
     downloadId: args.downloadId, size: review.candidateArchiveBytes, sha256: review.candidateArchiveSHA256,
   });
   const staged = await proveStagedReview(args.stagingPath, args.modId, review);
-  const proveReused = () => provePrivateReusedOwners(args.stagingPath, review,
+  const proveReused = (ownerReview = review) => provePrivateReusedOwners(args.stagingPath, ownerReview,
     () => api.getState().persistent.mods[args.gameId]);
   const reused = await proveReused();
 
@@ -123,7 +124,30 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
     return targets;
   }
   validate();
-  return { validate, verifyFiles, targets, rules, review, profilesBefore, votesBefore, proveReused };
+  return { validate, verifyFiles, targets, rules, review, readReview, profilesBefore, votesBefore, proveReused };
+}
+
+function finishReuseReview(prepared, digest, session, plan, installedMods) {
+  const { reusedOwners: original = [], ...originalReview } = prepared.review;
+  const amendment = prepared.readReview(digest);
+  const { reusedOwners: reviewed, ...unchangedReview } = amendment;
+  need(isDeepStrictEqual(unchangedReview, originalReview) && Array.isArray(reviewed)
+    && reviewed.length > original.length && reviewed.length <= 20, 'FINISH_REUSE_REVIEW_SCOPE_CHANGED');
+  const byTag = new Map(reviewed.map(row => [row?.tag, row]));
+  need(byTag.size === reviewed.length && original.every(row => isDeepStrictEqual(byTag.get(row.tag), row)),
+    'FINISH_REUSE_REVIEW_SCOPE_CHANGED');
+  const originalTags = new Set(original.map(row => row.tag));
+  const selected = new Map(plan.bindings.map(row => [row.tag, row.downloadId]));
+  for (const [tag, row] of byTag) {
+    if (originalTags.has(tag)) continue;
+    const member = session?.mods?.['requires_' + tag];
+    const owner = typeof member?.modId === 'string' && Object.hasOwn(installedMods, member.modId)
+      ? installedMods[member.modId] : undefined;
+    need(selected.has(tag) && member?.type === 'requires' && member.status === 'installed'
+      && row.modId === member.modId && owner?.state === 'installed' && owner.type !== 'collection'
+      && owner.archiveId === row.archiveId && owner.archiveId !== selected.get(tag), 'FINISH_REUSE_OWNER_MISMATCH');
+  }
+  return amendment;
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -290,7 +314,14 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     'FINISH_CONTEXT_CHANGED');
   }
   verifyContext();
-  const reused = await prepared.proveReused();
+  const reuseDigest = args.reuseReviewSHA256;
+  const requirePostprocess = () => {
+    if (reuseDigest !== undefined) need(binding.postprocessVerified?.() === true, 'FINISH_REUSE_POSTPROCESS_REQUIRED');
+  };
+  requirePostprocess();
+  const reuseReview = reuseDigest === undefined ? undefined
+    : finishReuseReview(prepared, reuseDigest, collections().activeSession, plan, installed());
+  const reused = await prepared.proveReused(reuseReview);
   const sessionMismatch = raw => {
     if (raw?.sessionId !== args.sessionId || raw.collectionId !== args.modId
       || raw.profileId !== args.profileId || raw.gameId !== args.gameId) return 'IDENTITY';
@@ -329,6 +360,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   const revalidateFiles = () => { prepared.verifyFiles(); plan.revalidate(); reused.revalidate(); patches(); };
   function validate() {
     verifyContext();
+    requirePostprocess();
     revalidateFiles();
     const raw = collections().activeSession;
     need(matchesSession(raw) && completedSessionProof(raw) === snapshot && control().button === button,
@@ -361,6 +393,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     need(finished(), 'FINISH_HISTORY_UNVERIFIED');
   });
   return { modId: args.modId, downloadId: args.downloadId, trackedReviewSHA256: args.trackedReviewSHA256,
+    ...(reuseDigest !== undefined && { reuseReviewSHA256: reuseDigest }),
     sessionId: args.sessionId, nativeTransitionVerified: true, transition: 'finished' };
 }
 

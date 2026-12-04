@@ -34,7 +34,8 @@ function validParameters(a, operation) {
     : operation === 'retire_reviewed_collection'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'expectedRootSHA256', 'keeperSHA256']
     : ['finish_reviewed_private_collection','pause_collection_install'].includes(operation)
-    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'startRequestId', 'sessionId']
+    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'startRequestId', 'sessionId',
+      ...(operation === 'finish_reviewed_private_collection' ? ['reuseReviewSHA256'] : [])]
     : ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modIds', 'enabled', 'downloadId', 'size', 'sha256', 'archivePath', 'nexusModId', 'nexusFileId', 'reuseOnly'];
   if (!keys(a, allowed)
     || !id(a.gameId) || !id(a.profileId) || !requestId(a.requestId)) return false;
@@ -57,6 +58,9 @@ function validParameters(a, operation) {
     && [a.expectedRootSHA256, a.keeperSHA256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)))) return false;
   if (['finish_reviewed_private_collection','pause_collection_install'].includes(operation) && (!requestId(a.startRequestId)
     || a.startRequestId === a.requestId || !dialogIdentity(a.sessionId))) return false;
+  if (operation === 'finish_reviewed_private_collection' && a.reuseReviewSHA256 !== undefined
+    && (typeof a.reuseReviewSHA256 !== 'string' || !/^[a-f0-9]{64}$/.test(a.reuseReviewSHA256)
+      || a.reuseReviewSHA256 === a.trackedReviewSHA256)) return false;
   if (operation === 'respond_native_dialog' && !(dialogIdentity(a.dialogId)
     && typeof a.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(a.fingerprint)
     && ['ignore_dependencies','update_current_profile'].includes(a.action))) return false;
@@ -130,8 +134,8 @@ function validCompletion(value, attempt) {
     && Number.isSafeInteger(value.pauseCountBefore) && value.pauseCountBefore >= 0
     && Number.isSafeInteger(value.pauseCountAfter) && value.pauseCountAfter === value.pauseCountBefore + 1;
   if (value.operation === 'finish_reviewed_private_collection') return keys(value, [...fields, 'modId', 'downloadId',
-    'trackedReviewSHA256', 'sessionId', 'transition', 'nativeTransitionVerified'])
-    && ['modId', 'downloadId', 'trackedReviewSHA256', 'sessionId'].every(k => value[k] === a[k])
+    'trackedReviewSHA256', 'sessionId', 'transition', 'nativeTransitionVerified', 'reuseReviewSHA256'])
+    && ['modId', 'downloadId', 'trackedReviewSHA256', 'sessionId', 'reuseReviewSHA256'].every(k => value[k] === a[k])
     && value.transition === 'finished' && value.nativeTransitionVerified === true;
   if (value.operation === 'respond_native_dialog') return keys(value,[...fields,'schema','action','dialogId','nativeDialogDismissalVerified','remember','abortOnly','callbackOriginVerified','targetArchiveIdentityVerified','installationCompleted','dialogDismissalOnly'])
     && value.schema === 'native-dialog-response/1' && value.action === a.action && value.dialogId === a.dialogId

@@ -167,6 +167,11 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'retire_reviewed_collection', 'pause_collection_install',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;
+    assert.equal(finishSchema.properties.reuseReviewSHA256.type, 'string');
+    assert.equal(finishSchema.required.includes('reuseReviewSHA256'), false);
+    const pauseSchema = list.tools.find(tool => tool.name === 'pause_collection_install').inputSchema;
+    assert.equal(Object.hasOwn(pauseSchema.properties, 'reuseReviewSHA256'), false);
     const observe = async args => JSON.parse((await call('tools/call',
       {name:'wait_for_collection_activity', arguments:{gameId:'cyberpunk2077',profileId:'p',...args}})).content[0].text);
     const snapshot = await observe({});
