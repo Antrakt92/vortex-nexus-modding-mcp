@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
@@ -122,7 +123,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     installPathForGame: () => modelDir, downloadPathForGame: () => modelDir }, util: {}, fs: {}, log: () => {} };
   let nativeVersion = '2.9.1', nativeUpdaterFailure = false, nativeGetterCalls = 0;
   vortex.util.renderModName = mod => mod.id;
-  vortex.util.getVortexPath = name => { assert.equal(name, 'userData'); return modelDir; };
+  vortex.util.getVortexPath = name => { assert.ok(['userData','temp'].includes(name)); return modelDir; };
   vortex.util.getGame = () => ({getModPaths: () => ({'': modelDir, own_alias: modelDir})});
   const nativePreflightWindow = () => ({api: {
     app: {async getVersion() {nativeGetterCalls++; return nativeVersion;}},
@@ -157,7 +158,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.ok(init.result, JSON.stringify(init));
     const list = await call('tools/list', {});
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
-      'health', 'read_native_preflight', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads',
+      'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads',
       'list_mod_rules', 'find_mod_dependents', 'read_mod_lifecycle', 'assess_installed_candidates', 'list_file_conflicts', 'list_known_mod_conflicts',
       'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
@@ -201,6 +202,17 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     const conflictRules = list.tools.find(tool => tool.name === 'list_known_mod_conflicts');
     assert.equal(conflictRules.annotations.readOnlyHint, true);
     assert.match(conflictRules.description, /rules recorded.*list_unsolved_conflicts/);
+    state.session.base = {toolsRunning:{'private-exe-path':{}},activity:{mods:['deployment_pending']}};
+    const activityResult = await call('tools/call', {name:'read_native_host_activity',
+      arguments:{gameId:'cyberpunk2077',profileId:'p'}});
+    assert.notEqual(activityResult.isError,true);
+    const activityRead = JSON.parse(activityResult.content[0].text);
+    assert.deepEqual(activityRead.activity, {available:true,runningToolCount:1,modActivityCount:1,otherActivityCount:0,
+      deploying:false,deploymentPending:true,purging:false});
+    assert.equal(activityRead.nativeTemp.path, fsSync.realpathSync.native(modelDir));
+    assert.equal(activityRead.shutdownPermit, false);
+    assert.doesNotMatch(JSON.stringify(activityRead), /private-exe-path/);
+    state.session.base = {};
     const fingerprints=list.tools.find(tool=>tool.name==='read_mod_record_fingerprints');
     assert.equal(fingerprints.annotations.readOnlyHint,true);
     assert.equal(fingerprints.inputSchema.additionalProperties,false);

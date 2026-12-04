@@ -50,6 +50,9 @@ export function verifyReadOnlyBinding(prepared, effective, review, observed, now
     && prepared.expectedHostVersion === '2.11.0' && prepared.health?.gameId === 'cyberpunk2077'
     && prepared.freshRootDiskBaselineFinalized === true && isSHA(prepared.admissionSHA256),
   'CAPTURE_HOST_PREPARED_SCOPE_REQUIRED');
+  need(typeof prepared.nativeTempPath === 'string' && path.isAbsolute(prepared.nativeTempPath)
+    && typeof prepared.nativeTempNodeId === 'string' && /^\d+:\d+$/.test(prepared.nativeTempNodeId),
+  'CAPTURE_HOST_NATIVE_TEMP_BINDING_REQUIRED');
   need(isDeepStrictEqual(effective, {...prepared, activationApproved: true, allActivationHold: false}),
     'CAPTURE_HOST_EFFECTIVE_CONFIG_DIFFERS');
   need(review?.schema === 'tracked-capture-host-review/1' && review.readCaptureOnly === true
@@ -98,6 +101,7 @@ export function verifyTrackedCaptureHost(kit, rootReviewSHA256) {
   need(admission?.newChangedSourceReviewComplete === true && Array.isArray(admission.allDiskExtensions)
     && admission.allDiskExtensions.length > 0, 'CAPTURE_HOST_EXTENSION_SOURCE_REVIEW_REQUIRED');
   const bound = verifyTrackedCapture(dir, {materialization: true});
+  need(bound.hostVersion === '2.11.0', 'CAPTURE_HOST_EXACT_211_KIT_REQUIRED');
   const observed = {readySHA256:sha(readyBytes), preparedSHA256:sha(preparedBytes),
     effectiveSHA256:sha(effectiveBytes), admissionSHA256:sha(admissionBytes),
     hostManifestSHA256:sha(readBounded(path.join(here, 'stock-vortex-2.11.0-admission.json'), 1024 * 1024))};

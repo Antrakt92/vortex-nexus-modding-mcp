@@ -1,4 +1,5 @@
 """Publish one root-reviewed read-capture plugin after an ordinary verified close."""
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -15,6 +16,10 @@ TOOL = Path(__file__).resolve().parent
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
 
 
 def sha(payload):
@@ -62,8 +67,10 @@ def materialize(kit, review_sha, close_sha):
     no_reparse(review)
     review_bytes = review.read_bytes()
     ready_bytes = ready.read_bytes()
+    approval = json.loads(review_bytes)
     require(sha(review_bytes) == review_sha
-            and sha(ready_bytes) == json.loads(review_bytes)['readySHA256'], 'CAPTURE_HOST_ROOT_PINS_CHANGED')
+            and sha(ready_bytes) == approval['readySHA256'], 'CAPTURE_HOST_ROOT_PINS_CHANGED')
+    deadline = datetime.fromisoformat(approval['expiresAtUTC'])
     rows = json.loads(ready_bytes)['filesToCopy']
     require(len(rows) == admitted['copyRows'], 'CAPTURE_HOST_COPY_BYTES_CHANGED')
 
@@ -89,6 +96,7 @@ def materialize(kit, review_sha, close_sha):
                 for saved, current in [(parent_stamp, parent), (plugins_stamp, target.parent), (stage_stamp, stage)]),
             'CAPTURE_HOST_DIRECTORY_CHANGED')
     stopped()
+    require(utc_now() < deadline, 'CAPTURE_HOST_ROOT_REVIEW_EXPIRED')
     # Windows rename is no-replace. This never updates an existing extension.
     stage.rename(target)
     for row in rows:

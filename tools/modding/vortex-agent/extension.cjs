@@ -37,7 +37,7 @@ const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, un
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
 const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./installed-candidate-assessment.cjs');
-const { readNativePreflight } = require('./native-preflight.cjs');
+const { readNativePreflight, readNativeHostActivity } = require('./native-preflight.cjs');
 const { catalogFromDisk } = require('./download-identity.cjs');
 const ingress = require('./http-ingress.cjs');
 const { VERIFICATION } = require('./receipts.cjs');
@@ -159,6 +159,8 @@ function register(server, api, options = {}) {
   add('read_native_preflight', {}, () => readNativePreflight(api, selectors, util,
     options.nativePreflightWindow === undefined ? {} : {getWindow: options.nativePreflightWindow}), false,
     'Read native deployment targets, app version, updater, staging-tag metadata and bounded extension removal queue/loaded IDs. Incomplete extension data is unknown, never an empty queue. No installation, source admission, shutdown permission or native effects.');
+  add('read_native_host_activity', {gameId:id,profileId:id}, args => readNativeHostActivity(api,selectors,util,args), false,
+    'Read counts of tracked running tools, mod activity and deployment/purge from one active profile snapshot, plus native temp folder identity. Unavailable activity is unknown. This is not a shutdown permit or proof against concurrent work.');
   add('reconcile_operation', { requestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/) }, operations.reconcile_operation);
   add('list_profiles', { gameId: id.optional() }, a => control.listProfiles(api, a.gameId));
   add('list_mods', { ...read, enabledOnly: z.boolean().optional(), nameFilter: id.optional() }, a => {

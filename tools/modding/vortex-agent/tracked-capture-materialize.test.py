@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -26,7 +27,8 @@ class Materialization(unittest.TestCase):
         ready = json.dumps({'filesToCopy': [{'source':'index.prepared.js', 'destination':'index.js',
                                              'sha256':module.sha(payload)}]}).encode()
         close = b'{"allVortexProcessesExited":true,"forceUsed":false}'
-        review = json.dumps({'readySHA256':module.sha(ready)}).encode()
+        review = json.dumps({'readySHA256':module.sha(ready), 'expiresAtUTC':'2026-12-04T11:00:00Z'}).encode()
+        self.now = datetime(2026, 12, 4, 10, 59, tzinfo=timezone.utc)
         for name, value in [('ROOT-CAPTURE-REVIEW.json', review), ('READY.prepared.json', ready), ('CLOSE-RESULT.json', close)]:
             (self.kit / name).write_bytes(value)
         self.review_sha = module.sha(review)
@@ -34,6 +36,7 @@ class Materialization(unittest.TestCase):
         verified = {'status':'reviewed-for-read-capture', 'activationGranted':False, 'target':str(self.target), 'copyRows':1}
         self.stopped = lambda: None
         self.addCleanup(patch.stopall)
+        patch.object(module, 'utc_now', lambda: self.now, create=True).start()
         patch.object(module, 'os', SimpleNamespace(name='nt', path=module.os.path, fsync=module.os.fsync)).start()
         patch.object(module.shutil, 'which', return_value='fixture-node').start()
         patch.object(module.runpy, 'run_path',
@@ -57,6 +60,16 @@ class Materialization(unittest.TestCase):
             self.apply()
         self.assertFalse(self.target.exists())
         self.assertTrue((self.kit / 'MATERIALIZE-INTENT.json').exists())
+
+    def test_expiry_during_final_stopped_check_refuses_publication(self):
+        def stopped():
+            if (self.kit / 'MATERIALIZE-INTENT.json').exists():
+                self.now = datetime(2026, 12, 4, 11, 0, tzinfo=timezone.utc)
+        self.stopped = stopped
+        with self.assertRaisesRegex(RuntimeError,'ROOT_REVIEW_EXPIRED'):
+            self.apply()
+        self.assertFalse(self.target.exists())
+        self.assertFalse((self.kit / 'MATERIALIZE-RESULT.json').exists())
 
     def test_competing_host_at_final_stop_check_refuses_publish(self):
         checks = iter([None, RuntimeError('VORTEX_REAPPEARED')])

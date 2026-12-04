@@ -213,4 +213,50 @@ async function readNativePreflight(api, selectors, util, options = {}) {
     context:final,appVersion,deploymentTargets:finalTargets,updater,staging,extensions,snapshotAtomic:false,nativeEffects:false,
     shutdownPermit:false,sourceAdmissionVerified:false,status:appVersion.available && updater.available && staging.available && extensions.available ? 'ok' : 'partial'};
 }
-module.exports = {TIMEOUT_MS,readNativePreflight};
+// Stock 2.11 renderer map: base session reducer 954, deploy 697,
+// purge 733, queued auto-deploy 734, and getVortexPath 1184.
+function readNativeHostActivity(api, selectors, util, {gameId, profileId}) {
+  const state = api.getState();
+  insist(selectors.activeGameId(state) === gameId && selectors.activeProfileId(state) === profileId
+    && state.persistent?.profiles?.[profileId]?.gameId === gameId
+    && (state.settings?.profiles?.nextProfileId === undefined || state.settings.profiles.nextProfileId === profileId),
+  'NATIVE_HOST_ACTIVITY_CONTEXT_CHANGED');
+  let activity = {available:false, runningToolCount:null, modActivityCount:null, otherActivityCount:null,
+    deploying:null, deploymentPending:null, purging:null};
+  try {
+    const base = field(field(state,'session'),'base');
+    const running = field(base,'toolsRunning'), groups = field(base,'activity');
+    insist(plain(running) && plain(groups), 'INVALID_HOST_ACTIVITY');
+    const names = Object.keys(groups);
+    const tools = Object.keys(running);
+    insist(names.length <= 256 && tools.length <= 1000, 'INVALID_HOST_ACTIVITY');
+    const rows = new Map(names.map(name => {
+      const row = field(groups,name);
+      insist(Array.isArray(row) && !types.isProxy(row) && row.length <= 256, 'INVALID_HOST_ACTIVITY');
+      const items = Array.from({length:row.length}, (_, index) => {
+        const d = Object.getOwnPropertyDescriptor(row,index);
+        insist(d && Object.hasOwn(d,'value') && clean(d.value,192), 'INVALID_HOST_ACTIVITY');
+        return d.value;
+      });
+      return [name,items];
+    }));
+    const mods = rows.get('mods') ?? [];
+    const otherActivityCount = [...rows.values()].reduce((sum, items) => sum + items.length, 0) - mods.length;
+    activity = {available:true, runningToolCount:tools.length, modActivityCount:mods.length, otherActivityCount,
+      deploying:mods.includes('deployment'), deploymentPending:mods.includes('deployment_pending'), purging:mods.includes('purging')};
+  } catch { /* Missing or malformed native state stays unavailable. */ }
+
+  let nativeTemp = null;
+  try {
+    const temp = util.getVortexPath('temp');
+    insist(extensionPath(temp), 'INVALID_NATIVE_TEMP');
+    const actual = fs.realpathSync.native(temp);
+    insist(path.relative(temp,actual) === '' && !fs.lstatSync(temp).isSymbolicLink(), 'INVALID_NATIVE_TEMP');
+    const observed = fs.statSync(temp,{bigint:true});
+    insist(observed.isDirectory() && observed.ino > 0n, 'INVALID_NATIVE_TEMP');
+    nativeTemp = {path:actual, nodeId:`${observed.dev}:${observed.ino}`};
+  } catch { /* A missing path is not a trusted native temp binding. */ }
+  return {gameId, profileId, activity, nativeTemp, shutdownPermit:false, nativeEffects:false};
+}
+
+module.exports = {TIMEOUT_MS,readNativePreflight,readNativeHostActivity};

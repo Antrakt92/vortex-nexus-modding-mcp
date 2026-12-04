@@ -155,6 +155,13 @@ function operational(kind, trail) {
   }
   if (['operation_status', 'reconcile_operation', 'install_local_archive'].includes(kind) && trail[0] === 'installDiagnostics')
     return operational('install_diagnostics', trail.slice(1));
+  if (kind === 'read_native_host_activity') {
+    if (trail.length === 1 && ['gameId','profileId'].includes(trail[0])) return trail[0];
+    if (trail.length === 2 && trail[0] === 'nativeTemp') {
+      if (trail[1] === 'path') return 'nativeExtensionPath';
+      if (trail[1] === 'nodeId') return 'filesystemId';
+    }
+  }
   if (kind === 'read_native_preflight') {
     if (trail.length === 1 && trail[0] === 'protocol') return 'protocol';
     if (trail.length === 1 && trail[0] === 'schema') return 'nativePreflightSchema';

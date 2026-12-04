@@ -169,8 +169,8 @@ binding installation; do not invent missing installer/type/transfer evidence.
 
 ## Review a stopped-host capture on official Vortex 2.11.0
 
-Use a fresh task-owned capture kit. Its held `reviewed.prepared.json` binds
-the exact profile, roots, tracked download, native temp, source evidence and
+Generate a fresh task-owned capture kit with `capture --host-version 2.11.0` and the exact profile ID. Its held `reviewed.prepared.json` binds
+the exact profile, roots, tracked download, native temp path and node ID, source evidence and
 independent disk baseline. The effective `reviewed.json` must be identical
 except that `activationApproved` is true and `allActivationHold` is false.
 Those flags arm only read capture. Keep `noEffects` true. Freeze the complete
@@ -194,6 +194,21 @@ Verify both contracts before closing Vortex:
 node tools/modding/vortex-agent/prepare-tracked-nexus.mjs capture-verify KIT --materialization
 node tools/modding/vortex-agent/tracked-capture-host.mjs KIT ROOT_REVIEW_SHA256
 ```
+
+The offline binder can assemble an unapproved packet from the observed
+resident state, independent disk ledger and exact original archive:
+
+```powershell
+python -B tools/modding/vortex-agent/prepare-tracked-capture-bindings.py KIT NATIVE_OBSERVATION DISK_LEDGER ARCHIVE OUTPUT
+```
+
+The packet contains the physically verified extension and package pins, a
+held config, and draft control/map files. It lists missing inputs without
+generating a root review or an armed config. The native temp path can be overridden at host startup and must be observed directly. The resident
+`read_native_host_activity` reports tools, mod activity, deployment/purge
+and native temp identity when the loaded adapter advertises it. Unavailable
+data remains unknown. Updating source on disk does not add the tool to an
+already running bundle.
 
 With a fresh exclusive window, follow [the authorized normal-close procedure](AUTHORIZED-RESTART.md)
 and save its stopped-host receipt as `CLOSE-RESULT.json` in the same kit.

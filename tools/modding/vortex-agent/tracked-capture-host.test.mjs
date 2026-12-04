@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import os from 'node:os';
 import {verifyReadOnlyBinding} from './tracked-capture-host.mjs';
 
 const now = Date.parse('2026-12-04T10:00:00Z');
@@ -7,7 +8,7 @@ function fixture() {
   const admissionSHA256 = 'a'.repeat(64);
   const prepared = {purpose:'tracked-nexus-read-capture/1', noEffects:true,
     activationApproved:false, allActivationHold:true, freshRootDiskBaselineFinalized:true,
-    expectedHostVersion:'2.11.0', health:{gameId:'cyberpunk2077',profileId:'profile-one'}, admissionSHA256,
+    expectedHostVersion:'2.11.0', nativeTempPath:os.tmpdir(),nativeTempNodeId:'1:2', health:{gameId:'cyberpunk2077',profileId:'profile-one'}, admissionSHA256,
     packages:[{key:'34650-187534',requiredDownloadId:'tracked-archive'}]};
   const effective = {...structuredClone(prepared), activationApproved:true, allActivationHold:false};
   const observed = Object.fromEntries(['readySHA256','preparedSHA256','effectiveSHA256','hostManifestSHA256']
@@ -52,4 +53,13 @@ test('changed copy map, final control, metadata or source admission fail closed'
   const f = fixture();
   f.prepared.admissionSHA256=f.effective.admissionSHA256='c'.repeat(64);
   assert.throws(() => check(f), /CAPTURE_HOST_WRONG_SOURCE_ADMISSION/);
+});
+
+test('current stock capture requires both an observed absolute native temp and node identity', () => {
+  for (const change of [{nativeTempPath:'not-observed'}, {nativeTempNodeId:null}]) {
+    const f = fixture();
+    Object.assign(f.prepared,change);
+    Object.assign(f.effective,change);
+    assert.throws(() => check(f), /CAPTURE_HOST_NATIVE_TEMP_BINDING_REQUIRED/);
+  }
 });

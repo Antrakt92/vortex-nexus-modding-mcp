@@ -296,7 +296,7 @@ function contractCaptureProfile(contract) {
   // Old immutable kits retain their original DEV restriction.
   return Object.hasOwn(contract, 'targetProfileId') ? captureProfile(contract.targetProfileId) : LEGACY_CAPTURE_PROFILE;
 }
-export function adaptTrackedCapture(entry, body, targetProfileId = LEGACY_CAPTURE_PROFILE) {
+export function adaptTrackedCapture(entry, body, targetProfileId = LEGACY_CAPTURE_PROFILE, hostVersion) {
   captureProfile(targetProfileId);
   let index = entry.toString('utf8').replaceAll('\r\n', '\n');
   index = once(index, "'read-only-morning-native-capture-20261029-v3/1'", "'tracked-nexus-read-capture/1'");
@@ -307,13 +307,17 @@ export function adaptTrackedCapture(entry, body, targetProfileId = LEGACY_CAPTUR
   code = code.slice(0, start) + "const toolTimestamps=require('./tool-timestamps.cjs');\n" + code.slice(end);
   code = once(code, "installBaseline:{schema:'hardening-native-install-baseline/1',health:h,packages,",
     "installBaseline:{schema:'hardening-native-install-baseline/1',health:h,packages,profilesDigest:initial.expectedNativeProfilesSHA256,");
+  need(hostVersion === undefined || hostVersion === '2.11.0', 'TRACKED_CAPTURE_HOST_VERSION_UNSUPPORTED');
+  if (hostVersion !== undefined) code = once(code, 'const nativeTemp={path:tempPath,nodeId:`${tempStat.dev}:${tempStat.ino}`};',
+    "const nativeTemp={path:tempPath,nodeId:`${tempStat.dev}:${tempStat.ino}`};"
+      + "if(cfg.expectedHostVersion==='2.11.0')need(nativeTemp.nodeId===cfg.nativeTempNodeId,'NATIVE_TEMP_IDENTITY_CHANGED');");
   if (targetProfileId !== LEGACY_CAPTURE_PROFILE) {
     code = once(code, "h.profileId==='ptndev1016'", `h.profileId===${JSON.stringify(targetProfileId)}`);
   }
   return { index: Buffer.from(index), body: Buffer.from(code) };
 }
 const captureScopeAlias = Buffer.from("'use strict';\nmodule.exports={validate:require('./tracked-nexus-policy.cjs').createScopePolicy(require('./scope-pins.json')).captureScope};\n");
-export function prepareTrackedCapture({ reference, installKit, output, profileId, apply = false }) {
+export function prepareTrackedCapture({ reference, installKit, output, profileId, hostVersion, apply = false }) {
   const targetProfileId = profileId === undefined ? LEGACY_CAPTURE_PROFILE : captureProfile(profileId);
   need(typeof apply === 'boolean', 'INVALID_TRACKED_PREPARATION_ARGUMENTS');
   reference = absolute(reference); installKit = absolute(installKit); output = absolute(output);
@@ -326,7 +330,7 @@ export function prepareTrackedCapture({ reference, installKit, output, profileId
   const entry = read(path.join(reference, 'index.prepared.js')), body = read(path.join(reference, 'capture.cjs'));
   need(sha(entry) === catalog.capture.entrySHA256 && sha(body) === catalog.capture.bodySHA256,
     'TRACKED_CAPTURE_REFERENCE_DRIFT');
-  const adapted = adaptTrackedCapture(entry, body, targetProfileId), contents = new Map();
+  const adapted = adaptTrackedCapture(entry, body, targetProfileId, hostVersion), contents = new Map();
   for (const [name, pin] of Object.entries(catalog.capture.modules)) {
     const bytes = read(path.join(reference, name)); need(sha(bytes) === pin, 'TRACKED_CAPTURE_REFERENCE_DRIFT');
     contents.set(name, bytes);
@@ -341,7 +345,7 @@ export function prepareTrackedCapture({ reference, installKit, output, profileId
   const runtime = [...contents.keys()].filter(n => (n.endsWith('.cjs') && n !== 'reference-capture.cjs') || n === 'scope-pins.json');
   const cfg = { purpose: 'tracked-nexus-read-capture/1', control: output, pluginPath: null,
     activationApproved: false, allActivationHold: true, noEffects: true, freshRootDiskBaselineFinalized: false,
-    health: null, expectedHostVersion: null, guard: null, sourcePins: null, diskBaseline: null,
+    health: null, expectedHostVersion: hostVersion ?? null, guard: null, sourcePins: null, diskBaseline: null,
     manifestPath: null, admissionFile: null, admissionSHA256: null, nativeTempPath: null,
     helperSHA256: sha(adapted.index), modulePins: Object.fromEntries(runtime.map(n => [n, sha(contents.get(n))])),
     packages: source.reviewedPackages.map(p => ({ key: p.key, nexusModId: p.nexusModId, nexusFileId: p.nexusFileId,
@@ -354,6 +358,7 @@ export function prepareTrackedCapture({ reference, installKit, output, profileId
     sha256: contents.has(source) ? sha(contents.get(source)) : null })), null, 2) + '\n'));
   const contract = { schema: 'tracked-nexus-capture-kit/1', runtime,
     ...(profileId === undefined ? {} : { targetProfileId }),
+    ...(hostVersion === undefined ? {} : {hostVersion}),
     installKitEntrySHA256: source.helperSHA256, scopePins: JSON.parse(contents.get('scope-pins.json')),
     files: Object.fromEntries([...contents].map(([n, b]) => [n, sha(b)])), activationGranted: false, nativeEffects: false };
   contents.set('TRACKED-CAPTURE-KIT.json', Buffer.from(JSON.stringify(contract, null, 2) + '\n'));
@@ -386,7 +391,7 @@ export function verifyTrackedCapture(value, { materialization = false } = {}) {
   const entry = read(path.join(dir, 'reference-index.js')), body = read(path.join(dir, 'reference-capture.cjs'));
   need(sha(entry) === catalog.capture.entrySHA256 && sha(body) === catalog.capture.bodySHA256, 'TRACKED_CAPTURE_REFERENCE_DRIFT');
   const targetProfileId = contractCaptureProfile(contract);
-  const code = adaptTrackedCapture(entry, body, targetProfileId);
+  const code = adaptTrackedCapture(entry, body, targetProfileId, contract.hostVersion);
   need(sha(code.index) === contract.files['index.prepared.js'] && sha(code.body) === contract.files['capture.cjs'], 'TRACKED_CAPTURE_ENTRY_DIFFERS');
   const pins = JSON.parse(read(path.join(dir, 'scope-pins.json'))), policy = createScopePolicy(pins);
   need(JSON.stringify(pins) === JSON.stringify(contract.scopePins), 'TRACKED_CAPTURE_SCOPE_DIFFERS');
@@ -399,6 +404,7 @@ export function verifyTrackedCapture(value, { materialization = false } = {}) {
     && new Set(cfg.packages.map(p => p.nexusModId)).size === cfg.packages.length
     && cfg.packages.every(p => { const x = pins[p.nexusModId]; return x && p.nexusFileId === x.nexusFileId
       && p.bytes === x.size && p.sha256 === x.sha256 && p.version === x.version; }), 'TRACKED_CAPTURE_SCOPE_DIFFERS');
+  need(contract.hostVersion === undefined || cfg.expectedHostVersion === contract.hostVersion, 'TRACKED_CAPTURE_HOST_VERSION_DIFFERS');
   need(cfg.health == null || cfg.health.gameId === 'cyberpunk2077' && cfg.health.profileId === targetProfileId, 'TRACKED_CAPTURE_PROFILE_DIFFERS');
   const keys = ['health', 'expectedHostVersion', 'guard', 'sourcePins', 'diskBaseline', 'manifestPath', 'admissionFile', 'admissionSHA256', 'nativeTempPath', 'pluginPath'];
   const missingBindings = keys.filter(k => cfg[k] === null || cfg[k] === undefined);
@@ -432,7 +438,7 @@ export function verifyTrackedCapture(value, { materialization = false } = {}) {
       && ready.host.sha256 === sha(read(ready.host.path)), 'TRACKED_CAPTURE_HOST_BINDING_DIFFERS');
     need(ready.runtimeModules === runtime.length, 'TRACKED_CAPTURE_COPY_MAP_INCOMPLETE'); checkMap(ready.filesToCopy, true);
   }
-  return { status: 'tracked-capture-code-verified', targetProfileId, packages: cfg.packages.length, runtime: runtime.length,
+  return { status: 'tracked-capture-code-verified', targetProfileId, ...(contract.hostVersion ? {hostVersion:contract.hostVersion} : {}), packages: cfg.packages.length, runtime: runtime.length,
     missingBindings, missingPackageBindings, materializationMappingVerified: materialization,
     liveFreshnessVerified: false, activationGranted: false, nativeEffects: false };
 }
@@ -443,7 +449,7 @@ export function main(args = process.argv.slice(2)) {
   if (args[0] === 'verify' && (args.length === 2 || args.length === 3 && args[2] === '--materialization'))
     return verifyTracked(args[1], { materialization: args.length === 3 });
   const capture = args[0] === 'capture'; if (capture) args = args.slice(1);
-  const opts = {}, keys = capture ? { '--reference': 'reference', '--output': 'output', '--install-kit': 'installKit', '--profile-id': 'profileId' }
+  const opts = {}, keys = capture ? { '--reference': 'reference', '--output': 'output', '--install-kit': 'installKit', '--profile-id': 'profileId', '--host-version': 'hostVersion' }
     : { '--reference': 'reference', '--plan': 'planFile', '--plan-sha256': 'planSha256', '--output': 'output' };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--apply' && opts.apply === undefined) opts.apply = true;
