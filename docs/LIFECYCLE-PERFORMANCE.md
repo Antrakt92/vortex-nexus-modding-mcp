@@ -174,6 +174,14 @@ events or task code. Its next implementation gates are:
    mod before its pre-remove hook. Callback success is not terminal disk proof.
    Download deletion remains a separate operation with all-game archive closure.
 
+A separate follow-up is a disable-only operation for one exact installed mod
+in explicitly named profiles. Collection exclusions can leave an obsolete
+mod enabled in an inactive development profile. The operation should bind
+the current host and all affected profile records, preserve unrelated flags,
+keep the active profile and deployment unchanged, and verify the selected
+flags after the native action. Qualify against stock Vortex with an isolated
+active and inactive profile pair before exposing it through MCP.
+
 There is no approved general install/remove worker yet. In particular, the
 current native installer can prompt to ignore dependencies before offering
 side-by-side installation; continuing changes collection rules. Removing the
