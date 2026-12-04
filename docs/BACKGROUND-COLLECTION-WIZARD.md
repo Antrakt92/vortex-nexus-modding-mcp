@@ -100,7 +100,7 @@ and `revisionNumber`, and two distinct saved IDs, `startRequestId` and
 `doneRequestId`. Use the same reviewed digest as the lower-level wizard
 when it requires `trackedReviewSHA256`. The default call validates the
 request offline. Set `apply: true` for an authorized install, with an
-optional observation window `waitMs` (1â€“90 seconds, default 45).
+optional observation window `waitMs` (1–90 seconds, default 45).
 
 The bridge waits for the fixed stock controls and checks the collection and
 profile before calling the guarded actions. If the matching Install Now prompt
@@ -420,6 +420,33 @@ checks the full staged tree before start and rechecks it before Done. Additional
 files, changed archive ownership, different member bindings and hash
 mismatches stop the request. Public revisions still require exact tracked
 archive IDs.
+
+### Pause at the private review screen
+
+`pause_collection_install` is available for a settled, required-only private
+installation in the original Vortex 2.11.0 renderer. Supply the live write
+context, `modId`, `downloadId`, the Start receipt's `trackedReviewSHA256` and
+`sessionId`, `startRequestId`, and a fresh `requestId`. The admitted session
+must be the exact current Start binding. It must have completed native collection
+postprocessing, all required members must be installed and enabled, and the stock
+Done control must be enabled. Active work or queued
+questions block the request.
+
+The adapter dispatches only the native collection pause. It checks that the
+exact pre-pause session moved into native history, the review screen closed
+and the root's `collectionPauseCount` increased once. All other mod and
+collection metadata, downloads, profiles, settings and the deployment
+manifest must stay unchanged. Keep the durable MCP receipt. Pause leaves the
+root enabled and does not create a Done completion. Reconcile the original
+request after a lost response. An uncertain terminal outcome keeps the
+mutation interlock.
+
+The paired native fixture uses `--wizard-private-pause-probe` with the required
+wizard options. It verifies both the native history and the authenticated
+MCP receipt on a synthetic test collection. The active session and stock
+session history exist only in the current renderer. A normal Vortex close
+flushes persistent state but does not invoke Pause or Done. Reopening Vortex
+cannot recover the old active session.
 
 ### Run the private workflow through MCP
 

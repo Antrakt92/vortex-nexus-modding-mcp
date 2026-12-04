@@ -227,7 +227,8 @@ async function main() {
   const manualOptional = process.argv.includes('--wizard-verify-selected-optional');
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
-  const privateLifecycleProbe = process.argv.includes('--wizard-private-lifecycle-probe');
+  const privatePauseProbe = process.argv.includes('--wizard-private-pause-probe');
+  const privateLifecycleProbe = privatePauseProbe || process.argv.includes('--wizard-private-lifecycle-probe');
   const privateRestartProbe = privateLifecycleProbe || process.argv.includes('--wizard-private-restart-probe');
   const privateRetirementProbe = process.argv.includes('--wizard-private-retirement-probe');
   must(!privateRetirementProbe || hostVersion === '2.11.0' && !privateRestartProbe,
@@ -455,7 +456,7 @@ async function main() {
       const trackedReviewSHA256 = sha(reviewBytes);
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
       input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256,
-        releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {}),
+        releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {}), ...(privatePauseProbe ? {pause:true} : {}),
         ...(privateRetirementProbe || privateLifecycleProbe ? {[privateRetirementProbe ? 'retirement' : 'lifecycle']:
           {modId:source.modId,fileId:source.fileId,archiveName:packages[0].archiveName,
             archiveBytes:original.length,archiveSHA256:sha(original),md5:source.md5}} : {})};

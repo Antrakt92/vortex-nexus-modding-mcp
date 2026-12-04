@@ -143,10 +143,14 @@ async function waitForObservation(read, now, pause, timeoutMs, pollMs, timeoutCo
 // metadata on its InstallDriver between sessions, even after the wizard closes.
 function createPrivateCollectionStart(api, selectors, voteGuard) {
   let fresh = true;
-  let inFlight;
+  let inFlight, postprocessTicket;
+  const invalidatePostprocess = () => {
+    if (postprocessTicket) postprocessTicket.interfered = true;
+  };
   const unrelatedCollection = () => {
     fresh = false;
     if (inFlight) inFlight.interfered = true;
+    invalidatePostprocess();
   };
   api.events.on('did-download-collection', unrelatedCollection);
   api.events.on('did-install-mod', (game, _archive, mod) => {
@@ -155,25 +159,40 @@ function createPrivateCollectionStart(api, selectors, voteGuard) {
   api.events.on('resume-collection', (game, mod) => {
     if (inFlight?.dispatching && inFlight.gameId === game && inFlight.modId === mod) {
       inFlight.resumeEvents++;
-    } else if (inFlight) {
-      inFlight.interfered = true;
+    } else {
+      if (inFlight) inFlight.interfered = true;
+      invalidatePostprocess();
     }
     fresh = false;
   });
   api.events.on('will-install-collection', (game, mod) => {
     if (inFlight?.gameId === game && inFlight.modId === mod && inFlight.resumeEvents === 1) {
       inFlight.startedEvents++;
-    } else if (inFlight) {
-      inFlight.interfered = true;
+      if (inFlight.startedEvents !== 1) invalidatePostprocess();
+    } else {
+      if (inFlight) inFlight.interfered = true;
+      invalidatePostprocess();
     }
     fresh = false;
   });
+  api.events.on('collection-postprocess-complete', (game, mod) => {
+    const ticket = postprocessTicket;
+    if (!ticket || ticket.interfered || ticket.gameId !== game || ticket.modId !== mod
+      || ticket.resumeEvents !== 1 || ticket.startedEvents !== 1) return;
+    const session = api.getState().session?.collections?.activeSession;
+    if (session?.gameId !== game || session.profileId !== ticket.profileId || session.collectionId !== mod
+      || typeof session.sessionId !== 'string' || ticket.postprocessSessionId !== undefined) {
+      invalidatePostprocess();
+      return;
+    }
+    ticket.postprocessSessionId = session.sessionId;
+  });
 
-  return async function start(args, prepared, effect, beforeCompletion, onRelease, {
+  async function start(args, prepared, effect, beforeCompletion, onRelease, {
     waitMs = 15000, now = () => performance.now(), pause = sleep,
   } = {}) {
     need(voteGuard && fresh && !inFlight, 'FRESH_DRIVER_REQUIRED');
-    const ticket = { gameId: args.gameId, modId: args.modId, dispatching: false,
+    const ticket = { gameId:args.gameId, profileId:args.profileId, modId:args.modId, requestId:args.requestId, dispatching:false,
       resumeEvents: 0, startedEvents: 0, interfered: false };
     inFlight = ticket;
     let lease, observeVote = true;
@@ -213,6 +232,7 @@ function createPrivateCollectionStart(api, selectors, voteGuard) {
           && matchesPrivateOrigin(state, selectors, args));
         try {
           ticket.dispatching = true;
+          postprocessTicket = ticket;
           need(api.events.emit('resume-collection', args.gameId, args.modId), 'NATIVE_LISTENER_MISSING');
         } finally {
           ticket.dispatching = false;
@@ -230,7 +250,15 @@ function createPrivateCollectionStart(api, selectors, voteGuard) {
     return { modId: args.modId, downloadId: args.downloadId,
       trackedReviewSHA256: args.trackedReviewSHA256, sessionId, started: true,
       rejectedUnaddressableVote: true, requiredCount: prepared.targets.length, installationCompleted: false };
+  }
+  start.hasPostprocessWitness = (requestId, sessionId) => {
+    const active = api.getState().session?.collections?.activeSession;
+    return Boolean(postprocessTicket && !postprocessTicket.interfered && postprocessTicket.requestId === requestId
+      && postprocessTicket.postprocessSessionId === sessionId && active?.sessionId === sessionId
+      && active.collectionId === postprocessTicket.modId && active.profileId === postprocessTicket.profileId
+      && active.gameId === postprocessTicket.gameId);
   };
+  return start;
 }
 
 async function finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion, onRelease, {

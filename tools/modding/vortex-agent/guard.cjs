@@ -437,6 +437,11 @@ function createOperations(api, actions, selectors, options = {}) {
         ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog,
           downloadId === args.downloadId), onRelease);
     }).then(result => { options.privateCollectionStartCommitted?.(args); return result; }),
+    pause_collection_install: args => mutate('pause_collection_install', args,
+      (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
+        insist(typeof options.privateCollectionPause === 'function', 'COLLECTION_PAUSE_CONTROLLER_UNAVAILABLE');
+        return options.privateCollectionPause(args, effect, beforeCompletion, onRelease);
+      }).then(result => { options.privateCollectionPauseCommitted?.(args); return result; }),
     finish_reviewed_private_collection: args => mutate('finish_reviewed_private_collection', args, (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
       insist(typeof options.privateCollectionFinish === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionFinish(args, effect, beforeCompletion, onRelease);

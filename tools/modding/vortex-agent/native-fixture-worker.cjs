@@ -721,6 +721,47 @@ async function run(api) {
             fileMD5:source.md5,fileSizeBytes:source.archiveBytes,fileVersion:'1.0.0',
             sourceURI:'https://fixture.invalid/locally-installed',details:{modId:String(source.modId),fileId:String(source.fileId)}}}];
         });
+        if (probe.pause) {
+          const scoped = { ...health, gameId:G, profileId:P };
+          const context = Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds']
+            .map(key=>[key,scoped[key]]));
+          const identity = { modId:probe.modId, downloadId:status.root.downloadId, trackedReviewSHA256:probe.trackedReviewSHA256 };
+          let postprocessed=0;
+          const observePostprocess=(game,mod)=>{ if(game===G && mod===probe.modId) postprocessed++; };
+          api.events.on('collection-postprocess-complete',observePostprocess);
+          const started = await rpc(token, 'start_reviewed_private_collection', { ...context, ...identity, requestId:plan.requests.start });
+          await wait(() => {
+            const view=require('./collection-wizard-dom.cjs').inspect(document,{ t:(...args)=>api.translate(...args) });
+            const c=api.getState().session.collections.activeSession;
+            return postprocessed===1 && c?.sessionId===started.sessionId && c.installedCount===c.totalRequired
+              && view.status==='observed' && view.phase==='finish' && view.buttons?.length===1
+              && view.buttons[0].action==='done' && view.buttons[0].enabled===true;
+          },'FIXTURE_PAUSE_REVIEW_NOT_SETTLED');
+          api.events.removeListener('collection-postprocess-complete',observePostprocess);
+          const snap = () => {
+            const live = api.getState(), {mods,profiles,downloads}=live.persistent;
+            return structuredClone({mods,profiles,downloads,settings:live.settings});
+          };
+          const before=snap();
+          const nativeSession=structuredClone(api.getState().session.collections.activeSession);
+          const manifestFile=contained(path.join(input.game,'vortex.deployment.json'));
+          const beforeManifest=sha(manifestFile), requestId=input.runId+'_pause';
+          const result=await rpc(token,'pause_collection_install',{ ...context, ...identity, requestId,
+            sessionId:started.sessionId, startRequestId:plan.requests.start });
+          const settled=await rpc(token,'reconcile_operation',{requestId});
+          const after=snap();
+          const postCollections=api.getState().session.collections;
+          before.mods[G][probe.modId].attributes.collectionPauseCount=(before.mods[G][probe.modId].attributes.collectionPauseCount??0)+1;
+          must(result.paused===true && result.installationCompleted===false && settled.terminalOperationVerified===true
+            && isDeepStrictEqual(before,after) && beforeManifest===sha(manifestFile)
+            && postCollections.activeSession===undefined
+            && isDeepStrictEqual(postCollections.sessionHistory[started.sessionId],nativeSession)
+            && fixtureLookups>0,'FIXTURE_PAUSE_TERMINAL_UNVERIFIED');
+          note('private-release-native-pause-verified',{started, result, requestId, protectedPlanVerified:true,
+            manifestSHA256:beforeManifest, terminalHistoryVerified:true});
+          receipt.status='passed';
+          return;
+        }
         const options = {...plan,restartConfirmed:true,call:(name,args) => {
           if (name === 'finish_reviewed_private_collection') {
             const view = require('./collection-wizard-dom.cjs').inspect(document,{t:(...args) => api.translate(...args)});

@@ -12,7 +12,7 @@ const { resolveDownload } = require('./download-identity.cjs');
 
 function fixture({ dropVote = false, changeOtherProfile = false, scheduleStart = queueMicrotask } = {}) {
   const args = { gameId: 'cyberpunk2077', profileId: 'live', modId: 'LocalRoot', downloadId: 'download',
-    trackedReviewSHA256: 'a'.repeat(64) };
+    trackedReviewSHA256: 'a'.repeat(64), requestId:'start_private_fixture' };
   const { gameId, profileId, modId, downloadId } = args;
   const profiles = { live: { gameId, modState: {} }, dev: { gameId, modState: { keeper: { enabled: true } } } };
   const owner = { state: 'installed', type: 'collection', archiveId: downloadId, installationPath: modId };
@@ -42,7 +42,7 @@ function fixture({ dropVote = false, changeOtherProfile = false, scheduleStart =
   const prepared = { targets: [{}, {}], votesBefore: undefined,
     profilesBefore: structuredClone(profiles), validate() { completionChecks++; } };
   return {
-    args, api, selectors, prepared, events, state,
+    args, api, selectors, prepared, events, state, hasPostprocessWitness:start.hasPostprocessWitness,
     start: options => start(args, prepared, async (run, check) => { check(); run(); },
       check => { complete = check; }, cleanup => { releaseStart = cleanup; }, { waitMs: 500, ...options }),
     releaseStart: () => releaseStart?.(),
@@ -51,6 +51,19 @@ function fixture({ dropVote = false, changeOtherProfile = false, scheduleStart =
     verifyCompletion: () => complete(),
   };
 }
+
+test('postprocess witness belongs to the original Start and expires when stock reuses the same session ID', async () => {
+  const f=fixture();
+  const started=await f.start();
+  f.releaseStart();
+  assert.equal(f.hasPostprocessWitness(f.args.requestId,started.sessionId),false);
+  f.events.emit('collection-postprocess-complete',f.args.gameId,'different-root');
+  assert.equal(f.hasPostprocessWitness(f.args.requestId,started.sessionId),false);
+  f.events.emit('collection-postprocess-complete',f.args.gameId,f.args.modId);
+  assert.equal(f.hasPostprocessWitness(f.args.requestId,started.sessionId),true);
+  f.events.emit('will-install-collection',f.args.gameId,f.args.modId);
+  assert.equal(f.hasPostprocessWitness(f.args.requestId,started.sessionId),false);
+});
 
 test('native resume binds the one suppressed vote and exact active session before completion', async () => {
   const f = fixture();

@@ -706,7 +706,24 @@ if (input.wizardProbe) {
           assert.deepEqual(check.status, status);
           assert.equal(check.recipe.sha256, recipeSHA256);
           assert.equal(check.manifestSHA256, baseline.manifestSHA256);
-          if (probe.privateStage.lifecycle) {
+          if (probe.privateStage.pause) {
+            const e = restart.events.find(row=>row.phase==='private-release-native-pause-verified');
+            assert.ok(e?.protectedPlanVerified && e.terminalHistoryVerified);
+            assert.equal(e.requestId,input.runId+'_pause');
+            assert.equal(e.started.requestId,plan.requests.start);
+            assert.equal(e.result.paused,true);
+            assert.equal(e.result.installationCompleted,false);
+            assert.equal(e.result.sessionId,e.started.sessionId);
+            assert.equal(e.result.pauseCountAfter,e.result.pauseCountBefore+1);
+            const pauseAttempt=read(stem+e.requestId+'.attempt.json');
+            const pauseCompletion=read(stem+e.requestId+'.completion.json');
+            assert.ok(receipts.validAttempt(pauseAttempt) && receipts.validCompletion(pauseCompletion,pauseAttempt));
+            assert.equal(pauseCompletion.paused,true);
+            assert.equal(pauseCompletion.startRequestId,plan.requests.start);
+            assert.equal(fixtureFile(path.join(root,'game/vortex.deployment.json')),e.manifestSHA256);
+            for (const id of [plan.requests.finish,plan.requests.deploy,plan.requests.conflicts])
+              assert.equal(fs.existsSync(path.join(root,stem+id+'.attempt.json')),false);
+          } else if (probe.privateStage.lifecycle) {
             const {qualification,fixtureLookups} = restart.events.find(row => row.phase === 'private-release-native-chain-verified');
             assert.ok(Number.isSafeInteger(fixtureLookups) && fixtureLookups > 0);
             assert.equal(restart.nexusReuse.status, 'fixture-only');
@@ -1031,7 +1048,8 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(input.wizardProbe?.privateStage ? ['private native staging rejects a changed state digest and durably binds the exact before snapshot'] : []),
   ...(input.wizardProbe?.privateStage?.retirement ? ['stock Remove collection retired only the disabled root and its own archive with exact keeper and retained member state'] : []),
   ...(input.wizardProbe?.privateStage?.restart ? ['new stock renderer reconciles the private stage and verifies the disabled root from the original release plan'] : []),
-  ...(input.wizardProbe?.privateStage?.lifecycle ? ['private stock Start, Done, deployment and conflict scan complete the same pinned release chain'] : []),
+  ...(input.wizardProbe?.privateStage?.pause ? ['stock private Pause retains exact history, staged root and protected metadata with no Done']
+    : input.wizardProbe?.privateStage?.lifecycle ? ['private stock Start, Done, deployment and conflict scan complete the same pinned release chain'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']
     : input.wizardProbe ? ['stock required bundles: authenticated Install Now and finish receipts, native history, staged/deployed bytes, manifest and hardlink',
       ...(input.wizardProbe.manualOptional ? ['stock No Thanks followed by one selected member installation with independent archive, manifest and hardlink evidence']

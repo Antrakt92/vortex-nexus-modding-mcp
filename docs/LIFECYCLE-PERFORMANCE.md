@@ -182,6 +182,12 @@ keep the active profile and deployment unchanged, and verify the selected
 flags after the native action. Qualify against stock Vortex with an isolated
 active and inactive profile pair before exposing it through MCP.
 
+Capture per-field fingerprints for newly installed collection members before
+a restart when exact persistent-record preservation matters. A whole-record
+digest can differ after hydration even when the owner, archive, rules,
+flags and full staged tree still match. Trace the changed fields from paired
+snapshots before classifying a difference as bookkeeping.
+
 There is no approved general install/remove worker yet. In particular, the
 current native installer can prompt to ignore dependencies before offering
 side-by-side installation; continuing changes collection rules. Removing the
