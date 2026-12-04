@@ -233,8 +233,11 @@ async function main() {
   const privateReuseProbe = privateReuseRecoveryProbe || process.argv.includes('--wizard-private-reuse-probe');
   const privateDialogProbe = process.argv.includes('--wizard-private-dialog-probe');
   const privateStalePatchProbe = process.argv.includes('--wizard-private-stale-patch-probe');
-  const privateSameRendererProbe = privateDialogProbe || privateStalePatchProbe || process.argv.includes('--wizard-private-same-renderer-probe');
-  must(!privateStalePatchProbe || !privateDialogProbe, 'PRIVATE_STALE_PATCH_REQUIRES_EXCLUSIVE_SAME_RENDERER');
+  const privatePatchVariantProbe = process.argv.includes('--wizard-private-patch-variant-probe');
+  const privateSameRendererProbe = privateDialogProbe || privateStalePatchProbe || privatePatchVariantProbe
+    || process.argv.includes('--wizard-private-same-renderer-probe');
+  must([privateDialogProbe,privateStalePatchProbe,privatePatchVariantProbe].filter(Boolean).length <= 1,
+    'PRIVATE_PATCH_PROBES_REQUIRE_EXCLUSIVE_SAME_RENDERER');
   const privateLifecycleProbe = privatePauseProbe || privateReuseProbe || privateSameRendererProbe
     || process.argv.includes('--wizard-private-lifecycle-probe');
   must(!privateReuseProbe || !privatePauseProbe && memberCount === 1, 'PRIVATE_REUSE_REQUIRES_SINGLE_LIFECYCLE_MEMBER');
@@ -453,10 +456,13 @@ async function main() {
       const reviews = path.join(buildRoot, 'collection-review');
       for (const dir of [inbox, reviews]) fs.mkdirSync(dir, {recursive:true});
       const modId = 'native-private-stage';
-      const patchFixture = privateStalePatchProbe ? makeOwnedBinaryPatchFixture() : null;
+      const patchFixture = privateStalePatchProbe || privatePatchVariantProbe ? makeOwnedBinaryPatchFixture() : null;
       const stalePatch = patchFixture?.files[0];
+      const files = privatePatchVariantProbe ? patchFixture.memberEntries : stalePatch ? [patchFixture.memberEntries[0]] : [];
+      const oldFileList = privatePatchVariantProbe ? files.map(([path,bytes]) => ({path,md5:crypto.createHash('md5').update(bytes).digest('hex')})) : [];
+      const fileList = oldFileList.slice().reverse();
       const historical = packages[0].archive;
-      let original = stalePatch ? zipFiles([patchFixture.memberEntries[0]]) : historical;
+      let original = files.length ? zipFiles(files) : historical;
       let archiveName = packages[0].archiveName, reuse, sameRenderer;
       if (privateReuseProbe) {
         // Same installable payload, observably different archive bytes and native download identity.
@@ -473,6 +479,7 @@ async function main() {
         fs.writeFileSync(archivePath, original, {flag:'wx'});
         sameRenderer = {archivePath};
         if (stalePatch) sameRenderer.stalePatch = stalePatch;
+        if (privatePatchVariantProbe) sameRenderer.patchVariant = {oldFileList,fileList,profileId:'patch-variant-rollback'};
         if (privateDialogProbe) {
           const previousPath = path.join(path.dirname(input.archive),'native-private-previous.zip');
           const previousPayload = Buffer.from('OWN SYNTHETIC PRIVATE COLLECTION PREVIOUS VERSION\n');
@@ -486,7 +493,8 @@ async function main() {
         md5:crypto.createHash('md5').update(original).digest('hex'), tag:'native-private-stage-member', updatePolicy:'exact' };
       const recipe = Buffer.from(JSON.stringify({info:{name:'Private Stage Fixture', description:'Offline fixture', author:'Fixture'},
         mods:[{name:patchFixture?.memberName ?? 'Private Stage Member',domainName:'cyberpunk2077',version:'1.0.0',optional:false,source,
-          ...(stalePatch ? {patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32}} : {})}], modRules:[]}));
+          ...(stalePatch ? {patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32}} : {}),
+          ...(privatePatchVariantProbe ? {hashes:fileList} : {})}], modRules:[]}));
       const archive = zipFiles([['collection.json',recipe],...(stalePatch ? [patchFixture.patchEntries[0]] : [])]);
       const candidate = {path:path.join(inbox, modId + '.zip'), sha256:sha(archive)};
       fs.writeFileSync(candidate.path, archive, {flag:'wx'});
@@ -494,11 +502,12 @@ async function main() {
         candidateArchiveBytes:archive.length, recipeSHA256:sha(recipe), stagedRootFiles:{'collection.json':sha(recipe),
           ...(stalePatch ? {[stalePatch.patchPath]:stalePatch.patchSha256} : {})},
         required:[{index:0,tag:source.tag,modId:source.modId,fileId:source.fileId,archiveBytes:source.fileSize,
-          originalMD5:source.md5,originalSHA256:sha(original),fileList:[]}],patches:stalePatch ? [{
+          originalMD5:source.md5,originalSHA256:sha(original),fileList}],patches:stalePatch ? [{
           tag:source.tag,modId:source.modId,fileId:source.fileId,destination:stalePatch.relativePath,
           originalCRC32:stalePatch.sourceCrc32,assetPath:stalePatch.patchPath,assetSHA256:stalePatch.patchSha256,
           targetSHA256:stalePatch.expectedSha256,
-        }] : []};
+        }] : [],...(privatePatchVariantProbe && {variantMigration:[{tag:source.tag,modId:path.basename(archiveName,'.zip'),
+          rollbackProfileId:sameRenderer.patchVariant.profileId,files:Object.fromEntries(files.map(([name,bytes])=>[name,sha(bytes)]))}]})};
       const reviewBytes = Buffer.from(JSON.stringify(review));
       const trackedReviewSHA256 = sha(reviewBytes);
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});

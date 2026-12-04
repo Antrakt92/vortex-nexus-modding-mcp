@@ -568,7 +568,7 @@ if (input.wizardProbe) {
   const provenance = read('userdata/plugins/vortex-agent/provenance.json');
   assert.equal(provenance.pluginSha256, input.fixtureRuntimeSha256);
 
-  if (sameRenderer && probe.privateStage.sameRenderer.stalePatch) {
+  if (sameRenderer && probe.privateStage.sameRenderer.stalePatch && !probe.privateStage.sameRenderer.patchVariant) {
     const privateProbe = probe.privateStage, {archivePath,stalePatch} = privateProbe.sameRenderer;
     const held = event('private-release-native-stale-patch-held');
     const prefix = 'local-state/vortex-agent-build/receipts/';
@@ -722,14 +722,30 @@ if (input.wizardProbe) {
     assert.equal(fixtureFile(path.join(root,'staging',privateProbe.modId,'collection.json')),privateProbe.recipeSHA256);
     assert.equal(fixtureFile(privateProbe.sameRenderer.archivePath),privateProbe.lifecycle.archiveSHA256);
     assert.equal(fixtureFile(path.join(input.downloads,privateProbe.lifecycle.archiveName)),privateProbe.lifecycle.archiveSHA256);
-    assert.equal(fixtureFile(proof.deployed.path),probe.members[0].payloadSha256);
-    assert.equal(fixtureFile(proof.staged.path),probe.members[0].payloadSha256);
+    const variant = privateProbe.sameRenderer.patchVariant;
+    const patch = privateProbe.sameRenderer.stalePatch;
+    const expectedSHA = variant ? patch.expectedSha256 : probe.members[0].payloadSha256;
+    assert.equal(fixtureFile(proof.deployed.path),expectedSHA);
+    assert.equal(fixtureFile(proof.staged.path),expectedSHA);
+    if (variant) {
+      const variants = event('private-release-native-variant-verified');
+      assert.notEqual(variants.staleOwnerId,variants.newOwnerId);
+      assert.equal(variants.newOwnerId,proof.memberModId);
+      assert.equal(variants.selectedArchiveId,proof.selectedArchiveId);
+      assert.equal(variants.rollbackProfile,variant.profileId);
+      assert.deepEqual(variants.staged,proof.staged);
+      assert.deepEqual(variants.deployed,proof.deployed);
+      assert.equal(variants.oldFiles.length,variant.oldFileList.length);
+      for (const old of variants.oldFiles) assert.equal(fixtureFile(old.path),old.sha256);
+      const oldTarget = variants.oldFiles.find(file=>file.path.replaceAll('\\','/').endsWith(patch.relativePath));
+      assert.equal(oldTarget?.sha256,patch.sourceSha256);
+    }
     const gameFile = fs.statSync(proof.deployed.path,{bigint:true});
     const stagedFile = fs.statSync(proof.staged.path,{bigint:true});
     assert.equal(gameFile.dev,stagedFile.dev); assert.equal(gameFile.ino,stagedFile.ino); assert.ok(gameFile.nlink>=2n);
     const manifestFile = path.join(root,'game/vortex.deployment.json');
     assert.equal(fixtureFile(manifestFile),proof.manifestSHA256);
-    const target = probe.members[0].payloadPath;
+    const target = variant ? patch.relativePath : probe.members[0].payloadPath;
     const [folder] = path.relative(input.stage,proof.staged.path).split(path.sep);
     const owned = read('game/vortex.deployment.json').files.filter(row=>row.relPath.split(path.sep).join('/')===target);
     assert.equal(owned.length,1); assert.equal(owned[0].source,folder);
@@ -1315,7 +1331,9 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
     ? ['private native staging rejects a changed state digest and durably binds the exact before snapshot'] : []),
   ...(input.wizardProbe?.privateStage?.retirement ? ['stock Remove collection retired only the disabled root and its own archive with exact keeper and retained member state'] : []),
   ...(input.wizardProbe?.privateStage?.restart ? ['new stock renderer reconciles the private stage and verifies the disabled root from the original release plan'] : []),
-  ...(input.wizardProbe?.privateStage?.sameRenderer ? (input.wizardProbe.privateStage.sameRenderer.stalePatch
+  ...(input.wizardProbe?.privateStage?.sameRenderer ? (input.wizardProbe.privateStage.sameRenderer.patchVariant
+    ? ['stock patch variant retains rollback owner and profile; verified Start, Done and deployed patched hardlink']
+    : input.wizardProbe.privateStage.sameRenderer.stalePatch
     ? ['stock private Stage plus exact native archive-owner match exposes stale patch before a Start intent or effect']
     : input.wizardProbe.privateStage.sameRenderer.previous
       ? ['stock private previous-version question lacks an explicit native target profile; typed tool holds without an intent or answer']

@@ -76,6 +76,85 @@ async function provePrivateReusedOwners(stagingPath, review, readMods) {
   return { owners, revalidate: () => proofs.forEach(verify => verify()) };
 }
 
+async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
+  const {review,rules,patchRows} = prepared;
+  if (review.variantMigration === undefined) return null;
+  const planned = review.variantMigration;
+  need(Array.isArray(planned) && planned.length > 0 && planned.length <= 8 && planned.every(row => row &&
+    Object.keys(row).sort().join(',') === 'files,modId,rollbackProfileId,tag'
+    && validDownloadId(row.rollbackProfileId) && row.rollbackProfileId !== args.profileId), 'VARIANT_PLAN_INVALID');
+  const migrated = new Map(planned.map(row=>[row.tag,row]));
+  need(migrated.size === planned.length, 'VARIANT_PLAN_INVALID');
+  const newTags = new Set(patchRows.filter(row=>row.status === 'no_reuse').map(row=>row.tag));
+  const readState = () => api.getState().persistent;
+  const readMods = () => readState().mods[args.gameId];
+  const checkCollision = binding => {
+    const mods = readMods();
+    const candidates = Object.entries(mods).filter(([,owner])=>owner.archiveId === binding.downloadId);
+    const row = migrated.get(binding.tag);
+    if (!row) {
+      need(candidates.length === 0, 'VARIANT_REVIEW_REQUIRED');
+      return;
+    }
+    const profiles = readState().profiles;
+    const rule = rules.find(candidate=>candidate.reference.tag === row.tag);
+    const old = candidates[0]?.[1];
+    const oldList = old?.attributes?.fileList;
+    const newList = rule?.fileList;
+    need(candidates.length === 1 && candidates[0][0] === row.modId
+      && old?.state === 'installed' && old.type !== 'collection'
+      && profiles[args.profileId]?.modState?.[row.modId]?.enabled === true
+      && profiles[row.rollbackProfileId]?.gameId === args.gameId
+      && profiles[row.rollbackProfileId].modState?.[row.modId]?.enabled === true
+      && Array.isArray(oldList) && oldList.length > 1 && Array.isArray(newList)
+      && !isDeepStrictEqual(oldList,newList)
+      && isDeepStrictEqual([...oldList].sort((a,b)=>a.path.localeCompare(b.path)),
+        [...newList].sort((a,b)=>a.path.localeCompare(b.path)))
+      && util.findModByRef(rule.reference,mods,undefined,util.ruleInstallSpec({...rule,fileList:oldList})) === old,
+    'VARIANT_COLLISION_CHANGED');
+  };
+  const selected = bindings.filter(binding=>newTags.has(binding.tag));
+  need([...migrated.keys()].every(tag=>selected.some(binding=>binding.tag===tag)), 'VARIANT_PLAN_INVALID');
+  const verifyCollisions = () => {
+    if (planned.length > 0) need(api.getState().settings?.automation?.deploy === false, 'VARIANT_AUTODEPLOY_ENABLED');
+    selected.forEach(checkCollision);
+  };
+  verifyCollisions();
+  const bindingsByTag = new Map(selected.map(row=>[row.tag,row]));
+  const oldReview = {...review,reusedOwners:planned.map(row=>({tag:row.tag,modId:row.modId,files:row.files,
+    archiveId:bindingsByTag.get(row.tag).downloadId}))};
+  const owners = new Map(planned.map(row=>[row.modId,structuredClone(readMods()[row.modId])]));
+  const proveOld = async () => {
+    const proof = await provePrivateReusedOwners(args.stagingPath,oldReview,readMods);
+    const verify = () => {
+      const mods = readMods();
+      need([...owners].every(([id,owner])=>isDeepStrictEqual(mods[id],owner)), 'VARIANT_OWNER_CHANGED');
+      proof.revalidate();
+    };
+    verify();
+    return verify;
+  };
+  const verifyRetained = await proveOld();
+  const verifyBefore = () => { verifyCollisions(); verifyRetained(); };
+  verifyBefore();
+  return {verifyBefore,verifyRetained,proveOld,ownerIds:[...owners.keys()]};
+}
+
+function normalizeVariantDisables(current,before,profileId,ownerIds) {
+  for (const id of ownerIds) {
+    const flags = current[profileId].modState;
+    const prior = before[profileId].modState?.[id];
+    const row = flags?.[id];
+    if (isDeepStrictEqual(row,prior)) continue;
+    if (row?.enabled !== false || !Number.isSafeInteger(row.disabledTime) || row.disabledTime <= 0) continue;
+    const {enabled,disabledTime,...remaining} = row;
+    const {enabled:priorEnabled,disabledTime:priorTime,...priorRemaining} = prior ?? {};
+    if (!isDeepStrictEqual(remaining,priorRemaining)) continue;
+    if (prior === undefined) delete flags[id];
+    else flags[id] = prior;
+  }
+}
+
 const patchRowReady = row => row.status === 'verified' || row.status === 'no_reuse';
 const privatePatchTargets = (api, args, review, rules, util) => assessPrivatePatchTargets({
   review,rules,stagingPath:args.stagingPath,util,
@@ -160,7 +239,7 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
     return targets;
   }
   validate();
-  return { validate, verifyFiles, targets, rules, review, readReview, profilesBefore, votesBefore, proveReused };
+  return { validate, verifyFiles, targets, rules, review, readReview, profilesBefore, votesBefore, proveReused, patchRows:patchReadiness.rows };
 }
 
 function finishReuseReview(prepared, digest, session, plan, installedMods) {
@@ -339,6 +418,10 @@ function createPrivateCollectionStart(api, selectors, voteGuard, {
         if (beforeFlag === undefined) delete profiles[args.profileId].modState[args.modId];
         else profiles[args.profileId].modState[args.modId] = beforeFlag;
       }
+      if (prepared.variantMigration && session !== undefined) {
+        prepared.variantMigration.verifyRetained();
+        normalizeVariantDisables(profiles,prepared.profilesBefore,args.profileId,prepared.variantMigration.ownerIds);
+      }
       need(isDeepStrictEqual(profiles, prepared.profilesBefore), 'ACTIVATION_PROFILE_DRIFT');
       need(observed.armed && !ticket.interfered && !observed.validationFailed && observed.rejected <= 1
         && ticket.resumeEvents === ticket.expectedResumeEvents && ticket.startedEvents <= 1, 'ACTIVATION_EVENT_DRIFT');
@@ -470,11 +553,15 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   const reuseDigest = args.reuseReviewSHA256;
   const requirePostprocess = () => {
     if (reuseDigest !== undefined) need(binding.postprocessVerified?.() === true, 'FINISH_REUSE_POSTPROCESS_REQUIRED');
+    if (prepared.variantMigration) need(binding.postprocessVerified?.() === true, 'FINISH_VARIANT_POSTPROCESS_REQUIRED');
   };
   requirePostprocess();
   const reuseReview = reuseDigest === undefined ? undefined
     : finishReuseReview(prepared, reuseDigest, collections().activeSession, plan, installed());
   const reused = await prepared.proveReused(reuseReview);
+  // Stock postprocessing may drop the previous game's hardlink. Hash the old
+  // staged tree again after that controlled transition and bind its new stamps.
+  const oldVariantFiles = await prepared.variantMigration?.proveOld();
   const sessionMismatch = raw => {
     if (raw?.sessionId !== args.sessionId || raw.collectionId !== args.modId
       || raw.profileId !== args.profileId || raw.gameId !== args.gameId) return 'IDENTITY';
@@ -499,7 +586,10 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     return observed.pending ? undefined : observed;
   }, now, pause, controlWaitMs, 50, 'FINISH_CONTROL_UNVERIFIED');
   need(button, 'FINISH_CONTROL_UNVERIFIED');
-  const revalidateFiles = () => { prepared.verifyFiles(); plan.revalidate(); reused.revalidate(); patches(); };
+  const revalidateFiles = () => {
+    prepared.verifyFiles(); plan.revalidate(); reused.revalidate(); patches();
+    oldVariantFiles?.();
+  };
   function validate() {
     verifyContext();
     requirePostprocess();
@@ -539,5 +629,5 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     sessionId: args.sessionId, nativeTransitionVerified: true, transition: 'finished' };
 }
 
-module.exports = { matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,
+module.exports = { provePrivateVariantMigration, matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,
   createPrivateCollectionStart, privateFinishControl, finishPrivateCollection,readPrivateCollectionPatchTargets };

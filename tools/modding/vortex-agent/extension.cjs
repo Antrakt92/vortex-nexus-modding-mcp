@@ -13,7 +13,7 @@ const { pauseCollectionInstall } = require('./private-collection-pause.cjs');
 const { createPrivateCollectionRetirement } = require('./private-collection-retirement.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
 const { createPrivateCollectionStart, preparePrivateCollectionActivation, privateFinishControl, matchesPrivateOrigin,
-  finishPrivateCollection, readPrivateCollectionPatchTargets } = require('./private-collection-activation.cjs');
+  finishPrivateCollection, readPrivateCollectionPatchTargets, provePrivateVariantMigration } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
@@ -113,8 +113,9 @@ function register(server, api, options = {}) {
       const byTag = new Map(rules.map(rule => [rule.reference.tag, JSON.parse(JSON.stringify(rule))]));
       const originals = await proveTrackedDownloads({ rules, readState: () => api.getState(), selectors, util,
         pins: prepared.targets, proveArchive });
+      prepared.variantMigration = await provePrivateVariantMigration(api,args,prepared,originals.bindings,util);
       const verify = prepared.validate;
-      prepared.validate = () => { verify(); originals.revalidate(); };
+      prepared.validate = () => { verify(); originals.revalidate(); prepared.variantMigration?.verifyBefore(); };
       const epoch = {args,matchesActiveSession: active => start.matchesActiveSession(args.requestId,active.sessionId,active)};
       privateDialogEpochs.set(api,epoch);
       let result;

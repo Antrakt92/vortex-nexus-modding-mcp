@@ -488,7 +488,7 @@
     },
     {
       "path": "docs/STOCK-LOCAL-INSTALL.md",
-      "sha256_lf": "8753794add34c3cb40b39892134dc8275ee66b77fff1d4395086336c865566c8"
+      "sha256_lf": "5e42a7644dd8231254a9e87a6bb5fa2aa036f39ba2a9cdcb62112c7907c7ba7f"
     },
     {
       "path": "docs/TECHNICAL-SETTINGS.md",
@@ -1016,7 +1016,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/extension.cjs",
-      "sha256_lf": "b6e226f52bfbafacc1e78b3e16134324d22b97c918e3065fbe342e0cd4c96489"
+      "sha256_lf": "4598addc3f2aeaa6624b82ffb5f2052cd095714f303d168bb3cf401fdb352724"
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-backend.cjs",
@@ -1532,15 +1532,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-verify.mjs",
-      "sha256_lf": "88b2931b498cf153525f049f9a346c28f54f45e82bbd89ba5e3e47e02f229ec5"
+      "sha256_lf": "ddf0c6a758f90583901b7268ab605312d936efa80ec86e045ee4fa355a07f2f0"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-worker.cjs",
-      "sha256_lf": "ba05f90a6b5ac0127c0e13168b1f64b7a3f438530442664cd8fc39d5252e45f1"
+      "sha256_lf": "f71f843f612606db2cc5f7ee1bc47146a909dd40252a172693204bf20a04faf3"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture.mjs",
-      "sha256_lf": "559390a538f354d0ff854f30c197ce0babc4d2dbe6005e4a5807564a8738a748"
+      "sha256_lf": "5ffae7c81a8c53915ccdc1e9e0e5ceb1448bb466d4ec4293ee7fbf78cbf1fbe5"
     },
     {
       "path": "tools/modding/vortex-agent/native-game-activation-readiness.test.mjs",
@@ -3272,11 +3272,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-activation.cjs",
-      "sha256_lf": "4d760bc657ad62661d563a66039c43c23e3ccb7ccf19b2856c23cf7a4a04fd6e"
+      "sha256_lf": "96beab87899bc0293a05ed4c97424241d9497ffe10bc7b0b421c1618fab9f3f4"
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-activation.test.cjs",
-      "sha256_lf": "9c5cf18da3a62869ebf6282c729d40e200c1e139e018218e4c5dc68b6f6ac6a4"
+      "sha256_lf": "37bd8a4a2c36030af4718aa933af86283c97aad179e7e320e0e2f32dec353f30"
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-patch-check.cjs",

@@ -7,7 +7,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const test = require('node:test');
 const { createPrivateCollectionStart, privateFinishControl, finishPrivateCollection, privateRootDownloadProjection,
-  provePrivateReusedOwners, preparePrivateCollectionActivation,readPrivateCollectionPatchTargets } = require('./private-collection-activation.cjs');
+  provePrivateReusedOwners, preparePrivateCollectionActivation,readPrivateCollectionPatchTargets, provePrivateVariantMigration } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { resolveDownload } = require('./download-identity.cjs');
 
@@ -543,4 +543,42 @@ test('a stale matching postimage identifies its owner and rejects Start before o
   const prepared = await preparePrivateCollectionActivation(f.api,f.selectors,args,admit,async () => () => {},root,util);
   fs.writeFileSync(payload,'later drift');
   assert.throws(prepared.validate,/TRACKED_REVIEW_STAGED_CHANGED/);
+});
+
+
+test('patch variant admission requires one exact canonical owner, rollback profile and deployment off', async t => {
+  const stagingPath = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-variant-owner-'));
+  t.after(() => fs.rmSync(stagingPath, {recursive:true,force:true}));
+  const old = {id:'old',state:'installed',archiveId:'canonical',installationPath:'owner',attributes:{
+    fileList:[{path:'a',md5:'1'.repeat(32)},{path:'b',md5:'2'.repeat(32)}],
+  }};
+  const files = Object.fromEntries(old.attributes.fileList.map(({path:name})=>[name,createHash('sha256').update(name).digest('hex')]));
+  fs.mkdirSync(path.join(stagingPath,'owner'));
+  for (const name of Object.keys(files)) fs.writeFileSync(path.join(stagingPath,'owner',name),name);
+  const gameId = 'cyberpunk2077';
+  const state = {settings:{automation:{deploy:false}},persistent:{profiles:{live:{gameId,modState:{old:{enabled:true}}},rollback:{gameId,modState:{old:{enabled:true}}}},
+    mods:{[gameId]:{old}}}};
+  const api = {getState:()=>state};
+  const args = {gameId,profileId:'live',stagingPath};
+  const prepared = {
+    review:{required:[{tag:'member'}],variantMigration:[{tag:'member',modId:'old',rollbackProfileId:'rollback',files}]},
+    rules:[{reference:{tag:'member'},fileList:old.attributes.fileList.slice().reverse()}],
+    patchRows:[{tag:'member',status:'no_reuse'}],
+  };
+  const bindings = [{tag:'member',downloadId:'canonical'}];
+  const util = {ruleInstallSpec:rule=>rule.fileList,findModByRef:(_,mods)=>mods.old};
+  const admission = await provePrivateVariantMigration(api,args,prepared,bindings,util);
+  assert.deepEqual(admission.ownerIds,['old']);
+  admission.verifyRetained();
+  state.settings.automation.deploy = true;
+  assert.throws(admission.verifyBefore,/VARIANT_AUTODEPLOY_ENABLED/);
+  state.settings.automation.deploy = false;
+  state.persistent.profiles.rollback.modState.old.enabled = false;
+  assert.throws(admission.verifyBefore,/VARIANT_COLLISION_CHANGED/);
+  state.persistent.profiles.rollback.modState.old.enabled = true;
+  state.persistent.mods[gameId].other = {...old,id:'other'};
+  assert.throws(admission.verifyBefore,/VARIANT_COLLISION_CHANGED/);
+  delete state.persistent.mods[gameId].other;
+  fs.writeFileSync(path.join(stagingPath,'owner','a'),'changed');
+  assert.throws(admission.verifyRetained,/TRACKED_REVIEW_STAGED_CHANGED/);
 });

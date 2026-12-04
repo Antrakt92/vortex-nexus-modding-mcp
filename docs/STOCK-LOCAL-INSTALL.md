@@ -295,6 +295,47 @@ Run the paired 2.11.0 [required wizard fixture](BACKGROUND-COLLECTION-WIZARD.md#
 with `--wizard-private-stale-patch-probe` to check the held report and the
 separate refusal of a direct Start request. Both use a synthetic package.
 
+### Preserve an installed owner while testing a new patch variant
+
+The isolated 2.11.0 fixture exercises stock `Start` and `Done` with an old
+owner that is already deployed. Keep the two collection rules distinct by
+ordering the same reviewed `hashes` rows differently. Every path and MD5 must
+remain the same. The old rule still matches the old installed spec. The new
+rule must report `no_reuse` and the selected download must be the one archive
+owned by the old installed record.
+
+The immutable private review can bind the existing owner through
+`variantMigration`. Each row contains `tag`, `modId`, `rollbackProfileId` and
+`files`, the exact SHA-256 map of the full retained staged tree. The old owner
+must be enabled in the target profile and in the distinct rollback profile
+before Start. Verify that the rollback profile retains its original collection
+root and rule bindings. Stock Vortex has a **Profiles → Clone** action that
+copies the profile directory and flags. No general profile-clone operation is
+available through this MCP. The migration fixture uses a prepared rollback
+profile and does not qualify the Clone dialog.
+
+Disable automatic deployment before the migration and keep the game closed.
+Keep the old root and originals for recovery. Disable only the old root in the
+target profile before Start so it does not compete with the new root. Use a new
+root archive and immutable review after changing the file-list order. Re-read
+patch readiness, start the exact new root, finish the verified session and
+verify the final deployment. Confirm that the old owner, archive, rollback
+flags and old root remain usable and that the target profile enables only the
+new provider for those destinations.
+
+Stock's collection postprocessing can request deployment even with automatic
+deployment off. That request can race asynchronous binary patching. The final
+verification still needs native completion, patched SHA-256, owner and
+hardlink checks. Reconcile any external-change dialog or nonterminal attempt
+before another operation. The fixture verifies the successful path with an
+already deployed synthetic owner. It does not qualify concurrent dependency
+installs or the full AUDIT5 collection.
+
+Run the paired required wizard fixture with
+`--wizard-private-patch-variant-probe`, then run `native-fixture-verify.mjs`
+on its output. The installer uses a synthetic repository identity and an
+ordinary archive in the isolated instance.
+
 ## Verification boundary
 
 On 2026-11-03, an isolated instance of official Vortex 2.9.1 passed:

@@ -222,7 +222,7 @@ function fixtureRepository(api, source, boundary) {
 
 async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   const {privateStage:probe,members:[expectedMember]} = input.wizardProbe;
-  const {archivePath,previous,stalePatch} = probe.sameRenderer, source = probe.lifecycle;
+  const {archivePath,previous,stalePatch,patchVariant} = probe.sameRenderer, source = probe.lifecycle;
   const state = () => api.getState(), context = Object.fromEntries(
     ['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'].map(key=>[key,health[key]]));
   must(sha(contained(archivePath)) === source.archiveSHA256 && state().session.collections.activeSession === undefined,
@@ -245,8 +245,15 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
       && state().persistent.profiles[P]?.modState?.[staleOwnerId]?.enabled !== true,
       'FIXTURE_STALE_PATCH_OWNER_INSTALL_UNVERIFIED');
     const attrs = {...fixtureIds,source:'nexus',version:'1.0.0',fileMD5:source.md5,referenceTag:source.tag,
-      patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32}};
+      patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32},...(patchVariant && {fileList:patchVariant.oldFileList})};
     for (const [key,value] of Object.entries(attrs)) api.store.dispatch(actions.setModAttribute(G,staleOwnerId,key,value));
+    if (patchVariant) {
+      api.store.dispatch(actions.setAutoDeployment(false));
+      api.store.dispatch(actions.setProfile({id:patchVariant.profileId,gameId:G,name:'Patch variant rollback fixture',
+        modState:{[staleOwnerId]:{enabled:true,enabledTime:1}},lastActivated:0,features:{}}));
+      await rpc(token,'set_mods_enabled',{...context,requestId:input.runId+'_variant_old_enable',modIds:[staleOwnerId],enabled:true});
+      await rpc(token,'deploy_mods',{...context,requestId:input.runId+'_variant_old_deploy'});
+    }
   }
   for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
     'nexus.ids':{...fixtureIds,gameId:G},meta:{domainName:G,details:fixtureIds}}))
@@ -291,7 +298,22 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   const stage = await rpc(token,'stage_reviewed_collection',{...context,...rootPins,requestId:request('stage')});
   must(stage.enabled === false && stage.modId === probe.modId && state().session.collections.activeSession === undefined,
     'FIXTURE_SAME_RENDERER_STAGE_UNVERIFIED');
-  if (stalePatch) {
+  const readPatchOwner = () => state().persistent.mods[G][staleOwnerId];
+  let variantBaseline;
+  if (patchVariant) {
+    const mods = state().persistent.mods[G], rule = mods[probe.modId].rules.find(r => r.reference.tag === source.tag);
+    const oldRule = {...rule,fileList:patchVariant.oldFileList};
+    must(isDeepStrictEqual(rule.fileList,patchVariant.fileList)
+      && util.findModByRef(rule.reference,mods,undefined,util.ruleInstallSpec(rule)) === undefined
+      && util.findModByRef(oldRule.reference,mods,undefined,util.ruleInstallSpec(oldRule)) === readPatchOwner(),
+      'FIXTURE_VARIANT_RULES_NOT_EXCLUSIVE');
+    const ready = await rpc(token,'read_private_collection_patch_readiness',{gameId:G,profileId:P,...rootPins,downloadId:stage.downloadId});
+    must(ready.status === 'ready' && ready.rows[0]?.status === 'no_reuse','FIXTURE_VARIANT_NOT_READY');
+    const files = patchVariant.oldFileList.map(({path:relative})=>diskProof(contained(path.join(input.stage,readPatchOwner().installationPath,relative))));
+    variantBaseline = {owner:structuredClone(readPatchOwner()),profile:structuredClone(state().persistent.profiles[patchVariant.profileId]),
+      rules:structuredClone(mods[probe.modId].rules),files,oldRule};
+  }
+  if (stalePatch && !patchVariant) {
     const members = state().persistent.mods[G];
     const rule = members[probe.modId].rules.find(rule => rule.reference.tag === source.tag);
     const owner = members[staleOwnerId];
@@ -443,9 +465,27 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   await rpc(token,'deploy_mods',{...context,requestId:request('deploy')});
   const manifestSHA256 = sha(contained(path.join(input.game,'vortex.deployment.json')));
   const conflicts = await rpc(token,'refresh_private_collection_conflicts',{...context,...origin,requestId:request('conflicts'),manifestSHA256});
-  const staged = diskProof(contained(path.join(input.stage,installed.installationPath,expectedMember.payloadPath)));
-  const deployed = diskProof(contained(path.join(input.game,expectedMember.payloadPath)));
-  must(conflicts.recalculationVerified === true && conflicts.count === 0 && staged.sha256 === expectedMember.payloadSha256
+  const payloadPath = patchVariant ? stalePatch.relativePath : expectedMember.payloadPath;
+  const expectedSHA = patchVariant ? stalePatch.expectedSha256 : expectedMember.payloadSha256;
+  const staged = diskProof(contained(path.join(input.stage,installed.installationPath,payloadPath)));
+  const deployed = diskProof(contained(path.join(input.game,payloadPath)));
+  if (patchVariant) {
+    const now = state(), mods = now.persistent.mods[G], [rule] = mods[probe.modId].rules;
+    must(member.modId !== staleOwnerId && isDeepStrictEqual(readPatchOwner(),variantBaseline.owner)
+      && isDeepStrictEqual(now.persistent.profiles[patchVariant.profileId],variantBaseline.profile)
+      && isDeepStrictEqual(mods[probe.modId].rules,variantBaseline.rules)
+      && variantBaseline.files.every(file=>{
+        const observed = diskProof(file.path);
+        return observed.sha256 === file.sha256 && observed.filesystemId === file.filesystemId;
+      })
+      && util.findModByRef(rule.reference,mods,undefined,util.ruleInstallSpec(rule))?.id === member.modId
+      && util.findModByRef(variantBaseline.oldRule.reference,mods,undefined,util.ruleInstallSpec(variantBaseline.oldRule))?.id === staleOwnerId
+      && now.persistent.profiles[P].modState[member.modId]?.enabled === true
+      && now.persistent.profiles[P].modState[staleOwnerId]?.enabled !== true,'FIXTURE_VARIANT_MIGRATION_UNVERIFIED');
+    note('private-release-native-variant-verified',{staleOwnerId,newOwnerId:member.modId,selectedArchiveId,staged,deployed,
+      oldFiles:variantBaseline.files,rollbackProfile:variantBaseline.profile.id});
+  }
+  must(conflicts.recalculationVerified === true && conflicts.count === 0 && staged.sha256 === expectedSHA
     && staged.sha256 === deployed.sha256 && staged.filesystemId === deployed.filesystemId
     && staged.links >= 2 && deployed.links >= 2,
     'FIXTURE_SAME_RENDERER_DEPLOYMENT_UNVERIFIED');
