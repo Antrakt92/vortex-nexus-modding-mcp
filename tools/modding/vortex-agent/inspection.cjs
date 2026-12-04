@@ -201,6 +201,7 @@ function diagnoseCollectionInstall(api, selectors, {gameId, profileId, collectio
   const archiveIssues = privateArchiveIssues(privateBinding, raw, state);
   const privateReview = archiveIssues === undefined ? undefined : {
     startRequestId: diagnosisId(privateBinding.requestId), archiveMismatchCount: archiveIssues.length,
+    postprocessRequired: privateBinding.prepared.variantMigration?.ownerIds.length > 0,
     postprocessVerified: privateBinding.postprocessVerified?.() === true,
     doneControlReady: privateBinding.doneControlReady?.() === true,
     archiveMismatches: archiveIssues.slice(0, limit), archiveMismatchesTruncated: archiveIssues.length > limit,

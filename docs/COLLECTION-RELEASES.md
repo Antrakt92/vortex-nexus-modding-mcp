@@ -118,8 +118,10 @@ The adapter checks the current Start, member, archive, old owner, profile,
 and freshly observed fingerprint before clicking. Multiple candidates,
 dependency warnings, other profiles and unapproved choices are held.
 The stock Vortex 2.11.0 private collection dependency path omits the effective
-profile from its install event. Those questions are held for review even
-when the active profile and planned Nexus file match.
+profile from its install event, so the active profile alone cannot authorize an
+answer. The separately admitted renderer can bind the question to the native
+installation's profile. See [Native dialogs](NATIVE-DIALOGS.md) for the exact
+host and scope.
 The workflow journals the exact action before dispatch and compares cached
 terminal records with the adapter when a client resumes. A proved no-effect
 refusal includes its native error code. An unknown outcome keeps the original

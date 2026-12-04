@@ -78,9 +78,9 @@ async function provePrivateReusedOwners(stagingPath, review, readMods) {
 
 async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   const {review,rules,patchRows} = prepared;
-  if (review.variantMigration === undefined) return null;
-  const planned = review.variantMigration;
-  need(Array.isArray(planned) && planned.length > 0 && planned.length <= 8 && planned.every(row => row &&
+  const planned = review.variantMigration === undefined ? [] : review.variantMigration;
+  need(Array.isArray(planned) && (planned.length > 0 || review.variantMigration === undefined)
+    && planned.length <= 8 && planned.every(row => row &&
     Object.keys(row).every(key=>['files','legacyOwners','modId','rollbackProfileId','rollbackRootId','rollbackTag','tag'].includes(key))
     && validDownloadId(row.modId) && validDownloadId(row.tag) && row.files && typeof row.files === 'object'
     && validDownloadId(row.rollbackProfileId) && row.rollbackProfileId !== args.profileId
@@ -147,11 +147,16 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   };
   const selected = bindings.filter(binding=>newTags.has(binding.tag));
   need([...migrated.keys()].every(tag=>selected.some(binding=>binding.tag===tag)), 'VARIANT_PLAN_INVALID');
+  if (selected.length === 0) return null;
+  const requireManualDeployment = () => {
+    need(api.getState().settings?.automation?.deploy === false, 'VARIANT_AUTODEPLOY_ENABLED');
+  };
   const verifyCollisions = () => {
-    if (planned.length > 0) need(api.getState().settings?.automation?.deploy === false, 'VARIANT_AUTODEPLOY_ENABLED');
+    if (planned.length > 0) requireManualDeployment();
     selected.forEach(checkCollision);
   };
   verifyCollisions();
+  if (planned.length === 0) return {verifyBefore:verifyCollisions,ownerIds:[]};
   const bindingsByTag = new Map(selected.map(row=>[row.tag,row]));
   const proofs = planned.flatMap(row=>[row,...(row.legacyOwners ?? [])].map(owner=>({modId:owner.modId,files:owner.files,
     archiveId:bindingsByTag.get(row.tag).downloadId})));
@@ -172,8 +177,14 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   };
   const verifyRetained = await proveOld();
   const verifyBefore = () => { verifyCollisions(); verifyRetained(); };
+  const ownerIds = [...owners.keys()];
+  const verifyAfter = () => {
+    requireManualDeployment();
+    const flags = readState().profiles[args.profileId]?.modState;
+    need(flags && ownerIds.every(id=>flags[id]?.enabled !== true), 'VARIANT_OLD_OWNER_ENABLED');
+  };
   verifyBefore();
-  return {verifyBefore,verifyRetained,proveOld,ownerIds:[...owners.keys()]};
+  return {verifyBefore,verifyRetained,verifyAfter,proveOld,ownerIds};
 }
 
 function normalizeVariantDisables(current,before,profileId,ownerIds) {
@@ -454,7 +465,7 @@ function createPrivateCollectionStart(api, selectors, voteGuard, {
         if (beforeFlag === undefined) delete profiles[args.profileId].modState[args.modId];
         else profiles[args.profileId].modState[args.modId] = beforeFlag;
       }
-      if (prepared.variantMigration && session !== undefined) {
+      if (prepared.variantMigration?.ownerIds.length && session !== undefined) {
         prepared.variantMigration.verifyRetained();
         normalizeVariantDisables(profiles,prepared.profilesBefore,args.profileId,prepared.variantMigration.ownerIds);
       }
@@ -584,12 +595,13 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
       && isDeepStrictEqual(current.persistent.collections?.pendingVotes, prepared.votesBefore)
       && isDeepStrictEqual(otherProfiles(current.persistent.profiles), otherProfiles(prepared.profilesBefore)),
     'FINISH_CONTEXT_CHANGED');
+    prepared.variantMigration?.verifyAfter?.();
   }
   verifyContext();
   const reuseDigest = args.reuseReviewSHA256;
   const requirePostprocess = () => {
     if (reuseDigest !== undefined) need(binding.postprocessVerified?.() === true, 'FINISH_REUSE_POSTPROCESS_REQUIRED');
-    if (prepared.variantMigration) need(binding.postprocessVerified?.() === true, 'FINISH_VARIANT_POSTPROCESS_REQUIRED');
+    if (prepared.variantMigration?.ownerIds.length) need(binding.postprocessVerified?.() === true, 'FINISH_VARIANT_POSTPROCESS_REQUIRED');
   };
   requirePostprocess();
   const reuseReview = reuseDigest === undefined ? undefined
@@ -597,7 +609,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   const reused = await prepared.proveReused(reuseReview);
   // Stock postprocessing may drop the previous game's hardlink. Hash the old
   // staged tree again after that controlled transition and bind its new stamps.
-  const oldVariantFiles = await prepared.variantMigration?.proveOld();
+  const oldVariantFiles = await prepared.variantMigration?.proveOld?.();
   const sessionMismatch = raw => {
     if (raw?.sessionId !== args.sessionId || raw.collectionId !== args.modId
       || raw.profileId !== args.profileId || raw.gameId !== args.gameId) return 'IDENTITY';

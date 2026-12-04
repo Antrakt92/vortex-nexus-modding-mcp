@@ -341,6 +341,25 @@ test('private Done requires the exact completed start session and observes nativ
   assert.throws(f.validate, /FINISH_CONTEXT_CHANGED/);
 });
 
+test('private Done verifies variant effects before clicking and again when committing the result', async () => {
+  const f = await finishFixture();
+  const flags = f.state.persistent.profiles.live.modState;
+  flags.old = {enabled:true};
+  f.binding.postprocessVerified = () => true;
+  f.prepared.variantMigration = {
+    ownerIds: ['old'],
+    proveOld: async () => () => {},
+    verifyAfter: () => { if (flags.old.enabled) throw Error('VARIANT_OLD_OWNER_ENABLED'); },
+  };
+  await assert.rejects(f.finish(), /VARIANT_OLD_OWNER_ENABLED/);
+  assert.equal(f.clicks, 0);
+  flags.old.enabled = false;
+  assert.equal((await f.finish()).transition, 'finished');
+  assert.doesNotThrow(f.validate);
+  flags.old.enabled = true;
+  assert.throws(f.validate, /VARIANT_OLD_OWNER_ENABLED/);
+});
+
 test('private Done waits for the mounted control to become visible and enabled', async () => {
   const f = await finishFixture();
   f.view.status = 'ambiguous';
@@ -571,6 +590,15 @@ test('patch variant admission requires one exact canonical owner, rollback profi
     const candidate = mods[ref.id ?? 'old'];
     return spec === undefined || isDeepStrictEqual(candidate?.attributes?.fileList,spec) ? candidate : undefined;
   }};
+  const unplanned = {...prepared,review:{required:prepared.review.required}};
+  await assert.rejects(provePrivateVariantMigration(api,args,unplanned,bindings,util), /VARIANT_REVIEW_REQUIRED/);
+  const fresh = await provePrivateVariantMigration(api,args,unplanned,
+    [{tag:'member',downloadId:'distinct-original'}],util);
+  assert.deepEqual(fresh.ownerIds, []);
+  assert.doesNotThrow(fresh.verifyBefore);
+  state.persistent.mods[gameId].late = {...old,id:'late',archiveId:'distinct-original'};
+  assert.throws(fresh.verifyBefore,/VARIANT_REVIEW_REQUIRED/);
+  delete state.persistent.mods[gameId].late;
   const admission = await provePrivateVariantMigration(api,args,prepared,bindings,util);
   assert.deepEqual(admission.ownerIds,['old']);
   admission.verifyRetained();
@@ -583,6 +611,12 @@ test('patch variant admission requires one exact canonical owner, rollback profi
   state.persistent.mods[gameId].other = {...old,id:'other'};
   assert.throws(admission.verifyBefore,/VARIANT_COLLISION_CHANGED/);
   delete state.persistent.mods[gameId].other;
+  assert.throws(admission.verifyAfter,/VARIANT_OLD_OWNER_ENABLED/);
+  state.persistent.profiles.live.modState.old.enabled = false;
+  assert.doesNotThrow(admission.verifyAfter);
+  state.settings.automation.deploy = true;
+  assert.throws(admission.verifyAfter,/VARIANT_AUTODEPLOY_ENABLED/);
+  state.settings.automation.deploy = false;
   fs.writeFileSync(path.join(stagingPath,'owner','a'),'changed');
   assert.throws(admission.verifyRetained,/TRACKED_REVIEW_STAGED_CHANGED/);
 });

@@ -167,6 +167,9 @@ candidate for the private wizard only when the launch environment sets
 `NEXUS_VORTEX_PROFILE_WITNESS_CANDIDATE` to the exact reviewed candidate ASAR
 SHA-256. An opt-in still requires a successful hash and loaded-extension
 review. Omit it on a normal launch of the unmodified stock application.
+The source release includes the patch, its input and output pins, and the
+source fixture. Qualifying another renderer build requires its own candidate
+admission and native verification before enabling profile-bound responses.
 
 The stock Pause route also clears the shared install queues and removes
 tracking for the running member. The pause promise proves neither dismissal

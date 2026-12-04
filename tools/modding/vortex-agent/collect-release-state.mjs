@@ -307,9 +307,16 @@ async function observeReleaseChain(initial, requests, call, recovery, startFallb
     && (!finish || finish.attempt.parameters.startRequestId === start.attempt.requestId
       && finish.completion.sessionId === start.completion.sessionId
       && (!recovery || finish.completion.reuseReviewSHA256 === recovery.reuseReviewSHA256))
-    && [start,finish,conflicts].filter(Boolean).every(row => root.every(key => row.completion[key] === stage.completion[key]))
-    && (!conflicts || conflicts.completion.count === 0), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+    && [start,finish,conflicts].filter(Boolean).every(row => root.every(key => row.completion[key] === stage.completion[key])),
+  'RELEASE_CAPTURE_CHAIN_DIFFERS');
   return {observed,next,time,finishRecovery,startRefusal};
+}
+
+function unresolvedConflicts(observed) {
+  const completion = observed.conflicts?.completion;
+  if (!completion || completion.count === 0) return null;
+  const {requestId,count,manifestSHA256} = completion;
+  return {requestId,count,manifestSHA256};
 }
 
 export async function inspectReleaseCapture({before, requests, finishRecovery, startFallback, call = createToolCaller()}) {
@@ -317,9 +324,12 @@ export async function inspectReleaseCapture({before, requests, finishRecovery, s
   const {observed,next,finishRecovery:verifiedRecovery,startRefusal} =
     await observeReleaseChain(snapshot,requests,call,finishRecovery,startFallback);
   const stage = observed.stage?.completion;
-  return {status:!startFallback && startRefusal ? 'start_query_refused' : next ? 'awaiting_receipt' : 'receipts_complete',
+  const conflicts = unresolvedConflicts(observed);
+  return {status:!startFallback && startRefusal ? 'start_query_refused' : next ? 'awaiting_receipt'
+    : conflicts ? 'unresolved_conflicts' : 'receipts_complete',
     completed:Object.keys(observed),
     next:next ? {step:next,requestId:requestForStep(requests,next,finishRecovery,startFallback)} : null,
+    ...(conflicts && {conflicts}),
     ...(verifiedRecovery && {finishRecovery:verifiedRecovery}),
     ...(startRefusal && (startFallback ? {startFallback:startRefusal} : {startRefusal})),
     root:stage ? {modId:stage.modId,downloadId:stage.downloadId,trackedReviewSHA256:stage.trackedReviewSHA256} : null,
@@ -422,6 +432,21 @@ export async function reviewApprovedDownloadBaseline({before,workflowId,createdD
   return ref;
 }
 
+function collectionFinishBlocker(session) {
+  if (session?.available !== true || session.present !== true) return null;
+  const {failedCount,ignoredCount} = session.counters ?? {};
+  if ([failedCount,ignoredCount].some(count => Number.isSafeInteger(count) && count > 0))
+    return 'collection_members_need_review';
+  return session.stalled === true ? 'collection_session_stalled' : null;
+}
+
+function membersReadyForFinish(session) {
+  const {totalRequired,installedCount,ignoredCount,failedCount,totalOptional} = session?.counters ?? {};
+  return session?.available === true && session.present === true && session.stalled === false
+    && Number.isSafeInteger(totalRequired) && totalRequired > 0 && installedCount === totalRequired
+    && ignoredCount === 0 && failedCount === 0 && totalOptional === 0;
+}
+
 export async function runReleaseInstallation({before, requests, root, deployment, after, reuseReviewSHA256, finishRecovery,
     startFallback, restartConfirmed = false,
     call = createToolCaller(), takeSnapshot = collectReleaseState}) {
@@ -453,6 +478,8 @@ export async function runReleaseInstallation({before, requests, root, deployment
     saveReceipt(path.join(dir,'RELEASE-INSTALL-PLAN.json'), {before,requests,root});
     if (!startFallback && startRefusal) return {...result('start_query_refused',observed,next),startRefusal};
     if (next === null) {
+      const conflicts = unresolvedConflicts(observed);
+      if (conflicts) return {...result('unresolved_conflicts',observed,next),conflicts};
       if (!expected || !after && deployment.snapshot) return result('conflicts_verified',observed,next);
       const validate = async ref => {
         const {snapshot} = await checkReviewedDeployment(ref,initial,expected,Date.parse(observed.conflicts.completion.at));
@@ -532,23 +559,36 @@ export async function runReleaseInstallation({before, requests, root, deployment
     if (next === 'deploy' && count === null) return result('deployment_readiness_unavailable',observed,next);
     if (next === 'finish') {
       const {collectionSession, renderer} = activity ?? {};
-      const counts = collectionSession?.counters;
-      if (collectionSession?.available !== true || collectionSession.present !== true || collectionSession.stalled !== false
-        || count !== 0 || renderer?.prompts?.done !== true
-        || !(counts?.totalRequired > 0 && counts.installedCount === counts.totalRequired
-          && counts.ignoredCount === 0 && counts.failedCount === 0 && counts.totalOptional === 0))
-        return result('waiting_for_members',observed,next);
       pins = {...pins,startRequestId:observed.start.attempt.requestId,sessionId:observed.start.completion.sessionId};
-      const diagnosis = await call('diagnose_collection_install', {...scope,collectionModId:root.modId,limit:20});
+      if (collectionSession?.available !== true || count === null)
+        return result('finish_observation_unavailable',observed,next);
+      if (!collectionFinishBlocker(collectionSession)) {
+        if (!membersReadyForFinish(collectionSession)) return result('waiting_for_members',observed,next);
+        if (renderer?.prompts?.done !== true) return result('waiting_for_done_control',observed,next);
+      }
+      let diagnosis;
+      try { diagnosis = await call('diagnose_collection_install', {...scope,collectionModId:root.modId,limit:20}); }
+      catch { return result('finish_observation_unavailable',observed,next); }
       const review = diagnosis?.privateReview;
-      if (diagnosis?.status !== 'observed' || diagnosis.sessionId !== pins.sessionId
-        || (review && review.startRequestId !== pins.startRequestId))
-        return result('waiting_for_members',observed,next);
-      if (review?.archiveMismatchCount > 0 && finishReview === undefined)
+      const currentCount = diagnosis?.dialogQueue?.count;
+      if (diagnosis?.status !== 'observed' || diagnosis.nativeEffects !== false
+        || diagnosis.gameId !== scope.gameId || diagnosis.profileId !== scope.profileId
+        || diagnosis.collectionModId !== root.modId || diagnosis.sessionId !== pins.sessionId
+        || diagnosis.collectionSession?.available !== true || diagnosis.collectionSession.present !== true
+        || review?.startRequestId !== pins.startRequestId || !Number.isSafeInteger(currentCount) || currentCount < 0)
+        return result('finish_observation_unavailable',observed,next);
+      if (currentCount > 0) return result('dialog_pending',observed,next);
+      const blocker = collectionFinishBlocker(diagnosis.collectionSession);
+      if (blocker) return {...result(blocker,observed,next),diagnosis};
+      if (!membersReadyForFinish(diagnosis.collectionSession)) return result('waiting_for_members',observed,next);
+      if (!Number.isSafeInteger(review.archiveMismatchCount) || review.archiveMismatchCount < 0
+        || typeof review.postprocessRequired !== 'boolean') return result('finish_observation_unavailable',observed,next);
+      if (review.archiveMismatchCount > 0 && finishReview === undefined)
         return {...result('reuse_review_required',observed,next),privateReview:review};
-      if (review?.doneControlReady === false) return result('waiting_for_done_control',observed,next);
+      if (review.doneControlReady !== true) return result('waiting_for_done_control',observed,next);
+      if ((review.postprocessRequired || finishReview !== undefined) && review.postprocessVerified !== true)
+        return result('waiting_for_postprocess',observed,next);
       if (finishReview !== undefined) {
-        if (review?.postprocessVerified !== true) return result('waiting_for_postprocess',observed,next);
         pins.reuseReviewSHA256 = finishReview;
         intent.reuseReviewSHA256 = finishReview;
       }
@@ -595,6 +635,7 @@ export async function finalizeReleaseCapture({before, after, requests, finishRec
   need(next === null, 'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
   need(observed.conflicts.completion.manifestSHA256 === final.disk.manifestSHA256
     && time <= Date.parse(final.atUTC), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+  need(!unresolvedConflicts(observed), 'RELEASE_CAPTURE_UNRESOLVED_CONFLICTS');
   const unrelated = state => state.raw.profiles.filter(profile => profile.id !== context.profileId);
   need(same(unrelated(initial.state), unrelated(final.state)) && same(initial.state.otherGames,final.state.otherGames)
     && same(initial.state.automation,final.state.automation), 'RELEASE_CAPTURE_COLLATERAL_CHANGE');

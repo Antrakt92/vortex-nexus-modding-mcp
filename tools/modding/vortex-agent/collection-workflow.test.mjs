@@ -243,6 +243,19 @@ test('workflow waits on bounded progress cursors without inventing a native effe
   assert.equal(reads,2);
 });
 
+test('workflow returns a required-member diagnosis without polling native progress', async t => {
+  const f = fixture(t);
+  const {workflowId} = await f.registration();
+  const blocked = {status:'collection_members_need_review',next:{step:'finish'},
+    diagnosis:{issues:[{memberKey:'requires_exact',issue:'failed'}]}};
+  let runs = 0;
+  const result = await runCollectionWorkflow({workflowId,workspace:f.workspace,
+    run:async () => {runs++;return blocked;},
+    call:async name => {assert.equal(name,'health');return f.health;}});
+  assert.deepEqual(result,{...blocked,workflowId});
+  assert.equal(runs,1);
+});
+
 test('a replaced expected deployment pin does not allocate or dispatch an approved download', async t => {
   const f = fixture(t);
   const {workflowId} = await f.registration({...f.plan,downloadApprovals:['tag']});
