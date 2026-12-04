@@ -102,12 +102,19 @@ test('completion schema retains old operations and includes exact wizard transit
   const f=fixture(); f.extension.register(f.server,f.api);
   const status=f.tools.get('advance_collection_wizard').config.outputSchema;
   assert.equal(status.kind,'strictObject');
-  assert.deepEqual(Array.from(status.value.operation.value),['install_download','install_local_archive','set_mods_enabled','deploy_mods','download_nexus','advance_collection_wizard','respond_collection_dialog','advance_collection_update_prompt','respond_native_dialog','stage_reviewed_collection','start_reviewed_private_collection','finish_reviewed_private_collection','refresh_private_collection_conflicts']);
+  assert.deepEqual(Array.from(status.value.operation.value),['install_download','install_local_archive','set_mods_enabled','deploy_mods','download_nexus','advance_collection_wizard','respond_collection_dialog','advance_collection_update_prompt','respond_native_dialog','stage_reviewed_collection','start_reviewed_private_collection','finish_reviewed_private_collection','refresh_private_collection_conflicts','retire_reviewed_collection']);
   for(const key of ['archiveId','collectionId','revisionId','revisionNumber','action','transition','nativeTransitionVerified']) {
     assert.equal(status.value[key].constraints.optional,true,key);
   }
   assert.deepEqual(Array.from(status.value.transition.value),['started','finished']);
   assert.equal(status.value.nativeTransitionVerified.value,true);
+  const retirement=f.tools.get('retire_reviewed_collection').config;
+  assert.equal(retirement.annotations.destructiveHint,true);
+  for(const key of ['modId','expectedRootSHA256','keeperSHA256'])
+    assert.equal(retirement.inputSchema.value[key].kind,'string');
+  for(const key of ['rootRemoved','memberModsPreserved','memberDownloadsPreserved','profilesPreserved',
+    'settingsPreserved','deploymentManifestPreserved'])
+    assert.equal(status.value[key].value,true,key);
   assert.equal(status.value.diskDeploymentVerified.value,false);
   assert.equal(f.tools.get('deploy_mods').config.outputSchema,status);
 });

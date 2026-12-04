@@ -623,7 +623,9 @@ if (input.wizardProbe) {
       assert.equal(before.file, path.join(root, 'private-stage-before/RELEASE-STATE-AND-DISK.json'));
       assert.equal(fixtureFile(before.file), before.sha256);
       assert.equal(fixtureFile(candidate.path), candidate.sha256);
-      assert.equal(fixtureFile(path.join(root, 'downloads/cyberpunk2077', modId + '.zip')), candidate.sha256);
+      const managedArchive = path.join(root, 'downloads/cyberpunk2077', modId + '.zip');
+      if (probe.privateStage.retirement) assert.equal(fs.existsSync(managedArchive), false);
+      else assert.equal(fixtureFile(managedArchive), candidate.sha256);
       assert.equal(fixtureFile(path.join(root, 'local-state/vortex-agent-build/collection-review', trackedReviewSHA256 + '.json')),
         trackedReviewSHA256);
       assert.deepEqual(snapshot.candidate, candidate);
@@ -655,7 +657,22 @@ if (input.wizardProbe) {
       assert.equal(completion.enabled, false);
       assert.equal(fs.existsSync(path.join(root, stem + requestId + '.failed.json')), false);
       assert.equal(stagedRecipe.path, path.join(root, 'staging', modId, 'collection.json'));
-      assert.equal(fixtureFile(stagedRecipe.path), recipeSHA256);
+      if (probe.privateStage.retirement) {
+        const { retireRequestId, keeper, result:retired } = event('required-wizard-private-retirement-verified');
+        assert.equal(fs.existsSync(path.dirname(stagedRecipe.path)), false);
+        assert.equal(keeper, path.join(root, 'local-state/vortex-agent-build/collection-retirement-keepers', candidate.sha256 + '.zip'));
+        assert.equal(fixtureFile(keeper), candidate.sha256);
+        assert.equal(retireRequestId, input.runId + '_private_retire');
+        const retiredAttempt = read(stem + retireRequestId + '.attempt.json');
+        const retiredCompletion = read(stem + retireRequestId + '.completion.json');
+        assert.ok(receipts.validAttempt(retiredAttempt) && receipts.validCompletion(retiredCompletion, retiredAttempt));
+        assert.equal(retiredCompletion.operation, 'retire_reviewed_collection');
+        assert.equal(retiredCompletion.modId, modId);
+        assert.equal(retiredCompletion.keeperSHA256, candidate.sha256);
+        assert.equal(retiredCompletion.rootArchiveRemoved, true);
+        assert.equal(retired.requestId, retireRequestId);
+        assert.equal(fs.existsSync(path.join(root, stem + 'unresolved.json')), false);
+      } else assert.equal(fixtureFile(stagedRecipe.path), recipeSHA256);
       if (probe.privateStage.releaseStatusRequired) {
         const { planSHA256, status } = event('required-wizard-private-release-status');
         const plan = read('release-chain-plan.json');
@@ -1012,6 +1029,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(input.wizardProbe?.releaseStateProbe ? ['authenticated release state matches the native installed collection and member records after Done'] : []),
   ...(input.wizardProbe?.releaseCaptureProbe ? ['combined native and physical release snapshot survives loss of its original response'] : []),
   ...(input.wizardProbe?.privateStage ? ['private native staging rejects a changed state digest and durably binds the exact before snapshot'] : []),
+  ...(input.wizardProbe?.privateStage?.retirement ? ['stock Remove collection retired only the disabled root and its own archive with exact keeper and retained member state'] : []),
   ...(input.wizardProbe?.privateStage?.restart ? ['new stock renderer reconciles the private stage and verifies the disabled root from the original release plan'] : []),
   ...(input.wizardProbe?.privateStage?.lifecycle ? ['private stock Start, Done, deployment and conflict scan complete the same pinned release chain'] : []),
   ...(patchEvidence ? ['stock owned binary patches: original bytes, native postprocessing and complete independent staging/manifest/game observations']

@@ -33,6 +33,7 @@
     "conflict-refresh.cjs",
     "conflict-refresh-witness.cjs",
     "private-collection-stage.cjs",
+    "private-collection-retirement.cjs",
     "private-collection-vote.cjs",
     "collection-wizard-policy.cjs",
     "collection-wizard-host.cjs",

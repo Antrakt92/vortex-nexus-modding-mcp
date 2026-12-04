@@ -422,6 +422,10 @@ function createOperations(api, actions, selectors, options = {}) {
       return result;
       }).then(result => { wizard.committed?.(args); return result; });
     },
+    retire_reviewed_collection: args => mutate('retire_reviewed_collection', args, (effect, beforeCompletion) => {
+      insist(typeof options.privateCollectionRetire === 'function', 'COLLECTION_RETIRE_CONTROLLER_UNAVAILABLE');
+      return options.privateCollectionRetire(args, effect, beforeCompletion);
+    }),
     stage_reviewed_collection: args => mutate('stage_reviewed_collection', args, (effect, beforeCompletion) => {
       insist(typeof options.privateCollectionStage === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionStage(args, effect, beforeCompletion,

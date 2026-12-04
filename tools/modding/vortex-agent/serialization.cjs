@@ -4,7 +4,7 @@ const { validDownloadId } = require('./download-identity.cjs');
 const { PHASES, STATES, REASONS, WAITS } = require('./install-diagnostics.cjs');
 const { SCHEMA: ASSESSMENT_SCHEMA, STATUSES: ASSESSMENT_STATUSES, REASONS: ASSESSMENT_REASONS } = require('./installed-candidate-assessment.cjs');
 const { VERIFICATION } = require('./receipts.cjs');
-const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts']);
+const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection']);
 const URI = /\b(?:[a-z][a-z0-9+.-]*:\/\/|[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/]))[^\s"'<>]+/gi;
 const PATH_FIELD = /^(?:game|staging|download)Path$/;
 const COLLECTION_MEMBER_STATES = ['installed', 'failed', 'ignored', 'pending', 'downloading', 'downloaded', 'installing', 'optional'];
@@ -244,7 +244,7 @@ function operational(kind, trail) {
   if (kind === 'parameters') {
     if (trail.length === 2 && trail[0] === 'releaseBaseline'
         && ['candidateSHA256','manifestSHA256','stateSHA256'].includes(trail[1])) return 'sha256';
-    if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256'].includes(trail[0])) return 'sha256';
+    if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'startRequestId') return 'requestId';
     if (trail.length === 1 && trail[0] === 'sessionId') return 'dialogIdentity';
     if (trail.length === 1 && trail[0] === 'archivePath') return 'absolutePath';
@@ -260,7 +260,7 @@ function operational(kind, trail) {
   }
   if (kind === 'receipt' || kind === 'operation_status' || OPERATIONS.has(kind)) {
     if (trail.length === 1 && trail[0] === 'verificationRequired') return 'verificationRequired';
-    if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256'].includes(trail[0])) return 'sha256';
+    if (trail.length === 1 && ['trackedReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'oldModIds') return 'dialogOldModIds';
     if (trail.length === 2 && trail[0] === 'oldModIds' && /^\d+$/.test(trail[1])) return 'modId';
     if (trail[0] === 'parameters') return operational('parameters', trail.slice(1));

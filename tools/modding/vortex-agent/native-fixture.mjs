@@ -229,7 +229,10 @@ async function main() {
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
   const privateLifecycleProbe = process.argv.includes('--wizard-private-lifecycle-probe');
   const privateRestartProbe = privateLifecycleProbe || process.argv.includes('--wizard-private-restart-probe');
-  const privateStageProbe = privateRestartProbe || process.argv.includes('--wizard-private-stage-probe');
+  const privateRetirementProbe = process.argv.includes('--wizard-private-retirement-probe');
+  must(!privateRetirementProbe || hostVersion === '2.11.0' && !privateRestartProbe,
+    'PRIVATE_RETIREMENT_REQUIRES_STOCK_211_STAGING_WITHOUT_ACTIVATION');
+  const privateStageProbe = privateRestartProbe || privateRetirementProbe || process.argv.includes('--wizard-private-stage-probe');
   const releaseCaptureProbe = privateStageProbe || process.argv.includes('--wizard-release-capture-probe');
   const releaseStateProbe = releaseCaptureProbe || process.argv.includes('--wizard-release-state-probe');
   must(!releaseStateProbe || wizardProbe && !skipOptional && !patchProbe,
@@ -453,8 +456,9 @@ async function main() {
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
       input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256,
         releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {}),
-        ...(privateLifecycleProbe ? {lifecycle:{modId:source.modId,fileId:source.fileId,archiveName:packages[0].archiveName,
-          archiveBytes:original.length,archiveSHA256:sha(original),md5:source.md5}} : {})};
+        ...(privateRetirementProbe || privateLifecycleProbe ? {[privateRetirementProbe ? 'retirement' : 'lifecycle']:
+          {modId:source.modId,fileId:source.fileId,archiveName:packages[0].archiveName,
+            archiveBytes:original.length,archiveSHA256:sha(original),md5:source.md5}} : {})};
     }
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
   const plugins = path.join(input.userData, 'plugins'), driver = path.join(plugins, 'native-agent-fixture'); fs.mkdirSync(driver, { recursive: true });

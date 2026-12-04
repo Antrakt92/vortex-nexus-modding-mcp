@@ -100,7 +100,7 @@ and `revisionNumber`, and two distinct saved IDs, `startRequestId` and
 `doneRequestId`. Use the same reviewed digest as the lower-level wizard
 when it requires `trackedReviewSHA256`. The default call validates the
 request offline. Set `apply: true` for an authorized install, with an
-optional observation window `waitMs` (1–90 seconds, default 45).
+optional observation window `waitMs` (1â€“90 seconds, default 45).
 
 The bridge waits for the fixed stock controls and checks the collection and
 profile before calling the guarded actions. If the matching Install Now prompt
@@ -342,6 +342,44 @@ the next question after each verified dismissal. This standard choice does not
 require asking the user again. An unfamiliar question or a held readiness result
 requires diagnosis; it does not authorize replaying the installation.
 
+
+## Retire an obsolete private collection root
+
+Use `retire_reviewed_collection` on stock Vortex 2.11.0 for one explicitly
+approved obsolete private root at a time. This is separate from changing
+the game's profile selection, removing member mods or updating old rules.
+The stock previous-version check reads old collection rules even when their
+roots are disabled.
+
+1. Read `health`, check the active profile and exact filesystem identities,
+   then use `read_mod_lifecycle` and `read_mod_record_fingerprints` for the
+   root. Establish rollback inputs and the absence of other consumers. The
+   root must be disabled in every profile before removal.
+2. Keep the original ZIP as an ordinary file at
+   `collection-retirement-keepers/<keeperSHA256>.zip` under the runtime
+   `local-state/vortex-agent-build`. Retain the recipe and all patch assets.
+   The adapter checks the complete staged root against the keeper. If the
+   root archive is still tracked, the managed archive must match the keeper
+   and belong only to that root.
+3. Supply the live write context, exact `modId`, `expectedRootSHA256` from the
+   record fingerprint, `keeperSHA256`, and a fresh `requestId`. The admitted
+   stock Remove collection action keeps both destructive member options
+   false. Stock Vortex removes the root and may remove its own tracked ZIP.
+   Unfinished referenced downloads, incoming requires, a conflicting
+   dialog or a deployed root stop the operation.
+4. Save the original completion receipt. The adapter checks the exact root
+   and its managed archive are absent, other mod/download records and
+   profile/settings state are preserved, and the deployment manifest file
+   is unchanged. Check the actual deployed files and rollback evidence
+   independently. If the request becomes uncertain, reconcile its original
+   ID before any new mutation and retain the original keeper.
+
+This route is limited to complete, non-workshop, private collection roots.
+Keep an exclusive Vortex window from preflight through readback. The paired
+stock-host fixture adds `--wizard-private-retirement-probe` to the required
+wizard fixture. It stages a disabled private root, performs the real Vortex
+removal, and independently compares the retained keeper, member deployment
+and ordinary Vortex state.
 
 ## Start a staged private collection
 

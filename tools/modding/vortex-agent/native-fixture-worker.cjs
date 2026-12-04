@@ -426,8 +426,8 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
   if (probe.releaseCaptureProbe) {
     boundary();
     const privateProbe = probe.privateStage;
-    if (privateProbe?.lifecycle) {
-      const source = privateProbe.lifecycle;
+    if (privateProbe?.lifecycle || privateProbe?.retirement) {
+      const source = privateProbe.lifecycle || privateProbe.retirement;
       const member = state().persistent.mods[G][verifiedMembers[0].memberModId];
       const file = state().persistent.downloads.files[member.archiveId];
       must(file?.state === 'finished' && file.size === source.archiveBytes && file.fileMD5 === source.md5
@@ -439,11 +439,13 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
         api.store.dispatch(actions.setDownloadModInfo(member.archiveId,key,value));
       for (const [key,value] of Object.entries({...fixtureIds,fileMD5:source.md5,source:'nexus'}))
         api.store.dispatch(actions.setModAttribute(G,member.id,key,value));
-      const requestId = input.runId + '_disable_public_fixture_root';
-      await rpc(token,'set_mods_enabled',{...context,requestId,modIds:[modId],enabled:false});
-      const confirmed = await rpc(token,'reconcile_operation',{requestId});
-      must(confirmed.terminalOperationVerified === true && confirmed.completion.enabled === false,
-        'FIXTURE_PUBLIC_ROOT_DISABLE_UNVERIFIED');
+      if (privateProbe.lifecycle) {
+        const requestId = input.runId + '_disable_public_fixture_root';
+        await rpc(token,'set_mods_enabled',{...context,requestId,modIds:[modId],enabled:false});
+        const confirmed = await rpc(token,'reconcile_operation',{requestId});
+        must(confirmed.terminalOperationVerified === true && confirmed.completion.enabled === false,
+          'FIXTURE_PUBLIC_ROOT_DISABLE_UNVERIFIED');
+      }
       note('private-release-fixture-original-prepared',{archiveId:member.archiveId,memberModId:member.id,
         archiveSHA256:source.archiveSHA256,sha256:verifiedMembers[0].staged.sha256});
     }
@@ -523,6 +525,23 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
         && status.root.downloadId === observed.completion.downloadId && status.replayAllowed === false,
       'WIZARD_PRIVATE_RELEASE_STATUS_UNVERIFIED');
       note('required-wizard-private-release-status', {planSHA256, status});
+      if (privateProbe.retirement) {
+        const keepers = contained(path.join(path.dirname(input.adapterReceipts), 'collection-retirement-keepers'));
+        fs.mkdirSync(keepers);
+        const keeper = contained(path.join(keepers, candidate.sha256 + '.zip'));
+        fs.copyFileSync(candidate.path, keeper, fs.constants.COPYFILE_EXCL);
+        const fingerprint = await rpc(token, 'read_mod_record_fingerprints', { ...scope, modIds:[privateModId] });
+        const retireRequestId = input.runId + '_private_retire';
+        const result = await rpc(token, 'retire_reviewed_collection', { ...context, modId:privateModId,
+          expectedRootSHA256:fingerprint.records[0].recordDigest, keeperSHA256:candidate.sha256, requestId:retireRequestId });
+        const reconciled = await rpc(token, 'reconcile_operation', { requestId:retireRequestId });
+        must(result.rootRemoved && result.rootArchiveRemoved && result.memberModsPreserved
+          && result.memberDownloadsPreserved && result.profilesPreserved && result.settingsPreserved
+          && reconciled.terminalOperationVerified && sha(manifestFile) === before.releaseBaseline.manifestSHA256
+          && fs.existsSync(stagedRecipe.path) === false && sha(keeper) === candidate.sha256,
+        'WIZARD_PRIVATE_RETIREMENT_UNVERIFIED');
+        note('required-wizard-private-retirement-verified', { retireRequestId, keeper, result });
+      }
     }
     verifyPlanClientSources();
     boundary();

@@ -8,6 +8,7 @@ const control = require('./vortexControl');
 const { createOperations, safe } = require('./guard.cjs');
 const { getCollectionWizardController } = require('./collection-wizard-controller.cjs');
 const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
+const { createPrivateCollectionRetirement } = require('./private-collection-retirement.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
 const { createPrivateCollectionStart, preparePrivateCollectionActivation, finishPrivateCollection } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
@@ -51,6 +52,8 @@ function register(server, api, options = {}) {
   const catalog = catalogFromDisk(util);
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
   const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, updatePrompt,
+    privateCollectionRetire: (...args) => createPrivateCollectionRetirement(api, selectors, util,
+      createWizardHostAdmission(api, util, { requiredBundledWizard: true }))(...args),
     privateCollectionStage: (...args) => createPrivateCollectionStage(api,
       createWizardHostAdmission(api, util, { requiredBundledWizard: true }), undefined,
       input => readCollectionReleaseState(api, selectors, input))(...args),
@@ -100,7 +103,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const status = z.strictObject({ protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
@@ -115,6 +118,11 @@ function register(server, api, options = {}) {
     action: z.enum(['install_now', 'done', 'finish_without_optionals', 'update_current_profile', 'download_update', 'cancel', 'ignore_dependencies']).optional(), transition: z.enum(['started', 'finished']).optional(),
     nativeTransitionVerified: z.literal(true).optional(),
     trackedReviewSHA256: pins.sha256.optional(),
+    expectedRootSHA256: pins.sha256.optional(), keeperSHA256: pins.sha256.optional(),
+    rootRemoved: z.literal(true).optional(), rootArchiveRemoved: z.boolean().optional(),
+    memberModsPreserved: z.literal(true).optional(), memberDownloadsPreserved: z.literal(true).optional(),
+    profilesPreserved: z.literal(true).optional(), settingsPreserved: z.literal(true).optional(),
+    deploymentManifestPreserved: z.literal(true).optional(),
     manifestSHA256: pins.sha256.optional(), count: z.number().int().nonnegative().optional(),
     hasUnsolvedConflicts: z.boolean().optional(), recalculationVerified: z.literal(true).optional(),
     gameId: id.optional(), profileId: id.optional(), dialogId: id.optional(), sessionId: z.string().min(1).max(512).optional(),
@@ -178,12 +186,12 @@ function register(server, api, options = {}) {
     'Find mod rules that explicitly refer to this mod ID or ID hint. Before changing an installed mod, use read_mod_lifecycle for native requires matches including collection file and tag references, usage in other profiles, and archive references.');
   add('read_mod_lifecycle', { gameId: id.optional(), modIds: z.array(id).min(1).max(20) },
     a => readModLifecycle(api, selectors, util, a), false,
-    'Before preparing installation, update or removal helpers, inspect 1–20 exact installed mod IDs in one bounded state read: usage in every game profile including pending removal, native requires matches including collection file references, and archive references across games. No filesystem scan or mutation. Missing native matcher or exceeded limits fails closed. Metadata only; never authorizes installation/removal or proves deployed bytes.');
+    'Before preparing installation, update or removal helpers, inspect 1â€“20 exact installed mod IDs in one bounded state read: usage in every game profile including pending removal, native requires matches including collection file references, and archive references across games. No filesystem scan or mutation. Missing native matcher or exceeded limits fails closed. Metadata only; never authorizes installation/removal or proves deployed bytes.');
   add('read_mod_record_fingerprints', {gameId:id,profileId:id,modIds:z.array(id).min(1).max(20),
     ruleOrderBaselines:z.array(z.strictObject({modId:id,
       ruleElementDigests:z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(4096)})).max(20).optional()},
     a=>readModRecordFingerprints(api,selectors,a),false,
-    'Read exact hashes for 1–20 installed native mod metadata records, hashed field keys/values and ordered/multiset rule fingerprints. No raw metadata values, files, mutation or compatibility claim. A rules-permutation fingerprint preserves every other record field; compare it to an independently retained baseline.');
+    'Read exact hashes for 1â€“20 installed native mod metadata records, hashed field keys/values and ordered/multiset rule fingerprints. No raw metadata values, files, mutation or compatibility claim. A rules-permutation fingerprint preserves every other record field; compare it to an independently retained baseline.');
   add('assess_installed_candidates', {gameId:id,profileId:id,collectionModId:id,
     expectedRevisionId:z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     comparisons:z.array(z.strictObject({oldModId:id,candidateModId:id,
@@ -207,6 +215,9 @@ function register(server, api, options = {}) {
     'Read a bounded collection progress and front native-dialog queue and renderer marker snapshot, or wait for its change using afterCursor. Collection counters, stall, queue and modal markers are observational. Read the dedicated wizard or update prompt before responding. Read the exact native dialog and reconcile original request IDs before any guarded response or retry. No profile switch, dialog response or deployment proof.');
   add('read_collection_wizard', {}, () => wizard.readiness(), false,
     'Read source-admitted collection wizard readiness and exact collection identity. No action, installation or deployment proof.');
+  add('retire_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    expectedRootSHA256: pins.sha256, keeperSHA256: pins.sha256 }, operations.retire_reviewed_collection, true,
+    'Remove one exact obsolete disabled private Cyberpunk collection root in stock Vortex 2.11.0 using the native Remove collection prompt. Preserves member mods and downloads. Can remove the root archive after matching the verified keeper. Requires explicit authorization, root fingerprints and a durable request ID.');
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     trackedReviewSHA256: pins.sha256,
     releaseBaseline:z.strictObject({candidateSHA256:pins.sha256,manifestSHA256:pins.sha256,
