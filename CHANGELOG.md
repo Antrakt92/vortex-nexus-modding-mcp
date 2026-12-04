@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.16.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.16.0) | 2026-12-04 | Read-only host activity, stronger Vortex receipts, and safer recovery |
 | [0.15.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.15.0) | 2026-12-03 | Live mod-plan preflight and stalled collection diagnosis |
 | [0.14.2](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.2) | 2026-12-02 | Reliable collection completion, bounded diagnostics, and safer Windows adapter upgrades |
 | [0.14.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.1) | 2026-12-02 | More reliable MCP disconnect handling, collection recovery, and adapter builds |
@@ -28,6 +29,33 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.16.0 — 2026-12-04
+
+### Added
+
+- `read_native_host_activity` reports tracked tools, mod activity and deployment
+  state for the requested profile, plus the observed native temp directory.
+  An empty result can omit work waiting for a native lock. The tool grants no
+  shutdown permission.
+- Prepare an inactive tracked Nexus read-capture helper for official Vortex
+  2.11.0. It records the attempt before metadata lookup and hashes the result
+  evidence for reconciliation. The reviewed close receipt and deadline bind
+  materialization; tracked Nexus installation still needs separate approval
+  and native verification.
+
+### Fixed
+
+- Recheck original and imported ZIP file generations at receipt publication.
+  Publish completed receipts in the same renderer turn as the final check.
+- Preserve collection activity cursors, diagnostic IDs and next-read names
+  when they overlap a public display name. Credential protection still applies.
+- Read mod inventory and installation states from one snapshot. Count both
+  supported game-domain forms when projecting collection downloads.
+- Match the native previous-version dependency check's handling of ignored
+  rules. Refuse an expired or interrupted capture before repeating native reads.
+- Publish bootstrap directories and recovery snapshots without replacing an
+  existing destination. A failed snapshot write leaves the same label available.
 
 ## 0.15.0 — 2026-12-03
 
