@@ -173,6 +173,12 @@ function operational(kind, trail) {
     if (trail[0] === 'cursor') return 'collectionActivityCursor';
     if (trail[0] === 'status') return 'collectionActivityStatus';
   }
+  if (kind === 'read_private_collection_start' && trail.length === 1) {
+    if (trail[0] === 'status') return 'privateStartReadiness';
+    if (trail[0] === 'trackedReviewSHA256') return 'sha256';
+    if (trail[0] === 'stageRequestId') return 'requestId';
+    if (['gameId','profileId','modId','downloadId'].includes(trail[0])) return trail[0];
+  }
   if (kind === 'diagnose_collection_install') {
     if (trail.length === 1) {
       if (['gameId', 'profileId'].includes(trail[0])) return trail[0];
@@ -251,7 +257,7 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'releaseBaseline'
         && ['candidateSHA256','manifestSHA256','stateSHA256'].includes(trail[1])) return 'sha256';
     if (trail.length === 1 && ['trackedReviewSHA256','reuseReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256'].includes(trail[0])) return 'sha256';
-    if (trail.length === 1 && trail[0] === 'startRequestId') return 'requestId';
+    if (trail.length === 1 && ['startRequestId','stageRequestId'].includes(trail[0])) return 'requestId';
     if (trail.length === 1 && trail[0] === 'sessionId') return 'dialogIdentity';
     if (trail.length === 1 && trail[0] === 'archivePath') return 'absolutePath';
     if (trail.length === 1 && ['gameId', 'profileId', 'requestId', 'downloadId', 'sha256'].includes(trail[0])) return trail[0];
@@ -266,7 +272,7 @@ function operational(kind, trail) {
   }
   if (kind === 'receipt' || kind === 'operation_status' || OPERATIONS.has(kind)) {
     if (trail.length === 1 && trail[0] === 'verificationRequired') return 'verificationRequired';
-    if (trail.length === 1 && trail[0] === 'startRequestId') return 'requestId';
+    if (trail.length === 1 && ['startRequestId','stageRequestId'].includes(trail[0])) return 'requestId';
     if (trail.length === 1 && ['trackedReviewSHA256','reuseReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'oldModIds') return 'dialogOldModIds';
     if (trail.length === 2 && trail[0] === 'oldModIds' && /^\d+$/.test(trail[1])) return 'modId';
@@ -311,6 +317,8 @@ function operational(kind, trail) {
 function validOperational(type, value) {
   if (type === 'collectionActivityCursor') return typeof value === 'string' && validOperational('sha256', value);
   if (type === 'collectionActivityStatus') return ['snapshot', 'changed', 'timeout'].includes(value);
+  if (type === 'privateStartReadiness') return ['ready', 'pending', 'dialog_pending', 'restart_required',
+    'source_unavailable', 'unavailable'].includes(value);
   if (type === 'collectionDiagnosisStatus') return ['observed', 'idle', 'unavailable'].includes(value);
   if (type === 'collectionDiagnosisId') return value === null || (typeof value === 'string' && value.length <= 512
     && /^[^\x00-\x1f\x7f\\/<>:]+$/.test(value));
@@ -457,7 +465,7 @@ function safe(value, api, kind = 'display', additionalCredentials = []) {
       return [...item];
     }
     if(type&&['modFPRecords','modFPRecord','modFPFields','modFPRules','modFPBaselineOrder'].includes(type))insist(validOperational(type,item),'OPERATIONAL_VALUE_NOT_CURATED');
-    else if (type && (type === 'verificationRequired' || type.startsWith('wizard') || type.startsWith('nativeDialog')
+    else if (type && (type === 'verificationRequired' || type === 'privateStartReadiness' || type.startsWith('wizard') || type.startsWith('nativeDialog')
       || type.startsWith('modFP') || type.startsWith('collectionActivity') || type.startsWith('collectionDiagnosis'))) {
       insist(validOperational(type, item), 'OPERATIONAL_VALUE_NOT_CURATED');
       insist(![...credentials].some(secret => String(item).includes(secret)), 'OPERATIONAL_SECRET_OVERLAP');

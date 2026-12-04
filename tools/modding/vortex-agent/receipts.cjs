@@ -28,7 +28,7 @@ function validParameters(a, operation) {
     : operation === 'stage_reviewed_collection'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'trackedReviewSHA256', 'releaseBaseline']
     : operation === 'start_reviewed_private_collection'
-    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256']
+    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'stageRequestId']
     : operation === 'refresh_private_collection_conflicts'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'manifestSHA256']
     : operation === 'retire_reviewed_collection'
@@ -51,6 +51,8 @@ function validParameters(a, operation) {
       && /^[a-f0-9]{64}$/.test(a.releaseBaseline[key]))) return false;
   }
   if (['start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'pause_collection_install'].includes(operation) && !validDownloadId(a.downloadId)) return false;
+  if (operation === 'start_reviewed_private_collection' && a.stageRequestId !== undefined
+    && (!requestId(a.stageRequestId) || a.stageRequestId.toLowerCase() === a.requestId.toLowerCase())) return false;
   if (operation === 'refresh_private_collection_conflicts' && !(typeof a.manifestSHA256 === 'string'
     && /^[a-f0-9]{64}$/.test(a.manifestSHA256))) return false;
   if (operation === 'retire_reviewed_collection' && !(a.gameId === 'cyberpunk2077' && typeof a.modId === 'string'
@@ -108,8 +110,9 @@ function validCompletion(value, attempt) {
     && value.enabled === false && value.installedRecordVerified === true
     && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified >= 1 && value.payloadFilesVerified <= 4096;
   if (value.operation === 'start_reviewed_private_collection') return keys(value, [...fields, 'modId', 'downloadId',
-    'trackedReviewSHA256', 'sessionId', 'started', 'rejectedUnaddressableVote', 'requiredCount', 'installationCompleted'])
+    'trackedReviewSHA256', 'sessionId', 'started', 'rejectedUnaddressableVote', 'requiredCount', 'installationCompleted', 'stageRequestId'])
     && value.modId === a.modId && value.downloadId === a.downloadId && value.trackedReviewSHA256 === a.trackedReviewSHA256
+    && value.stageRequestId === a.stageRequestId
     && dialogIdentity(value.sessionId) && value.started === true && value.rejectedUnaddressableVote === true
     && value.installationCompleted === false && Number.isSafeInteger(value.requiredCount)
     && value.requiredCount >= 1 && value.requiredCount <= 512;

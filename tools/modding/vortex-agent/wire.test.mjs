@@ -164,7 +164,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints',
-      'retire_reviewed_collection', 'pause_collection_install',
+      'retire_reviewed_collection', 'pause_collection_install', 'read_private_collection_start',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
     const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;
@@ -172,6 +172,12 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(finishSchema.required.includes('reuseReviewSHA256'), false);
     const pauseSchema = list.tools.find(tool => tool.name === 'pause_collection_install').inputSchema;
     assert.equal(Object.hasOwn(pauseSchema.properties, 'reuseReviewSHA256'), false);
+    const stagedStart = list.tools.find(tool => tool.name === 'read_private_collection_start');
+    assert.equal(stagedStart.annotations.readOnlyHint, true);
+    assert.equal(stagedStart.inputSchema.required.includes('stageRequestId'), true);
+    const startSchema = list.tools.find(tool => tool.name === 'start_reviewed_private_collection').inputSchema;
+    assert.equal(startSchema.properties.stageRequestId.type, 'string');
+    assert.equal(startSchema.required.includes('stageRequestId'), false);
     const observe = async args => JSON.parse((await call('tools/call',
       {name:'wait_for_collection_activity', arguments:{gameId:'cyberpunk2077',profileId:'p',...args}})).content[0].text);
     const snapshot = await observe({});

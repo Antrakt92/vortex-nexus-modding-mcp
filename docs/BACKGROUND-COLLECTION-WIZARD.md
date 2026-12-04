@@ -469,15 +469,18 @@ cannot recover the old active session.
    identify the loaded adapter bundle.
 2. [Stage the reviewed root](#stage-an-unpublished-collection) in the
    disabled state. Read back its exact `modId` and `downloadId` from the
-   successful completion receipt. Use a separate start request on the
-   admitted fresh renderer once it is safe to start and the intended
-   profile has no competing enabled collection. Staging marks the current
-   driver generation used. Follow the [authorized restart procedure](AUTHORIZED-RESTART.md)
-   before first start, while there is no running collection session.
+   successful completion receipt. Read `read_private_collection_start` with
+   those root pins, the active game/profile and the original `stageRequestId`.
+   If Vortex presents the verified Install Now control for that exact import,
+   start in the same renderer using that Stage request ID. If this route is
+   unavailable, follow the [authorized restart procedure](AUTHORIZED-RESTART.md)
+   before starting, while there is no running collection session.
 3. Call `start_reviewed_private_collection` with the write context,
    `modId`, `downloadId`, `trackedReviewSHA256` and a unique `requestId`.
    Retain the start request ID and the returned `sessionId`. A successful
-   start confirms that the native installer accepted this session.
+   start confirms that the native installer accepted this session. Retain the
+   `stageRequestId` when the receipt records the same-renderer route. For a
+   restart-based Start the field is omitted.
 4. Poll `read_collection_health` and observe the front question with
    `read_native_dialog`. Handle
    reviewed questions through [native dialog operations](NATIVE-DIALOGS.md)
@@ -511,6 +514,13 @@ cannot recover the old active session.
    same schema as the original review. Preserve every original field and
    existing reuse row. Add only the proven mismatch rows to `reusedOwners`,
    with the exact `tag`, `modId`, `archiveId` and complete file hash map.
+   With a pinned independent `collection-historical-owner-evidence/1` file,
+   run `prepare-reuse-review.mjs --proof ABSOLUTE_JSON --proof-sha256 SHA256
+   --start-request-id SUCCESSFUL_START_ID`. Use the fallback Start ID if it opened
+   the active session. The command reconciles that Start,
+   checks the current owner trees, and writes the supplemental review when all
+   files match. The input must describe complete expected owner trees from
+   independent evidence, rather than a merged deployment manifest.
 3. Keep the renderer running, and wait for `privateReview.postprocessVerified`.
    Call `finish_reviewed_private_collection` with the original
    `trackedReviewSHA256`, Start request and session, and the supplemental
@@ -522,9 +532,13 @@ cannot recover the old active session.
 `--run-install` reports `reuse_review_required` before it writes a finish
 intent when diagnosis finds archive mismatches. Add `reuseReviewSHA256` to
 the runner input, keeping the planned request IDs. It waits for the native
-postprocess witness before binding the digest to its finish intent. If a
-previous runner version already wrote a finish intent and refused, keep that
-intent and use the explicitly reconciled direct MCP path above.
+postprocess witness before binding the digest to its finish intent. For an
+already recorded archive refusal with no effects, supply `finishRecovery`
+with a new `requestId` and the supplemental `reuseReviewSHA256`. Keep the old
+request in `requests.finish`. The runner preserves the original and verifies
+its attempt, terminal failure and absence of an interlock before using the
+new ID. The same recovery data is required for subsequent inspection and
+finalization.
 
 ### Verify a fresh conflict scan
 

@@ -11,7 +11,8 @@ const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
 const { pauseCollectionInstall } = require('./private-collection-pause.cjs');
 const { createPrivateCollectionRetirement } = require('./private-collection-retirement.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
-const { createPrivateCollectionStart, preparePrivateCollectionActivation, finishPrivateCollection } = require('./private-collection-activation.cjs');
+const { createPrivateCollectionStart, preparePrivateCollectionActivation, privateFinishControl,
+  finishPrivateCollection } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
@@ -27,7 +28,7 @@ function initializePrivateCollectionActivation(context) {
   const witness = createConflictRefreshWitness(context);
   if (witness) conflictWitnesses.set(context.api, witness);
   const voteGuard = createPrivateCollectionVoteGuard(context);
-  if (voteGuard) privateStarts.set(context.api, createPrivateCollectionStart(context.api, selectors, voteGuard));
+  if (voteGuard) privateStarts.set(context.api, createPrivateCollectionStart(context.api, selectors, voteGuard, { util }));
 }
 function collectionControllers(api) {
   const wizard = getCollectionWizardController(api, { selectors, util });
@@ -57,11 +58,12 @@ function register(server, api, options = {}) {
       createWizardHostAdmission(api, util, { requiredBundledWizard: true }))(...args),
     privateCollectionStage: (...args) => createPrivateCollectionStage(api,
       createWizardHostAdmission(api, util, { requiredBundledWizard: true }), undefined,
-      input => readCollectionReleaseState(api, selectors, input))(...args),
+      input => readCollectionReleaseState(api, selectors, input),
+      (input, downloadId) => privateStarts.get(api)?.observeStage(input, downloadId))(...args),
     privateCollectionStart: async (args, effect, beforeCompletion, proveArchive, onRelease) => {
       const start = privateStarts.get(api);
       if (!start) throw Error('COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
-      start.assertAvailable();
+      start.assertAvailable(args);
       const admit = createWizardHostAdmission(api, util, { requiredBundledWizard: true });
       const prepared = await preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive);
       const { rules } = prepared;
@@ -74,6 +76,7 @@ function register(server, api, options = {}) {
       privateBindings.set(api, { ...args, ...result, prepared, committed: false,
         matchesActiveSession: active => start.matchesActiveSession(args.requestId, result.sessionId, active),
         postprocessVerified: () => start.hasPostprocessWitness(args.requestId, result.sessionId),
+        doneControlReady: () => Boolean(privateFinishControl(api, util, args).button),
         plan: { ...originals, rules: byTag, augmentedRules: byTag, patches: prepared.review.patches } });
       return result;
     },
@@ -126,13 +129,14 @@ function register(server, api, options = {}) {
     revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     action: z.enum(['install_now', 'done', 'finish_without_optionals', 'update_current_profile', 'download_update', 'cancel', 'ignore_dependencies']).optional(), transition: z.enum(['started', 'finished']).optional(),
     nativeTransitionVerified: z.literal(true).optional(),
-    trackedReviewSHA256: pins.sha256.optional(),
+    trackedReviewSHA256: pins.sha256.optional(), reuseReviewSHA256: pins.sha256.optional(),
     expectedRootSHA256: pins.sha256.optional(), keeperSHA256: pins.sha256.optional(),
     rootRemoved: z.literal(true).optional(), rootArchiveRemoved: z.boolean().optional(),
     memberModsPreserved: z.literal(true).optional(), memberDownloadsPreserved: z.literal(true).optional(),
     profilesPreserved: z.literal(true).optional(), settingsPreserved: z.literal(true).optional(),
     deploymentManifestPreserved: z.literal(true).optional(),
-    startRequestId: id.optional(), paused: z.literal(true).optional(), nativeSessionRetained: z.literal(true).optional(),
+    startRequestId: id.optional(), stageRequestId: id.optional(),
+    paused: z.literal(true).optional(), nativeSessionRetained: z.literal(true).optional(),
     protectedStatePreserved: z.literal(true).optional(),
     pauseCountBefore: z.number().int().nonnegative().optional(), pauseCountAfter: z.number().int().positive().optional(),
     manifestSHA256: pins.sha256.optional(), count: z.number().int().nonnegative().optional(),
@@ -234,12 +238,34 @@ function register(server, api, options = {}) {
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     trackedReviewSHA256: pins.sha256,
     releaseBaseline:z.strictObject({candidateSHA256:pins.sha256,manifestSHA256:pins.sha256,
-      stateSHA256:pins.sha256}).optional() }, operations.stage_reviewed_collection, true,
+      stateSHA256:pins.sha256}).optional() }, async args => {
+    const result = await operations.stage_reviewed_collection(args);
+    privateStarts.get(api)?.commitStage(args, result);
+    return result;
+  }, true,
     'Install one reviewed private collection ZIP as a disabled root on admitted stock Vortex 2.11.0. The ZIP lives at collection-inbox/<modId>.zip in the adapter build workspace. Requires the exact tracked review digest. Releases no members and performs no deployment.');
   add('start_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256 },
+    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, stageRequestId: write.requestId.optional() },
     operations.start_reviewed_private_collection, true,
-    'Start the stock required installer for one staged private Cyberpunk collection on an admitted fresh Vortex 2.11.0 process. Pins the exact local root, tracked originals, review, profile and filesystem. Success verifies session start only. Reconcile effects and verify installation, native Done and deployed bytes separately.');
+    'Start the stock required installer for one staged private Cyberpunk collection on admitted Vortex 2.11.0. Supply stageRequestId only when read_private_collection_start verifies the original same-renderer Install Now query. Without it, use the reviewed fresh renderer. Success proves session start only.');
+  add('read_private_collection_start', {gameId:z.literal('cyberpunk2077'), profileId:id,
+    modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), downloadId:z.string().min(1).max(512),
+    trackedReviewSHA256:pins.sha256, stageRequestId:write.requestId}, async args => {
+    const start = privateStarts.get(api);
+    let status = start?.stagedStatus(args) ?? 'unavailable';
+    if (status === 'ready') {
+      try {
+        const admit = createWizardHostAdmission(api, util, {requiredBundledWizard:true});
+        const proof = await admit();
+        if (proof.hostVersion !== '2.11.0') status = 'source_unavailable';
+        else {
+          admit.revalidate(proof);
+          status = start.stagedStatus(args);
+        }
+      } catch (_) { status = 'source_unavailable'; }
+    }
+    return {...args,status,nativeEffects:false};
+  }, false, 'Read same-renderer private Install Now readiness for the exact completed Stage request. Pending is observational. Restart required means the current renderer does not have a verified query. Performs no action.');
   add('pause_collection_install', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256,
     startRequestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/), sessionId: z.string().min(1).max(512) },

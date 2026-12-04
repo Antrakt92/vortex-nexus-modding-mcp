@@ -79,19 +79,36 @@ For native Start and Done, still verify the current renderer and session.
 
 Include `root` with `modId` and `trackedReviewSHA256` in that plan to use
 `collect-release-state.mjs --run-install ABSOLUTE_PLAN PLAN_SHA256`. It imports
-the disabled root and reports `restart_required`. After the reviewed restart,
-run the same command with `--after-restart`. It starts the private session,
+the disabled root and tries the stock Install Now control for that exact
+import. It reports `waiting_for_start_query` while the control mounts. If it
+reports `restart_required`, follow the reviewed restart and run the same
+command with `--after-restart`. It starts the private session,
 waits for complete required members on subsequent invocations, finishes the
 exact session and requests deployment. A pending native question pauses the
 runner before Done or deployment without writing that step's intent.
+For a bound private session, `waiting_for_done_control` means the stock Done
+control is still hidden, disabled or changing even though the renderer
+reported that its dialog was mounted. The runner retains the unused finish ID.
 If the dialog queue is unavailable before deployment, the runner returns
 `deployment_readiness_unavailable` and retains the original deployment request
 ID. Run the same plan again once Vortex can report the queue.
+If the exact same-renderer query changes during Start and the resulting receipt
+proves that no effect occurred, the runner reports `start_query_refused`.
+Keep its original ID in `requests.start`, add
+`startFallback: { "requestId": "NEW_START_ID" }`, and use the reviewed restart.
+After restart, pass `--after-restart` with that plan. The runner retains the
+refusal and uses the new ID only after verification. A source admission failure
+reports `start_source_unavailable` and calls for checking the loaded bundle.
 If the active session reused an archive outside the review, the runner reports
 `reuse_review_required` without creating a Done intent. Keep the existing IDs,
 build the [supplemental reuse review](BACKGROUND-COLLECTION-WIZARD.md#complete-the-same-session-when-vortex-reuses-a-different-archive),
 and submit its digest as `reuseReviewSHA256`. The runner waits for the native
 postprocess witness before submitting Done in the original renderer.
+If the original Done already returned a proved no-effect archive refusal,
+keep its ID in `requests.finish` and add
+`finishRecovery: { "requestId": "NEW_FINISH_ID", "reuseReviewSHA256": "SHA256" }`.
+The original refusal stays in the ledger. Other failures and uncertain effects
+require reconciliation before another attempt.
 It uses the original IDs, flushes an intent before each dispatch, and queries
 the original receipt after losing a response. An intent without a verified
 terminal receipt requires reconciliation.

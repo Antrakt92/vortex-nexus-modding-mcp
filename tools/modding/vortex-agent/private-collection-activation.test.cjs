@@ -6,11 +6,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const test = require('node:test');
-const { createPrivateCollectionStart, finishPrivateCollection, privateRootDownloadProjection, provePrivateReusedOwners, preparePrivateCollectionActivation } = require('./private-collection-activation.cjs');
+const { createPrivateCollectionStart, privateFinishControl, finishPrivateCollection, privateRootDownloadProjection,
+  provePrivateReusedOwners, preparePrivateCollectionActivation } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { resolveDownload } = require('./download-identity.cjs');
 
-function fixture({ dropVote = false, changeOtherProfile = false, scheduleStart = queueMicrotask } = {}) {
+function fixture({ dropVote = false, changeOtherProfile = false, scheduleStart = queueMicrotask, query = false } = {}) {
   const args = { gameId: 'cyberpunk2077', profileId: 'live', modId: 'LocalRoot', downloadId: 'download',
     trackedReviewSHA256: 'a'.repeat(64), requestId:'start_private_fixture' };
   const { gameId, profileId, modId, downloadId } = args;
@@ -21,13 +22,10 @@ function fixture({ dropVote = false, changeOtherProfile = false, scheduleStart =
   } } }, session: { collections: {} }, settings: { profiles: { nextProfileId: profileId } } };
   const events = new EventEmitter();
   const api = { getState: () => state, events };
-  const selectors = { activeGameId: () => gameId, activeProfileId: () => profileId };
-  let voteCheck, resumeCalls = 0, complete = null, completionChecks = 0, releaseStart;
+  const selectors = { activeGameId: () => gameId, activeProfileId: () => profileId, lastActiveProfileForGame: () => profileId };
+  let voteCheck, resumeCalls = 0, clicks = 0, complete = null, completionChecks = 0, releaseStart;
   const guard = createPrivateCollectionVoteGuard({ registerActionCheck: (_, check) => { voteCheck = check; } });
-  events.on('resume-collection', (actualGame, actualOwner) => {
-    assert.equal(actualGame, gameId);
-    assert.equal(actualOwner, modId);
-    resumeCalls++;
+  const settle = () => {
     scheduleStart(() => {
       if (!dropVote) assert.equal(voteCheck(state, { type: 'SET_REVISION_PENDING_VOTE',
         payload: { revisionId: undefined, collectionSlug: undefined, revisionNumber: undefined, time: 1 } }), false);
@@ -37,20 +35,128 @@ function fixture({ dropVote = false, changeOtherProfile = false, scheduleStart =
       state.session.collections.activeSession = { gameId, profileId, collectionId: modId, sessionId: 'session',
         totalRequired: 2, totalOptional: 0 };
     });
+  };
+  events.on('resume-collection', (actualGame, actualOwner) => {
+    assert.equal(actualGame, gameId);
+    assert.equal(actualOwner, modId);
+    resumeCalls++;
+    settle();
   });
-  const start = createPrivateCollectionStart(api, selectors, guard);
+  const nativeView = {status:'observed',phase:'start',name:'Private Collection',revisionLabel:'Revision 0',
+    selectedProfileLabel:'Ordinary (Current)',buttons:[{action:'later',enabled:true},{action:'install_now',enabled:true}],
+    candidate:{modal:{},element:{click(){clicks++;settle();}}}};
+  let visible = false;
+  const start = createPrivateCollectionStart(api, selectors, guard, query ? {
+    util:{renderModName: record => record === owner ? 'Private Collection' : record.attributes?.name},
+    inspectDOM: () => visible ? nativeView : {status:'idle'},
+  } : undefined);
+  if (query) {
+    profiles.live.name = 'Ordinary';
+    state.persistent.nexus = {userInfo:{userId:1}};
+    state.session.notifications = {dialogs:[]};
+    api.translate = (label, options) => label.replaceAll(/\{\{(\w+)\}\}/g, (_, key) => options?.replace[key] ?? '');
+  }
   const prepared = { targets: [{}, {}], votesBefore: undefined,
     profilesBefore: structuredClone(profiles), validate() { completionChecks++; } };
   return {
-    args, api, selectors, prepared, events, state, hasPostprocessWitness:start.hasPostprocessWitness,
-    start: options => start(args, prepared, async (run, check) => { check(); run(); },
+    args, api, selectors, prepared, events, state, controller:start, nativeView, show() { visible = true; },
+    hasPostprocessWitness:start.hasPostprocessWitness,
+    start: (options, override) => start({ ...args, ...override }, prepared, async (run, check) => { check(); run(); },
       check => { complete = check; }, cleanup => { releaseStart = cleanup; }, { waitMs: 500, ...options }),
     releaseStart: () => releaseStart?.(),
     get resumeCalls() { return resumeCalls; },
+    get clicks() { return clicks; },
     get completionChecks() { return completionChecks; },
     verifyCompletion: () => complete(),
   };
 }
+
+function stageQueryFixture() {
+  const f = fixture({query:true});
+  const stageArgs = {...f.args,requestId:'stage_private_fixture'};
+  const startArgs = {...f.args,stageRequestId:stageArgs.requestId};
+  const mods = f.state.persistent.mods[f.args.gameId];
+  const owner = mods[f.args.modId];
+  delete mods[f.args.modId];
+  f.controller.observeStage(stageArgs, f.args.downloadId);
+  mods[f.args.modId] = owner;
+  return {...f, stageArgs, startArgs, get clicks(){return f.clicks;}, get resumeCalls(){return f.resumeCalls;},
+    emit: (archiveId = f.args.downloadId) => f.events.emit('did-install-mod', f.args.gameId, archiveId, f.args.modId),
+    commit: () => f.controller.commitStage(stageArgs, {downloadId:f.args.downloadId}),
+    readiness: (override = {}) => f.controller.stagedStatus({...startArgs,...override})};
+}
+
+test('a durably staged local query starts through the same stock Install Now with its own postprocess witness', async t => {
+  const f = stageQueryFixture();
+  t.after(f.releaseStart);
+  assert.equal(f.readiness(), 'pending');
+  f.emit();
+  f.show();
+  assert.equal(f.readiness(), 'pending');
+  f.commit();
+  assert.equal(f.readiness(), 'ready');
+  assert.equal(f.readiness({stageRequestId:'unrelated-stage'}), 'restart_required');
+  await assert.rejects(f.start(), /FRESH_DRIVER_REQUIRED/);
+  const started = await f.start(undefined, f.startArgs);
+  assert.equal(started.stageRequestId, f.stageArgs.requestId);
+  assert.equal(started.rejectedUnaddressableVote, true);
+  assert.equal(f.clicks, 1);
+  assert.equal(f.resumeCalls, 0);
+  assert.doesNotThrow(f.verifyCompletion);
+  f.releaseStart();
+  f.events.emit('collection-postprocess-complete', f.args.gameId, f.args.modId);
+  assert.equal(f.hasPostprocessWitness(f.args.requestId, started.sessionId),true);
+  assert.equal(f.readiness(), 'restart_required');
+  f.events.emit('profile-will-change','dev');
+  f.events.emit('profile-will-change','live');
+  assert.equal(f.hasPostprocessWitness(f.args.requestId, started.sessionId),false);
+});
+
+for (const [label, change] of [
+  ['changed archive event', f => f.emit('wrong-archive')],
+  ['duplicate event', f => f.emit()],
+  ['unrelated Nexus collection', f => f.events.emit('did-download-collection','foreign')],
+  ['native dependency cancellation', f => f.events.emit('cancel-dependency-install','foreign')],
+  ['profile switch away and back', f => f.events.emit('profile-will-change')],
+  ['ambiguous displayed profile', f => {f.state.persistent.profiles.dev.name = 'Ordinary (Current)';}],
+  ['duplicate collection card', f => {f.state.persistent.mods[f.args.gameId].collision =
+    {state:'installed',type:'collection',attributes:{name:'Private Collection'}};}],
+  ['profile selector changed', f => {f.nativeView.selectedProfileLabel = 'Different';}],
+  ['different modal generation', f => {f.nativeView.candidate = {...f.nativeView.candidate,modal:{}};}],
+]) test('same-renderer Install Now refuses '+label, async () => {
+  const f = stageQueryFixture();
+  f.emit(); f.commit(); f.show();
+  assert.equal(f.readiness(),'ready');
+  change(f);
+  assert.equal(f.readiness(),'restart_required');
+  await assert.rejects(f.start(undefined, f.startArgs), /STAGED_CONTROL_UNVERIFIED/);
+  assert.equal(f.clicks,0);
+  assert.equal(f.resumeCalls,0);
+});
+
+test('same-renderer query waits without losing its Stage proof while other activity settles', async () => {
+  const f = stageQueryFixture();
+  f.emit(); f.commit(); f.show();
+  f.state.session.notifications.dialogs.push({id:'separate'});
+  assert.equal(f.readiness(),'dialog_pending');
+  f.state.session.notifications.dialogs.length = 0;
+  f.state.persistent.downloads.files.pending = {state:'pending'};
+  assert.equal(f.readiness(),'pending');
+  delete f.state.persistent.downloads.files.pending;
+  const mods = f.state.persistent.mods[f.args.gameId];
+  mods.inProgress = {state:'installing'};
+  assert.equal(f.readiness(),'pending');
+  delete mods.inProgress;
+  assert.equal(f.readiness(),'ready');
+  assert.equal(f.clicks,0);
+});
+
+test('an unrelated native early stop invalidates a supposedly fresh legacy renderer', async () => {
+  const f = fixture();
+  f.events.emit('cancel-dependency-install','foreign');
+  await assert.rejects(f.start(), /FRESH_DRIVER_REQUIRED/);
+  assert.equal(f.resumeCalls,0);
+});
 
 test('postprocess witness belongs to the original Start and expires when stock reuses the same session ID', async () => {
   const f=fixture();
@@ -249,6 +355,35 @@ test('private Done waits for the mounted control to become visible and enabled',
   f.view.buttons[0].enabled = true;
   assert.equal((await finishing).transition,'finished');
   assert.equal(f.clicks,1);
+});
+
+test('only same-renderer Done waits beyond the legacy modal animation window', async t => {
+  for (const sameRenderer of [false,true]) {
+    const f = await finishFixture();
+    t.after(f.releaseFinish);
+    if (sameRenderer) f.binding.stageRequestId = 'same_renderer_stage';
+    const visible = {...f.view};
+    Object.assign(f.view, {status:'ambiguous',reason:'wizard_not_visible'});
+    const observes = () => privateFinishControl(f.api, {renderModName:()=>visible.name}, f.args,
+      {inspectDOM:()=>f.view});
+    assert.equal(observes().button, undefined);
+    assert.equal(observes().pending, true);
+    let time = 0;
+    const result = f.finish({}, {now:()=>time,async pause(ms) {
+      time += ms;
+      if (time >= 3200) Object.assign(f.view, visible, {reason:undefined});
+    }});
+    if (!sameRenderer) {
+      await assert.rejects(result, /FINISH_CONTROL_UNVERIFIED/);
+      assert.equal(time, 2500);
+      assert.equal(f.clicks, 0);
+    } else {
+      assert.equal((await result).transition, 'finished');
+      assert.equal(time, 3200);
+      assert.equal(observes().button, f.view.candidate.element);
+      assert.equal(f.clicks, 1);
+    }
+  }
 });
 
 test('private Done refuses a control that first becomes visible at the observation deadline', async t => {

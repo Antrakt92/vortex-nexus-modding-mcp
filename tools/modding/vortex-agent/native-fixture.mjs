@@ -17,8 +17,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const must = (ok, code) => { if (!ok) throw Error(code); };
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 const write = (p, value) => fs.writeFileSync(p, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
-function planClientSources(releaseCaptureProbe = false) {
+function planClientSources(releaseCaptureProbe = false, reusePreparer = false) {
   const found = new Map(), pending = [releaseCaptureProbe ? 'collect-release-state.mjs' : 'session.mjs'];
+  if (reusePreparer) pending.push('prepare-reuse-review.mjs');
   while (pending.length) {
     const relative = pending.pop(); if (found.has(relative)) continue;
     must(found.size < 64 && /^[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/.test(relative), 'FIXTURE_CLIENT_SOURCE_SCOPE');
@@ -228,12 +229,21 @@ async function main() {
   must(!manualOptional || wizardProbe && skipOptional, 'MANUAL_OPTIONAL_REQUIRES_SKIPPED_WIZARD');
   const patchProbe = process.argv.includes('--wizard-binary-patch-probe');
   const privatePauseProbe = process.argv.includes('--wizard-private-pause-probe');
-  const privateLifecycleProbe = privatePauseProbe || process.argv.includes('--wizard-private-lifecycle-probe');
-  const privateRestartProbe = privateLifecycleProbe || process.argv.includes('--wizard-private-restart-probe');
+  const privateReuseRecoveryProbe = process.argv.includes('--wizard-private-reuse-recovery-probe');
+  const privateReuseProbe = privateReuseRecoveryProbe || process.argv.includes('--wizard-private-reuse-probe');
+  const privateSameRendererProbe = process.argv.includes('--wizard-private-same-renderer-probe');
+  const privateLifecycleProbe = privatePauseProbe || privateReuseProbe || privateSameRendererProbe
+    || process.argv.includes('--wizard-private-lifecycle-probe');
+  must(!privateReuseProbe || !privatePauseProbe && memberCount === 1, 'PRIVATE_REUSE_REQUIRES_SINGLE_LIFECYCLE_MEMBER');
+  const explicitPrivateRestart = process.argv.includes('--wizard-private-restart-probe');
+  must(!privateSameRendererProbe || memberCount === 1 && !privatePauseProbe && !privateReuseProbe && !explicitPrivateRestart,
+    'SAME_RENDERER_REQUIRES_SINGLE_FRESH_LIFECYCLE_MEMBER');
+  const privateRestartProbe = privateLifecycleProbe && !privateSameRendererProbe || explicitPrivateRestart;
   const privateRetirementProbe = process.argv.includes('--wizard-private-retirement-probe');
-  must(!privateRetirementProbe || hostVersion === '2.11.0' && !privateRestartProbe,
+  must(!privateRetirementProbe || hostVersion === '2.11.0' && !privateRestartProbe && !privateSameRendererProbe,
     'PRIVATE_RETIREMENT_REQUIRES_STOCK_211_STAGING_WITHOUT_ACTIVATION');
-  const privateStageProbe = privateRestartProbe || privateRetirementProbe || process.argv.includes('--wizard-private-stage-probe');
+  const privateStageProbe = privateRestartProbe || privateSameRendererProbe || privateRetirementProbe
+    || process.argv.includes('--wizard-private-stage-probe');
   const releaseCaptureProbe = privateStageProbe || process.argv.includes('--wizard-release-capture-probe');
   const releaseStateProbe = releaseCaptureProbe || process.argv.includes('--wizard-release-state-probe');
   must(!releaseStateProbe || wizardProbe && !skipOptional && !patchProbe,
@@ -337,7 +347,7 @@ async function main() {
   if (wizardRunner || releaseCaptureProbe) {
     if (wizardRunner) input.wizardRunner = true;
     input.planClientRoot = here;
-    input.planClientSources = planClientSources(releaseCaptureProbe);
+    input.planClientSources = planClientSources(releaseCaptureProbe,privateReuseRecoveryProbe);
   }
   if (input.ownLocalPlan) {
     input.planClientRoot = here; input.planClientSources = planClientSources();
@@ -440,7 +450,23 @@ async function main() {
       const reviews = path.join(buildRoot, 'collection-review');
       for (const dir of [inbox, reviews]) fs.mkdirSync(dir, {recursive:true});
       const modId = 'native-private-stage';
-      const original = packages[0].archive;
+      const historical = packages[0].archive;
+      let original = historical, archiveName = packages[0].archiveName, reuse, sameRenderer;
+      if (privateReuseProbe) {
+        // Same installable payload, observably different archive bytes and native download identity.
+        const zipComment = Buffer.from('Independent canonical fixture archive');
+        original = Buffer.concat([historical, zipComment]);
+        original.writeUInt16LE(zipComment.length, historical.length - 2);
+        archiveName = 'canonical-private-member.zip';
+        const archivePath = path.join(path.dirname(input.archive), archiveName);
+        fs.writeFileSync(archivePath, original, {flag:'wx'});
+        reuse = {archivePath, historicalSHA256:sha(historical), recoverAfterRefusal:privateReuseRecoveryProbe};
+      }
+      if (privateSameRendererProbe) {
+        const archivePath = path.join(path.dirname(input.archive),archiveName);
+        fs.writeFileSync(archivePath, original, {flag:'wx'});
+        sameRenderer = {archivePath};
+      }
       const source = { type:'nexus', modId:1000000011, fileId:1000000012, fileSize:original.length,
         md5:crypto.createHash('md5').update(original).digest('hex'), tag:'native-private-stage-member', updatePolicy:'exact' };
       const recipe = Buffer.from(JSON.stringify({info:{name:'Private Stage Fixture', description:'Offline fixture', author:'Fixture'},
@@ -457,8 +483,10 @@ async function main() {
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
       input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256,
         releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {}), ...(privatePauseProbe ? {pause:true} : {}),
+        ...(reuse ? {reuse} : {}),
+        ...(sameRenderer ? {sameRenderer} : {}),
         ...(privateRetirementProbe || privateLifecycleProbe ? {[privateRetirementProbe ? 'retirement' : 'lifecycle']:
-          {modId:source.modId,fileId:source.fileId,archiveName:packages[0].archiveName,
+          {modId:source.modId,fileId:source.fileId,archiveName,tag:source.tag,
             archiveBytes:original.length,archiveSHA256:sha(original),md5:source.md5}} : {})};
     }
   } else fs.writeFileSync(exe, 'Synthetic non-executable placeholder. Never launch.\n', { flag: 'wx' });
@@ -502,7 +530,7 @@ async function main() {
     }
   }
   if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe)
-    must(JSON.stringify(planClientSources(releaseCaptureProbe)) === JSON.stringify(input.planClientSources),
+    must(JSON.stringify(planClientSources(releaseCaptureProbe,privateReuseRecoveryProbe)) === JSON.stringify(input.planClientSources),
       'FIXTURE_CLIENT_SOURCE_CHANGED');
   if (input.candidateAssessment) {
     input.candidateAssessmentSourceSha256 = provenance.sources['installed-candidate-assessment.cjs'];
