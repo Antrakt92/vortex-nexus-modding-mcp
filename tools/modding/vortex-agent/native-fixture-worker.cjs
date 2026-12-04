@@ -327,15 +327,33 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
     const inactiveProfile = {id:previous.profileId,gameId:G,name:'PRIVATE previous fixture profile',
       modState:{[modId]:{enabled:true,enabledTime:1}},lastActivated:0,features:{}};
     api.store.dispatch(actions.setProfile(inactiveProfile));
-    await rpc(token,'set_mods_enabled',{...context,requestId:request('old_enable'),modIds:[modId],enabled:true});
-    must(state().persistent.profiles[P]?.modState?.[modId]?.enabled === true
+    if (!previous.cancelProbe)
+      await rpc(token,'set_mods_enabled',{...context,requestId:request('old_enable'),modIds:[modId],enabled:true});
+    must((state().persistent.profiles[P]?.modState?.[modId]?.enabled === true) === !previous.cancelProbe
       && state().persistent.profiles[previous.profileId]?.modState?.[modId]?.enabled === true,
     'FIXTURE_PRIVATE_PREVIOUS_PROFILES_UNVERIFIED');
-    old={modId,downloadId,staged,installRequestId:request('old_install'),enableRequestId:request('old_enable'),
+    old={modId,downloadId,staged,installRequestId:request('old_install'),
+      ...(!previous.cancelProbe && {enableRequestId:request('old_enable')}),
       inactiveProfile:structuredClone(state().persistent.profiles[previous.profileId])};
     note('private-release-native-previous-owner',{...old,fileId:source.fileId-1,selectedArchiveId});
   }
   const rootPins = {modId:probe.modId,trackedReviewSHA256:probe.trackedReviewSHA256};
+  let pendingDeploymentProbe;
+  if (previous?.cancelPauseProbe) {
+    const deploymentScope={gameId:G,profileId:P};
+    const before=await rpc(token,'read_deployment_automation',deploymentScope);
+    must(before.idle && !before.pendingDeployment,'FIXTURE_PAUSE_AUTOMATION_BASELINE_BUSY');
+    if (before.enabled) await rpc(token,'set_deployment_automation',{...context,
+      requestId:request('autodeploy_off'),expectedEnabled:true,enabled:false});
+    const probeModId='native-agent-synthetic', target=contained(path.join(input.game,input.payloadPath));
+    must(sha(target)===input.sentinelSha256,'FIXTURE_PENDING_DEPLOYMENT_BASELINE_CHANGED');
+    await rpc(token,'set_mods_enabled',{...context,requestId:request('pending_payload_on'),modIds:[probeModId],enabled:true});
+    await new Promise(resolve=>setTimeout(resolve,6500));
+    const parked=await rpc(token,'read_deployment_automation',deploymentScope);
+    must(!parked.enabled && parked.pendingDeployment && parked.idle && sha(target)===input.sentinelSha256,
+      'FIXTURE_PENDING_DEPLOYMENT_NOT_PARKED');
+    pendingDeploymentProbe={probeModId,target,before:diskProof(target),originalAutoDeploy:before.enabled};
+  }
   const stage = await rpc(token,'stage_reviewed_collection',{...context,...rootPins,requestId:request('stage')});
   must(stage.enabled === false && stage.modId === probe.modId && state().session.collections.activeSession === undefined,
     'FIXTURE_SAME_RENDERER_STAGE_UNVERIFIED');
@@ -439,14 +457,119 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
       && isDeepStrictEqual(memberInstallEvents[0].repo,{repository:'nexus',gameId:G,modId:source.modId,fileId:source.fileId})
       && active?.sessionId === start.sessionId && active.mods['requires_'+source.tag]?.status === 'installing'
       && after.persistent.mods[G]?.[old.modId]?.archiveId === old.downloadId
-      && currentProfile?.modState?.[old.modId]?.enabled === true
+      && (currentProfile?.modState?.[old.modId]?.enabled === true) === !previous.cancelProbe
       && isDeepStrictEqual(inactiveProfile,old.inactiveProfile)
       && diskProof(old.staged.path).sha256 === previous.payloadSHA256
       && sha(contained(path.join(input.downloads,source.archiveName))) === source.archiveSHA256
       && answerIntentAbsent && answerLedgers.length === 0,'FIXTURE_PRIVATE_VERSION_HOLD_UNVERIFIED');
     note('private-release-native-version-held',{rendererPid:process.pid,stageRequestId,startRequestId:request('start'),
       sessionId:start.sessionId,answerRequestId,answerIntentAbsent,frontDialogStillPresent:true,
-      oldCurrentEnabled:true,inactiveProfile,oldArchiveId:old.downloadId,selectedArchiveId});
+      oldCurrentEnabled:!previous.cancelProbe,inactiveProfile,oldArchiveId:old.downloadId,selectedArchiveId});
+    if (previous.cancelProbe) {
+      const snapshot = () => {
+        const live = state();
+        return structuredClone({ profiles:live.persistent.profiles,
+          root:live.persistent.mods[G][probe.modId], old:live.persistent.mods[G][old.modId],
+          downloads:live.persistent.downloads.files, staging:diskProof(old.staged.path) });
+      };
+      const before = snapshot(), cancellations = [];
+      const seen = new Set(), deadline = Date.now()+(previous.cancelPauseProbe ? 12000 : 60000);
+      let outcome = 'not_settled';
+      for (;;) {
+        const live = state();
+        const session = live.session.collections.activeSession;
+        must(session?.sessionId === start.sessionId && isDeepStrictEqual(snapshot(),before),
+          'FIXTURE_PRIVATE_CANCEL_PROTECTED_CHANGED');
+        const queue = live.session.notifications.dialogs ?? [];
+        const member = session.mods['requires_'+source.tag];
+        if (queue.length === 0 && member?.status === 'failed') {
+          outcome = 'member_failed';
+          break;
+        }
+        if (Date.now() >= deadline) break;
+        if (queue.length) {
+          const dialog = await rpc(token,'read_native_dialog',{gameId:G,profileId:P});
+          must(queue.length === 1 && dialog.dialogId === queue[0].id && dialog.family === 'previous_version'
+            && dialog.title === actualDialog.title && !seen.has(dialog.dialogId)
+            && cancellations.length < 4,'FIXTURE_PRIVATE_CANCEL_UNEXPECTED_QUESTION');
+          const requestId = request('cancel_'+cancellations.length);
+          const result = await rpc(token,'respond_native_dialog',{...context, requestId,
+            dialogId:dialog.dialogId, fingerprint:dialog.fingerprint, action:'cancel'});
+          const ledger = await rpc(token,'read_native_dialog_operation',{requestId});
+          must(result.abortOnly === true && result.nativeDialogDismissalVerified === true
+            && ledger.status === 'complete','FIXTURE_PRIVATE_CANCEL_RECEIPT_UNVERIFIED');
+          seen.add(dialog.dialogId);
+          cancellations.push({requestId,dialogId:dialog.dialogId});
+        }
+        await new Promise(resolve=>setTimeout(resolve,300));
+      }
+      const settled = state().session.collections.activeSession;
+      const host = await rpc(token,'read_native_host_activity',{gameId:G,profileId:P});
+      must(isDeepStrictEqual(snapshot(),before),'FIXTURE_PRIVATE_CANCEL_PROTECTED_CHANGED');
+      note('private-release-native-version-cancel-observation',{cancellations,outcome,
+        memberStatus:settled.mods['requires_'+source.tag].status,
+        dialogCount:state().session.notifications.dialogs?.length ?? 0,
+        hostActivity:host.activity,protectedUnchanged:true});
+      must(cancellations.length > 0,'FIXTURE_PRIVATE_CANCEL_NEVER_DISPATCHED');
+      if (previous.cancelPauseProbe) {
+        const quiet = (activity, otherActivityCount) => activity?.available === true && activity.modActivityCount === 0
+          && activity.otherActivityCount === otherActivityCount && activity.runningToolCount === 0
+          && activity.deploying === false && activity.purging === false;
+        const activityBefore = structuredClone(state().session.base.activity);
+        must(quiet(host.activity,1) && (state().session.notifications.dialogs?.length ?? 0) === 0
+          && isDeepStrictEqual(activityBefore.installing_dependencies,[probe.modId])
+          && Object.values(state().persistent.mods[G]).every(row=>row.state === 'installed')
+          && Object.values(state().persistent.downloads.files).every(row=>row.state === 'finished')
+          && api.events.listenerCount('pause-collection') === 1,'FIXTURE_PRIVATE_CANCEL_PAUSE_HOST_BUSY');
+        const expected = structuredClone(before);
+        const attrs = expected.root.attributes;
+        attrs.collectionPauseCount = (attrs.collectionPauseCount ?? 0)+1;
+        const manifest = contained(path.join(input.game,'vortex.deployment.json'));
+        const pinManifest = () => fs.existsSync(manifest) ? diskProof(manifest) : null;
+        const manifestBefore = pinManifest();
+        let postprocessCompleted = false;
+        let deploymentRequests = 0;
+        const onDeploy = (_callback,_profileId,_progress,options)=>{
+          if (options?.isCollectionPostprocessCall === true) deploymentRequests++;
+        };
+        const onPostprocess = (game,mod)=>{
+          if (game === G && mod === probe.modId) postprocessCompleted = true;
+        };
+        api.events.on('deploy-mods',onDeploy);
+        api.events.on('collection-postprocess-complete',onPostprocess);
+        try {
+          must(api.events.emit('pause-collection',G,probe.modId,'user'),'FIXTURE_PRIVATE_CANCEL_PAUSE_HANDLER_MISSING');
+          await wait(()=>postprocessCompleted && state().session.collections.activeSession === undefined,
+            'FIXTURE_PRIVATE_CANCEL_PAUSE_POSTPROCESS_NOT_SETTLED');
+        } finally {
+          api.events.removeListener('deploy-mods',onDeploy);
+          api.events.removeListener('collection-postprocess-complete',onPostprocess);
+        }
+        const paused = state().session.collections.sessionHistory?.[start.sessionId];
+        const pausedMember = paused?.mods?.['requires_'+source.tag];
+        const afterHost = await rpc(token,'read_native_host_activity',{gameId:G,profileId:P});
+        must(paused && quiet(afterHost.activity,0) && (state().session.notifications.dialogs?.length ?? 0) === 0
+          && isDeepStrictEqual(snapshot(),expected),'FIXTURE_PRIVATE_CANCEL_PAUSE_PROTECTED_CHANGED');
+        const {probeModId,target,before:targetBefore,originalAutoDeploy}=pendingDeploymentProbe;
+        const targetAfter=diskProof(target);
+        const autoDeployEnabled=state().settings.automation.deploy;
+        must(autoDeployEnabled===false && [input.sentinelSha256,input.payloadSha256].includes(targetAfter.sha256),
+          'FIXTURE_PAUSE_PENDING_DEPLOYMENT_UNEXPECTED_RESULT');
+        note('private-release-native-version-cancel-paused',{sessionId:start.sessionId,
+          memberStatus:pausedMember?.status,paused:true,queueEmpty:true,protectedUnchanged:true,
+          onlyRootPauseCountChanged:attrs.collectionPauseCount,activityBefore,activityAfter:afterHost.activity,
+          postprocessCompleted,deploymentRequests,manifestBefore,manifestAfter:pinManifest(),
+          autoDeployEnabled,targetBefore,targetAfter,pendingPayloadDeployed:targetAfter.sha256===input.payloadSha256});
+        await rpc(token,'set_mods_enabled',{...context,requestId:request('pending_payload_restore'),modIds:[probeModId],enabled:false});
+        await rpc(token,'deploy_mods',{...context,requestId:request('pending_payload_restore_deploy')});
+        must(sha(target)===input.sentinelSha256,'FIXTURE_PAUSE_RESTORE_BYTES_CHANGED');
+        if (originalAutoDeploy) {
+          await new Promise(resolve=>setTimeout(resolve,6500));
+          await rpc(token,'set_deployment_automation',{...context,requestId:request('autodeploy_restore'),
+            expectedEnabled:false,enabled:true});
+        }
+      }
+    }
     return;
   }
   let settled;

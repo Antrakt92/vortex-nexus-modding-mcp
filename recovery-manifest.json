@@ -324,7 +324,7 @@
     },
     {
       "path": "docs/NATIVE-DIALOGS.md",
-      "sha256_lf": "f5b121e9c366807c3fe937640fd5c4fb2b5c3dbf6cbfd367b866dd4d2f75925b"
+      "sha256_lf": "ba0eb2c534432958032ad04161be4a329149049c1e768ed6243022a0f6f5caa8"
     },
     {
       "path": "docs/NATIVE-DISPATCH-CONTRACT.md",
@@ -1540,15 +1540,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-verify.mjs",
-      "sha256_lf": "8ff3f059430cfe6095b4251e740ec95f26522a089601a44f02c357789b3787dc"
+      "sha256_lf": "723e0b97db7fe298b5ca3ab0917429f4260bbbcaa4a21d34f8d4639a5140a7f0"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-worker.cjs",
-      "sha256_lf": "be8f93871223335deba691f9b2ac556e96946d5f5d801b31e2b8ae878d547539"
+      "sha256_lf": "639d33c8f9a0f51799ce6288386fce674dbc33120ce209d4ae6b59239df16e7c"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture.mjs",
-      "sha256_lf": "4dfa83ccee22821f94ced2c53079f3e3dfae63a464e66d90c1a9b45c040bb745"
+      "sha256_lf": "71e6ab4b26d19b0e7e2fe6e66d8d59dc2520079846d5eebaab9cd4fab18ba2c2"
     },
     {
       "path": "tools/modding/vortex-agent/native-game-activation-readiness.test.mjs",

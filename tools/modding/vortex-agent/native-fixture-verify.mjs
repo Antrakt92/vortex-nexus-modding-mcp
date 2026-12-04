@@ -635,7 +635,7 @@ if (input.wizardProbe) {
       return {attempt,completion};
     };
     const old=operation(earlier.installRequestId,'install_local_archive');
-    const enabled=operation(earlier.enableRequestId,'set_mods_enabled');
+    const enabled=previous.cancelProbe ? null : operation(earlier.enableRequestId,'set_mods_enabled');
     const stage=operation(held.stageRequestId,'stage_reviewed_collection');
     const start=operation(held.startRequestId,'start_reviewed_private_collection');
     assert.equal(result.restartResult,undefined);
@@ -648,8 +648,10 @@ if (input.wizardProbe) {
     assert.equal(old.attempt.parameters.archivePath,previous.archivePath);
     assert.equal(old.completion.modId,earlier.modId);
     assert.equal(old.completion.downloadId,earlier.downloadId);
-    assert.deepEqual(enabled.attempt.parameters.modIds,[earlier.modId]);
-    assert.equal(enabled.completion.enabled,true);
+    if (enabled) {
+      assert.deepEqual(enabled.attempt.parameters.modIds,[earlier.modId]);
+      assert.equal(enabled.completion.enabled,true);
+    }
     assert.equal(question.status,'held');
     assert.equal(question.reason,'COLLECTION_DIALOG_PRIVATE_INSTALL_PROFILE_UNVERIFIED');
     assert.equal(question.sourceAdmitted,true);
@@ -667,7 +669,42 @@ if (input.wizardProbe) {
     assert.equal(held.answerIntentAbsent,true);
     assert.equal(held.answerRequestId,input.runId+'_same_renderer_version_answer');
     assert.ok(!fs.readdirSync(path.join(root,prefix)).some(name=>name.startsWith(held.answerRequestId)));
-    assert.equal(held.oldCurrentEnabled,true);
+    assert.equal(held.oldCurrentEnabled,!previous.cancelProbe);
+    if (previous.cancelProbe) {
+      const observed=event('private-release-native-version-cancel-observation');
+      assert.equal(observed.protectedUnchanged,true);
+      assert.ok(observed.cancellations.length >= 1 && observed.cancellations.length <= 4);
+      assert.equal(new Set(observed.cancellations.map(row=>row.dialogId)).size,observed.cancellations.length);
+      assert.ok(['member_failed','not_settled'].includes(observed.outcome));
+      for (const {requestId,dialogId} of observed.cancellations) {
+        assert.match(requestId,/^native_\d+_same_renderer_cancel_[0-3]$/);
+        const control=prefix+'native-dialog-control/'+requestId;
+        const attempt=read(control+'.attempt.json'), completion=read(control+'.completion.json');
+        assert.equal(attempt.action,'cancel');
+        assert.equal(attempt.dialogId,dialogId);
+        assert.equal(completion.parametersDigest,attempt.parametersDigest);
+        assert.equal(completion.response.nativeDialogDismissalVerified,true);
+        assert.equal(completion.response.installationCompleted,false);
+      }
+      if (observed.outcome === 'member_failed') {
+        assert.equal(observed.memberStatus,'failed');
+        assert.equal(observed.dialogCount,0);
+      }
+      if (previous.cancelPauseProbe) {
+        const paused=event('private-release-native-version-cancel-paused');
+        assert.equal(paused.sessionId,held.sessionId);
+        assert.equal(paused.paused,true);
+        assert.equal(paused.queueEmpty,true);
+        assert.equal(paused.protectedUnchanged,true);
+        assert.equal(paused.activityAfter.otherActivityCount,0);
+        assert.deepEqual(paused.activityBefore.installing_dependencies,[privateProbe.modId]);
+        assert.equal(paused.postprocessCompleted,true);
+        assert.equal(paused.deploymentRequests,1);
+        assert.equal(paused.autoDeployEnabled,false);
+        assert.equal(paused.targetBefore.sha256,input.sentinelSha256);
+        assert.equal(paused.targetAfter.sha256,paused.pendingPayloadDeployed ? input.payloadSha256 : input.sentinelSha256);
+      }
+    }
     assert.equal(held.oldArchiveId,earlier.downloadId);
     assert.notEqual(held.oldArchiveId,held.selectedArchiveId);
     assert.equal(held.inactiveProfile.id,previous.profileId);

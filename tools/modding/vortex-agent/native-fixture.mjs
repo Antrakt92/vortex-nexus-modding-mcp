@@ -231,7 +231,9 @@ async function main() {
   const privatePauseProbe = process.argv.includes('--wizard-private-pause-probe');
   const privateReuseRecoveryProbe = process.argv.includes('--wizard-private-reuse-recovery-probe');
   const privateReuseProbe = privateReuseRecoveryProbe || process.argv.includes('--wizard-private-reuse-probe');
-  const privateDialogProbe = process.argv.includes('--wizard-private-dialog-probe');
+  const privateCancelPauseProbe = process.argv.includes('--wizard-private-dialog-cancel-pause-probe');
+  const privateCancelProbe = privateCancelPauseProbe || process.argv.includes('--wizard-private-dialog-cancel-probe');
+  const privateDialogProbe = privateCancelProbe || process.argv.includes('--wizard-private-dialog-probe');
   const privateStalePatchProbe = process.argv.includes('--wizard-private-stale-patch-probe');
   const patchVariantWithoutOldList = process.argv.includes('--wizard-private-patch-variant-without-old-list');
   const privatePatchVariantProbe = process.argv.includes('--wizard-private-patch-variant-probe');
@@ -499,7 +501,9 @@ async function main() {
           const previous = zip(packages[0].payloadPath,previousPayload);
           fs.writeFileSync(previousPath,previous,{flag:'wx'});
           sameRenderer.previous = {archivePath:previousPath,archiveSHA256:sha(previous),archiveBytes:previous.length,
-            payloadSHA256:sha(previousPayload),profileId:'private-dialog-fixture-inactive'};
+            payloadSHA256:sha(previousPayload),profileId:'private-dialog-fixture-inactive',
+            ...(privateCancelProbe && {cancelProbe:true}),
+            ...(privateCancelPauseProbe && {cancelPauseProbe:true})};
         }
       }
       const source = { type:'nexus', modId:1000000011, fileId:1000000012, fileSize:original.length,

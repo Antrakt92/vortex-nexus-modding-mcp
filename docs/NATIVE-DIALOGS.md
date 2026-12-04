@@ -164,3 +164,21 @@ tracking for the running member. The pause promise proves neither dismissal
 of the native question nor settlement of the install closure waiting on it.
 Keep mid-question recovery separate from the existing MCP Pause route for
 settled collections.
+
+Use the isolated private wizard fixture with
+`--wizard-private-dialog-cancel-probe` to exercise a real version-choice
+callback when the old owner is enabled only in the inactive profile. The
+fixture saves each exact Cancel receipt and checks the profiles, collection,
+old owner, downloads and staged bytes. Stock can leave the member marked
+`installing` with a retry pending and the dialog queue empty.
+
+`--wizard-private-dialog-cancel-pause-probe` follows that state with the native
+Pause event inside the fixture. The paused history can show the member as
+`downloaded` before collection postprocessing runs. Stock
+`postprocessCollection` separately applies collection rules and explicitly
+requests deployment. Use the postprocessing witness and manifest readback
+before drawing any conclusion about restart readiness. The fixture parks one
+enabled synthetic owner with automatic deployment disabled. Stock Pause still
+deploys the pending file, and the fixture verifies the resulting bytes and
+restores its original sentinel through Vortex. The production MCP Pause tool
+retains its separate settled-session contract.
