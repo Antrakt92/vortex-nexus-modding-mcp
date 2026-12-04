@@ -7,6 +7,12 @@ const { VERIFICATION } = require('./receipts.cjs');
 const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts']);
 const URI = /\b(?:[a-z][a-z0-9+.-]*:\/\/|[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/]))[^\s"'<>]+/gi;
 const PATH_FIELD = /^(?:game|staging|download)Path$/;
+const COLLECTION_MEMBER_STATES = ['installed', 'failed', 'ignored', 'pending', 'downloading', 'downloaded', 'installing', 'optional'];
+const COLLECTION_DIAGNOSIS_REASONS = ['session_unavailable', 'update_prompt_observed', 'wizard_prompt_observed',
+  'dialog_observed', 'no_active_session', 'collection_mismatch', 'member_inventory_limit_or_unknown',
+  'member_metadata_unavailable', 'observe_progress', 'required_members_need_review', 'done_prompt_observed', 'native_stall_observed'];
+const COLLECTION_DIAGNOSIS_READS = ['health', 'read_collection_update_prompt', 'read_collection_wizard', 'read_native_dialog',
+  'wait_for_collection_activity', 'read_collection_health', 'read_collection_dialog'];
 function insist(ok, code) { if (!ok) throw new Error(code); }
 
 // Policies apply to exact positions in outputs of named curated producers. They
@@ -155,6 +161,34 @@ function operational(kind, trail) {
   }
   if (['operation_status', 'reconcile_operation', 'install_local_archive'].includes(kind) && trail[0] === 'installDiagnostics')
     return operational('install_diagnostics', trail.slice(1));
+  if (kind === 'read_native_host_activity') {
+    if (trail.length === 1 && ['gameId','profileId'].includes(trail[0])) return trail[0];
+    if (trail.length === 2 && trail[0] === 'nativeTemp') {
+      if (trail[1] === 'path') return 'nativeExtensionPath';
+      if (trail[1] === 'nodeId') return 'filesystemId';
+    }
+  }
+  if (kind === 'wait_for_collection_activity' && trail.length === 1) {
+    if (trail[0] === 'cursor') return 'collectionActivityCursor';
+    if (trail[0] === 'status') return 'collectionActivityStatus';
+  }
+  if (kind === 'diagnose_collection_install') {
+    if (trail.length === 1) {
+      if (['gameId', 'profileId'].includes(trail[0])) return trail[0];
+      if (trail[0] === 'status') return 'collectionDiagnosisStatus';
+      if (['collectionModId', 'sessionId'].includes(trail[0])) return 'collectionDiagnosisId';
+    }
+    if (trail[0] === 'next') {
+      if (trail.length === 2 && trail[1] === 'reason') return 'collectionDiagnosisReason';
+      if (trail.length === 3 && trail[1] === 'readTools' && /^\d+$/.test(trail[2])) return 'collectionDiagnosisRead';
+    }
+    if (trail.length === 3 && trail[0] === 'issues' && /^\d+$/.test(trail[1])) {
+      if (['memberKey', 'installedModId'].includes(trail[2])) return 'collectionDiagnosisId';
+      if (trail[2] === 'type') return 'collectionDiagnosisRule';
+      if (trail[2] === 'nativeStatus') return 'collectionDiagnosisNativeState';
+      if (trail[2] === 'issue') return 'collectionDiagnosisIssue';
+    }
+  }
   if (kind === 'read_native_preflight') {
     if (trail.length === 1 && trail[0] === 'protocol') return 'protocol';
     if (trail.length === 1 && trail[0] === 'schema') return 'nativePreflightSchema';
@@ -268,6 +302,17 @@ function operational(kind, trail) {
   return null;
 }
 function validOperational(type, value) {
+  if (type === 'collectionActivityCursor') return typeof value === 'string' && validOperational('sha256', value);
+  if (type === 'collectionActivityStatus') return ['snapshot', 'changed', 'timeout'].includes(value);
+  if (type === 'collectionDiagnosisStatus') return ['observed', 'idle', 'unavailable'].includes(value);
+  if (type === 'collectionDiagnosisId') return value === null || (typeof value === 'string' && value.length <= 512
+    && /^[^\x00-\x1f\x7f\\/<>:]+$/.test(value));
+  if (type === 'collectionDiagnosisReason') return COLLECTION_DIAGNOSIS_REASONS.includes(value);
+  if (type === 'collectionDiagnosisRead') return COLLECTION_DIAGNOSIS_READS.includes(value);
+  if (type === 'collectionDiagnosisRule') return ['requires', 'recommends'].includes(value);
+  if (type === 'collectionDiagnosisNativeState') return COLLECTION_MEMBER_STATES.includes(value);
+  if (type === 'collectionDiagnosisIssue') return COLLECTION_MEMBER_STATES.includes(value)
+    || ['required_owner_unverified', 'required_disabled', 'required_flag_unknown'].includes(value);
   if(type.startsWith('modFP')){
     const object=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===keys.slice().sort().join(',');
     const sha=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -405,7 +450,8 @@ function safe(value, api, kind = 'display', additionalCredentials = []) {
       return [...item];
     }
     if(type&&['modFPRecords','modFPRecord','modFPFields','modFPRules','modFPBaselineOrder'].includes(type))insist(validOperational(type,item),'OPERATIONAL_VALUE_NOT_CURATED');
-    else if (type && (type === 'verificationRequired' || type.startsWith('wizard')||type.startsWith('nativeDialog')||type.startsWith('modFP'))) {
+    else if (type && (type === 'verificationRequired' || type.startsWith('wizard') || type.startsWith('nativeDialog')
+      || type.startsWith('modFP') || type.startsWith('collectionActivity') || type.startsWith('collectionDiagnosis'))) {
       insist(validOperational(type, item), 'OPERATIONAL_VALUE_NOT_CURATED');
       insist(![...credentials].some(secret => String(item).includes(secret)), 'OPERATIONAL_SECRET_OVERLAP');
       return item;

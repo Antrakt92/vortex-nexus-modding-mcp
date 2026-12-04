@@ -3,8 +3,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { captureProofHelpers } from './prepare-read-capture.mjs';
 const require = createRequire(import.meta.url);
 const { createScopePolicy } = require('./tracked-nexus-policy.cjs');
+const { ACTIVE, TERMINAL } = require('./download-identity.cjs');
 const here = path.dirname(fileURLToPath(import.meta.url));
 const catalog = JSON.parse(fs.readFileSync(path.join(here, 'tracked-nexus-template.json')));
 const scratch = path.resolve(here, '../../../local-state');
@@ -57,6 +59,9 @@ function once(source, old, replacement) {
 export function adaptTrackedIndex(input) {
   need(sha(input) === catalog.entrySHA256, 'TRACKED_REFERENCE_ENTRY_DRIFT');
   let text = input.toString('utf8');
+  // Stock InstallManager picks the first matching non-ignored requires for each owner.
+  text = once(text, ".find(r=>r.type==='requires'&&util.testModReference(old,r.reference))",
+    ".find(r=>r.type==='requires'&&r.ignored!==true&&util.testModReference(old,r.reference))");
   text = once(text, 'baseline.packages.length===2',
     'Array.isArray(baseline.packages)&&baseline.packages.length===cfg.reviewedPackages.length');
   text = once(text, "baseline.packages.forEach(targetPackage);must(new Set(baseline.packages.map(p=>p.nexusModId)).size===2&&new Set(baseline.packages.map(p=>p.expectedModId)).size===2,'DUPLICATE_PACKAGE_TARGETS');",
@@ -293,7 +298,252 @@ function contractCaptureProfile(contract) {
   // Old immutable kits retain their original DEV restriction.
   return Object.hasOwn(contract, 'targetProfileId') ? captureProfile(contract.targetProfileId) : LEGACY_CAPTURE_PROFILE;
 }
-export function adaptTrackedCapture(entry, body, targetProfileId = LEGACY_CAPTURE_PROFILE) {
+function replaceSection(source, begin, end, replacement) {
+  const first = source.indexOf(begin), last = source.indexOf(end, first);
+  need(first >= 0 && last > first, 'UNSUPPORTED_TRACKED_CAPTURE_TEMPLATE');
+  return once(source, source.slice(first, last), replacement);
+}
+
+function bindAdmissionProof(source, reverse = false) {
+  const substitutions = [
+    ['function admission(api,cfg){', 'function admission(api,cfg,proof){'],
+    ["const proof=JSON.parse(fs.readFileSync(cfg.admissionFile,'utf8')),known=", 'const known='],
+  ];
+  let result = source.toString('utf8');
+  for (const [original,bound] of substitutions) result = reverse ? once(result,bound,original) : once(result,original,bound);
+  return Buffer.from(result);
+}
+
+function assertCaptureExpiry(cfg) {
+  const value = cfg.captureExpiresAtUTC;
+  const parts = typeof value === 'string' && /^(?!0000)(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,3}))?Z$/.exec(value);
+  const canonical = parts && parts[1] + '.' + (parts[2] || '').padEnd(3, '0') + 'Z';
+  const expiry = parts ? Date.parse(canonical) : NaN;
+  need(Number.isFinite(expiry) && new Date(expiry).toISOString() === canonical, 'CAPTURE_EXPIRY_REQUIRED');
+  need(Date.now() < expiry, 'CAPTURE_REVIEW_EXPIRED');
+}
+
+function assertCaptureActivity(s, cfg) {
+  assertCaptureExpiry(cfg);
+  const h = cfg.health, next = s.settings?.profiles?.nextProfileId;
+  need(s.persistent?.profiles?.[h.profileId]?.gameId === h.gameId
+    && (next === undefined || next === h.profileId), 'ACTIVE_CONTEXT_CHANGED');
+  // Stock 2.11 publishes activity here; work still waiting for a native lock may be absent.
+  const activity = s.session?.base?.activity, tools = s.session?.base?.toolsRunning;
+  const map = value => value !== null && typeof value === 'object'
+    && (Object.getPrototypeOf(value) === null || Object.getPrototypeOf(Object.getPrototypeOf(value)) === null);
+  need(map(activity) && map(tools), 'NATIVE_ACTIVITY_UNAVAILABLE');
+  need(Object.keys(tools).length === 0, 'PENDING_NATIVE_ACTIVITY');
+  for (const name of Object.keys(activity)) {
+    const group = Object.getOwnPropertyDescriptor(activity, name);
+    need(group && Object.hasOwn(group, 'value') && Array.isArray(group.value), 'NATIVE_ACTIVITY_UNAVAILABLE');
+    need(group.value.length === 0, 'PENDING_NATIVE_ACTIVITY');
+  }
+  const downloads = s.persistent?.downloads?.files;
+  need(map(downloads), 'DOWNLOAD_STATE_UNRECOGNIZED');
+  for (const item of Object.values(downloads)) {
+    need(activeDownloadStates.has(item?.state) || terminalDownloadStates.has(item?.state),
+      'DOWNLOAD_STATE_UNRECOGNIZED');
+    need(!activeDownloadStates.has(item.state), 'ACTIVE_DOWNLOAD_IN_PROGRESS');
+  }
+}
+
+function captureNativeRoots(s, cfg, selectors, util) {
+  const h = cfg.health, roots = {
+    gamePath: s.settings.gameMode.discovered[h.gameId].path,
+    stagingPath: selectors.installPathForGame(s, h.gameId),
+    downloadPath: selectors.downloadPathForGame(s, h.gameId),
+  };
+  for (const [key, p] of Object.entries(roots)) {
+    const parentPins = captureOrdinary(p), node = fs.lstatSync(p, {bigint: true});
+    need(node.isDirectory() && norm(p) === norm(h[key])
+      && node.dev + ':' + node.ino === h.filesystemIds[key], 'ACTUAL_ROOT_IDENTITY_CHANGED');
+    captureParentsCurrent(parentPins);
+  }
+  need(typeof util.getVortexPath === 'function', 'NATIVE_TEMP_SELECTOR_REQUIRED');
+  const temp = util.getVortexPath('temp'), parentPins = captureOrdinary(temp);
+  const node = fs.lstatSync(temp, {bigint: true}), nodeId = node.dev + ':' + node.ino;
+  need(node.isDirectory() && norm(temp) === norm(cfg.nativeTempPath), 'NATIVE_TEMP_PATH_CHANGED');
+  need(nodeId === cfg.nativeTempNodeId, 'NATIVE_TEMP_IDENTITY_CHANGED');
+  captureParentsCurrent(parentPins);
+  return {path: temp, nodeId};
+}
+
+function captureCheckedDownload(state, pin, h, physical) {
+  const d = state.persistent.downloads.files[pin.requiredDownloadId];
+  need(d?.state === 'finished' && stable([].concat(d.game || [])) === stable([h.gameId]),
+    'EXACT_FINISHED_GAME_DOWNLOAD_REQUIRED');
+  const identityAliases = verifyIdentity(d, pin), archive = under(h.downloadPath, d.localPath);
+  need(norm(archive) === norm(pin.archive), 'EXACT_ARCHIVE_PATH_CHANGED');
+  const proof = physical(archive);
+  need(proof.bytes === pin.bytes && proof.sha256 === pin.sha256 && d.size === pin.bytes && d.fileMD5 === pin.md5,
+    'EXACT_ARCHIVE_BYTES_CHANGED');
+  return {d, identityAliases, archive, proof};
+}
+
+function stageInventory(s, h, physical) {
+  const providers = [], flat = [], dirs = new Map(), leaves = new Map();
+  const stamp = st => [st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs,st.nlink].join(':');
+  let entries = 0;
+  function readDirectory(dir, visit) {
+    const parents = captureOrdinary(dir), before = fs.lstatSync(dir, {bigint:true});
+    const key = norm(dir), generation = stamp(before);
+    need(before.isDirectory() && !before.isSymbolicLink() && !dirs.has(key)
+      && dirs.size < 20000, 'OLD_STAGE_DIRECTORY_UNPROVEN');
+    dirs.set(key,{dir,generation});
+    const handle = fs.opendirSync(dir);
+    try {
+      captureParentsCurrent(parents);
+      for (let e; (e = handle.readSync()) !== null; ) {
+        need(++entries <= 50000, 'OLD_STAGE_INVENTORY_LIMIT');
+        visit(e);
+      }
+    } finally { handle.closeSync(); }
+    captureParentsCurrent(parents);
+    need(stamp(fs.lstatSync(dir,{bigint:true})) === generation, 'OLD_STAGE_DIRECTORY_CHANGED');
+    return before.dev + ':' + before.ino;
+  }
+  const names = [];
+  readDirectory(h.stagingPath, e => {
+    need(!e.isSymbolicLink(), 'OLD_STAGE_REPARSE'); names.push(e.name);
+  });
+  for (const [id,m] of Object.entries(s.persistent.mods[h.gameId] || {})) {
+    if (m.state !== 'installed') continue;
+    const files = [];
+    function walk(dir, relative = '', depth = 0) {
+      need(depth <= 32, 'OLD_STAGE_INVENTORY_LIMIT');
+      return readDirectory(dir, e => {
+        const p = path.join(dir,e.name), rel = relative ? relative + '/' + e.name : e.name;
+        const st = fs.lstatSync(p,{bigint:true});
+        need(!e.isSymbolicLink() && !st.isSymbolicLink(), 'OLD_STAGE_REPARSE');
+        if (st.isDirectory()) walk(p, rel, depth + 1);
+        else {
+          need(st.isFile() && !leaves.has(norm(p)), 'NONREGULAR_OR_DUPLICATE_OLD_STAGE_FILE');
+          const pin = physical(p);
+          need(stamp(fs.lstatSync(p,{bigint:true})) === stamp(st), 'OLD_STAGE_FILE_CHANGED');
+          leaves.set(norm(p),{p,generation:stamp(st)});
+          files.push({path:rel,...pin}); flat.push({path:p,...pin});
+        }
+      });
+    }
+    const nodeId = walk(under(h.stagingPath,m.installationPath));
+    files.sort((a,b) => a.path.localeCompare(b.path));
+    providers.push({id,installationPath:m.installationPath,nodeId,files});
+  }
+  for (const {dir,generation} of dirs.values()) {
+    need(stamp(fs.lstatSync(dir,{bigint:true})) === generation, 'OLD_STAGE_DIRECTORY_CHANGED');
+  }
+  for (const {p,generation} of leaves.values()) {
+    need(stamp(fs.lstatSync(p,{bigint:true})) === generation, 'OLD_STAGE_FILE_CHANGED');
+  }
+  return {ledger:{schema:'existing-native-stages/1',providers},flat,stagingDirectoryNames:names.sort()};
+}
+
+function alreadyAttemptedCapture(control) {
+  return fs.readdirSync(control).some(name =>
+    /^(?:CAPTURE-ATTEMPT|capture|failed|completed|INSTALL-HELPER-BINDINGS|BASELINE|STAGE-INVENTORY|\d+-\d+-(?:start|lookup|result))\.json$/i.test(name));
+}
+
+function saveCaptureJSON(name, value) {
+  const file = path.join(cfg.control, name + '.json');
+  const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  const fd = fs.openSync(file, 'wx');
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
+    return C.hashBytes(bytes);
+  } finally { fs.closeSync(fd); }
+}
+
+function recordCaptureAttempt(cfg) {
+  return save('CAPTURE-ATTEMPT', {
+    schema: 'tracked-read-capture-attempt/1', atUTC: new Date().toISOString(),
+    effectiveConfigDigest: C.digest(cfg), entrySHA256: cfg.helperSHA256,
+    captureExpiresAtUTC: cfg.captureExpiresAtUTC,
+    gameId: cfg.health.gameId, profileId: cfg.health.profileId, hostVersion: cfg.expectedHostVersion,
+    metadataLookupMayAffectCache: true, noInstallEnableRemoveDeploy: true,
+  });
+}
+
+function harden211TrackedCapture(index, code) {
+  const allow = ' if(cfg.freshRootDiskBaselineFinalized!==true)';
+  index = once(index, allow, ' C.assertCaptureExpiry(cfg);\n' + allow);
+  index = replaceSection(index, 'function save(name,value){', 'module.exports=context=>{',
+    saveCaptureJSON.toString().replace('function saveCaptureJSON(', 'function save(') + '\n');
+  index = once(index, 'module.exports=context=>{',
+    alreadyAttemptedCapture.toString() + '\n' + recordCaptureAttempt.toString() + '\nmodule.exports=context=>{');
+  index = once(index, "if(['capture','failed','BASELINE','STAGE-INVENTORY'].some(n=>fs.existsSync(path.join(cfg.control,n+'.json'))))return;\n  try{",
+    'let attemptSHA256;\n  try{\n   if(alreadyAttemptedCapture(cfg.control))return;');
+  index = once(index, '   const result=await C.capture(context.api,selectors,util,cfg);',
+    '   C.quiet(context.api.getState(),cfg,selectors);\n'
+    + '   try{attemptSHA256=recordCaptureAttempt(cfg);}catch(error){if(error.code==="EEXIST")return;throw error;}\n'
+    + '   const result=await C.capture(context.api,selectors,util,cfg);\n   C.quiet(context.api.getState(),cfg,selectors);');
+  index = once(index, "save('STAGE-INVENTORY',result.stageInventory);save('BASELINE',result.installBaseline);save('capture',result);",
+    "const evidence={'STAGE-INVENTORY.json':save('STAGE-INVENTORY',result.stageInventory),"
+    + "'BASELINE.json':save('BASELINE',result.installBaseline),'capture.json':save('capture',result)};");
+  index = once(index, "save('INSTALL-HELPER-BINDINGS',", "evidence['INSTALL-HELPER-BINDINGS.json']=save('INSTALL-HELPER-BINDINGS',");
+  index = once(index, "save('completed',{atUTC:",
+    "C.quiet(context.api.getState(),cfg,selectors);\n   save('completed',{schema:'tracked-read-capture-completed/1',"
+    + "attemptSHA256,evidence,effectiveConfigDigest:C.digest(cfg),metadataLookupMayHaveAffectedCache:true,atUTC:");
+  index = once(index, 'noReplay:true,noNativeEffects:true',
+    'noReplay:true,attemptSHA256:attemptSHA256??null,metadataLookupMayHaveAffectedCache:attemptSHA256!==undefined,noInstallEnableRemoveDeploy:true,noPublication:true');
+
+  code = once(code, 'function quiet(s,cfg,selectors){',
+    'const activeDownloadStates=new Set(' + JSON.stringify([...ACTIVE]) + ');\n'
+    + 'const terminalDownloadStates=new Set(' + JSON.stringify([...TERMINAL]) + ');\n'
+    + assertCaptureExpiry.toString() + '\n' + assertCaptureActivity.toString()
+    + '\nfunction quiet(s,cfg,selectors){assertCaptureActivity(s,cfg);');
+  code = once(code, 'module.exports={hashBytes,capture,quiet,',
+    'module.exports={hashBytes,capture,quiet,assertCaptureExpiry,');
+  code = once(code, 'lookup=lookupFromDownload(d),out=[];',
+    'lookup=lookupFromDownload(d),out=[],nativeCheckedOwners=new Set();');
+  code = once(code, 'const spec={installerChoices:r.installerChoices,',
+    "const nativeHelperSelectsRule=r.ignored!==true&&!nativeCheckedOwners.has(owner);"
+    + "if(nativeHelperSelectsRule)nativeCheckedOwners.add(owner);const spec={installerChoices:r.installerChoices,");
+  code = once(code, 'nativeHelperWouldReportBroken:!idOnlyRef(r.reference)',
+    'nativeHelperSelectsRule,nativeHelperWouldReportBroken:nativeHelperSelectsRule&&!idOnlyRef(r.reference)');
+  const shared = replaceSection(captureProofHelpers, 'function reviewCaptureTargets(', 'function verifyPreferenceDiscovery(', '');
+  code = replaceSection(code, 'function physicalReader(){', '\nfunction under(', shared.trimEnd());
+  code = replaceSection(code, 'function stageInventory(', '\nfunction verifyDisk(', stageInventory.toString());
+  code = once(code, 'async function capture(api,selectors,util,cfg){',
+    captureNativeRoots.toString() + '\n' + captureCheckedDownload.toString() + '\nasync function capture(api,selectors,util,cfg){');
+  code = replaceSection(code, ' const roots={gamePath:', '\n const admitted=',
+    ' const nativeTemp=captureNativeRoots(before,cfg,selectors,util),archiveProofs=new Map();');
+  code = replaceSection(code, "\n need(typeof util.getVortexPath==='function'", '\n for(const pin of cfg.packages){',
+    '\n function checkpoint(){const current=api.getState();quiet(current,cfg,selectors);require(cfg.guard).stopped(current,h.gameId);'
+    + 'need(stable(rawDigests(current))===stable(initial),"RAW_NATIVE_STATE_CHANGED_DURING_READ_CAPTURE");'
+    + 'need(stable(captureNativeRoots(current,cfg,selectors,util))===stable(nativeTemp),"ROOT_OR_TEMP_CHANGED_DURING_CAPTURE");return current;}');
+  code = replaceSection(code, '  const d=before.persistent.downloads.files[pin.requiredDownloadId];',
+    '\n  progress(pin.key+', '  const {d,identityAliases,archive,proof}=captureCheckedDownload(checkpoint(),pin,h,physical);'
+    + '\n  archiveProofs.set(pin.requiredDownloadId,proof);');
+  code = once(code, '  let lookup;try{lookup=await boundedRead(',
+    '  need(stable(captureCheckedDownload(checkpoint(),pin,h,physical).proof)===stable(proof),'
+    + '"ARCHIVE_IDENTITY_CHANGED_DURING_CAPTURE");assertCaptureExpiry(cfg);\n  let lookup;try{lookup=await boundedRead(');
+  code = once(code, "need(Array.isArray(lookup),'NATIVE_METADATA_RESULT_INVALID');",
+    "need(Array.isArray(lookup),'NATIVE_METADATA_RESULT_INVALID');checkpoint();");
+  code = once(code, '}:null,noEffects:true});', '}:null,metadataLookupMayHaveAffectedCache:true,noLifecycleOrPublicEffects:true});');
+  code = once(code, '...rows[rows.length-1],noEffects:true});',
+    '...rows[rows.length-1],metadataLookupMayHaveAffectedCache:true,noLifecycleOrPublicEffects:true});');
+  code = replaceSection(code, "need(typeof cfg.admissionSHA256==='string'", '\n',
+    "const proof=reviewedCaptureJSON(cfg.admissionFile,cfg.admissionSHA256,1024*1024,'FRESH_SOURCE_ADMISSION_REQUIRED');"
+    + "need(proof.newChangedSourceReviewComplete===true,'SOURCE_BODY_REVIEW_INCOMPLETE');return proof;}");
+  code = once(code, " pins(cfg);require('./scope.cjs')", " const admittedProof=pins(cfg);require('./scope.cjs')");
+  code = once(code, 'const admitted=admission(api,cfg);', 'const admitted=admission(api,cfg,admittedProof);');
+  code = once(code, "pins(cfg);need(stable(admission(api,cfg))===stable(admitted),'SOURCE_ADMISSION_CHANGED_DURING_CAPTURE');",
+    '');
+  code = replaceSection(code, 'function verifyDisk(cfg,physical){', 'const deployedFiles=',
+    "function verifyDisk(cfg,physical){const old=reviewedDiskBaseline(cfg);verifyPreferenceDiscovery(cfg,old);"
+    + "need(physical(cfg.manifestPath).sha256===old.manifestSHA256,'DEPLOYMENT_MANIFEST_CHANGED');");
+  code = once(code, "need(stable(later)===stable(stages),'OLD_STAGE_INVENTORY_CHANGED_DURING_CAPTURE');",
+    "need(stable(later)===stable(stages),'OLD_STAGE_INVENTORY_CHANGED_DURING_CAPTURE');\n"
+    + " const final=checkpoint();for(const pin of cfg.packages){need(stable(captureCheckedDownload(final,pin,h,physical).proof)"
+    + "===stable(archiveProofs.get(pin.requiredDownloadId)),'ARCHIVE_IDENTITY_CHANGED_DURING_CAPTURE');}"
+    + "const afterProof=pins(cfg);need(stable(admission(api,cfg,afterProof))===stable(admitted),"
+    + "'SOURCE_ADMISSION_CHANGED_DURING_CAPTURE');checkpoint();");
+  return {index, code};
+}
+
+export function adaptTrackedCapture(entry, body, targetProfileId = LEGACY_CAPTURE_PROFILE, hostVersion) {
   captureProfile(targetProfileId);
   let index = entry.toString('utf8').replaceAll('\r\n', '\n');
   index = once(index, "'read-only-morning-native-capture-20261029-v3/1'", "'tracked-nexus-read-capture/1'");
@@ -304,13 +554,15 @@ export function adaptTrackedCapture(entry, body, targetProfileId = LEGACY_CAPTUR
   code = code.slice(0, start) + "const toolTimestamps=require('./tool-timestamps.cjs');\n" + code.slice(end);
   code = once(code, "installBaseline:{schema:'hardening-native-install-baseline/1',health:h,packages,",
     "installBaseline:{schema:'hardening-native-install-baseline/1',health:h,packages,profilesDigest:initial.expectedNativeProfilesSHA256,");
+  need(hostVersion === undefined || hostVersion === '2.11.0', 'TRACKED_CAPTURE_HOST_VERSION_UNSUPPORTED');
+  if (hostVersion === '2.11.0') ({index, code} = harden211TrackedCapture(index, code));
   if (targetProfileId !== LEGACY_CAPTURE_PROFILE) {
     code = once(code, "h.profileId==='ptndev1016'", `h.profileId===${JSON.stringify(targetProfileId)}`);
   }
   return { index: Buffer.from(index), body: Buffer.from(code) };
 }
 const captureScopeAlias = Buffer.from("'use strict';\nmodule.exports={validate:require('./tracked-nexus-policy.cjs').createScopePolicy(require('./scope-pins.json')).captureScope};\n");
-export function prepareTrackedCapture({ reference, installKit, output, profileId, apply = false }) {
+export function prepareTrackedCapture({ reference, installKit, output, profileId, hostVersion, apply = false }) {
   const targetProfileId = profileId === undefined ? LEGACY_CAPTURE_PROFILE : captureProfile(profileId);
   need(typeof apply === 'boolean', 'INVALID_TRACKED_PREPARATION_ARGUMENTS');
   reference = absolute(reference); installKit = absolute(installKit); output = absolute(output);
@@ -323,10 +575,10 @@ export function prepareTrackedCapture({ reference, installKit, output, profileId
   const entry = read(path.join(reference, 'index.prepared.js')), body = read(path.join(reference, 'capture.cjs'));
   need(sha(entry) === catalog.capture.entrySHA256 && sha(body) === catalog.capture.bodySHA256,
     'TRACKED_CAPTURE_REFERENCE_DRIFT');
-  const adapted = adaptTrackedCapture(entry, body, targetProfileId), contents = new Map();
+  const adapted = adaptTrackedCapture(entry, body, targetProfileId, hostVersion), contents = new Map();
   for (const [name, pin] of Object.entries(catalog.capture.modules)) {
     const bytes = read(path.join(reference, name)); need(sha(bytes) === pin, 'TRACKED_CAPTURE_REFERENCE_DRIFT');
-    contents.set(name, bytes);
+    contents.set(name, hostVersion === '2.11.0' && name === 'extractor-admission.cjs' ? bindAdmissionProof(bytes) : bytes);
   }
   for (const name of ['tracked-nexus-policy.cjs', 'install-settlement.cjs']) contents.set(name, read(path.join(here, name)));
   contents.set('tool-timestamps.cjs', read(path.join(installKit, 'tool-timestamps.cjs')));
@@ -338,8 +590,9 @@ export function prepareTrackedCapture({ reference, installKit, output, profileId
   const runtime = [...contents.keys()].filter(n => (n.endsWith('.cjs') && n !== 'reference-capture.cjs') || n === 'scope-pins.json');
   const cfg = { purpose: 'tracked-nexus-read-capture/1', control: output, pluginPath: null,
     activationApproved: false, allActivationHold: true, noEffects: true, freshRootDiskBaselineFinalized: false,
-    health: null, expectedHostVersion: null, guard: null, sourcePins: null, diskBaseline: null,
+    health: null, expectedHostVersion: hostVersion ?? null, guard: null, sourcePins: null, diskBaseline: null,
     manifestPath: null, admissionFile: null, admissionSHA256: null, nativeTempPath: null,
+    ...(hostVersion === '2.11.0' ? {nativeTempNodeId: null, captureExpiresAtUTC: null} : {}),
     helperSHA256: sha(adapted.index), modulePins: Object.fromEntries(runtime.map(n => [n, sha(contents.get(n))])),
     packages: source.reviewedPackages.map(p => ({ key: p.key, nexusModId: p.nexusModId, nexusFileId: p.nexusFileId,
       bytes: p.bytes, sha256: p.sha256, version: p.version, officialSourceVersion: p.version, acceptedVersions: [p.version],
@@ -351,6 +604,7 @@ export function prepareTrackedCapture({ reference, installKit, output, profileId
     sha256: contents.has(source) ? sha(contents.get(source)) : null })), null, 2) + '\n'));
   const contract = { schema: 'tracked-nexus-capture-kit/1', runtime,
     ...(profileId === undefined ? {} : { targetProfileId }),
+    ...(hostVersion === undefined ? {} : {hostVersion}),
     installKitEntrySHA256: source.helperSHA256, scopePins: JSON.parse(contents.get('scope-pins.json')),
     files: Object.fromEntries([...contents].map(([n, b]) => [n, sha(b)])), activationGranted: false, nativeEffects: false };
   contents.set('TRACKED-CAPTURE-KIT.json', Buffer.from(JSON.stringify(contract, null, 2) + '\n'));
@@ -374,7 +628,11 @@ export function verifyTrackedCapture(value, { materialization = false } = {}) {
     need(/^[a-zA-Z0-9.-]+$/.test(name) && /^[a-f0-9]{64}$/.test(pin), 'INVALID_TRACKED_CAPTURE_PIN');
     const bytes = readKitFile(dir, name);
     if (name !== 'reviewed.prepared.json') need(sha(bytes) === pin, 'TRACKED_CAPTURE_DRIFT');
-    if (Object.hasOwn(catalog.capture.modules, name)) need(pin === catalog.capture.modules[name], 'TRACKED_CAPTURE_REFERENCE_DRIFT');
+    if (Object.hasOwn(catalog.capture.modules, name)) {
+      const source = contract.hostVersion === '2.11.0' && name === 'extractor-admission.cjs'
+        ? bindAdmissionProof(bytes, true) : bytes;
+      need(sha(source) === catalog.capture.modules[name], 'TRACKED_CAPTURE_REFERENCE_DRIFT');
+    }
   }
   for (const name of ['tracked-nexus-policy.cjs', 'install-settlement.cjs'])
     need(contract.files[name] === sha(read(path.join(here, name))), 'STALE_TRACKED_CAPTURE_KIT');
@@ -383,7 +641,7 @@ export function verifyTrackedCapture(value, { materialization = false } = {}) {
   const entry = read(path.join(dir, 'reference-index.js')), body = read(path.join(dir, 'reference-capture.cjs'));
   need(sha(entry) === catalog.capture.entrySHA256 && sha(body) === catalog.capture.bodySHA256, 'TRACKED_CAPTURE_REFERENCE_DRIFT');
   const targetProfileId = contractCaptureProfile(contract);
-  const code = adaptTrackedCapture(entry, body, targetProfileId);
+  const code = adaptTrackedCapture(entry, body, targetProfileId, contract.hostVersion);
   need(sha(code.index) === contract.files['index.prepared.js'] && sha(code.body) === contract.files['capture.cjs'], 'TRACKED_CAPTURE_ENTRY_DIFFERS');
   const pins = JSON.parse(read(path.join(dir, 'scope-pins.json'))), policy = createScopePolicy(pins);
   need(JSON.stringify(pins) === JSON.stringify(contract.scopePins), 'TRACKED_CAPTURE_SCOPE_DIFFERS');
@@ -396,8 +654,10 @@ export function verifyTrackedCapture(value, { materialization = false } = {}) {
     && new Set(cfg.packages.map(p => p.nexusModId)).size === cfg.packages.length
     && cfg.packages.every(p => { const x = pins[p.nexusModId]; return x && p.nexusFileId === x.nexusFileId
       && p.bytes === x.size && p.sha256 === x.sha256 && p.version === x.version; }), 'TRACKED_CAPTURE_SCOPE_DIFFERS');
+  need(contract.hostVersion === undefined || cfg.expectedHostVersion === contract.hostVersion, 'TRACKED_CAPTURE_HOST_VERSION_DIFFERS');
   need(cfg.health == null || cfg.health.gameId === 'cyberpunk2077' && cfg.health.profileId === targetProfileId, 'TRACKED_CAPTURE_PROFILE_DIFFERS');
   const keys = ['health', 'expectedHostVersion', 'guard', 'sourcePins', 'diskBaseline', 'manifestPath', 'admissionFile', 'admissionSHA256', 'nativeTempPath', 'pluginPath'];
+  if (contract.hostVersion === '2.11.0') keys.push('nativeTempNodeId', 'captureExpiresAtUTC');
   const missingBindings = keys.filter(k => cfg[k] === null || cfg[k] === undefined);
   const missingPackageBindings = cfg.packages.map(p => ({ key: p.key,
     fields: [...['requiredDownloadId', 'expectedModId', 'archive', 'md5'].filter(k => p[k] === undefined || p[k] === null),
@@ -416,6 +676,10 @@ export function verifyTrackedCapture(value, { materialization = false } = {}) {
   checkMap(JSON.parse(read(path.join(dir, 'COPY-MAP.prepared.json'))), false);
   if (materialization) {
     policy.captureScope(cfg.packages);
+    if (contract.hostVersion === '2.11.0') {
+      need(typeof cfg.nativeTempNodeId === 'string' && /^\d+:\d+$/.test(cfg.nativeTempNodeId), 'NATIVE_TEMP_IDENTITY_REQUIRED');
+      assertCaptureExpiry(cfg);
+    }
     need(missingBindings.length === 0 && cfg.freshRootDiskBaselineFinalized === true
       && cfg.health?.gameId === 'cyberpunk2077' && cfg.health.profileId === targetProfileId
       && cfg.diskBaseline && sha(read(absolute(cfg.diskBaseline.path), 64 * 1024 * 1024)) === cfg.diskBaseline.sha256
@@ -429,7 +693,7 @@ export function verifyTrackedCapture(value, { materialization = false } = {}) {
       && ready.host.sha256 === sha(read(ready.host.path)), 'TRACKED_CAPTURE_HOST_BINDING_DIFFERS');
     need(ready.runtimeModules === runtime.length, 'TRACKED_CAPTURE_COPY_MAP_INCOMPLETE'); checkMap(ready.filesToCopy, true);
   }
-  return { status: 'tracked-capture-code-verified', targetProfileId, packages: cfg.packages.length, runtime: runtime.length,
+  return { status: 'tracked-capture-code-verified', targetProfileId, ...(contract.hostVersion ? {hostVersion:contract.hostVersion} : {}), packages: cfg.packages.length, runtime: runtime.length,
     missingBindings, missingPackageBindings, materializationMappingVerified: materialization,
     liveFreshnessVerified: false, activationGranted: false, nativeEffects: false };
 }
@@ -440,7 +704,7 @@ export function main(args = process.argv.slice(2)) {
   if (args[0] === 'verify' && (args.length === 2 || args.length === 3 && args[2] === '--materialization'))
     return verifyTracked(args[1], { materialization: args.length === 3 });
   const capture = args[0] === 'capture'; if (capture) args = args.slice(1);
-  const opts = {}, keys = capture ? { '--reference': 'reference', '--output': 'output', '--install-kit': 'installKit', '--profile-id': 'profileId' }
+  const opts = {}, keys = capture ? { '--reference': 'reference', '--output': 'output', '--install-kit': 'installKit', '--profile-id': 'profileId', '--host-version': 'hostVersion' }
     : { '--reference': 'reference', '--plan': 'planFile', '--plan-sha256': 'planSha256', '--output': 'output' };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--apply' && opts.apply === undefined) opts.apply = true;

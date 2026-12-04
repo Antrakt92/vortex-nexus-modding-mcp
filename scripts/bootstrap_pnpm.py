@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import urllib.request
 
-from recovery import file_matches, no_links, relative as recovery_relative
+from recovery import file_matches, no_links, publish_checkout, relative as recovery_relative
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN_LIMITS = {'archiveBytes': 64 * 1024 * 1024, 'fileCount': 20000, 'unpackedBytes': 128 * 1024 * 1024}
@@ -117,7 +117,8 @@ def bootstrap(apply=False, archive_path=None):
             path = unpacked / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        unpacked.rename(target)
+        no_links(target)
+        publish_checkout(unpacked, target)
     return {'mode': 'apply', 'state': 'unpacked', 'files': len(files)}
 
 

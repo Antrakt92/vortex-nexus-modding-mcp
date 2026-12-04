@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tarfile
@@ -12,6 +13,8 @@ from unittest import mock
 
 scripts = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(scripts))
+from recovery import publish_checkout
+
 spec = importlib.util.spec_from_file_location('bootstrap', scripts / 'bootstrap_pnpm.py')
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
@@ -193,6 +196,31 @@ class BootstrapTests(unittest.TestCase):
                 self.assertEqual((target / 'bin/tool.cjs').read_bytes(), b'example')
                 self.assertEqual((previous / 'proof').read_bytes(), b'preserve')
                 network.assert_not_called()
+
+    def test_competing_empty_destination_is_not_replaced_at_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vendor, data, lock = fixture_workspace(root)
+            archive = root / 'supplied.tgz'
+            archive.write_bytes(data)
+            target = vendor / lock['retainedUnderIgnored']
+            competing = []
+
+            def publish(source, destination):
+                self.assertEqual(destination, target)
+                self.assertEqual((source / 'bin/tool.cjs').read_bytes(), b'example')
+                destination.mkdir()
+                competing.append(destination.stat())
+                return publish_checkout(source, destination)
+
+            with mock.patch.object(b, 'ROOT', root), mock.patch.object(b, 'publish_checkout', publish), \
+                    mock.patch.object(b.urllib.request, 'urlopen') as network:
+                with self.assertRaises(FileExistsError):
+                    b.bootstrap(apply=True, archive_path=archive)
+                network.assert_not_called()
+            self.assertEqual(len(competing), 1)
+            self.assertTrue(os.path.samestat(competing[0], target.stat()))
+            self.assertEqual(list(target.iterdir()), [])
 
     def test_pinned_content(self):
         data, lock = fixture()

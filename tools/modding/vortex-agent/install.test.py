@@ -841,6 +841,42 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(baseline[str(protected)], {'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()})
         self.assertEqual(original.read_bytes(), content)
 
+    def test_snapshot_flush_failure_leaves_the_label_available_for_retry(self):
+        game = self.root / 'game'
+        game.mkdir()
+        protected = game / 'vortex.deployment.json'
+        content = b'protected content'
+        protected.write_bytes(content)
+        output = self.root / 'snapshots'
+        destination = output / 'before.snapshot.json'
+        with patch.object(upgrade, 'STATE', output):
+            with patch.object(upgrade.os, 'fsync', side_effect=OSError('synthetic snapshot flush failure')):
+                with self.assertRaisesRegex(OSError, 'synthetic snapshot flush failure'):
+                    upgrade.snapshot('before', [str(game)])
+            self.assertEqual(list(output.iterdir()), [])
+            upgrade.snapshot('before', [str(game)])
+        self.assertEqual(list(output.iterdir()), [destination])
+        self.assertEqual(json.loads(destination.read_text(encoding='utf-8'))[str(protected)],
+                         {'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()})
+
+    def test_snapshot_preserves_a_competing_final_file(self):
+        game = self.root / 'game'
+        game.mkdir()
+        output = self.root / 'snapshots'
+        destination = output / 'before.snapshot.json'
+        publish = upgrade.publish_upgrade_receipt
+
+        def publish_with_collision(staged, final):
+            final.write_bytes(b'other snapshot')
+            return publish(staged, final)
+
+        with patch.object(upgrade, 'STATE', output), \
+                patch.object(upgrade, 'publish_upgrade_receipt', side_effect=publish_with_collision):
+            with self.assertRaises(FileExistsError):
+                upgrade.snapshot('before', [str(game)])
+        self.assertEqual(destination.read_bytes(), b'other snapshot')
+        self.assertEqual(list(output.iterdir()), [destination])
+
     def test_snapshot_rejects_a_new_protected_file_during_census(self):
         game = self.root / 'game'
         game.mkdir()

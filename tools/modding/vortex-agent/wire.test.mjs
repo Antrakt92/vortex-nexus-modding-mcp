@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
@@ -122,7 +123,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     installPathForGame: () => modelDir, downloadPathForGame: () => modelDir }, util: {}, fs: {}, log: () => {} };
   let nativeVersion = '2.9.1', nativeUpdaterFailure = false, nativeGetterCalls = 0;
   vortex.util.renderModName = mod => mod.id;
-  vortex.util.getVortexPath = name => { assert.equal(name, 'userData'); return modelDir; };
+  vortex.util.getVortexPath = name => { assert.ok(['userData','temp'].includes(name)); return modelDir; };
   vortex.util.getGame = () => ({getModPaths: () => ({'': modelDir, own_alias: modelDir})});
   const nativePreflightWindow = () => ({api: {
     app: {async getVersion() {nativeGetterCalls++; return nativeVersion;}},
@@ -157,7 +158,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.ok(init.result, JSON.stringify(init));
     const list = await call('tools/list', {});
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
-      'health', 'read_native_preflight', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads',
+      'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads',
       'list_mod_rules', 'find_mod_dependents', 'read_mod_lifecycle', 'assess_installed_candidates', 'list_file_conflicts', 'list_known_mod_conflicts',
       'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
@@ -201,6 +202,17 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     const conflictRules = list.tools.find(tool => tool.name === 'list_known_mod_conflicts');
     assert.equal(conflictRules.annotations.readOnlyHint, true);
     assert.match(conflictRules.description, /rules recorded.*list_unsolved_conflicts/);
+    state.session.base = {toolsRunning:{'private-exe-path':{}},activity:{mods:['deployment_pending']}};
+    const activityResult = await call('tools/call', {name:'read_native_host_activity',
+      arguments:{gameId:'cyberpunk2077',profileId:'p'}});
+    assert.notEqual(activityResult.isError,true);
+    const activityRead = JSON.parse(activityResult.content[0].text);
+    assert.deepEqual(activityRead.activity, {available:true,runningToolCount:1,modActivityCount:1,otherActivityCount:0,
+      deploying:false,deploymentPending:true,purging:false});
+    assert.equal(activityRead.nativeTemp.path, fsSync.realpathSync.native(modelDir));
+    assert.equal(activityRead.shutdownPermit, false);
+    assert.doesNotMatch(JSON.stringify(activityRead), /private-exe-path/);
+    state.session.base = {};
     const fingerprints=list.tools.find(tool=>tool.name==='read_mod_record_fingerprints');
     assert.equal(fingerprints.annotations.readOnlyHint,true);
     assert.equal(fingerprints.inputSchema.additionalProperties,false);
@@ -497,28 +509,22 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
   }
 });
 
-test('source registration accepts complete native-dialog success after modeled callback', async () => {
-  // Validate the production registration's real Zod schema. Only lifecycle and
-  // operation collaborators are modeled; no Vortex, HTTP listener or disk effect.
+async function registerSourceTools(api, {fakeOperations, control, selectors = {}}) {
   const sourceFile=fileURLToPath(new URL('./extension.cjs',import.meta.url));
   const sourceRequire=createRequire(sourceFile);
   const vendor=process.env.VORTEX_ADAPTER_TEST_VENDOR
     || path.join(paths.build, 'upstream/package.json');
   const vendorRequire=createRequire(vendor);
   const {z}=vendorRequire('zod');
-  const {createNativeDialogController}=sourceRequire('./native-dialog-controller.cjs');
-  const {QUESTION_TEXT}=sourceRequire('./collection-dialog-policy.cjs');
-  const {VERIFICATION}=sourceRequire('./receipts.cjs');
-  const registered=new Map();let success;
+  const registered=new Map();
   const inert=()=>({});
-  const fakeOperations=new Proxy({}, {get:(_target,key)=>key==='respond_native_dialog'?async()=>success:inert});
   const mockedRequire=id=>{
     if(id==='zod')return{z};
-    if(id==='./vortexControl')return new Proxy({}, {get:()=>inert});
+    if(id==='./vortexControl')return control ?? new Proxy({}, {get:()=>inert});
     if(id==='@modelcontextprotocol/server')return{McpServer:class{}};
     if(id==='@modelcontextprotocol/node')return{};
-    if(id==='@nexusmods/vortex-api')return{actions:{},selectors:{},util:{},log(){}};
-    if(id==='./guard.cjs')return{createOperations:()=>fakeOperations,safe:value=>value};
+    if(id==='@nexusmods/vortex-api')return{actions:{},selectors,util:{},log(){}};
+    if(id==='./guard.cjs')return{createOperations:()=>fakeOperations ?? {},safe:value=>value};
     if(id==='./collection-wizard-controller.cjs')return{getCollectionWizardController:inert};
     if(id==='./collection-dialog-controller.cjs')return{createCollectionDialogController:inert};
     if(id==='./collection-update-prompt.cjs')return{getCollectionUpdatePromptController:inert};
@@ -529,7 +535,42 @@ test('source registration accepts complete native-dialog success after modeled c
   };
   const module={exports:{}};
   vm.runInThisContext('(function(require,module,exports,__dirname,__filename){'+await fs.readFile(sourceFile,'utf8')+'\n})')(mockedRequire,module,module.exports,fileURLToPath(new URL('.',import.meta.url)),sourceFile);
-  module.exports.register({registerTool(name,definition,handler){registered.set(name,{definition,handler});}},{});
+  module.exports.register({registerTool(name,definition,handler){registered.set(name,{definition,handler});}},api);
+  return {registered, sourceRequire};
+}
+
+test('list_mods joins summaries and installation state from the same resident snapshot', async () => {
+  const gameId = 'cyberpunk2077';
+  const snapshot = (state, enabled) => ({gameId, enabled, persistent: {mods: {[gameId]: {modA: {state}}}}});
+  for (const explicitGame of [true, false]) {
+    const initial = snapshot('installed', true), changed = snapshot('installing', false);
+    let reads = 0;
+    const getState = () => ++reads === 1 ? initial : changed;
+    const api = {getState, store: {getState}};
+    const {registered} = await registerSourceTools(api, {
+      selectors: {activeGameId: current => current.gameId},
+      control: {listMods(view, requestedGameId) {
+        assert.equal(requestedGameId, gameId);
+        return [{id: 'modA', name: 'Mod A', enabled: view.store.getState().enabled}];
+      }},
+    });
+    const reply = await registered.get('list_mods').handler(explicitGame ? {gameId} : {});
+    assert.deepEqual(JSON.parse(reply.content[0].text), [
+      {id: 'modA', name: 'Mod A', enabled: true, installationState: 'installed', installed: true},
+    ]);
+    assert.equal(reads, 1);
+  }
+});
+
+test('source registration accepts complete native-dialog success after modeled callback', async () => {
+  // Validate the production registration's real Zod schema. Only lifecycle and
+  // operation collaborators are modeled; no Vortex, HTTP listener or disk effect.
+  let success;
+  const fakeOperations = new Proxy({}, {get: (_target, key) => key === 'respond_native_dialog' ? async () => success : () => ({})});
+  const {registered, sourceRequire} = await registerSourceTools({}, {fakeOperations});
+  const {createNativeDialogController}=sourceRequire('./native-dialog-controller.cjs');
+  const {QUESTION_TEXT}=sourceRequire('./collection-dialog-policy.cjs');
+  const {VERIFICATION}=sourceRequire('./receipts.cjs');
   const tool=registered.get('respond_native_dialog');assert.ok(tool);
   for(const [family,action]of [['dependency','cancel'],['dependency','ignore_dependencies'],['version','update_current_profile']]){
     const question={id:'current-native-dialog',type:'question',title:family==='dependency'?'Updating may break dependencies':'Existing mod',defaultAction:undefined,

@@ -93,7 +93,8 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId}) {
     raw:{serializationSchema:SCHEMA, mods, profiles,
       downloads:downloads.map(([id, item]) => ({id, state:item.state, recordKeys:Object.keys(item).sort(),
         recordSHA256:sha(canonical(item))})),
-      gameDownloads:downloads.filter(([, item]) => Array.isArray(item.game) && item.game.includes(gameId)).length},
+      gameDownloads:downloads.filter(([, item]) => Array.isArray(item.game)
+        ? item.game.includes(gameId) : item.game === gameId).length},
     otherGames:Object.fromEntries(allMods.filter(([id]) => id !== gameId)
       .map(([id, inventory]) => [id, sha(canonical(inventory))])),
     nativeEffects:false, diskDeploymentVerified:false,

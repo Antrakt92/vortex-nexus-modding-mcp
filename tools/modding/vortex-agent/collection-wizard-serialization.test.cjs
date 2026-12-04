@@ -90,6 +90,45 @@ test('credential and URI redaction is preserved outside exact operational positi
   assert.equal(result.debug.nested.schema, '[redacted]');
 });
 
+test('collection activity preserves its cursor and status across display overlaps', () => {
+  const kind = 'wait_for_collection_activity';
+  const cursor = 'ace' + '1'.repeat(61);
+  for (const status of ['snapshot', 'changed', 'timeout']) {
+    const snapshot = {cursor, status, message: 'ace https://private.invalid ' + status};
+    const account = {name: 'ace', label: status};
+    assert.deepEqual(safe(snapshot, api(undefined, account), kind), {
+      cursor, status, message: '[redacted] [redacted-uri] [redacted]',
+    });
+  }
+  assert.throws(() => safe({cursor, status: 'changed'}, api('ace'), kind), /OPERATIONAL_SECRET_OVERLAP/);
+  assert.throws(() => safe({cursor, status: 'changed'}, api('changed'), kind), /OPERATIONAL_SECRET_OVERLAP/);
+  for (const invalid of [{cursor: [cursor]}, {cursor: 'bad'}, {status: 'pending'}, {status: null}])
+    assert.throws(() => safe({cursor, status: 'changed', ...invalid}, api(), kind), /OPERATIONAL_VALUE_NOT_CURATED/);
+});
+
+test('collection diagnosis preserves exact next reads, states and IDs while scrubbing labels', () => {
+  const kind = 'diagnose_collection_install';
+  const diagnosis = {
+    status: 'observed', gameId: 'cyberpunk2077', profileId: 'profile-id', collectionModId: 'collection-id',
+    sessionId: 'session-id', dialogQueue: {frontTitle: 'native dialog'},
+    issues: [{memberKey: 'member-id', installedModId: 'old-id', type: 'requires', nativeStatus: 'installed',
+      issue: 'required_disabled', label: 'native owner'}, {memberKey: null, installedModId: null,
+      type: 'recommends', nativeStatus: 'failed', issue: 'failed', label: null}],
+    next: {reason: 'dialog_observed', readTools: ['read_collection_dialog', 'read_native_dialog']},
+  };
+  const account = {name: 'native', label: 'observed', alias: 'id', member: 'requires', state: 'installed', issue: 'disabled'};
+  const expected = structuredClone(diagnosis);
+  expected.dialogQueue.frontTitle = '[redacted] dialog';
+  expected.issues[0].label = '[redacted] owner';
+  assert.deepEqual(safe(diagnosis, api(undefined, account), kind), expected);
+  for (const secret of ['read_native_dialog', 'observed', 'collection-id', 'member-id'])
+    assert.throws(() => safe(diagnosis, api(secret), kind), /OPERATIONAL_SECRET_OVERLAP/);
+  for (const invalid of [{status: 'installed'}, {collectionModId: 'https://private.invalid'},
+    {sessionId: {}}, {next: {reason: 'unknown_reason', readTools: ['health']}},
+    {next: {reason: 'observe_progress', readTools: ['set_mods_enabled']}}])
+    assert.throws(() => safe({...diagnosis, ...invalid}, api(), kind), /OPERATIONAL_VALUE_NOT_CURATED/);
+});
+
 const dialogResult=()=>({...completion(),operation:'respond_collection_dialog',action:'update_current_profile',dialogId:'dialog-a',sessionId:'session-a',memberKey:'member-a',downloadId:'download-a',oldModIds:['old-a'],nativeDialogDismissalVerified:true,installationCompleted:false});
 test('dialog operational metadata survives account collisions across receipt/status/reconcile',()=>{const c=dialogResult();delete c.transition;delete c.nativeTransitionVerified;const account={name:'update_current_profile',label:'dialog-a',id:'session-a'};for(const kind of ['receipt','operation_status','respond_collection_dialog'])assert.deepEqual(safe(c,api(undefined,account),kind),c);assert.deepEqual(safe({completion:c},api(undefined,account),'reconcile_operation'),{completion:c});});
 test('read dialog finite policy preserves identity and honest unverified origin flags',()=>{const c={schema:'collection-dialog-readiness/1',status:'ready',reason:'COLLECTION_DIALOG_PREFLIGHT_REQUIRED',sourceAdmitted:true,callbackOriginVerified:false,targetArchiveIdentityVerified:false,nativeTransitionVerified:false,...identity(),action:'update_current_profile',dialogId:'dialog-a',sessionId:'session-a',memberKey:'member-a',downloadId:'download-a',oldModIds:['old-a']};assert.deepEqual(safe(c,api(undefined,{name:'ready'}),'read_collection_dialog'),c);for(const [key,value]of [['callbackOriginVerified',true],['targetArchiveIdentityVerified',true],['nativeTransitionVerified',true],['action','update_all_profiles'],['status','clicked'],['reason','https://private.invalid']])assert.throws(()=>safe({...c,[key]:value},api(),'read_collection_dialog'),/OPERATIONAL_VALUE_NOT_CURATED/);});
