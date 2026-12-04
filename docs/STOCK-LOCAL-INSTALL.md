@@ -330,7 +330,12 @@ one inactive profile with the original flags and features. Verify the returned
 immutable review. The operation has no profile-switch or deployment step.
 Reconcile its original request before retrying an uncertain clone.
 
-Disable automatic deployment before the migration and keep the game closed.
+Use `read_deployment_automation` to capture the global auto-apply value and
+pending state. Use `set_deployment_automation` with the ordinary write context,
+`expectedEnabled` and `enabled` to change only that flag. Turn auto-apply off
+before the migration and keep the game closed. Restore its original value
+only after the final verified deployment. Enabling refuses a pending deploy,
+which stock would otherwise schedule as soon as the flag changes.
 Keep the old root and originals for recovery. Disable only the old root in the
 target profile before Start so it does not compete with the new root. Use a new
 root archive and immutable review after changing the file-list order. Re-read

@@ -9,6 +9,7 @@
     "lifecycle-inspection.cjs",
     "native-preflight.cjs",
     "profile-clone.cjs",
+    "deployment-automation.cjs",
     "serialization.cjs",
     "download-identity.cjs",
     "receipts.cjs",

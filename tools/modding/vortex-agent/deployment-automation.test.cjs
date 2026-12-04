@@ -1,0 +1,33 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const {setDeploymentAutomation} = require('./deployment-automation.cjs');
+
+test('changes only the pinned auto-apply value and refuses restoration while deploy is pending', async t => {
+  const gamePath = fs.mkdtempSync(path.join(os.tmpdir(),'vortex-deploy-setting-'));
+  t.after(()=>fs.rmSync(gamePath,{recursive:true,force:true}));
+  const gameId = 'cyberpunk2077', profileId='profile';
+  const state = {settings:{automation:{deploy:true,enable:false},profiles:{nextProfileId:profileId}},
+    persistent:{profiles:{[profileId]:{gameId}},mods:{},downloads:{},deployment:{needToDeploy:{[gameId]:true}}},
+    session:{base:{activity:{},toolsRunning:{}},collections:{},notifications:{dialogs:[]}}};
+  const api = {getState:()=>state,store:{dispatch:value=>{state.settings.automation.deploy=value;}}};
+  const actions={setAutoDeployment:value=>value}, selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId};
+  const util={getVortexPath:()=>gamePath};
+  const admit=Object.assign(async()=>({hostVersion:'2.11.0'}),{revalidate(){}});
+  let effects=0, verify;
+  const run = (expectedEnabled,enabled)=>setDeploymentAutomation(api,actions,selectors,util,
+    {expectedEnabled,enabled,gameId,profileId,gamePath},admit,async(work,check)=>{check(); effects++; return work();},fn=>{verify=fn;});
+  await assert.rejects(run(false,true),/FLAG_CHANGED/);
+  const disabled = await run(true,false);
+  assert.deepEqual(disabled,{enabled:false,previousEnabled:true,globalSetting:true,deploymentManifestPreserved:true});
+  assert.equal(state.settings.automation.enable,false);
+  assert.doesNotThrow(verify);
+  await assert.rejects(run(false,true),/DEPLOYMENT_PENDING/);
+  assert.equal(effects,1);
+  state.persistent.deployment.needToDeploy[gameId]=false;
+  assert.equal((await run(false,true)).enabled,true);
+  assert.doesNotThrow(verify);
+});

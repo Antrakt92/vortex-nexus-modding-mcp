@@ -10,6 +10,7 @@ const { context, createOperations, safe } = require('./guard.cjs');
 const { getCollectionWizardController } = require('./collection-wizard-controller.cjs');
 const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
 const { pauseCollectionInstall } = require('./private-collection-pause.cjs');
+const {readDeploymentAutomation,setDeploymentAutomation} = require('./deployment-automation.cjs');
 const {cloneActiveCyberpunkProfile,readProfileCloneReadiness,cloneName} = require('./profile-clone.cjs');
 const { createPrivateCollectionRetirement } = require('./private-collection-retirement.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
@@ -98,6 +99,8 @@ function register(server, api, options = {}) {
   const catalog = catalogFromDisk(util);
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
   const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, privateDialog, updatePrompt,
+    setDeploymentAutomation:(args,effect,verify)=>setDeploymentAutomation(api,actions,selectors,util,args,
+      createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
     cloneActiveProfile: (args,effect,verify) => cloneActiveCyberpunkProfile(api,actions,selectors,util,args,
       createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
     privateCollectionRetire: (...args) => createPrivateCollectionRetirement(api, selectors, util,
@@ -168,7 +171,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const status = z.strictObject({ protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
@@ -188,6 +191,7 @@ function register(server, api, options = {}) {
     memberModsPreserved: z.literal(true).optional(), memberDownloadsPreserved: z.literal(true).optional(),
     profilesPreserved: z.literal(true).optional(), settingsPreserved: z.literal(true).optional(),
     deploymentManifestPreserved: z.literal(true).optional(),
+    previousEnabled:z.boolean().optional(),globalSetting:z.literal(true).optional(),
     clonedProfileId:z.string().regex(/^mcp-[a-f0-9]{24}$/).optional(),cloneName:z.string().regex(cloneName).optional(),
     profileFileCount:z.number().int().min(0).max(2048).optional(),profileFilesSHA256:pins.sha256.optional(),
     modStateSHA256:pins.sha256.optional(),profileActivated:z.literal(false).optional(),
@@ -293,6 +297,12 @@ function register(server, api, options = {}) {
   add('read_profile_clone_readiness',{gameId:z.literal('cyberpunk2077'),profileId:id},
     args=>readProfileCloneReadiness(api,selectors,util,args),false,
     'Check whether the active profile has ordinary mod rules that could install dependencies while cloning.');
+  add('read_deployment_automation',{gameId:z.literal('cyberpunk2077'),profileId:id},
+    args=>readDeploymentAutomation(api,selectors,util,args),false,
+    'Read Vortex global auto-apply and pending deployment for the active Cyberpunk profile.');
+  add('set_deployment_automation',{...write,gameId:z.literal('cyberpunk2077'),expectedEnabled:z.boolean(),enabled:z.boolean()},
+    operations.set_deployment_automation,true,
+    'Change only the stock global auto-apply flag from the expected value. Enabling refuses pending deployment.');
   add('clone_active_cyberpunk_profile', {...write,gameId:z.literal('cyberpunk2077'),cloneName:z.string().regex(cloneName)},
     operations.clone_active_cyberpunk_profile,true,
     'Clone the current Cyberpunk profile into a unique named inactive rollback profile. Copies and verifies its profile files and flags; does not switch, deploy or change other profiles.');

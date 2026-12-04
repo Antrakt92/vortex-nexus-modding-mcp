@@ -248,7 +248,13 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
       patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32},...(patchVariant && !patchVariant.rollbackRootId && {fileList:patchVariant.oldFileList})};
     for (const [key,value] of Object.entries(attrs)) api.store.dispatch(actions.setModAttribute(G,staleOwnerId,key,value));
     if (patchVariant) {
-      api.store.dispatch(actions.setAutoDeployment(false));
+      const automation = await rpc(token,'read_deployment_automation',{gameId:G,profileId:P});
+      if (automation.enabled === true) {
+        const changed = await rpc(token,'set_deployment_automation',{...context,requestId:input.runId+'_variant_auto_off',
+          expectedEnabled:true,enabled:false});
+        must(changed.enabled === false && changed.previousEnabled === true && changed.deploymentManifestPreserved === true,
+          'FIXTURE_AUTO_DEPLOY_DISABLE_UNVERIFIED');
+      }
       const legacyArchive = await native(api,'import-downloads',cb=>[[contained(patchVariant.legacyArchive)],values=>cb(null,values),true]);
       const [legacyArchiveId] = legacyArchive;
       const legacyOwner = await native(api,'start-install-download', cb => [legacyArchiveId,
@@ -521,6 +527,11 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
       && util.findModByRef(variantBaseline.oldRule.reference,mods,undefined,util.ruleInstallSpec(variantBaseline.oldRule))?.id === staleOwnerId
       && now.persistent.profiles[P].modState[member.modId]?.enabled === true
       && now.persistent.profiles[P].modState[staleOwnerId]?.enabled !== true,'FIXTURE_VARIANT_MIGRATION_UNVERIFIED');
+    const automation = await rpc(token,'read_deployment_automation',{gameId:G,profileId:P});
+    must(automation.enabled === false && automation.pendingDeployment === false,'FIXTURE_AUTO_DEPLOY_PENDING');
+    const restored = await rpc(token,'set_deployment_automation',{...context,requestId:input.runId+'_variant_auto_on',
+      expectedEnabled:false,enabled:true});
+    must(restored.enabled === true && restored.deploymentManifestPreserved === true,'FIXTURE_AUTO_DEPLOY_RESTORE_UNVERIFIED');
     note('private-release-native-variant-verified',{staleOwnerId,newOwnerId:member.modId,selectedArchiveId,staged,deployed,
       oldFiles:variantBaseline.files,legacyFiles:variantBaseline.legacyFiles,rollbackProfile:variantBaseline.profile.id});
   }
