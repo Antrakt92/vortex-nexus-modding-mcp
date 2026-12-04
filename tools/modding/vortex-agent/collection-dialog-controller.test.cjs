@@ -6,7 +6,7 @@ const {QUESTION_TEXT,ACTIONS}=require('./collection-dialog-policy.cjs');
 // Whole maintained controller and policy. Only host source admission, SDK
 // selectors/display, genuine-wizard binding and stock event callbacks are modeled.
 // No filesystem, Electron, install engine, UIA, dispatch or live API is executed.
-function fixture({privateSession=false,authorizePrivateTarget}={}){
+function fixture({privateSession=false,authorizePrivateTarget,nativeProfileWitness=false}={}){
   const identity={gameId:'cyberpunk2077',profileId:'p',modId:'collection',archiveId:'collection-dl',
     ...(privateSession ? {startRequestId:'private_start_1',trackedReviewSHA256:'a'.repeat(64)}
       : {collectionId:10,revisionId:20,revisionNumber:13})};
@@ -21,8 +21,8 @@ function fixture({privateSession=false,authorizePrivateTarget}={}){
   const asyncEvents=new Map(),calls=[];let onRead=()=>{},close=()=>{state.session.notifications.dialogs.shift();};
   const api={getState(){onRead();return state;},closeDialog(...args){calls.push(args);return close(...args);},
     events:new EventEmitter(),onAsync(name,fn){assert.equal(asyncEvents.has(name),false);asyncEvents.set(name,fn);}};
-  const admit=async()=>{assert.equal(source,true);writeProof={hostVersion:'2.11.0'};return writeProof;};admit.revalidate=p=>{assert.equal(source,true);assert.equal(p,writeProof);};
-  const admitRead=async()=>{assert.equal(source,true);readProof={hostVersion:'2.11.0'};return readProof;};admitRead.revalidate=p=>{assert.equal(source,true);assert.equal(p,readProof);};
+  const admit=async()=>{assert.equal(source,true);writeProof={hostVersion:'2.11.0',nativeProfileWitness};return writeProof;};admit.revalidate=p=>{assert.equal(source,true);assert.equal(p,writeProof);};
+  const admitRead=async()=>{assert.equal(source,true);readProof={hostVersion:'2.11.0',nativeProfileWitness};return readProof;};admitRead.revalidate=p=>{assert.equal(source,true);assert.equal(p,readProof);};
   const options={selectors:{activeGameId:()=>identity.gameId,activeProfileId:()=>identity.profileId,lastActiveProfileForGame:()=>identity.profileId},
     util:{renderModName:mod=>mod.attributes.name+(mod.attributes.version?' '+mod.attributes.version:'')},
     getBinding:()=>b,admit,admitRead,pollMs:1,transitionTimeoutMs:5,
@@ -43,6 +43,40 @@ const privatePins = ready => Object.fromEntries(['sessionId','memberKey','downlo
   'nexusFileId','oldModId','fingerprint'].map(key=>[key,ready[key]]));
 function dialog(id,title){return {id,type:'question',title,defaultAction:undefined,content:{text:QUESTION_TEXT,options:{wrap:true},
   checkboxes:[{id:'remember',value:false,text:'Remember my choice'}]},actions:[...ACTIONS]};}
+
+test('admitted native witness binds a private dialog without an explicit option and is checked again before the response',async()=>{
+  const fixtureState=fixture({privateSession:true,nativeProfileWitness:true});
+  const binding={dialogId:'d1',profileId:'p',gameId:'cyberpunk2077',sourceModId:'collection',
+    archiveId:'dl',oldModId:'old',candidateModId:'new-selected',installId:'collection:dl'};
+  fixtureState.api.ext={readPreviousVersionPromptBinding:()=>require('node:vm').runInNewContext('({...binding})',{binding})};
+  fixtureState.state.persistent.mods.cyberpunk2077.old.attributes.installTime=
+    require('node:vm').runInNewContext('new Date(1000)');
+  await fixtureState.observe('dl','new','cyberpunk2077',{omitProfile:true});
+  const ready=await fixtureState.c.readiness();
+  assert.equal(ready.status,'ready');
+  const args={...fixtureState.args,...privatePins(ready)};
+  await fixtureState.c.prepare(args);
+  binding.profileId='inactive-dev';
+  assert.throws(()=>fixtureState.c.respond(args),/PRIVATE_INSTALL_PROFILE_UNVERIFIED/);
+  assert.deepEqual(fixtureState.calls,[]);
+  binding.profileId='p';
+  const fresh={...args,requestId:'profile_witness_retry'};
+  await fixtureState.c.prepare(fresh);
+  fixtureState.state.persistent.mods.cyberpunk2077.old.attributes.installTime.setTime(2000);
+  assert.throws(()=>fixtureState.c.respond(fresh),/PRIVATE_TARGET_CHANGED/);
+  const refreshed=await fixtureState.c.readiness();
+  const final={...fresh,...privatePins(refreshed),requestId:'profile_witness_response'};
+  await fixtureState.c.prepare(final);
+  fixtureState.c.respond(final);
+  assert.deepEqual(fixtureState.calls,[['d1','Update current profile',{remember:false}]]);
+});
+
+test('an unadmitted host cannot supply a native preview even when its reader returns matching fields',async()=>{
+  const fixtureState=fixture({privateSession:true});
+  fixtureState.api.ext={readPreviousVersionPromptBinding:()=>assert.fail('unadmitted reader called')};
+  await fixtureState.observe('dl','new','cyberpunk2077',{omitProfile:true});
+  assert.equal((await fixtureState.c.readiness()).reason,'COLLECTION_DIALOG_PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+});
 
 test('a delayed poll cannot certify a collection dialog dismissal at the deadline',async t=>{
   const f=fixture();await f.observe();await f.c.prepare(f.args);

@@ -151,13 +151,22 @@ replaced installations, and the callback's profile-specific disable step.
 node --test tools/modding/vortex-agent/native-previous-version-profile-patch.test.mjs
 ```
 
-This candidate still requires a built renderer, source admission and a
-same-turn MCP response guard. The guard must validate the witness against the
-approved session, member, archive, owners and profile before dispatch. The
-subsequent dependency settlement separately reads a shared profile context.
-Full installation qualification must check that path and every protected
-profile's flags as well. The original stock renderer cannot attest to a dialog
-it already created.
+The MCP response guard checks the witness against the approved session,
+member, archive, owners and profile immediately before dispatch. The isolated
+2.11.0 fixture verified the authenticated response receipt, active profile
+selection, retained old bytes and inactive profile flags, then completed the
+native Done transition. Dependency settlement still reads a shared profile
+context; verify protected flags after installation. The original stock
+renderer cannot attest to a dialog it already created.
+
+The renderer-only 2.11.0 qualification uses an independent copy of the stock
+application. The copied executable and native dependencies retain their
+original bytes. The archive changes are confined to the production renderer,
+its source map and its license inventory. The compiled adapter admits this
+candidate for the private wizard only when the launch environment sets
+`NEXUS_VORTEX_PROFILE_WITNESS_CANDIDATE` to the exact reviewed candidate ASAR
+SHA-256. An opt-in still requires a successful hash and loaded-extension
+review. Omit it on a normal launch of the unmodified stock application.
 
 The stock Pause route also clears the shared install queues and removes
 tracking for the running member. The pause promise proves neither dismissal

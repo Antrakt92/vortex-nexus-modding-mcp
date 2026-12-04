@@ -1,12 +1,13 @@
 'use strict';
 const {performance}=require('node:perf_hooks');
 const {createHash}=require('node:crypto');
-const {isProxy} = require('node:util/types');
+const {isDate,isProxy} = require('node:util/types');
 const {validateCollectionDialog} = require('./collection-dialog-policy.cjs');
 const {createWizardHostAdmission} = require('./collection-wizard-host.cjs');
 const IDENTITY = ['gameId','profileId','modId','archiveId','collectionId','revisionId','revisionNumber'];
 const PRIVATE_IDENTITY = ['gameId','profileId','modId','archiveId','startRequestId','trackedReviewSHA256'];
 const PRIVATE_PINS = ['sessionId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint'];
+const NATIVE_PROFILE_FIELDS = ['dialogId','installId','gameId','profileId','sourceModId','archiveId','oldModId','candidateModId'];
 const fail = code => {throw Error('COLLECTION_DIALOG_'+code);};
 const need = (value,code) => {if(!value)fail(code);};
 function field(object,key) {
@@ -29,6 +30,11 @@ function copy(input) {
     if(typeof v==='string'){need(v.length<=1048576,'SNAPSHOT_LIMIT');return v;}
     if(typeof v==='number'){need(Number.isFinite(v),'SNAPSHOT_INVALID');return v;}
     need(typeof v==='object'&&!isProxy(v)&&!chain.has(v),'SNAPSHOT_INVALID');
+    if(isDate(v)){
+      const time=Date.prototype.getTime.call(v);
+      need(Reflect.ownKeys(v).length===0&&Number.isFinite(time),'SNAPSHOT_INVALID');
+      return new Date(time);
+    }
     const array=Array.isArray(v),proto=Object.getPrototypeOf(v);
     need(array?proto===Array.prototype:proto===null||proto===Object.prototype,'SNAPSHOT_INVALID');
     const keys=Reflect.ownKeys(v);need(keys.length<=10001&&keys.every(k=>typeof k==='string'),'SNAPSHOT_INVALID');
@@ -43,6 +49,7 @@ function copy(input) {
 }
 function fingerprint(input) {
   function encode(v){if(v===null)return ['null'];if(v===undefined)return ['undefined'];
+    if(isDate(v))return ['date',Date.prototype.getTime.call(v)];
     if(Array.isArray(v))return ['array',...v.map(encode)];
     if(typeof v==='object')return ['object',...Object.keys(v).sort().map(k=>[k,encode(v[k])])];
     return [typeof v,Object.is(v,-0)?'-0':v];}
@@ -116,7 +123,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
       attempts.delete(archiveId);
     }catch(_){lifecycleHeld=true;}
   });
-  function project(expected) {
+  function project(expected, proof) {
     methods();need(!lifecycleHeld,'LIFECYCLE_HELD');const b=binding(),s=getState.call(api);
     const persistent=field(s,'persistent'),sessionRoot=field(field(s,'session'),'collections');
     const rawSession=field(sessionRoot,'activeSession'),rawMembers=field(rawSession,'mods');
@@ -162,12 +169,33 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
     const attempt=attempts.get(target.downloadId);need(attempt&&attempt.binding,'INSTALL_NOT_OBSERVED');
     need(pendingDialogs.filter(d=>d.title===pendingDialogs[0].title).length===1,'DIALOG_ORIGIN_AMBIGUOUS');
     const rawMember = field(rawMembers,target.memberKey);
+    let profileWitness;
     if (isPrivate) {
       need(attempts.size === 1,'PRIVATE_TARGET_AMBIGUOUS');
       need(attempt.priorDialogIds&&!attempt.priorDialogIds.has(target.dialogId),'PRIVATE_DIALOG_PREDATES_INSTALL');
       const observed=attempt.nativeTarget;
-      need(observed?.profileId===profile&&observed.lastActive===profile
-        && selectors.lastActiveProfileForGame?.(s,game)===profile,'PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+      need(observed?.lastActive===profile && selectors.lastActiveProfileForGame?.(s,game)===profile,
+        'PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+      if (proof.nativeProfileWitness===true) {
+        const ext=api.ext, readWitness=ext?.readPreviousVersionPromptBinding;
+        need(typeof readWitness==='function','PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+        const witness=readWitness.call(ext,target.dialogId);
+        need(witness && typeof witness==='object' && !isProxy(witness)
+          && Reflect.ownKeys(witness).length===NATIVE_PROFILE_FIELDS.length,'PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+        // The renderer returns its own realm's plain record. Copy the closed
+        // scalar projection through descriptors into the adapter's realm.
+        profileWitness=pick(witness,NATIVE_PROFILE_FIELDS);
+        need(Object.values(profileWitness).every(value=>typeof value==='string' && value.length>0 && value.length<=1025),
+          'PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+        need(profileWitness?.dialogId===target.dialogId && profileWitness.profileId===profile
+          && profileWitness.gameId===game && profileWitness.sourceModId===b.modId
+          && profileWitness.archiveId===target.downloadId && profileWitness.oldModId===target.oldModId
+          && profileWitness.installId===b.modId+':'+target.downloadId
+          && typeof profileWitness.candidateModId==='string' && profileWitness.candidateModId.length>0
+          && profileWitness.candidateModId!==target.oldModId,'PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+      } else {
+        need(observed.profileId===profile,'PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+      }
       need(typeof observed.tag==='string'&&'requires_'+observed.tag===target.memberKey
         && observed.repository==='nexus'&&observed.gameId===game
         && observed.modId===target.nexusModId&&observed.fileId===target.nexusFileId,'PRIVATE_INSTALL_REFERENCE_UNVERIFIED');
@@ -180,7 +208,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
       ...(isPrivate && {oldFlags:flags})};
     const stamp=fingerprint(pins);methods();need(fingerprint(binding())===fingerprint(b),'BINDING_CHANGED');
     const privateTarget = isPrivate ? {...target,fingerprint:createHash('sha256')
-      .update(fingerprint([b,target,attempt.modId,attempt.nativeTarget,pendingDialogs[0],stamp])).digest('hex')} : target;
+      .update(fingerprint([b,target,attempt.modId,attempt.nativeTarget,profileWitness,pendingDialogs[0],stamp])).digest('hex')} : target;
     return {input,target:privateTarget,stamp,queue:pendingDialogs,binding:b,attempt,
       ...(isPrivate && {otherOldFlags:fingerprint(flags.filter(([id])=>id!==profile))})};
   }
@@ -203,7 +231,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
     if(r?.checking){r.reentered=true;r.phase='held';fail('REENTRY');}
     try{need(r&&r.phase==='prepared'&&!r.checking,'PREPARATION_REQUIRED');r.checking=true;
       need(r.requestId===field(args,'requestId')&&fingerprint(expectedFrom(args))===r.expectedKey,'REQUEST_CHANGED');
-      writeAdmission.revalidate(r.proof);const now=project(r.expected);
+      writeAdmission.revalidate(r.proof);const now=project(r.expected,r.proof);
       verifyRequestPins(args,now.target);
       need(now.stamp===r.stamp&&now.attempt===r.attempt,'PREPARATION_CHANGED');
       need(now.queue.length>=r.queue.length&&fingerprint(now.queue.slice(0,r.queue.length))===fingerprint(r.queue),'PREPARATION_CHANGED');
@@ -241,7 +269,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
         const b=binding(),s=getState.call(api),dialogs=field(field(field(s,'session'),'notifications'),'dialogs');
         need(Array.isArray(dialogs)&&dialogs.length>0,'DIALOGS_UNAVAILABLE');
         const expected={...pick(b,identity),dialogId:field(dialogs[0],'id'),action:'update_current_profile'};
-        const p=project(expected);readAdmission.revalidate(proof);
+        const p=project(expected,proof);readAdmission.revalidate(proof);
         Object.assign(out,expected,{status:'ready',reason:'COLLECTION_DIALOG_PREFLIGHT_REQUIRED',sessionId:b.sessionId,
           ...(isPrivate ? p.target : {memberKey:p.target.memberKey,downloadId:p.target.downloadId,oldModIds:p.target.oldModIds})});
       }catch(e){out.reason=/^COLLECTION_(?:DIALOG|WIZARD)_[A-Z0-9_]+$/.test(e?.message)?e.message:'COLLECTION_DIALOG_UNAVAILABLE';}return out;
@@ -252,7 +280,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
       const r={phase:'checking',requestId,expected,expectedKey:fingerprint(expected)};prepared=r;
       try{r.proof=await writeAdmission();need(prepared===r&&r.phase==='checking','REENTRY');
         need(!isPrivate||r.proof.hostVersion==='2.11.0','SOURCE_NOT_ADMITTED');
-        const p=project(expected);Object.assign(r,p,{phase:'prepared',checking:false});validate(args);
+        const p=project(expected,r.proof);Object.assign(r,p,{phase:'prepared',checking:false});validate(args);
       }catch(e){hold(r,e);}
     },
     validate,

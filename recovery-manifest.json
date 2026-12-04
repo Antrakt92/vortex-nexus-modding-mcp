@@ -324,7 +324,7 @@
     },
     {
       "path": "docs/NATIVE-DIALOGS.md",
-      "sha256_lf": "ba0eb2c534432958032ad04161be4a329149049c1e768ed6243022a0f6f5caa8"
+      "sha256_lf": "7e35afd635bc4be909473ea0c59e9cb4b4c6288b9a80482bd10f5a111ed36464"
     },
     {
       "path": "docs/NATIVE-DISPATCH-CONTRACT.md",
@@ -832,11 +832,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/collection-dialog-controller.cjs",
-      "sha256_lf": "6b537b8ff7ab04d4a72ce574da867f29e36ae84d057300bfc99d26ebe5d2cb2a"
+      "sha256_lf": "9654a4cc959db21b0f7a10d4f0c680e4ab534e07f9cccbec91112d07cdf84405"
     },
     {
       "path": "tools/modding/vortex-agent/collection-dialog-controller.test.cjs",
-      "sha256_lf": "c34e0ecb500ff50d7314523b40b3d7bb0a8dd88633c059b6cdb1e05446655918"
+      "sha256_lf": "be63c928b5e18c8264af77bceb0750b42046e5790a6a6c0577deaa4f84068a7d"
     },
     {
       "path": "tools/modding/vortex-agent/collection-dialog-policy.cjs",
@@ -920,7 +920,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-host.cjs",
-      "sha256_lf": "1796239c5f8de1761140482019907ef26e0ffcbf6f456d1d8496d6682798aaa7"
+      "sha256_lf": "8ea2c34e49c8e4784b0909856600e25b4aebe2e1f43abfab88248b5ee1e43f19"
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-host.test.cjs",
@@ -1224,7 +1224,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/local-install-binding.cjs",
-      "sha256_lf": "9c93544700497538c57dc45897b804416b2e217f8bdf619d102dc20c1bfc4431"
+      "sha256_lf": "9dbdba514aed3c2c94a54908f7488d642f7c4ed4882041982c04b6113cec3e3c"
     },
     {
       "path": "tools/modding/vortex-agent/local-install-binding.test.mjs",
@@ -3080,7 +3080,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/official-vortex-hosts.cjs",
-      "sha256_lf": "3a94ba72c6d327b9486c85737c5600acb294da1d49b373f54f9a517f1a72b27b"
+      "sha256_lf": "06fa3dd54f8ac916e3c8bb320c411ae2a1d39dfbc8bcb8f380df9f3338a79b46"
     },
     {
       "path": "tools/modding/vortex-agent/own-helper-binder.mjs",
