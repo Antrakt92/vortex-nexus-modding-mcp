@@ -25,6 +25,19 @@ history has a 15-second scan budget checked between filesystem reads. If the
 scan exceeds that budget, the response holds. Each running renderer also
 retains up to 4,096 attempted dialog keys in memory.
 
+During a live stock 2.11.0 collection install, multiple installation
+questions appeared between reading the first dialog and confirming it.
+Two attempts refused with `NATIVE_DIALOG_FRONT_CHANGED`. Both failed before
+invoking a response and left no global interlock. Reconcile the original
+request. Once it proves no effects and no retained interlock, take a fresh
+observation before answering the newly observed question with a new request.
+
+Follow-up: add a bounded wait for the same first dialog ID and fingerprint
+over an observation interval, and distinguish a different first ID from a
+changed fingerprint on the same ID. Retain the final synchronous proof and
+test both races, the expired wait, and an ambiguous post-response outcome
+before exposing the wait to workflows.
+
 Cancel is an abort-only control. It uses its own control journal and can answer a
 question while an earlier operation's global interlock is retained. It does not
 remove that interlock or claim the failed installation has been reconciled.
