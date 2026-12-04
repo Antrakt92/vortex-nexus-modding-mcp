@@ -568,7 +568,60 @@ if (input.wizardProbe) {
   const provenance = read('userdata/plugins/vortex-agent/provenance.json');
   assert.equal(provenance.pluginSha256, input.fixtureRuntimeSha256);
 
-  if (sameRenderer && probe.privateStage.sameRenderer.previous) {
+  if (sameRenderer && probe.privateStage.sameRenderer.stalePatch) {
+    const privateProbe = probe.privateStage, {archivePath,stalePatch} = privateProbe.sameRenderer;
+    const held = event('private-release-native-stale-patch-held');
+    const prefix = 'local-state/vortex-agent-build/receipts/';
+    const startRequestId = input.runId + '_same_renderer_start';
+    const stageRequestId = input.runId + '_same_renderer_stage';
+    const stageAttempt = read(prefix + stageRequestId + '.attempt.json');
+    const stageCompletion = read(prefix + stageRequestId + '.completion.json');
+    assert.ok(receipts.validCompletion(stageCompletion,stageAttempt));
+    assert.equal(stageAttempt.operation,'stage_reviewed_collection');
+    assert.equal(stageCompletion.modId,privateProbe.modId);
+    assert.equal(stageCompletion.downloadId,held.rootDownloadId);
+    assert.equal(stageCompletion.trackedReviewSHA256,privateProbe.trackedReviewSHA256);
+    assert.equal(stageCompletion.enabled,false);
+    assert.equal(held.rendererPid,receipt.rendererPid);
+    assert.equal(held.stageRequestId,stageRequestId);
+    assert.equal(held.startRequestId,startRequestId);
+    assert.ok(!fs.readdirSync(path.join(root,prefix)).some(name => name.startsWith(startRequestId)));
+    const directRequestId = input.runId + '_same_renderer_direct_refusal';
+    assert.equal(held.directRequestId,directRequestId);
+    const directAttempt = read(prefix + directRequestId + '.attempt.json');
+    const directFailure = read(prefix + directRequestId + '.failed.json');
+    assert.ok(receipts.validFailure(directFailure,directAttempt));
+    assert.equal(directAttempt.operation,'start_reviewed_private_collection');
+    assert.equal(directAttempt.parameters.stageRequestId,stageRequestId);
+    assert.equal(directFailure.errorCode,'COLLECTION_WIZARD_PRIVATE_PATCH_TARGETS_HELD');
+    assert.equal(directFailure.effectsMayHaveOccurred,false);
+    assert.equal(fs.existsSync(path.join(root,prefix,directRequestId + '.completion.json')),false);
+    assert.equal(fs.existsSync(path.join(root,prefix,'unresolved.json')),false);
+    const {report,staged,nativeMatcherSelectedOwner} = held;
+    assert.equal(report.status,'held');
+    assert.equal(report.nativeEffects,false);
+    assert.equal(report.checkedTargets,1);
+    assert.equal(report.blockingTargets,1);
+    assert.equal(report.remediation,'isolated_clean_install_required');
+    const [row] = report.rows;
+    assert.equal(report.rows.length,1);
+    assert.deepEqual([row.status,row.tag,row.ownerId,row.destination,row.targetSHA256],
+      ['stale',privateProbe.lifecycle.tag,nativeMatcherSelectedOwner,stalePatch.relativePath,stalePatch.expectedSha256]);
+    assert.notEqual(row.archiveId,stageCompletion.downloadId);
+    assert.equal(fixtureFile(archivePath),privateProbe.lifecycle.archiveSHA256);
+    assert.equal(fixtureFile(path.join(input.downloads,privateProbe.lifecycle.archiveName)),privateProbe.lifecycle.archiveSHA256);
+    const reviewPath = path.join(root,'local-state/vortex-agent-build/collection-review',privateProbe.trackedReviewSHA256 + '.json');
+    assert.equal(fixtureFile(reviewPath),privateProbe.trackedReviewSHA256);
+    const [reviewPatch] = JSON.parse(fs.readFileSync(reviewPath,'utf8')).patches;
+    assert.equal(reviewPatch.targetSHA256,row.targetSHA256);
+    assert.equal(fixtureFile(path.join(input.stage,privateProbe.modId,reviewPatch.assetPath)),reviewPatch.assetSHA256);
+    assert.equal(fixtureFile(staged.path),stalePatch.sourceSha256);
+    assert.notEqual(staged.sha256,row.targetSHA256);
+    assert.equal(fs.existsSync(path.join(input.game,row.destination)),false);
+    const stagedStat = fs.statSync(staged.path,{bigint:true});
+    assert.equal(`${stagedStat.dev}:${stagedStat.ino}`,staged.filesystemId);
+    assert.equal(result.restartResult,undefined);
+  } else if (sameRenderer && probe.privateStage.sameRenderer.previous) {
     const privateProbe=probe.privateStage,previous=privateProbe.sameRenderer.previous;
     const earlier=event('private-release-native-previous-owner');
     const started=event('private-release-same-renderer-start-verified');
@@ -1262,9 +1315,11 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
     ? ['private native staging rejects a changed state digest and durably binds the exact before snapshot'] : []),
   ...(input.wizardProbe?.privateStage?.retirement ? ['stock Remove collection retired only the disabled root and its own archive with exact keeper and retained member state'] : []),
   ...(input.wizardProbe?.privateStage?.restart ? ['new stock renderer reconciles the private stage and verifies the disabled root from the original release plan'] : []),
-  ...(input.wizardProbe?.privateStage?.sameRenderer ? (input.wizardProbe.privateStage.sameRenderer.previous
-    ? ['stock private previous-version question lacks an explicit native target profile; typed tool holds without an intent or answer']
-    : ['stock private Stage, Install Now, Done, deployment and conflict scan complete in one renderer'])
+  ...(input.wizardProbe?.privateStage?.sameRenderer ? (input.wizardProbe.privateStage.sameRenderer.stalePatch
+    ? ['stock private Stage plus exact native archive-owner match exposes stale patch before a Start intent or effect']
+    : input.wizardProbe.privateStage.sameRenderer.previous
+      ? ['stock private previous-version question lacks an explicit native target profile; typed tool holds without an intent or answer']
+      : ['stock private Stage, Install Now, Done, deployment and conflict scan complete in one renderer'])
     : input.wizardProbe?.privateStage?.pause ? ['stock private Pause retains exact history, staged root and protected metadata with no Done']
     : input.wizardProbe?.privateStage?.lifecycle ? ['private stock Start, Done, deployment and conflict scan complete the same pinned release chain'] : []),
   ...(input.wizardProbe?.privateStage?.reuse ? ['stock selected the historical archive owner and finished the same session using a separately pinned proof of identical payload'] : []),

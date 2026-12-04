@@ -477,27 +477,50 @@ export async function runReleaseInstallation({before, requests, root, deployment
 
     let pins = root, revalidateDeployment;
     if (storedRoot) pins = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,downloadId:storedRoot.downloadId};
+    let restartRequired = false;
     if (next === 'start' && !restartConfirmed) {
-      if (startFallback) return result('restart_required',observed,next);
-      const request = {...scope,...pins,stageRequestId:requests.stage};
-      let readiness;
-      try { readiness = await call('read_private_collection_start',request); }
+      restartRequired = Boolean(startFallback);
+      if (!restartRequired) {
+        const request = {...scope,...pins,stageRequestId:requests.stage};
+        let readiness;
+        try { readiness = await call('read_private_collection_start',request); }
+        catch (error) {
+          if (error?.message !== 'REMOTE_TOOL_FAILED') throw error;
+          restartRequired = true;
+        }
+        if (!restartRequired) {
+          need(readiness?.nativeEffects === false && Object.keys(request).every(key => readiness[key] === request[key]),
+            'RELEASE_INSTALL_START_READINESS_DIFFERS');
+          if (readiness.status === 'pending') return result('waiting_for_start_query',observed,next);
+          if (readiness.status === 'dialog_pending') return result('dialog_pending',observed,next);
+          if (readiness.status === 'source_unavailable') return result('start_source_unavailable',observed,next);
+          need(['ready','restart_required','unavailable'].includes(readiness.status), 'RELEASE_INSTALL_START_READINESS_INVALID');
+          restartRequired = readiness.status !== 'ready';
+          if (!restartRequired) {
+            pins.stageRequestId = request.stageRequestId;
+            intent.stageRequestId = request.stageRequestId;
+          }
+        }
+      }
+    }
+    if (next === 'start') {
+      const request = {...scope,modId:pins.modId,downloadId:pins.downloadId,trackedReviewSHA256:pins.trackedReviewSHA256};
+      let patchReadiness;
+      try { patchReadiness = await call('read_private_collection_patch_readiness',request); }
       catch (error) {
         if (error?.message !== 'REMOTE_TOOL_FAILED') throw error;
-        return result('restart_required',observed,next);
+        return result('start_patch_check_unavailable',observed,next);
       }
-      need(readiness?.nativeEffects === false && Object.keys(request).every(key => readiness[key] === request[key]),
-        'RELEASE_INSTALL_START_READINESS_DIFFERS');
-      if (readiness.status === 'pending') return result('waiting_for_start_query',observed,next);
-      if (readiness.status === 'dialog_pending') return result('dialog_pending',observed,next);
-      if (readiness.status === 'source_unavailable') return result('start_source_unavailable',observed,next);
-      if (readiness.status !== 'ready') {
-        need(['restart_required','unavailable'].includes(readiness.status), 'RELEASE_INSTALL_START_READINESS_INVALID');
-        return result('restart_required',observed,next);
-      }
-      pins.stageRequestId = request.stageRequestId;
-      intent.stageRequestId = request.stageRequestId;
+      need(patchReadiness?.nativeEffects === false
+        && Object.keys(request).every(key => patchReadiness[key] === request[key])
+        && ['ready','held'].includes(patchReadiness.status) && Number.isSafeInteger(patchReadiness.blockingTargets)
+        && patchReadiness.blockingTargets >= 0 && (patchReadiness.status === 'ready') === (patchReadiness.blockingTargets === 0)
+        && Array.isArray(patchReadiness.rows) && patchReadiness.rows.length <= 100
+        && (patchReadiness.status !== 'ready' || patchReadiness.rows.every(row => ['verified','no_reuse'].includes(row?.status))),
+      'RELEASE_INSTALL_PATCH_READINESS_DIFFERS');
+      if (patchReadiness.status === 'held') return {...result('patch_targets_held',observed,next),patchReadiness};
     }
+    if (restartRequired) return result('restart_required',observed,next);
     if (next === 'start' && startRefusal) saveReceipt(path.join(dir,'RELEASE-START-FALLBACK.json'), startRefusal);
     if (next === 'stage') pins = {...root,releaseBaseline:{candidateSHA256:initial.candidate.sha256,
       manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256}};

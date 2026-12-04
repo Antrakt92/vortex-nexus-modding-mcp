@@ -91,6 +91,7 @@ async function benchmarkFixture(t, {dropReplies = [], delayStartReceipt = false,
           mods:files.map(file => ({id:file.owner})),profiles:[],downloads:Object.keys(rawDownloads)}};
       }
       if (name === 'read_private_collection_start') return {...args,status:'ready',nativeEffects:false};
+      if (name === 'read_private_collection_patch_readiness') return {...args,status:'ready',nativeEffects:false,blockingTargets:0,rows:[]};
       if (name === 'wait_for_collection_activity') return {
         collectionSession:{available:true,present:bound,stalled:false,counters:{totalRequired:memberCount,
           installedCount:membersReady ? memberCount : 0,failedCount:0,ignoredCount:0,totalOptional:0}},

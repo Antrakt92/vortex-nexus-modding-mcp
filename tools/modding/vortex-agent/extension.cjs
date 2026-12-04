@@ -6,14 +6,14 @@ const { NodeStreamableHTTPServerTransport, localhostHostValidation, localhostOri
 const { z } = require('zod');
 const { actions, selectors, util, log } = require('@nexusmods/vortex-api');
 const control = require('./vortexControl');
-const { createOperations, safe } = require('./guard.cjs');
+const { context, createOperations, safe } = require('./guard.cjs');
 const { getCollectionWizardController } = require('./collection-wizard-controller.cjs');
 const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
 const { pauseCollectionInstall } = require('./private-collection-pause.cjs');
 const { createPrivateCollectionRetirement } = require('./private-collection-retirement.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
 const { createPrivateCollectionStart, preparePrivateCollectionActivation, privateFinishControl, matchesPrivateOrigin,
-  finishPrivateCollection } = require('./private-collection-activation.cjs');
+  finishPrivateCollection, readPrivateCollectionPatchTargets } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
@@ -108,7 +108,7 @@ function register(server, api, options = {}) {
       if (!start) throw Error('COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       start.assertAvailable(args);
       const admit = createWizardHostAdmission(api, util, { requiredBundledWizard: true });
-      const prepared = await preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive);
+      const prepared = await preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive, undefined, util);
       const { rules } = prepared;
       const byTag = new Map(rules.map(rule => [rule.reference.tag, JSON.parse(JSON.stringify(rule))]));
       const originals = await proveTrackedDownloads({ rules, readState: () => api.getState(), selectors, util,
@@ -299,6 +299,17 @@ function register(server, api, options = {}) {
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, stageRequestId: write.requestId.optional() },
     operations.start_reviewed_private_collection, true,
     'Start the stock required installer for one staged private Cyberpunk collection on admitted Vortex 2.11.0. Supply stageRequestId only when read_private_collection_start verifies the original same-renderer Install Now query. Without it, use the reviewed fresh renderer. Success proves session start only.');
+  add('read_private_collection_patch_readiness', {gameId:z.literal('cyberpunk2077'),profileId:id,
+    modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),downloadId:z.string().min(1).max(512),
+    trackedReviewSHA256:pins.sha256}, async args => {
+    const active = context(api,selectors);
+    if (active.gameId !== args.gameId || active.profileId !== args.profileId || !active.stagingPath
+      || !active.filesystemIds.stagingPath) throw Error('COLLECTION_WIZARD_PRIVATE_PATCH_PREFLIGHT_CONTEXT_CHANGED');
+    const admit = createWizardHostAdmission(api,util,{requiredBundledWizard:true});
+    const report = await readPrivateCollectionPatchTargets(api,selectors,{...active,...args},admit,util);
+    if (!isDeepStrictEqual(context(api,selectors),active)) throw Error('COLLECTION_WIZARD_PRIVATE_PATCH_PREFLIGHT_CONTEXT_CHANGED');
+    return {...args,...report};
+  },false,'Read exact staged postimages for owners stock Vortex may reuse in one reviewed private collection. Reports stale or unverifiable patch targets before Start.');
   add('read_private_collection_start', {gameId:z.literal('cyberpunk2077'), profileId:id,
     modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), downloadId:z.string().min(1).max(512),
     trackedReviewSHA256:pins.sha256, stageRequestId:write.requestId}, async args => {

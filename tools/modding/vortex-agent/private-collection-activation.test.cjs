@@ -7,7 +7,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const test = require('node:test');
 const { createPrivateCollectionStart, privateFinishControl, finishPrivateCollection, privateRootDownloadProjection,
-  provePrivateReusedOwners, preparePrivateCollectionActivation } = require('./private-collection-activation.cjs');
+  provePrivateReusedOwners, preparePrivateCollectionActivation,readPrivateCollectionPatchTargets } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { resolveDownload } = require('./download-identity.cjs');
 
@@ -490,4 +490,57 @@ test('private activation holds if native resolution fields change after preparin
   owner.rules = [{ ...owner.rules[0], extra: { fileName: 'different.zip' } }];
   assert.throws(prepared.validate, /ACTIVATION_RULES_CHANGED/);
   assert.equal(prepared.rules[0].extra.fileName, 'reviewed.zip');
+});
+
+test('a stale matching postimage identifies its owner and rejects Start before opening archives', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'vortex-private-patch-target-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const f = fixture();
+  const {gameId,modId} = f.args, mods = f.state.persistent.mods[gameId];
+  const old = 'older-installed-owner';
+  const stagingPath = path.join(root,'staging'), reviewRoot = path.join(root,'collection-review');
+  const stage = path.join(stagingPath,modId);
+  const sha = value => createHash('sha256').update(value).digest('hex');
+  const md5 = 'a'.repeat(32), crc = '0458FF28', originalSHA256 = sha('original archive');
+  const destination = 'r6/scripts/patch.reds', assetPath = 'patches/member/' + destination + '.diff';
+  const targetSHA256 = sha('reviewed postimage'), assetSHA256 = sha('reviewed delta');
+  fs.mkdirSync(path.join(stage,path.dirname(assetPath)),{recursive:true});
+  fs.mkdirSync(path.join(stagingPath,old,path.dirname(destination)),{recursive:true});
+  fs.mkdirSync(reviewRoot,{recursive:true});
+  fs.writeFileSync(path.join(stage,'collection.json'),'{}');
+  fs.writeFileSync(path.join(stage,assetPath),'reviewed delta');
+  const payload = path.join(stagingPath,old,destination);
+  fs.writeFileSync(payload,'old postimage');
+  mods[old] = {id:old,state:'installed',archiveId:'old-archive',installationPath:old};
+  mods[modId].rules = [{type:'requires',phase:0,patches:{[destination]:crc},
+    reference:{gameId,tag:'tracked',description:'member',versionMatch:'1.2.3',fileMD5:md5,fileSize:42,
+      repo:{repository:'nexus',gameId,campaign:'collection',modId:'100',fileId:'200'}}, extra:{}}];
+  f.state.persistent.nexus = {userInfo:{}};
+  f.state.session.notifications = {dialogs:[]};
+  const recipeSHA256 = sha('{}');
+  const review = JSON.stringify({schema:'required-nexus-collection-review/1',candidateArchiveSHA256:'b'.repeat(64),
+    candidateArchiveBytes:42,recipeSHA256,stagedRootFiles:{'collection.json':recipeSHA256,[assetPath]:assetSHA256},
+    required:[{index:0,tag:'tracked',modId:100,fileId:200,archiveBytes:42,originalMD5:md5,originalSHA256,fileList:[]}],
+    patches:[{tag:'tracked',modId:100,fileId:200,destination,assetPath,assetSHA256,originalCRC32:crc,targetSHA256}]});
+  const trackedReviewSHA256 = sha(review);
+  fs.writeFileSync(path.join(reviewRoot,trackedReviewSHA256 + '.json'),review);
+  const admit = Object.assign(async () => ({hostVersion:'2.11.0'}),{revalidate() {}});
+  const args = {...f.args,stagingPath,trackedReviewSHA256};
+  const util = {ruleInstallSpec:rule => ({patches:rule.patches}),findModByRef:(_rule,owners) => owners[old]};
+  const ready = () => readPrivateCollectionPatchTargets(f.api,f.selectors,args,admit,util,root);
+  const held = await ready();
+  assert.equal(held.remediation,'isolated_clean_install_required');
+  assert.deepEqual(held.rows,[{tag:'tracked',ownerId:old,archiveId:'old-archive',destination,targetSHA256,
+    status:'stale',nexusModId:100,nexusFileId:200,canonicalArchiveBytes:42,canonicalArchiveSHA256:originalSHA256}]);
+  const unavailable = await readPrivateCollectionPatchTargets(f.api,f.selectors,args,admit,{},root);
+  assert.equal(unavailable.rows[0].status,'unavailable');
+  await assert.rejects(preparePrivateCollectionActivation(f.api,f.selectors,args,admit,async () => {
+    assert.fail('stale patch should hold before archive hashing');
+  },root,util),/PATCH_TARGETS_HELD/);
+  assert.equal(fs.readFileSync(payload,'utf8'),'old postimage');
+  fs.writeFileSync(payload,'reviewed postimage');
+  assert.equal((await ready()).status,'ready');
+  const prepared = await preparePrivateCollectionActivation(f.api,f.selectors,args,admit,async () => () => {},root,util);
+  fs.writeFileSync(payload,'later drift');
+  assert.throws(prepared.validate,/TRACKED_REVIEW_STAGED_CHANGED/);
 });

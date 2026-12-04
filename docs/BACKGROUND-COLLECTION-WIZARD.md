@@ -402,6 +402,21 @@ reviewed bytes. The full ordered native rule snapshot is rechecked at dispatch.
 A competing enabled collection in the target profile stops
 the request before native dispatch.
 
+Call `read_private_collection_patch_readiness` with `gameId`, `profileId`,
+`modId`, `downloadId` and `trackedReviewSHA256` after staging. It uses the
+stock dependency matcher and checks the SHA-256 of every reviewed patch target
+that an installed owner would supply. `held` identifies affected tags, owners,
+destinations and canonical archive identities; `truncated` marks a bounded
+response. Both private Start routes repeat the gate and recheck verified files
+at dispatch. `no_reuse` means the stock matcher found no owner to skip, and
+stock may still ask about an existing archive or installed variant.
+
+For `isolated_clean_install_required`, use a separate Vortex user-data, staging
+and deployment instance with the exact canonical originals and immutable
+review. Verify their hashes and the new postimages there before considering a
+managed replacement. A second profile in the same Vortex shares staging. See
+[Stock local install](STOCK-LOCAL-INSTALL.md) for the clean verification route.
+
 The fixed stock resume event starts the collection driver directly. Its
 durable receipt verifies the target profile and native session, without
 changing other profile flags at the start boundary. The SDK action check

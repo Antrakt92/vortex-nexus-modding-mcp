@@ -30,6 +30,7 @@
     "collection-wizard-tracked.cjs",
     "collection-release-state.cjs",
     "private-collection-activation.cjs",
+    "private-collection-patch-check.cjs",
     "private-collection-pause.cjs",
     "conflict-refresh.cjs",
     "conflict-refresh-witness.cjs",

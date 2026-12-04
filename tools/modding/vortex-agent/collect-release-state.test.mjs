@@ -257,11 +257,17 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     postprocessVerified:false,
     archiveMismatches:[{tag:'tag',installedModId:'owner',actualArchiveId:'previous',expectedArchiveId:'selected'}]};
   let membersReady = false;
+  let stalePatch = false, patchReads = 0;
   let startReadiness = ['same renderer start','staged start no-effect fallback'].includes(mode) ? 'pending' : 'restart_required';
   let deployDialog = mode === 'pending deployment dialog' ? {available:true,count:1} : null;
   const call = async (name, parameters) => {
     if (name === 'health') return args.call(name);
     if (name === 'read_private_collection_start') return {...parameters,status:startReadiness,nativeEffects:false};
+    if (name === 'read_private_collection_patch_readiness') {
+      patchReads++;
+      return {...parameters,status:stalePatch ? 'held' : 'ready',nativeEffects:false,
+        blockingTargets:stalePatch ? 1 : 0,rows:stalePatch ? [{status:'stale'}] : []};
+    }
     if (name === 'diagnose_collection_install') return {status:'observed',sessionId:'session',
       ...(mode === 'same renderer start' || ['reviewed archive reuse','prior archive refusal','staged start no-effect fallback'].includes(mode)
         ? {privateReview} : {})};
@@ -356,9 +362,15 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
   }
   if (mode === 'same renderer start') {
     assert.equal(first.status,'waiting_for_start_query');
+    assert.equal((await runReleaseInstallation(options)).status,'waiting_for_start_query');
+    assert.equal(patchReads,0);
     assert.deepEqual(writes,['stage']);
     await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.start}.json`)),{code:'ENOENT'});
     startReadiness = 'ready';
+    stalePatch = true;
+    assert.equal((await runReleaseInstallation(options)).status,'patch_targets_held');
+    await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.start}.json`)),{code:'ENOENT'});
+    stalePatch = false;
     assert.equal((await runReleaseInstallation(options)).status,'waiting_for_members');
     membersReady = true;
     privateReview.archiveMismatchCount = 0;
@@ -378,6 +390,10 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
   } else {
     assert.equal(first.status,'restart_required');
     assert.deepEqual(await runReleaseInstallation(options),first);
+    stalePatch = true;
+    assert.equal((await runReleaseInstallation(options)).status,'patch_targets_held');
+    await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.start}.json`)),{code:'ENOENT'});
+    stalePatch = false;
     assert.equal((await runReleaseInstallation({...options,restartConfirmed:true})).status,'waiting_for_members');
     membersReady = true;
     if (mode === 'prior archive refusal') {

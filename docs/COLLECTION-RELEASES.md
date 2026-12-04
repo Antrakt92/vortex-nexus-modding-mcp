@@ -141,6 +141,13 @@ that satisfy Start are skipped during installation. Stock postprocessing
 does not replay the new delta on those owners. Use the exact clean original
 and verify the new postimages before accepting such a change.
 
+The private workflow now runs `read_private_collection_patch_readiness` before
+either Start route. `patch_targets_held` returns exact blocking rows and keeps
+the Start request unused. For `isolated_clean_install_required`, use the
+[clean stock verification route](STOCK-LOCAL-INSTALL.md), with independent
+user-data, staging and deployment roots. Reused archive provenance still needs
+the full canonical owner proof described above.
+
 Include `root` with `modId` and `trackedReviewSHA256` in that plan to use
 `collect-release-state.mjs --run-install ABSOLUTE_PLAN PLAN_SHA256`. It imports
 the disabled root and tries the stock Install Now control for that exact

@@ -222,7 +222,7 @@ function fixtureRepository(api, source, boundary) {
 
 async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   const {privateStage:probe,members:[expectedMember]} = input.wizardProbe;
-  const {archivePath,previous} = probe.sameRenderer, source = probe.lifecycle;
+  const {archivePath,previous,stalePatch} = probe.sameRenderer, source = probe.lifecycle;
   const state = () => api.getState(), context = Object.fromEntries(
     ['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'].map(key=>[key,health[key]]));
   must(sha(contained(archivePath)) === source.archiveSHA256 && state().session.collections.activeSession === undefined,
@@ -234,6 +234,20 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
     && sha(contained(path.join(input.downloads,original.localPath))) === source.archiveSHA256,
     'FIXTURE_SAME_RENDERER_ARCHIVE_UNVERIFIED');
   const fixtureIds = {modId:source.modId,fileId:source.fileId};
+  let staleOwnerId;
+  if (stalePatch) {
+    // Install the pristine bytes through the fixture's native installer, then seed
+    // the same metadata stock would retain after applying an older patch from
+    // that original. The actual staged bytes must differ from the new postimage.
+    staleOwnerId = await native(api,'start-install-download', cb => [selectedArchiveId,
+      {allowAutoEnable:false,profileId:P},cb]);
+    must(state().persistent.mods[G]?.[staleOwnerId]?.archiveId === selectedArchiveId
+      && state().persistent.profiles[P]?.modState?.[staleOwnerId]?.enabled !== true,
+      'FIXTURE_STALE_PATCH_OWNER_INSTALL_UNVERIFIED');
+    const attrs = {...fixtureIds,source:'nexus',version:'1.0.0',fileMD5:source.md5,referenceTag:source.tag,
+      patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32}};
+    for (const [key,value] of Object.entries(attrs)) api.store.dispatch(actions.setModAttribute(G,staleOwnerId,key,value));
+  }
   for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
     'nexus.ids':{...fixtureIds,gameId:G},meta:{domainName:G,details:fixtureIds}}))
     api.store.dispatch(actions.setDownloadModInfo(selectedArchiveId,key,value));
@@ -277,6 +291,45 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   const stage = await rpc(token,'stage_reviewed_collection',{...context,...rootPins,requestId:request('stage')});
   must(stage.enabled === false && stage.modId === probe.modId && state().session.collections.activeSession === undefined,
     'FIXTURE_SAME_RENDERER_STAGE_UNVERIFIED');
+  if (stalePatch) {
+    const members = state().persistent.mods[G];
+    const rule = members[probe.modId].rules.find(rule => rule.reference.tag === source.tag);
+    const owner = members[staleOwnerId];
+    must(rule?.type === 'requires' && owner?.state === 'installed' && owner.archiveId === selectedArchiveId
+      && util.findModByRef(rule.reference,members,undefined,util.ruleInstallSpec(rule)) === owner,
+      'FIXTURE_STALE_PATCH_NATIVE_MATCH_UNVERIFIED');
+    const staged = diskProof(contained(path.join(input.stage,owner.installationPath,stalePatch.relativePath)));
+    const deployed = contained(path.join(input.game,stalePatch.relativePath));
+    must(staged.sha256 === stalePatch.sourceSha256 && !fs.existsSync(deployed), 'FIXTURE_STALE_PATCH_INPUT_UNVERIFIED');
+    const before = structuredClone({mods:members,profiles:state().persistent.profiles,downloads:state().persistent.downloads.files});
+    const report = await rpc(token,'read_private_collection_patch_readiness',
+      {gameId:G,profileId:P,...rootPins,downloadId:stage.downloadId});
+    const expected = {tag:source.tag,ownerId:staleOwnerId,archiveId:selectedArchiveId,
+      destination:stalePatch.relativePath,targetSHA256:stalePatch.expectedSha256,status:'stale'};
+    const startRequestId = request('start');
+    must(report.status === 'held' && report.nativeEffects === false && report.blockingTargets === 1
+      && report.remediation === 'isolated_clean_install_required' && report.rows?.length === 1
+      && Object.entries(expected).every(([key,value]) => report.rows[0][key] === value)
+      && state().session.collections.activeSession === undefined
+      && !fs.readdirSync(input.adapterReceipts).some(name => name.startsWith(startRequestId))
+      && isDeepStrictEqual(before,{mods:state().persistent.mods[G],profiles:state().persistent.profiles,downloads:state().persistent.downloads.files})
+      && isDeepStrictEqual(staged,diskProof(staged.path)) && !fs.existsSync(deployed), 'FIXTURE_STALE_PATCH_HOLD_UNVERIFIED');
+    // Verify the mutation's own check independently of the read-only stop.
+    const directRequestId = request('direct_refusal');
+    const refusalCode = 'COLLECTION_WIZARD_PRIVATE_PATCH_TARGETS_HELD';
+    const refused = await rpc(token,'start_reviewed_private_collection',{...context,...rootPins,downloadId:stage.downloadId,
+      stageRequestId:request('stage'),requestId:directRequestId},[refusalCode]);
+    const direct = await rpc(token,'reconcile_operation',{requestId:directRequestId});
+    must(refused.refused === refusalCode && direct.failure?.errorCode === refusalCode
+      && direct.failure.effectsMayHaveOccurred === false && direct.interlock === null && direct.completion === null
+      && state().session.collections.activeSession === undefined
+      && isDeepStrictEqual(before,{mods:state().persistent.mods[G],profiles:state().persistent.profiles,downloads:state().persistent.downloads.files})
+      && isDeepStrictEqual(staged,diskProof(staged.path)) && !fs.existsSync(deployed), 'FIXTURE_STALE_PATCH_DIRECT_GUARD_UNVERIFIED');
+    note('private-release-native-stale-patch-held',{report,staged,rendererPid:process.pid,
+      stageRequestId:request('stage'),startRequestId,directRequestId,nativeMatcherSelectedOwner:staleOwnerId,
+      rootDownloadId:stage.downloadId});
+    return;
+  }
   const readinessArgs = {gameId:G,profileId:P,...rootPins,downloadId:stage.downloadId,stageRequestId:request('stage')};
   const readinessDeadline = Date.now() + 15000;
   let readiness;

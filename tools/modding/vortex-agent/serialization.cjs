@@ -186,6 +186,20 @@ function operational(kind, trail) {
     if (trail[0] === 'stageRequestId') return 'requestId';
     if (['gameId','profileId','modId','downloadId'].includes(trail[0])) return trail[0];
   }
+  if (kind === 'read_private_collection_patch_readiness') {
+    if (trail.length === 1) {
+      if (trail[0] === 'status') return 'privatePatchReadiness';
+      if (trail[0] === 'remediation') return 'privatePatchRemediation';
+      if (trail[0] === 'trackedReviewSHA256') return 'sha256';
+      if (['gameId','profileId','modId','downloadId'].includes(trail[0])) return trail[0];
+    }
+    if (trail.length === 3 && trail[0] === 'rows' && /^\d+$/.test(trail[1])) {
+      if (['tag','ownerId','archiveId'].includes(trail[2])) return 'collectionDiagnosisId';
+      if (trail[2] === 'status') return 'privatePatchStatus';
+      if (trail[2] === 'destination') return 'privatePatchDestination';
+      if (['targetSHA256','canonicalArchiveSHA256'].includes(trail[2])) return 'sha256';
+    }
+  }
   if (kind === 'diagnose_collection_install') {
     if (trail.length === 1) {
       if (['gameId', 'profileId'].includes(trail[0])) return trail[0];
@@ -326,6 +340,11 @@ function validOperational(type, value) {
   if (type === 'collectionActivityStatus') return ['snapshot', 'changed', 'timeout'].includes(value);
   if (type === 'privateStartReadiness') return ['ready', 'pending', 'dialog_pending', 'restart_required',
     'source_unavailable', 'unavailable'].includes(value);
+  if (type === 'privatePatchReadiness') return ['ready','held'].includes(value);
+  if (type === 'privatePatchStatus') return ['verified','no_reuse','stale','ambiguous','unavailable'].includes(value);
+  if (type === 'privatePatchRemediation') return ['isolated_clean_install_required','verify_candidate_owner'].includes(value);
+  if (type === 'privatePatchDestination') return typeof value === 'string' && value.length <= 512
+    && value.split('/').every(part => part && !['.','..'].includes(part) && !/[\\:\x00-\x1f\x7f]/.test(part));
   if (type === 'collectionDiagnosisStatus') return ['observed', 'idle', 'unavailable'].includes(value);
   if (type === 'collectionDiagnosisId') return value === null || (typeof value === 'string' && value.length <= 512
     && /^[^\x00-\x1f\x7f\\/<>:]+$/.test(value));
@@ -473,7 +492,7 @@ function safe(value, api, kind = 'display', additionalCredentials = []) {
       return [...item];
     }
     if(type&&['modFPRecords','modFPRecord','modFPFields','modFPRules','modFPBaselineOrder'].includes(type))insist(validOperational(type,item),'OPERATIONAL_VALUE_NOT_CURATED');
-    else if (type && (type === 'verificationRequired' || type === 'privateStartReadiness' || type.startsWith('wizard') || type.startsWith('nativeDialog')
+    else if (type && (type === 'verificationRequired' || type === 'privateStartReadiness' || type.startsWith('privatePatch') || type.startsWith('wizard') || type.startsWith('nativeDialog')
       || type.startsWith('modFP') || type.startsWith('collectionActivity') || type.startsWith('collectionDiagnosis'))) {
       insist(validOperational(type, item), 'OPERATIONAL_VALUE_NOT_CURATED');
       insist(![...credentials].some(secret => String(item).includes(secret)), 'OPERATIONAL_SECRET_OVERLAP');

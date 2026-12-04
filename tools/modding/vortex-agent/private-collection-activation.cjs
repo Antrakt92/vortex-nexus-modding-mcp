@@ -11,6 +11,7 @@ const {
   trackedSessionMismatch,
 } = require('./collection-wizard-tracked.cjs');
 const { matchesPrivateRootDownload, verifyRootInventory } = require('./private-collection-stage.cjs');
+const {assessPrivatePatchTargets} = require('./private-collection-patch-check.cjs');
 
 const need = (condition, code) => { if (!condition) throw Error('COLLECTION_WIZARD_PRIVATE_' + code); };
 const busyDownload = new Set(['started', 'init', 'finalizing', 'pending', 'queued']);
@@ -75,7 +76,39 @@ async function provePrivateReusedOwners(stagingPath, review, readMods) {
   return { owners, revalidate: () => proofs.forEach(verify => verify()) };
 }
 
-async function preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive, root = build) {
+const patchRowReady = row => row.status === 'verified' || row.status === 'no_reuse';
+const privatePatchTargets = (api, args, review, rules, util) => assessPrivatePatchTargets({
+  review,rules,stagingPath:args.stagingPath,util,
+  readInstalledMods:() => api.getState().persistent.mods[args.gameId],
+});
+
+async function readPrivateCollectionPatchTargets(api, selectors, args, admit, util, root = build) {
+  const admission = await admit();
+  need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
+  const review = readTrackedReview(path.join(root,'collection-review'),args.trackedReviewSHA256);
+  const state = api.getState();
+  need(matchesPrivateOrigin(state,selectors,args), 'LOCAL_ORIGIN_CHANGED');
+  const rules = structuredClone(state.persistent.mods[args.gameId][args.modId].rules);
+  const originals = new Map(reviewedTrackedPins(review,rules).map(row => [row.tag,row]));
+  const proof = await privatePatchTargets(api,args,review,rules,util);
+  const current = api.getState();
+  need(matchesPrivateOrigin(current,selectors,args)
+    && isDeepStrictEqual(current.persistent.mods[args.gameId][args.modId].rules,rules), 'PATCH_PREFLIGHT_CONTEXT_CHANGED');
+  admit.revalidate(admission);
+  const blocked = proof.rows.filter(row => !patchRowReady(row));
+  if (blocked.length === 0) proof.revalidate();
+  const remediation = blocked.length === 0 ? undefined : blocked.every(row => row.status === 'stale')
+    ? 'isolated_clean_install_required' : 'verify_candidate_owner';
+  return {status:blocked.length ? 'held' : 'ready',nativeEffects:false,
+    checkedTargets:proof.rows.length,blockingTargets:blocked.length,truncated:proof.rows.length > 100,
+    rows:[...blocked,...proof.rows.filter(patchRowReady)].slice(0,100).map(row => {
+      const original = originals.get(row.tag);
+      return {...row,nexusModId:original.modId,nexusFileId:original.fileId,
+        canonicalArchiveBytes:original.size,canonicalArchiveSHA256:original.sha256};
+    }),...(remediation && {remediation})};
+}
+
+async function preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive, root = build, util) {
   need(typeof args.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(args.modId)
     && validDownloadId(args.downloadId), 'ACTIVATION_ID_INVALID');
   const admission = await admit();
@@ -88,6 +121,8 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
   const votesBefore = structuredClone(initial.persistent.collections?.pendingVotes);
   const rules = structuredClone(initial.persistent.mods[args.gameId][args.modId].rules);
   const targets = reviewedTrackedPins(review, rules);
+  const patchReadiness = await privatePatchTargets(api,args,review,rules,util);
+  need(patchReadiness.rows.every(patchRowReady),'PATCH_TARGETS_HELD');
   const archive = await proveArchive({
     downloadId: args.downloadId, size: review.candidateArchiveBytes, sha256: review.candidateArchiveSHA256,
   });
@@ -106,6 +141,7 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
   function validate() {
     verifyFiles();
     reused.revalidate();
+    patchReadiness.revalidate();
     const state = api.getState();
     need(matchesPrivateOrigin(state, selectors, args), 'LOCAL_ORIGIN_CHANGED');
     need(state.persistent.nexus?.userInfo != null, 'NEXUS_AUTH_REQUIRED');
@@ -504,4 +540,4 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
 }
 
 module.exports = { matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,
-  createPrivateCollectionStart, privateFinishControl, finishPrivateCollection };
+  createPrivateCollectionStart, privateFinishControl, finishPrivateCollection,readPrivateCollectionPatchTargets };
