@@ -623,8 +623,33 @@ def install(expected_sha, from_sha=None, package_root=None):
         verify_sources(staged_provenance)
         if receipt_pins() != pins:
             raise RuntimeError('Receipt pins changed before swap')
+        prior_generation = target_generation() if prior_identity is not None else None
+        retired_plugin = None
+        if prior_generation is not None:
+            backup = run / 'old-plugin'
+            backup_generation = package_generation(backup)
+            if backup_generation[1].keys() != prior_generation[1].keys():
+                raise RuntimeError('Upgrade backup file inventory differs')
+            files = {}
+            for name, generation in prior_generation[1].items():
+                digest = sha(target / name)
+                if sha(backup / name) != digest:
+                    raise RuntimeError('Upgrade backup bytes differ')
+                device, file_id, mode, size, modified, created, changed, links = generation
+                # Windows file IDs and nanosecond timestamps can exceed JSON's
+                # exact integer range in bridge clients.
+                files[name] = {'sha256': digest, 'size': size, 'device': str(device), 'fileId': str(file_id),
+                               'mode': mode, 'modifiedNS': str(modified),
+                               'createdNS': None if created is None else str(created),
+                               'changedNS': str(changed), 'links': links}
+            if target_generation() != prior_generation or package_generation(backup) != backup_generation:
+                raise RuntimeError('Upgrade package generation changed before recording retirement')
+            retired_plugin = {'path': str(old), 'bundleSha256': from_sha,
+                              'directoryIdentity': [str(value) for value in prior_identity], 'files': files}
         result = {'installed': str(target), 'version': '1.1.0', 'sha256': expected_sha, 'oldBundleBackup': str(run / 'old-plugin') if from_sha else None,
                   'receiptPins': str(run / 'receipt-pins.json'), 'receiptsUnchanged': True, 'restartPerformed': False}
+        if retired_plugin is not None:
+            result['retiredPlugin'] = retired_plugin
         receipt_pending = run / 'upgrade.json.pending'
         receipt_final = run / 'upgrade.json'
         receipt_bytes = json.dumps(result, indent=2).encode('utf-8')
@@ -650,7 +675,6 @@ def install(expected_sha, from_sha=None, package_root=None):
         # Preparing a receipt and checking processes can both take time. Verify
         # the same candidate and prior package again at the actual swap boundary.
         staged_generation = package_generation(staged)
-        prior_generation = target_generation() if prior_identity is not None else None
         if directory_identity(staged) != staged_identity or package(staged, expected_sha, '1.1.0') != staged_provenance:
             raise RuntimeError('Staged package changed before swap')
         check_target()
@@ -673,7 +697,7 @@ def install(expected_sha, from_sha=None, package_root=None):
             check_swap_parents()
             if prior_identity is not None:
                 target.rename(old)
-                if directory_identity(old) != prior_identity:
+                if directory_identity(old) != prior_identity or package_generation(old)[1] != prior_generation[1]:
                     raise RuntimeError('Upgrade target changed during swap')
                 check_swap_parents()
             staged.rename(target)

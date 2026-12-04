@@ -298,7 +298,7 @@ test('stock 2.11 holds empty, optional and customized bundled dependencies befor
   assert.equal((await f.c.readiness()).reason,'COLLECTION_WIZARD_REQUIRED_BUNDLE_NOT_REVIEWED');
   await assert.rejects(f.c.prepare(f.args),/REQUIRED_BUNDLE_NOT_REVIEWED/);assert.equal(f.clicks,0);
  }
- const f=fixture('2.11.0');f.owner.rules=[bundled];await f.c.initialized;f.install();
+ const f=fixture('2.11.0',{transitionTimeoutMs:1000});f.owner.rules=[bundled];await f.c.initialized;f.install();
  assert.equal((await f.c.readiness()).status,'ready');await f.c.prepare(f.args);f.c.click(f.args);
  const started=await f.c.waitForTransition(f.args);assert.equal(started.transition,'started');assert.equal(f.clicks,1);
 });

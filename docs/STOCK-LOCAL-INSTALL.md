@@ -295,6 +295,69 @@ Run the paired 2.11.0 [required wizard fixture](BACKGROUND-COLLECTION-WIZARD.md#
 with `--wizard-private-stale-patch-probe` to check the held report and the
 separate refusal of a direct Start request. Both use a synthetic package.
 
+### Preserve an installed owner while testing a new patch variant
+
+The isolated 2.11.0 fixture exercises stock `Start` and `Done` with an old
+owner that is already deployed. Keep the two collection rules distinct by
+ordering the same reviewed `hashes` rows differently. Every path and MD5 must
+remain the same. The old rule still matches the old installed spec. The new
+rule must report `no_reuse` and the selected download must be the one archive
+owned by the old installed record.
+
+The immutable private review binds each migrated member through
+`variantMigration`. A row contains `tag`, `modId`, `rollbackProfileId` and
+`files`, the exact relative-path-to-SHA-256 map of the full old staged tree.
+If the same canonical download ID has other installed owners, add
+`legacyOwners` containing `{modId, files}` for every other owner in that
+archive group. Each tree is verified before Start and retained through Done.
+The selected owner must be enabled in the active and rollback profiles. All
+listed legacy siblings must already be disabled in the active profile.
+Set `rollbackRootId` and `rollbackTag` to bind the exact old collection rule
+when the spec differs for reasons other than file-list order, including a
+previous owner without a file list. The old rule must still resolve to the
+specified old owner before and after the migration. The old root must remain
+enabled in the rollback profile.
+
+Call `read_profile_clone_readiness` for the active Cyberpunk profile. An
+ordinary enabled mod with actionable dependency rules can trigger native
+installation when stock sees its copied flags; these owners block the clone.
+
+Use `clone_active_cyberpunk_profile` with the ordinary write context (`gameId`,
+`profileId`, `requestId`, game/staging/download paths and their `filesystemIds`)
+and a unique `cloneName`. It copies the stock profile directory and registers
+one inactive profile with the original flags and features. Verify the returned
+`clonedProfileId` against the fresh profile inventory; use that ID for the
+immutable review. The operation has no profile-switch or deployment step.
+Reconcile its original request before retrying an uncertain clone.
+
+Use `read_deployment_automation` to capture the global auto-apply value and
+pending state. Use `set_deployment_automation` with the ordinary write context,
+`expectedEnabled` and `enabled` to change only that flag. Turn auto-apply off
+before the migration and keep the game closed. Restore its original value
+only after the final verified deployment. Enabling refuses a pending deploy,
+which stock would otherwise schedule as soon as the flag changes.
+Keep the old root and originals for recovery. Disable only the old root in the
+target profile before Start so it does not compete with the new root. Use a new
+root archive and immutable review after changing the file-list order. Re-read
+patch readiness, start the exact new root, finish the verified session and
+verify the final deployment. Confirm that the old owner, archive, rollback
+flags and old root remain usable and that the target profile enables only the
+new provider for those destinations.
+
+Stock's collection postprocessing can request deployment even with automatic
+deployment off. That request can race asynchronous binary patching. The final
+verification still needs native completion, patched SHA-256, owner and
+hardlink checks. Reconcile any external-change dialog or nonterminal attempt
+before another operation. The fixture verifies the successful path with an
+already deployed synthetic owner. It does not qualify concurrent dependency
+installs or the full AUDIT5 collection.
+
+Run the paired required wizard fixture with
+`--wizard-private-patch-variant-probe`, then run `native-fixture-verify.mjs`
+on its output. Append `--wizard-private-patch-variant-without-old-list` for
+the rollback-root-anchored route. Both probes use a synthetic repository
+identity and an ordinary archive in the isolated instance.
+
 ## Verification boundary
 
 On 2026-11-03, an isolated instance of official Vortex 2.9.1 passed:

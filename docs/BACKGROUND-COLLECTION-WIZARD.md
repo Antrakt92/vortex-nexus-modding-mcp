@@ -408,8 +408,11 @@ stock dependency matcher and checks the SHA-256 of every reviewed patch target
 that an installed owner would supply. `held` identifies affected tags, owners,
 destinations and canonical archive identities; `truncated` marks a bounded
 response. Both private Start routes repeat the gate and recheck verified files
-at dispatch. `no_reuse` means the stock matcher found no owner to skip, and
-stock may still ask about an existing archive or installed variant.
+at dispatch. `no_reuse` means the stock matcher found no owner to reuse under
+the new rule. Patch readiness describes the file checks. Start also checks the
+canonical archive's installed variants. If a `no_reuse` member has an existing
+owner for that archive, Start requires a reviewed variant migration with a
+rollback profile before sending any native request.
 
 For `isolated_clean_install_required`, use a separate Vortex user-data, staging
 and deployment instance with the exact canonical originals and immutable

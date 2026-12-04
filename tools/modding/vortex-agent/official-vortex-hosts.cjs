@@ -4,6 +4,7 @@ const hosts = new Map([
   ['2.9.1', require('./stock-vortex-2.9.1-admission.json')],
   ['2.10.1', require('./stock-vortex-2.10.1-admission.json')],
 ]);
+const profileWitnessAsar = '185dd9cae0333cac0610268617601653ef9e3f0f3b5ba78d5ab4164c245b4f9f';
 
 function officialVortexHost(version) {
   return hosts.get(version);
@@ -14,4 +15,10 @@ function officialLocalInstallHost(version) {
   return officialVortexHost(version);
 }
 
-module.exports = { officialVortexHost, officialLocalInstallHost };
+function reviewedProfileWitnessHost(version) {
+  if (version !== '2.11.0' || process.env.NEXUS_VORTEX_PROFILE_WITNESS_CANDIDATE !== profileWitnessAsar)
+    return undefined;
+  return { ...officialLocalInstallHost(version), appAsarSha256:profileWitnessAsar, nativeProfileWitness:true };
+}
+
+module.exports = { officialVortexHost, officialLocalInstallHost, reviewedProfileWitnessHost };

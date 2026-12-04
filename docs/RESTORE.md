@@ -173,6 +173,13 @@ pin, including the inventory itself. If an upgrade fails before completion, the
 installer can restore the previously installed package. To reinstall an older
 build separately, use that build's matching recovery workflow.
 
+The completed upgrade receipt identifies the previous active directory in
+`retiredPlugin` and its verified rollback copy in `oldBundleBackup`. After the
+new bundle has loaded and passed its checks, compare the retired directory's
+identity, file generations and hashes with the receipt, and compare its files
+with the rollback copy. Follow the [local cleanup procedure](LOCAL-CLEANUP.md)
+for the exact retired directory and retain the rollback copy.
+
 ## 5. Prepare client settings without overwriting them
 
 ```powershell

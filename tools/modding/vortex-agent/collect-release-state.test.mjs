@@ -171,7 +171,7 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
     conflicts:['refresh_private_collection_conflicts',{...root,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
       manifestSHA256:proof.releaseBaseline.manifestSHA256},{}],
   };
-  let wrongManifest = true, malformedCompletion = {};
+  let wrongManifest = true, malformedCompletion = {}, conflictCount = 0;
   let retained = Object.keys(requests), interlock = null;
   const call = async (name, {requestId}) => {
     assert.equal(name,'reconcile_operation');
@@ -184,7 +184,8 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
     const manifestSHA256 = wrongManifest ? 'b'.repeat(64) : proof.releaseBaseline.manifestSHA256;
     const observed = completedReceipt(operation,{...snapshot.context,requestId,...params,
       ...(key === 'conflicts' ? {...root,manifestSHA256} : {})},time(2*i+1),
-    {...status,...(key === 'conflicts' ? {manifestSHA256} : {}),...(key === 'deploy' ? malformedCompletion : {})},time(2*i+2));
+    {...status,...(key === 'conflicts' ? {manifestSHA256,count:conflictCount,hasUnsolvedConflicts:conflictCount > 0} : {}),
+      ...(key === 'deploy' ? malformedCompletion : {})},time(2*i+2));
     return {protocol:'vortex-agent/1',terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
       incompleteCompletionObserved:false,failure:null,interlock:null,receiptIssues:[],
       ...observed};
@@ -211,6 +212,15 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
     await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
   }
   malformedCompletion = {};
+  conflictCount = 2;
+  const unsettled = {requestId:requests.conflicts,count:2,manifestSHA256:proof.releaseBaseline.manifestSHA256};
+  const inspected = await inspectReleaseCapture({before,requests,call});
+  assert.equal(inspected.status,'unresolved_conflicts');
+  assert.deepEqual(inspected.conflicts,unsettled);
+  assert.equal(inspected.replayAllowed,false);
+  await assert.rejects(finalizeReleaseCapture({before,after,requests,call}),/RELEASE_CAPTURE_UNRESOLVED_CONFLICTS/);
+  await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
+  conflictCount = 0;
   assert.equal((await inspectReleaseCapture({before,requests,call})).status,'receipts_complete');
   const result = await finalizeReleaseCapture({before,after,requests,call});
   const chain = JSON.parse(await fs.readFile(result.file,'utf8'));
@@ -231,7 +241,7 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
 
 for (const mode of ['manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
   'unavailable deployment dialog queue','missing receipt','reviewed archive reuse','prior archive refusal',
-  'same renderer start','staged start no-effect fallback']) test(`release recovery with ${mode}`, async t => {
+  'same renderer start','staged start no-effect fallback','finish blockers','unresolved conflicts']) test(`release recovery with ${mode}`, async t => {
   const lostBeforeReceipt = mode === 'missing receipt';
   const payload = mode === 'empty managed file' ? '' : 'x';
   const {args,output,game} = await fixture(t,undefined,payload);
@@ -246,7 +256,8 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     start:['start_reviewed_private_collection',{...owner,...started}],
     finish:['finish_reviewed_private_collection',{...owner,sessionId:'session',transition:'finished',nativeTransitionVerified:true}],
     deploy:['deploy_mods',{deploymentPromiseResolved:true}],
-    conflicts:['refresh_private_collection_conflicts',{...owner,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
+    conflicts:['refresh_private_collection_conflicts',{...owner,recalculationVerified:true,
+      count:mode === 'unresolved conflicts' ? 2 : 0,hasUnsolvedConflicts:mode === 'unresolved conflicts',
       manifestSHA256:proof.releaseBaseline.manifestSHA256}],
   };
   const recorded = new Map(), writes = [];
@@ -254,12 +265,16 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
   const finishRecovery = {requestId:'finish-recovery-123',reuseReviewSHA256};
   const startFallback = {requestId:'start-fallback-123'};
   const privateReview = {startRequestId:requests.start,archiveMismatchCount:1,
-    postprocessVerified:false,
+    doneControlReady:true,postprocessRequired:false,postprocessVerified:false,
     archiveMismatches:[{tag:'tag',installedModId:'owner',actualArchiveId:'previous',expectedArchiveId:'selected'}]};
   let membersReady = false;
   let stalePatch = false, patchReads = 0;
   let startReadiness = ['same renderer start','staged start no-effect fallback'].includes(mode) ? 'pending' : 'restart_required';
   let deployDialog = mode === 'pending deployment dialog' ? {available:true,count:1} : null;
+  let activityOverride, diagnosisOverride;
+  const memberIssues = [{type:'requires',issue:'failed',memberKey:'requires_exact'}];
+  const memberSession = () => ({available:true,present:true,stalled:false,counters:{
+    totalRequired:1,installedCount:membersReady ? 1 : 0,failedCount:0,ignoredCount:0,totalOptional:0}});
   const call = async (name, parameters) => {
     if (name === 'health') return args.call(name);
     if (name === 'read_private_collection_start') return {...parameters,status:startReadiness,nativeEffects:false};
@@ -268,13 +283,19 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
       return {...parameters,status:stalePatch ? 'held' : 'ready',nativeEffects:false,
         blockingTargets:stalePatch ? 1 : 0,rows:stalePatch ? [{status:'stale'}] : []};
     }
+    if (name === 'diagnose_collection_install' && mode === 'finish blockers' && diagnosisOverride !== undefined) {
+      assert.deepEqual(parameters,{gameId:context.gameId,profileId:context.profileId,collectionModId:root.modId,limit:20});
+      if (diagnosisOverride === null) throw Error('diagnosis unavailable');
+      return diagnosisOverride;
+    }
     if (name === 'diagnose_collection_install') return {status:'observed',sessionId:'session',
-      ...(mode === 'same renderer start' || ['reviewed archive reuse','prior archive refusal','staged start no-effect fallback'].includes(mode)
-        ? {privateReview} : {})};
-    if (name === 'wait_for_collection_activity') return {collectionSession:{available:true,present:true,stalled:false,counters:{
-      totalRequired:1,installedCount:membersReady ? 1 : 0,failedCount:0,ignoredCount:0,totalOptional:0}},
+      gameId:context.gameId,profileId:context.profileId,collectionModId:root.modId,nativeEffects:false,
+      dialogQueue:{count:0},collectionSession:memberSession(),
+      privateReview: ['same renderer start','reviewed archive reuse','prior archive refusal','staged start no-effect fallback'].includes(mode)
+        ? privateReview : {...privateReview,archiveMismatchCount:0}};
+    if (name === 'wait_for_collection_activity') return {collectionSession:memberSession(),
     nativeDialog:writes.includes('finish') && deployDialog ? deployDialog : {available:true,count:0},
-    renderer:{prompts:{done:membersReady}}};
+    renderer:{prompts:{done:membersReady}},...activityOverride};
     const empty = {protocol:'vortex-agent/1',attempt:null,completion:null,failure:null,interlock:null,receiptIssues:[],
       incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,terminalOperationVerified:false};
     const id = parameters.requestId;
@@ -319,6 +340,62 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
   };
   const options = {before,requests,root,call};
   const first = await runReleaseInstallation(options);
+  if (mode === 'finish blockers') {
+    assert.equal(first.status,'restart_required');
+    const resume = () => runReleaseInstallation({...options,restartConfirmed:true});
+    const counters = {totalRequired:1,installedCount:0,failedCount:1,ignoredCount:0,totalOptional:0};
+    const active = {available:true,present:true,stalled:false,counters};
+    const healthyReview = {...privateReview,archiveMismatchCount:0};
+    const exact = {gameId:context.gameId,profileId:context.profileId,collectionModId:root.modId,
+      sessionId:'session',status:'observed',nativeEffects:false,collectionSession:active,issues:memberIssues,
+      dialogQueue:{count:0},privateReview:healthyReview};
+    assert.equal((await resume()).status,'waiting_for_members');
+    activityOverride = {collectionSession:active};
+    diagnosisOverride = {...exact,sessionId:'another-session'};
+    let stopped = await resume();
+    assert.equal(stopped.status,'finish_observation_unavailable');
+    assert.equal(stopped.diagnosis,undefined);
+    diagnosisOverride = null;
+    assert.equal((await resume()).status,'finish_observation_unavailable');
+    diagnosisOverride = {...exact,privateReview:undefined};
+    assert.equal((await resume()).status,'finish_observation_unavailable');
+    diagnosisOverride = exact;
+    stopped = await resume();
+    assert.equal(stopped.status,'collection_members_need_review');
+    assert.deepEqual(stopped.diagnosis.issues,memberIssues);
+    const stalled = {...active,stalled:true,counters:{...counters,failedCount:0}};
+    activityOverride = {collectionSession:stalled};
+    diagnosisOverride = {...exact,collectionSession:stalled,issues:[]};
+    assert.equal((await resume()).status,'collection_session_stalled');
+    const ignored = {...active,counters:{...counters,failedCount:0,ignoredCount:1}};
+    activityOverride = {collectionSession:ignored};
+    diagnosisOverride = {...exact,collectionSession:ignored};
+    assert.equal((await resume()).status,'collection_members_need_review');
+    assert.deepEqual(writes,['stage','start']);
+    await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.finish}.json`)),{code:'ENOENT'});
+    activityOverride = undefined;
+    membersReady = true;
+    const clean = {...exact,collectionSession:memberSession(),issues:[]};
+    diagnosisOverride = {...clean,dialogQueue:{count:1}};
+    assert.equal((await resume()).status,'dialog_pending');
+    diagnosisOverride = {...clean,dialogQueue:{count:null}};
+    assert.equal((await resume()).status,'finish_observation_unavailable');
+    diagnosisOverride = {...clean,collectionSession:stalled};
+    assert.equal((await resume()).status,'collection_session_stalled');
+    diagnosisOverride = {...clean,collectionSession:active};
+    assert.equal((await resume()).status,'collection_members_need_review');
+    diagnosisOverride = {...clean,collectionSession:{...clean.collectionSession,
+      counters:{...clean.collectionSession.counters,installedCount:0}}};
+    assert.equal((await resume()).status,'waiting_for_members');
+    diagnosisOverride = {...clean,privateReview:{...healthyReview,postprocessRequired:true}};
+    assert.equal((await resume()).status,'waiting_for_postprocess');
+    assert.deepEqual(writes,['stage','start']);
+    await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.finish}.json`)),{code:'ENOENT'});
+    diagnosisOverride.privateReview.postprocessVerified = true;
+    assert.equal((await resume()).status,'deployment_receipt_ready');
+    assert.deepEqual(writes,['stage','start','finish','deploy']);
+    return;
+  }
   if (mode === 'staged start no-effect fallback') {
     assert.equal(first.status,'waiting_for_start_query');
     startReadiness = 'dialog_pending';
@@ -485,6 +562,17 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     const reviewed = await save('reviewed.json',expected);
     await assert.rejects(runReleaseInstallation({...options,deployment:{snapshot:deployed,expected:invalid}}), /DEPLOYMENT_FILE_DIFFERS/);
     assert.deepEqual(writes,['stage','start','finish','deploy']);
+    if (mode === 'unresolved conflicts') {
+      const resume = () => runReleaseInstallation({...options,deployment:{snapshot:deployed,expected:reviewed}});
+      const blocked = await resume();
+      assert.equal(blocked.status,'unresolved_conflicts');
+      assert.deepEqual(blocked.conflicts,{requestId:requests.conflicts,count:2,manifestSHA256:proof.releaseBaseline.manifestSHA256});
+      assert.equal(blocked.replayAllowed,false);
+      assert.deepEqual(await resume(),blocked);
+      assert.deepEqual(writes,['stage','start','finish','deploy','conflicts']);
+      await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')),{code:'ENOENT'});
+      return;
+    }
     if (mode === 'manual checkpoints') {
       const qualified = {...options,deployment:{snapshot:deployed,expected:reviewed}};
       // The same Vortex deployment manifest and hardlinks can remain while a

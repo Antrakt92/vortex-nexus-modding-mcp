@@ -132,3 +132,65 @@ unchanged flags and bytes in both profiles. The future hook fixture must prove
 that a queued competing install or profile switch cannot cause a wrong-profile
 response, that stale IDs cannot be reused, and that only the profile actually
 bound to a valid answer changes.
+
+### Native profile witness candidate
+
+The [2.11.0 source patch](../tools/modding/vortex-agent/native-patches/vortex-2.11.0/previous-version-profile.patch)
+takes the profile from the same install closure as **Update current profile**.
+It associates the native dialog ID with the installation generation, dependency
+run, source root, archive, and old and candidate owner IDs. The getter returns a
+copy for the front dialog only while the matching installation and dependency
+run are still active. Answering or dismissing the prompt retires the witness.
+
+The source fixture applies the exact patch to the pinned upstream commit and
+executes the stock dialog and immediate version-choice action. Its tests cover
+competing prompts, an inactive DEV owner, profile switching, retired and
+replaced installations, and the callback's profile-specific disable step.
+
+```powershell
+node --test tools/modding/vortex-agent/native-previous-version-profile-patch.test.mjs
+```
+
+The MCP response guard checks the witness against the approved session,
+member, archive, owners and profile immediately before dispatch. The isolated
+2.11.0 fixture verified the authenticated response receipt, active profile
+selection, retained old bytes and inactive profile flags, then completed the
+native Done transition. Dependency settlement still reads a shared profile
+context; verify protected flags after installation. The original stock
+renderer cannot attest to a dialog it already created.
+
+The renderer-only 2.11.0 qualification uses an independent copy of the stock
+application. The copied executable and native dependencies retain their
+original bytes. The archive changes are confined to the production renderer,
+its source map and its license inventory. The compiled adapter admits this
+candidate for the private wizard only when the launch environment sets
+`NEXUS_VORTEX_PROFILE_WITNESS_CANDIDATE` to the exact reviewed candidate ASAR
+SHA-256. An opt-in still requires a successful hash and loaded-extension
+review. Omit it on a normal launch of the unmodified stock application.
+The source release includes the patch, its input and output pins, and the
+source fixture. Qualifying another renderer build requires its own candidate
+admission and native verification before enabling profile-bound responses.
+
+The stock Pause route also clears the shared install queues and removes
+tracking for the running member. The pause promise proves neither dismissal
+of the native question nor settlement of the install closure waiting on it.
+Keep mid-question recovery separate from the existing MCP Pause route for
+settled collections.
+
+Use the isolated private wizard fixture with
+`--wizard-private-dialog-cancel-probe` to exercise a real version-choice
+callback when the old owner is enabled only in the inactive profile. The
+fixture saves each exact Cancel receipt and checks the profiles, collection,
+old owner, downloads and staged bytes. Stock can leave the member marked
+`installing` with a retry pending and the dialog queue empty.
+
+`--wizard-private-dialog-cancel-pause-probe` follows that state with the native
+Pause event inside the fixture. The paused history can show the member as
+`downloaded` before collection postprocessing runs. Stock
+`postprocessCollection` separately applies collection rules and explicitly
+requests deployment. Use the postprocessing witness and manifest readback
+before drawing any conclusion about restart readiness. The fixture parks one
+enabled synthetic owner with automatic deployment disabled. Stock Pause still
+deploys the pending file, and the fixture verifies the resulting bytes and
+restores its original sentinel through Vortex. The production MCP Pause tool
+retains its separate settled-session contract.

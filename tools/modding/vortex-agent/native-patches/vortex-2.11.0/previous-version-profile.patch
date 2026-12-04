@@ -1,0 +1,146 @@
+diff --git a/src/renderer/src/extensions/mod_management/InstallManager.ts b/src/renderer/src/extensions/mod_management/InstallManager.ts
+--- a/src/renderer/src/extensions/mod_management/InstallManager.ts
++++ b/src/renderer/src/extensions/mod_management/InstallManager.ts
+@@ -243,6 +243,17 @@
+   awaitingInstall?: boolean;
+ }
+ 
++export interface IPreviousVersionPromptBinding {
++  readonly dialogId: string;
++  readonly installId: string;
++  readonly gameId: string;
++  readonly profileId: string;
++  readonly sourceModId: string;
++  readonly archiveId: string;
++  readonly oldModId: string;
++  readonly candidateModId: string;
++}
++
+ interface IInvalidInstruction {
+   type: InstructionType;
+   error: string;
+@@ -567,6 +578,10 @@
+   // Tracks the currently active installations - can be used with debug functions
+   //  to inspect the state of ongoing installations
+   private mActiveInstalls: Map<string, IActiveInstallation> = new Map();
++  private mPreviousVersionPrompts = new Map<
++    string,
++    { binding: IPreviousVersionPromptBinding; install: IActiveInstallation; cancelDependency: () => void }
++  >();
+ 
+   // Installation paths (mod.installationPath) of mods that completed
+   // installation or removal since the last deployment. Consumed (and cleared)
+@@ -1222,6 +1237,7 @@
+   ): void {
+     const baseName = path.basename(archivePath, path.extname(archivePath)).trim() || "EMPTY_NAME";
+     const installId = this.generateDependencyInstallKey(sourceModId, archiveId);
++    const cancelDependency = sourceModId ? this.mDependencyInstalls[sourceModId] : undefined;
+     const dummyArchiveId = archiveId || "direct-install-" + shortid();
+     // a collection member's orchestration tracks the member under this key before its install
+     // starts. The install takes the entry over, and the orchestration keeps listening.
+@@ -1711,7 +1727,20 @@
+                       [existingMod.id, "enabled"],
+                       false,
+                     );
+-                    return this.userVersionChoice(existingMod, api.store).then((action: string) => {
++                    const choice = sourceModId && archiveId
++                      ? {
++                          installId,
++                          gameId: installGameId,
++                          profileId: installProfile.id,
++                          sourceModId,
++                          archiveId,
++                          oldModId: existingMod.id,
++                          candidateModId: modId,
++                        }
++                      : undefined;
++                    return this.userVersionChoice(
++                      existingMod, api.store, choice, installInfo, cancelDependency,
++                    ).then((action: string) => {
+                       if (action === INSTALL_ACTION) {
+                         enable = enable || wasEnabled;
+                         if (wasEnabled) {
+@@ -5064,7 +5093,25 @@
+     return profiles.length;
+   }
+ 
+-  private userVersionChoice(oldMod: IMod, store: ThunkStore<IState>): Promise<string> {
++  public readPreviousVersionPromptBinding(dialogId: string): IPreviousVersionPromptBinding | undefined {
++    const pending = this.mPreviousVersionPrompts.get(dialogId);
++    if (pending === undefined
++        || pending.install.abandoned
++        || this.mActiveInstalls.get(pending.binding.installId) !== pending.install
++        || this.mDependencyInstalls[pending.binding.sourceModId] !== pending.cancelDependency
++        || this.mApi.getState().session.notifications.dialogs[0]?.id !== dialogId) {
++      return undefined;
++    }
++    return { ...pending.binding };
++  }
++
++  private userVersionChoice(
++    oldMod: IMod,
++    store: ThunkStore<IState>,
++    choice: Omit<IPreviousVersionPromptBinding, "dialogId"> | undefined,
++    install: IActiveInstallation,
++    cancelDependency: (() => void) | undefined,
++  ): Promise<string> {
+     const totalProfiles = this.queryProfileCount(store);
+     const batchAction = "remember-user-version-choice-action";
+     const handleAction = (action: string, remember: boolean) => {
+@@ -5088,8 +5135,16 @@
+       : totalProfiles === 1 && oldMod.type !== "collection"
+         ? Promise.resolve(REPLACE_ACTION)
+         : new Promise<string>((resolve, reject) => {
+-            store
+-              .dispatch(
++            const dialogId = shortid();
++            if (choice !== undefined && cancelDependency !== undefined) {
++              this.mPreviousVersionPrompts.set(dialogId, {
++                binding: Object.freeze({ ...choice, dialogId }),
++                install,
++                cancelDependency,
++              });
++            }
++            try {
++              store.dispatch(
+                 showDialog(
+                   "question",
+                   modName(oldMod),
+@@ -5109,11 +5164,19 @@
+                     ],
+                   },
+                   [{ label: "Cancel" }, { label: REPLACE_ACTION }, { label: INSTALL_ACTION }],
++                  dialogId,
+                 ),
+-              )
+-              .then((result: IDialogResult) => handleAction(result.action, result.input.remember))
+-              .then(resolve)
+-              .catch(reject);
++              ).then((result: IDialogResult) => {
++                this.mPreviousVersionPrompts.delete(dialogId);
++                return handleAction(result.action, result.input.remember);
++              }, (error) => {
++                this.mPreviousVersionPrompts.delete(dialogId);
++                throw error;
++              }).then(resolve, reject);
++            } catch (error) {
++              this.mPreviousVersionPrompts.delete(dialogId);
++              reject(error);
++            }
+           });
+   }
+ 
+diff --git a/src/renderer/src/extensions/mod_management/index.ts b/src/renderer/src/extensions/mod_management/index.ts
+--- a/src/renderer/src/extensions/mod_management/index.ts
++++ b/src/renderer/src/extensions/mod_management/index.ts
+@@ -2063,6 +2063,10 @@
+ }
+ 
+ function init(context: IExtensionContext): boolean {
++  context.registerAPI("readPreviousVersionPromptBinding",
++    (dialogId: string) => typeof dialogId === "string" && dialogId.length <= 64
++      ? installManager?.readPreviousVersionPromptBinding(dialogId)
++      : undefined, {});
+   context.registerReducer(["session", "mods"], sessionReducer);
+   context.registerReducer(["session", "manualInstaller"], manualInstallerReducer);
+   context.registerReducer(["settings", "mods"], settingsReducer);

@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const {isDeepStrictEqual} = require('node:util');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -7,7 +8,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const test = require('node:test');
 const { createPrivateCollectionStart, privateFinishControl, finishPrivateCollection, privateRootDownloadProjection,
-  provePrivateReusedOwners, preparePrivateCollectionActivation,readPrivateCollectionPatchTargets } = require('./private-collection-activation.cjs');
+  provePrivateReusedOwners, preparePrivateCollectionActivation,readPrivateCollectionPatchTargets, provePrivateVariantMigration } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { resolveDownload } = require('./download-identity.cjs');
 
@@ -340,6 +341,25 @@ test('private Done requires the exact completed start session and observes nativ
   assert.throws(f.validate, /FINISH_CONTEXT_CHANGED/);
 });
 
+test('private Done verifies variant effects before clicking and again when committing the result', async () => {
+  const f = await finishFixture();
+  const flags = f.state.persistent.profiles.live.modState;
+  flags.old = {enabled:true};
+  f.binding.postprocessVerified = () => true;
+  f.prepared.variantMigration = {
+    ownerIds: ['old'],
+    proveOld: async () => () => {},
+    verifyAfter: () => { if (flags.old.enabled) throw Error('VARIANT_OLD_OWNER_ENABLED'); },
+  };
+  await assert.rejects(f.finish(), /VARIANT_OLD_OWNER_ENABLED/);
+  assert.equal(f.clicks, 0);
+  flags.old.enabled = false;
+  assert.equal((await f.finish()).transition, 'finished');
+  assert.doesNotThrow(f.validate);
+  flags.old.enabled = true;
+  assert.throws(f.validate, /VARIANT_OLD_OWNER_ENABLED/);
+});
+
 test('private Done waits for the mounted control to become visible and enabled', async () => {
   const f = await finishFixture();
   f.view.status = 'ambiguous';
@@ -543,4 +563,60 @@ test('a stale matching postimage identifies its owner and rejects Start before o
   const prepared = await preparePrivateCollectionActivation(f.api,f.selectors,args,admit,async () => () => {},root,util);
   fs.writeFileSync(payload,'later drift');
   assert.throws(prepared.validate,/TRACKED_REVIEW_STAGED_CHANGED/);
+});
+
+
+test('patch variant admission requires one exact canonical owner, rollback profile and deployment off', async t => {
+  const stagingPath = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-variant-owner-'));
+  t.after(() => fs.rmSync(stagingPath, {recursive:true,force:true}));
+  const old = {id:'old',state:'installed',archiveId:'canonical',installationPath:'owner',attributes:{
+    fileList:[{path:'a',md5:'1'.repeat(32)},{path:'b',md5:'2'.repeat(32)}],
+  }};
+  const files = Object.fromEntries(old.attributes.fileList.map(({path:name})=>[name,createHash('sha256').update(name).digest('hex')]));
+  fs.mkdirSync(path.join(stagingPath,'owner'));
+  for (const name of Object.keys(files)) fs.writeFileSync(path.join(stagingPath,'owner',name),name);
+  const gameId = 'cyberpunk2077';
+  const state = {settings:{automation:{deploy:false}},persistent:{profiles:{live:{gameId,modState:{old:{enabled:true}}},rollback:{gameId,modState:{old:{enabled:true}}}},
+    mods:{[gameId]:{old}}}};
+  const api = {getState:()=>state};
+  const args = {gameId,profileId:'live',stagingPath};
+  const prepared = {
+    review:{required:[{tag:'member'}],variantMigration:[{tag:'member',modId:'old',rollbackProfileId:'rollback',files}]},
+    rules:[{reference:{tag:'member'},fileList:old.attributes.fileList.slice().reverse()}],
+    patchRows:[{tag:'member',status:'no_reuse'}],
+  };
+  const bindings = [{tag:'member',downloadId:'canonical'}];
+  const util = {ruleInstallSpec:rule=>rule.fileList,findModByRef:(ref,mods,_,spec)=>{
+    const candidate = mods[ref.id ?? 'old'];
+    return spec === undefined || isDeepStrictEqual(candidate?.attributes?.fileList,spec) ? candidate : undefined;
+  }};
+  const unplanned = {...prepared,review:{required:prepared.review.required}};
+  await assert.rejects(provePrivateVariantMigration(api,args,unplanned,bindings,util), /VARIANT_REVIEW_REQUIRED/);
+  const fresh = await provePrivateVariantMigration(api,args,unplanned,
+    [{tag:'member',downloadId:'distinct-original'}],util);
+  assert.deepEqual(fresh.ownerIds, []);
+  assert.doesNotThrow(fresh.verifyBefore);
+  state.persistent.mods[gameId].late = {...old,id:'late',archiveId:'distinct-original'};
+  assert.throws(fresh.verifyBefore,/VARIANT_REVIEW_REQUIRED/);
+  delete state.persistent.mods[gameId].late;
+  const admission = await provePrivateVariantMigration(api,args,prepared,bindings,util);
+  assert.deepEqual(admission.ownerIds,['old']);
+  admission.verifyRetained();
+  state.settings.automation.deploy = true;
+  assert.throws(admission.verifyBefore,/VARIANT_AUTODEPLOY_ENABLED/);
+  state.settings.automation.deploy = false;
+  state.persistent.profiles.rollback.modState.old.enabled = false;
+  assert.throws(admission.verifyBefore,/VARIANT_COLLISION_CHANGED/);
+  state.persistent.profiles.rollback.modState.old.enabled = true;
+  state.persistent.mods[gameId].other = {...old,id:'other'};
+  assert.throws(admission.verifyBefore,/VARIANT_COLLISION_CHANGED/);
+  delete state.persistent.mods[gameId].other;
+  assert.throws(admission.verifyAfter,/VARIANT_OLD_OWNER_ENABLED/);
+  state.persistent.profiles.live.modState.old.enabled = false;
+  assert.doesNotThrow(admission.verifyAfter);
+  state.settings.automation.deploy = true;
+  assert.throws(admission.verifyAfter,/VARIANT_AUTODEPLOY_ENABLED/);
+  state.settings.automation.deploy = false;
+  fs.writeFileSync(path.join(stagingPath,'owner','a'),'changed');
+  assert.throws(admission.verifyRetained,/TRACKED_REVIEW_STAGED_CHANGED/);
 });

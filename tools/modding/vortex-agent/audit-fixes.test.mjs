@@ -413,12 +413,16 @@ test('private collection diagnosis identifies the exact reviewed archive mismatc
     {gameId:'cyberpunk2077',profileId:'p'}, null, binding);
   const first = diagnose();
   assert.equal(first.next.reason, 'private_archive_bindings_need_review');
+  assert.equal(first.privateReview.postprocessRequired, false);
   assert.deepEqual(first.privateReview.archiveMismatches, [{
     tag:'myTag', installedModId:'m', expectedArchiveId:'planned-archive', actualArchiveId:'historical-archive',
   }]);
   assert.equal(first.installationCompleted, false);
   review.reusedOwners = [{tag:'myTag', modId:'m', archiveId:'historical-archive'}];
   assert.equal(diagnose().privateReview.archiveMismatchCount, 0);
+  binding.prepared.variantMigration = {ownerIds:['old-owner']};
+  assert.equal(diagnose().privateReview.postprocessRequired, true);
+  assert.equal(diagnose().privateReview.postprocessVerified, false);
   f.state.session.collections.activeSession = structuredClone(raw);
   assert.equal(diagnose().privateReview, undefined);
 });

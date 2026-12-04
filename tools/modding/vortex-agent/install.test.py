@@ -76,6 +76,7 @@ class UpgradeTests(unittest.TestCase):
 
     def test_upgrade_keeps_old_bundle_unresolved_marker_and_unrelated_plugin(self):
         original = self.marker.read_bytes()
+        prior_identity = upgrade.directory_identity(self.plugins / 'vortex-agent')
         upgrade.install(self.new, self.old)
         self.assertEqual(upgrade.sha(self.plugins / 'vortex-agent/index.js'), self.new)
         backups = list((self.root / 'upgrades').glob('*/old-plugin/index.js'))
@@ -83,6 +84,38 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(upgrade.sha(backups[0]), self.old)
         self.assertEqual(self.marker.read_bytes(), original)
         self.assertEqual((self.plugins / 'unrelated/sentinel').read_bytes(), b'untouched')
+        receipt, = upgrade.UPGRADES.glob('*/upgrade.json')
+        retired = json.loads(receipt.read_text(encoding='utf-8'))['retiredPlugin']
+        retired_path = Path(retired['path'])
+        self.assertEqual(retired_path, self.plugins.parent / 'temp' / ('vortex-agent-old-' + receipt.parent.name))
+        self.assertEqual(retired['bundleSha256'], self.old)
+        self.assertEqual(retired['directoryIdentity'], [str(value) for value in prior_identity])
+        self.assertEqual(upgrade.directory_identity(retired_path), prior_identity)
+        self.assertEqual(set(retired['files']), {entry.name for entry in retired_path.iterdir()})
+        for name, evidence in retired['files'].items():
+            file = retired_path / name
+            self.assertEqual(evidence['sha256'], upgrade.sha(file))
+            self.assertEqual(evidence['sha256'], upgrade.sha(backups[0].parent / name))
+            self.assertEqual(evidence['size'], file.stat().st_size)
+            self.assertEqual((evidence['device'], evidence['fileId']), (str(file.stat().st_dev), str(file.stat().st_ino)))
+
+    def test_upgrade_refuses_backup_with_different_valid_plugin_metadata(self):
+        copytree = upgrade.shutil.copytree
+
+        def copy_with_different_metadata(source, destination, *args, **kwargs):
+            copied = copytree(source, destination, *args, **kwargs)
+            if destination.name == 'old-plugin':
+                info_file = destination / 'info.json'
+                info = json.loads(info_file.read_text(encoding='utf-8'))
+                info['description'] = 'Different metadata with the same bundle pin'
+                info_file.write_text(json.dumps(info), encoding='utf-8')
+            return copied
+
+        with patch.object(upgrade.shutil, 'copytree', side_effect=copy_with_different_metadata):
+            with self.assertRaisesRegex(RuntimeError, 'Upgrade backup bytes differ'):
+                upgrade.install(self.new, self.old)
+        self.assertEqual(upgrade.sha(self.plugins / 'vortex-agent/index.js'), self.old)
+        self.assertFalse(list(upgrade.UPGRADES.glob('*/upgrade.json')))
 
     def test_wrong_prior_bundle_pin_refuses_upgrade(self):
         with self.assertRaisesRegex(RuntimeError, 'pin mismatch'):

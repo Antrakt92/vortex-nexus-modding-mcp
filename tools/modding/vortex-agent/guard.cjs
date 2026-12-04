@@ -439,6 +439,14 @@ function createOperations(api, actions, selectors, options = {}) {
       return result;
       }).then(result => { wizard.committed?.(args); return result; });
     },
+    set_deployment_automation: args => mutate('set_deployment_automation',args,(effect,beforeCompletion)=>{
+      insist(typeof options.setDeploymentAutomation === 'function','DEPLOYMENT_AUTOMATION_CONTROLLER_UNAVAILABLE');
+      return options.setDeploymentAutomation(args,effect,beforeCompletion);
+    }),
+    clone_active_cyberpunk_profile: args => mutate('clone_active_cyberpunk_profile',args,(effect,beforeCompletion)=>{
+      insist(typeof options.cloneActiveProfile === 'function','PROFILE_CLONE_CONTROLLER_UNAVAILABLE');
+      return options.cloneActiveProfile(args,effect,beforeCompletion);
+    }),
     retire_reviewed_collection: args => mutate('retire_reviewed_collection', args, (effect, beforeCompletion) => {
       insist(typeof options.privateCollectionRetire === 'function', 'COLLECTION_RETIRE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionRetire(args, effect, beforeCompletion);

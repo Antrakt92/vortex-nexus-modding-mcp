@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.18.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.18.0) | 2026-12-04 | Profile cloning, reviewed variant migration, and clearer collection recovery |
 | [0.17.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.17.0) | 2026-12-04 | Resumable private collection installs, early patch checks, and native pause and retirement |
 | [0.16.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.16.0) | 2026-12-04 | Read-only host activity, stronger Vortex receipts, and safer recovery |
 | [0.15.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.15.0) | 2026-12-03 | Live mod-plan preflight and stalled collection diagnosis |
@@ -30,6 +31,32 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.18.0 — 2026-12-04
+
+### Added
+
+- Clone the active Cyberpunk 2077 profile through Vortex without switching
+  profiles or deploying. Verify the copied mod flags before returning success.
+- Read and change Vortex's automatic deployment setting with a guarded,
+  profile-bound request and a readback of the new setting.
+- Review exact same-archive variants before installing a private collection.
+  Bind the old variants to a rollback profile and keep that profile intact.
+- Add profile-bound answers for Update current profile on the independently
+  reviewed Vortex 2.11.0 renderer. This capability requires an opt-in host with
+  the exact admitted ASAR hash. The release includes the renderer source patch.
+
+### Fixed
+
+- Refuse unreviewed same-archive collisions before Start when a patched member
+  needs a new variant. Before accepting Done for a migration, verify that the
+  old variants are disabled in the target profile and auto-deploy is still off.
+- Distinguish required members needing review and stalled installs from ordinary
+  installation progress. Report when Vortex is still preparing Done.
+- Report the exact unresolved conflict count after a verified refresh. Resuming
+  a workflow can read the original result without repeating that refresh.
+- Record the previous adapter's exact retired path and file identities in the
+  upgrade receipt. Verify the separate rollback copy before replacing it.
 
 ## 0.17.0 — 2026-12-04
 

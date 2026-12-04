@@ -8,7 +8,7 @@ import {pathToFileURL, fileURLToPath} from 'node:url';
 import job from './install-job-contract.cjs';
 import dispatch from './native-dispatch-contract.cjs';
 import {
-  RELAY_NODE_SHA256, RELAY_SOURCE_NAMES, readRelaySourceClosure,
+  RELAY_NODE, RELAY_NODE_SHA256, RELAY_SOURCE_NAMES, readRelaySourceClosure,
   snapshotNativeExecutorRuntimeBinding, createBoundOwnedZipRelay,
 } from './owned-zip-relay-client.mjs';
 
@@ -17,9 +17,9 @@ const PREP = path.resolve(HERE, '../../../local-state/native-runtime-binding/pre
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const json = value => Buffer.from(JSON.stringify(value));
 const normalize = value => path.resolve(value).replaceAll('\\', '/');
-function tuple(workspaceRoot, sourceSHA256 = readRelaySourceClosure()) {
+function tuple(workspaceRoot, sourceSHA256 = readRelaySourceClosure(), relayNodeSHA256 = RELAY_NODE_SHA256) {
   return {schema:'native-executor-runtime-binding/1', workspaceRoot:normalize(workspaceRoot),
-    relayNodeSHA256:RELAY_NODE_SHA256, sourceSHA256};
+    relayNodeSHA256, sourceSHA256};
 }
 function copiedSDK() {
   fs.mkdirSync(PREP, {recursive:true});
@@ -28,6 +28,23 @@ function copiedSDK() {
   fs.mkdirSync(sdk, {recursive:true});
   for (const name of RELAY_SOURCE_NAMES) fs.copyFileSync(path.join(HERE, name), path.join(sdk, name));
   return {root, sdk};
+}
+const windowsRelayFixture = {skip: process.platform !== 'win32' || process.arch !== 'x64'};
+async function copiedSDKWithFixtureNode() {
+  const fixture = copiedSDK();
+  const filename = path.join(fixture.sdk, 'owned-zip-relay-client.mjs');
+  // These cases test the source and child bindings. Give only the copied SDK
+  // the exact test runner identity so an unrelated Node upgrade cannot mask them.
+  const nodeFile = normalize(fs.realpathSync(process.execPath));
+  const nodeSHA256 = sha(fs.readFileSync(nodeFile));
+  const source = fs.readFileSync(filename, 'utf8');
+  const fixtureSource = source.replace(`'${RELAY_NODE}'`, JSON.stringify(nodeFile))
+    .replace(RELAY_NODE_SHA256, nodeSHA256);
+  fs.writeFileSync(filename, fixtureSource);
+  const module = await import(pathToFileURL(filename));
+  assert.equal(module.RELAY_NODE, nodeFile);
+  assert.equal(module.verifyRelayNode(), nodeSHA256);
+  return {...fixture, module, binding:tuple(fixture.root, module.readRelaySourceClosure(), nodeSHA256)};
 }
 function request(root) {
   const h = '1'.repeat(64);
@@ -95,22 +112,24 @@ test('real copied15 SDK imports synchronously and binds explicit workspace despi
   assert.notEqual(facade.status,0);assert.match(facade.stderr,/NEXUS_WORKSPACE_ABSOLUTE_PATH_REQUIRED/);
 });
 
-test('captured binding remains authority after factory creation and refuses source drift before child spawn',async()=>{
-  const f=copiedSDK(),m=await import(pathToFileURL(path.join(f.sdk,'owned-zip-relay-client.mjs')));
-  const binding=tuple(f.root,m.readRelaySourceClosure());
-  const owner=m.createBoundOwnedZipRelay(json(request(f.root)),Buffer.from('{}'),json(binding));
+test('captured binding remains authority after factory creation and refuses source drift before child spawn', windowsRelayFixture, async()=>{
+  const f = await copiedSDKWithFixtureNode();
+  const owner = f.module.createBoundOwnedZipRelay(json(request(f.root)),Buffer.from('{}'),json(f.binding));
   fs.appendFileSync(path.join(f.sdk,'paths-core.cjs'),'\n// own source drift\n');
   await assert.rejects(owner.prepare(json({schema:'native-executor-anchor/1',rootId:'1:2',inventorySHA256:'6'.repeat(64)})),/SOURCE_CHANGED/);
   assert.equal(owner.status().relayPid,null);
 });
 
 
-test('readiness cannot substitute a mutually matching changed child and disk closure for captured binding',async()=>{
+test('readiness cannot substitute a mutually matching changed child and disk closure for captured binding', windowsRelayFixture, async()=>{
   const cp=await import('node:child_process'), {syncBuiltinESMExports}=await import('node:module');
   const {Socket}=await import('node:net');
-  const f=copiedSDK(),m=await import(pathToFileURL(path.join(f.sdk,'owned-zip-relay-client.mjs')));
-  const binding=tuple(f.root,m.readRelaySourceClosure());
-  const owner=m.createBoundOwnedZipRelay(json(request(f.root)),Buffer.from('{}'),json(binding));
+  const f = await copiedSDKWithFixtureNode();
+  const m = f.module;
+  const owner = m.createBoundOwnedZipRelay(json(request(f.root)),Buffer.from('{}'),json(f.binding));
+  const changedSource = path.join(f.sdk, 'paths-core.cjs');
+  const changedBytes = Buffer.concat([fs.readFileSync(changedSource), Buffer.from('\n// changed after spawn\n')]);
+  const changedClosure = {...f.binding.sourceSHA256, 'paths-core.cjs':sha(changedBytes)};
   const original=cp.default.spawn;let child,invocation;
   cp.default.spawn=(exe,args,options)=>{
     invocation={exe,args,options};
@@ -119,9 +138,9 @@ test('readiness cannot substitute a mutually matching changed child and disk clo
     child.stdio=[child.stdin,child.stdout,child.stderr];
     queueMicrotask(()=>{
       child.emit('spawn');
-      fs.appendFileSync(path.join(f.sdk,'paths-core.cjs'),'\n// changed after spawn\n');
+      fs.writeFileSync(changedSource, changedBytes);
       child.stdout.emit('data',Buffer.from(JSON.stringify({schema:'owned-zip-relay-ready/1',relayLifetime:'relay_'+'a'.repeat(32),
-        pid:child.pid,nodeVersion:'24.20.0',nodeSHA256:m.RELAY_NODE_SHA256,sourceSHA256:m.readRelaySourceClosure(),workspace:path.resolve(f.root)})+'\n'));
+        pid:child.pid,nodeVersion:'24.20.0',nodeSHA256:m.RELAY_NODE_SHA256,sourceSHA256:changedClosure,workspace:path.resolve(f.root)})+'\n'));
     });
     return child;
   };
