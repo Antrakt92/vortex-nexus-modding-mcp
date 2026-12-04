@@ -517,6 +517,12 @@ for (const [label, change, error] of [
     /LOCAL_ARCHIVE_INSTALLED_RECORD_UNVERIFIED/],
   ['imported record', state => { state.persistent.downloads.files.newdownload.state = 'removed'; },
     /LOCAL_ARCHIVE_IMPORTED_IDENTITY_MISMATCH/],
+  ['source ZIP', (_, _stagingPath, args) => {
+    fs.writeFileSync(args.archivePath, Buffer.alloc(args.size, 65));
+  }, /LOCAL_ARCHIVE_CHANGED/],
+  ['imported ZIP', (_, _stagingPath, args) => {
+    fs.writeFileSync(path.join(args.downloadPath, path.basename(args.archivePath)), Buffer.alloc(args.size, 65));
+  }, /LOCAL_ARCHIVE_CHANGED/],
   ['unrelated records', state => { state.persistent.mods[G].previous.state = 'removed'; },
     /LOCAL_ARCHIVE_EXISTING_STATE_CHANGED/],
   ['staged bytes', (_, stagingPath) => {
@@ -533,7 +539,7 @@ for (const [label, change, error] of [
       const handle = await open(file, ...args);
       if (String(file).includes('.completion.json.pending-')) {
         const sync = handle.sync.bind(handle);
-        handle.sync = async () => { await sync(); change(f.state, f.args.stagingPath); };
+        handle.sync = async () => { await sync(); change(f.state, f.args.stagingPath, f.args); };
       }
       return handle;
     });

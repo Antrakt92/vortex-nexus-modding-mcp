@@ -50,6 +50,17 @@ test('wrong active profile or unsupported ordering selectors fail closed', () =>
   assert.throws(() => readCollectionReleaseState(api,selectors,args),/COLLECTION_RELEASE_ORDER_RULE_UNSUPPORTED/);
 });
 
+test('release download count includes scalar game domains and counts each archive once', () => {
+  const {state,api} = fixture();
+  Object.assign(state.persistent.downloads.files, {
+    single:{state:'finished',game:args.gameId},
+    multiple:{state:'finished',game:['witcher3',args.gameId,args.gameId]},
+    other:{state:'finished',game:'witcher3'},
+    unknown:{state:'finished'},
+  });
+  assert.equal(readCollectionReleaseState(api,selectors,args).raw.gameDownloads,3);
+});
+
 test('capture refuses a pending profile switch until the active context is settled', () => {
   const {state,api} = fixture();
   state.settings.profiles = {nextProfileId:'inactive'};

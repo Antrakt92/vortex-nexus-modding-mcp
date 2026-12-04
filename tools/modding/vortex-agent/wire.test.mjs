@@ -509,28 +509,22 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
   }
 });
 
-test('source registration accepts complete native-dialog success after modeled callback', async () => {
-  // Validate the production registration's real Zod schema. Only lifecycle and
-  // operation collaborators are modeled; no Vortex, HTTP listener or disk effect.
+async function registerSourceTools(api, {fakeOperations, control, selectors = {}}) {
   const sourceFile=fileURLToPath(new URL('./extension.cjs',import.meta.url));
   const sourceRequire=createRequire(sourceFile);
   const vendor=process.env.VORTEX_ADAPTER_TEST_VENDOR
     || path.join(paths.build, 'upstream/package.json');
   const vendorRequire=createRequire(vendor);
   const {z}=vendorRequire('zod');
-  const {createNativeDialogController}=sourceRequire('./native-dialog-controller.cjs');
-  const {QUESTION_TEXT}=sourceRequire('./collection-dialog-policy.cjs');
-  const {VERIFICATION}=sourceRequire('./receipts.cjs');
-  const registered=new Map();let success;
+  const registered=new Map();
   const inert=()=>({});
-  const fakeOperations=new Proxy({}, {get:(_target,key)=>key==='respond_native_dialog'?async()=>success:inert});
   const mockedRequire=id=>{
     if(id==='zod')return{z};
-    if(id==='./vortexControl')return new Proxy({}, {get:()=>inert});
+    if(id==='./vortexControl')return control ?? new Proxy({}, {get:()=>inert});
     if(id==='@modelcontextprotocol/server')return{McpServer:class{}};
     if(id==='@modelcontextprotocol/node')return{};
-    if(id==='@nexusmods/vortex-api')return{actions:{},selectors:{},util:{},log(){}};
-    if(id==='./guard.cjs')return{createOperations:()=>fakeOperations,safe:value=>value};
+    if(id==='@nexusmods/vortex-api')return{actions:{},selectors,util:{},log(){}};
+    if(id==='./guard.cjs')return{createOperations:()=>fakeOperations ?? {},safe:value=>value};
     if(id==='./collection-wizard-controller.cjs')return{getCollectionWizardController:inert};
     if(id==='./collection-dialog-controller.cjs')return{createCollectionDialogController:inert};
     if(id==='./collection-update-prompt.cjs')return{getCollectionUpdatePromptController:inert};
@@ -541,7 +535,42 @@ test('source registration accepts complete native-dialog success after modeled c
   };
   const module={exports:{}};
   vm.runInThisContext('(function(require,module,exports,__dirname,__filename){'+await fs.readFile(sourceFile,'utf8')+'\n})')(mockedRequire,module,module.exports,fileURLToPath(new URL('.',import.meta.url)),sourceFile);
-  module.exports.register({registerTool(name,definition,handler){registered.set(name,{definition,handler});}},{});
+  module.exports.register({registerTool(name,definition,handler){registered.set(name,{definition,handler});}},api);
+  return {registered, sourceRequire};
+}
+
+test('list_mods joins summaries and installation state from the same resident snapshot', async () => {
+  const gameId = 'cyberpunk2077';
+  const snapshot = (state, enabled) => ({gameId, enabled, persistent: {mods: {[gameId]: {modA: {state}}}}});
+  for (const explicitGame of [true, false]) {
+    const initial = snapshot('installed', true), changed = snapshot('installing', false);
+    let reads = 0;
+    const getState = () => ++reads === 1 ? initial : changed;
+    const api = {getState, store: {getState}};
+    const {registered} = await registerSourceTools(api, {
+      selectors: {activeGameId: current => current.gameId},
+      control: {listMods(view, requestedGameId) {
+        assert.equal(requestedGameId, gameId);
+        return [{id: 'modA', name: 'Mod A', enabled: view.store.getState().enabled}];
+      }},
+    });
+    const reply = await registered.get('list_mods').handler(explicitGame ? {gameId} : {});
+    assert.deepEqual(JSON.parse(reply.content[0].text), [
+      {id: 'modA', name: 'Mod A', enabled: true, installationState: 'installed', installed: true},
+    ]);
+    assert.equal(reads, 1);
+  }
+});
+
+test('source registration accepts complete native-dialog success after modeled callback', async () => {
+  // Validate the production registration's real Zod schema. Only lifecycle and
+  // operation collaborators are modeled; no Vortex, HTTP listener or disk effect.
+  let success;
+  const fakeOperations = new Proxy({}, {get: (_target, key) => key === 'respond_native_dialog' ? async () => success : () => ({})});
+  const {registered, sourceRequire} = await registerSourceTools({}, {fakeOperations});
+  const {createNativeDialogController}=sourceRequire('./native-dialog-controller.cjs');
+  const {QUESTION_TEXT}=sourceRequire('./collection-dialog-policy.cjs');
+  const {VERIFICATION}=sourceRequire('./receipts.cjs');
   const tool=registered.get('respond_native_dialog');assert.ok(tool);
   for(const [family,action]of [['dependency','cancel'],['dependency','ignore_dependencies'],['version','update_current_profile']]){
     const question={id:'current-native-dialog',type:'question',title:family==='dependency'?'Updating may break dependencies':'Existing mod',defaultAction:undefined,

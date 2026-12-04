@@ -175,9 +175,47 @@ def snapshot(label, roots=None):
     destination = STATE / (label + '.snapshot.json')
     no_reparse(destination)
     STATE.mkdir(parents=True, exist_ok=True)
-    no_reparse(destination)
-    with destination.open('x', encoding='utf-8') as output:
-        json.dump(values, output, indent=2)
+    # Keep the existing JSON encoding and platform line endings. Publish only
+    # complete bytes, so an interrupted write leaves the same label available.
+    payload = json.dumps(values, indent=2).replace('\n', os.linesep).encode('utf-8')
+    pending = opener = None
+    cleanup_owned = True
+    try:
+        with tempfile.NamedTemporaryFile(dir=STATE, prefix='.protected-snapshot-', suffix='.tmp',
+                                         delete=False) as output:
+            pending = Path(output.name)
+            opener = os.fstat(output.fileno())
+            output.write(payload)
+            output.flush()
+            os.fsync(output.fileno())
+        generation = prepared_receipt_generation(pending, payload)
+        if generation is None or generation[:2] != (opener.st_dev, opener.st_ino):
+            cleanup_owned = False
+            raise RuntimeError('Prepared snapshot changed before publication')
+        no_reparse(destination)
+        cleanup_owned = False
+        try:
+            publish_upgrade_receipt(pending, destination)
+        except FileExistsError:
+            cleanup_owned = True
+            raise
+        if os.name != 'nt':
+            linked = (*generation[:-1], 2)
+            if (prepared_receipt_generation(destination, payload, links=2) != linked
+                    or prepared_receipt_generation(pending, payload, links=2) != linked):
+                raise RuntimeError('Snapshot publication uncertain; inspect final and staged files')
+            pending.unlink()
+        if prepared_receipt_generation(destination, payload) != generation or os.path.lexists(pending):
+            raise RuntimeError('Snapshot publication uncertain; inspect final and staged files')
+    finally:
+        if pending is not None and opener is not None and cleanup_owned:
+            try:
+                current = no_reparse(pending)
+                if current is not None and current.st_nlink == 1 and os.path.samestat(opener, current):
+                    pending.unlink()
+            except (OSError, RuntimeError):
+                # Leave uncertain staging untouched; never change the final file.
+                pass
     print(json.dumps({'snapshot': str(destination), 'files': len(values)}))
 
 def compare(before, after):

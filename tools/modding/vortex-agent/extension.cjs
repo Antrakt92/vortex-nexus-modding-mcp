@@ -164,9 +164,13 @@ function register(server, api, options = {}) {
   add('reconcile_operation', { requestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/) }, operations.reconcile_operation);
   add('list_profiles', { gameId: id.optional() }, a => control.listProfiles(api, a.gameId));
   add('list_mods', { ...read, enabledOnly: z.boolean().optional(), nameFilter: id.optional() }, a => {
-    const gameId = a.gameId ?? selectors.activeGameId(api.getState());
-    return control.listMods(api, gameId, a).map(mod => ({ ...mod, installationState: typeof api.getState().persistent?.mods?.[gameId]?.[mod.id]?.state === 'string'
-      ? api.getState().persistent.mods[gameId][mod.id].state : 'unknown', installed: api.getState().persistent?.mods?.[gameId]?.[mod.id]?.state === 'installed' }));
+    const state = api.store.getState(), gameId = a.gameId ?? selectors.activeGameId(state);
+    const mods = state.persistent?.mods?.[gameId];
+    // listMods reads the store. Give it the same snapshot used for enrichment.
+    return control.listMods({store: {getState: () => state}}, gameId, a).map(mod => {
+      const stateName = mods?.[mod.id]?.state;
+      return {...mod, installationState: typeof stateName === 'string' ? stateName : 'unknown', installed: stateName === 'installed'};
+    });
   });
   add('list_downloads', { ...read, states: z.array(id).max(10).default(['finished', 'started', 'paused', 'failed', 'init', 'finalizing']) }, a => listDownloads(api, selectors, a, catalog));
   add('list_mod_rules', { gameId: id.optional(), modId: id }, a => control.listModRules(api, a.modId, a.gameId));

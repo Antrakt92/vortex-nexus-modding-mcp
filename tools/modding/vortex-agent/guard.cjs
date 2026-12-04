@@ -192,13 +192,14 @@ async function durable(file, value) {
   finally { await handle.close(); }
 }
 async function commitCompletion(file, value, verify, published = () => {}) {
-  // A final name is never visible before the bytes are fsynced. link() is an
+  // A final name is never visible before the bytes are fsynced. Linking provides
   // atomic no-overwrite publication (rename() could overwrite an old request).
   const pending = file + '.pending-' + crypto.randomUUID();
   await durable(pending, value);
-  // Revalidate the operation proof after receipt fsync, before publishing its final name.
+  // Revalidate after fsync and publish in the same renderer turn, without a
+  // Redux change running in between. This does not lock files against other processes.
   if (verify) verify();
-  await fs.link(pending, file);
+  disk.linkSync(pending, file);
   published();
   await fs.unlink(pending);
 }

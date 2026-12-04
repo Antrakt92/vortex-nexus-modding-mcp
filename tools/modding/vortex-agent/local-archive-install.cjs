@@ -16,10 +16,13 @@ function ordinary(file) {
     if (p === path.dirname(p)) break;
   }
 }
-function verifyGeneration(file, fd, generation, code) {
+function verifyPathGeneration(file, generation, code) {
   ordinary(file);
-  need(stamp(fs.lstatSync(file, { bigint: true })) === generation
-    && stamp(fs.fstatSync(fd, { bigint: true })) === generation, code);
+  need(stamp(fs.lstatSync(file, { bigint: true })) === generation, code);
+}
+function verifyGeneration(file, fd, generation, code) {
+  verifyPathGeneration(file, generation, code);
+  need(stamp(fs.fstatSync(fd, { bigint: true })) === generation, code);
 }
 function readExact(fd, buffer, length, code) {
   for (let offset = 0; offset < length;) {
@@ -47,7 +50,9 @@ function packageProof(args) {
     need(Object.keys(proof.payload).every(p => /^(?:archive\/pc\/mod\/|r6\/scripts\/|r6\/tweaks\/|red4ext\/plugins\/|bin\/x64\/plugins\/cyber_engine_tweaks\/mods\/)/.test(p)
       || /^r6\/input\/[^/]+\.xml$/.test(p)),
       'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
-    verify(); return { ...proof, verify, close: () => fs.closeSync(fd) };
+    verify();
+    return { ...proof, verify, verifyPath: () => verifyPathGeneration(args.archivePath, generation, 'LOCAL_ARCHIVE_CHANGED'),
+      close: () => fs.closeSync(fd) };
   } catch (error) { fs.closeSync(fd); throw error; }
 }
 function verifyStagedPayload(root, pkg, assertWork) {
@@ -322,7 +327,11 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     verifiedInstalledState();
     const verifyStage = diagnostics.measureSync('staged_proof',
       () => verifyStagedPayload(path.join(args.stagingPath, modId), pkg, diagnostics.assertWork));
-    const verifyCompletion = () => { verifyRecords(); verifyStage(); };
+    const verifyCompletion = () => {
+      verifyRecords(); verifyStage();
+      // Receipt publication happens after the native operation closes its handles.
+      pkg.verifyPath(); importedProof.verifyPath();
+    };
     if (beforeCompletion) beforeCompletion(verifyCompletion); else verifyCompletion();
     diagnostics.assertWork();
     completed = true;

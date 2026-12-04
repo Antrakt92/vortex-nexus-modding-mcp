@@ -554,6 +554,26 @@ test('audit: receipt publication is no-overwrite and pending crash phases are in
   const reconciled = await f.ops.reconcile_operation({ requestId: args.requestId }); assert.equal(reconciled.terminalOperationVerified, false);
   assert.ok(reconciled.receiptIssues.includes('INCOMPLETE_COMPLETION_COMMIT'));
 });
+test('audit: completion is published in the same renderer turn as the final flag proof', async t => {
+  const f = await fixture(t);
+  const final = path.join(f.dir, 'enable.completion.json');
+  const flags = f.state.persistent.profiles.p.modState;
+  flags.m = { enabled: true };
+  const link = fs.link;
+  t.mock.method(fs, 'link', async (...args) => {
+    // Model an async filesystem link that has been queued but has not run yet.
+    await Promise.resolve();
+    return link(...args);
+  });
+  await guard.commitCompletion(final, { enabledFlagsVerified: true }, () => {
+    assert.equal(flags.m.enabled, true);
+    queueMicrotask(() => { flags.m = { enabled: false }; });
+  }, () => {
+    assert.equal(disk.existsSync(final), true);
+    assert.equal(flags.m.enabled, true);
+  });
+  assert.equal(flags.m.enabled, false);
+});
 test('audit: a backwards wall-clock correction preserves the exact completion receipt', async t => {
   const f = await fixture(t);
   const attemptTime = Date.parse('2026-11-28T13:00:00.000Z');
