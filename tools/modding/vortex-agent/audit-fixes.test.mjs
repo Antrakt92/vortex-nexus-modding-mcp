@@ -399,6 +399,30 @@ function diagnosisSession() {
     }};
 }
 
+test('private collection diagnosis identifies the exact reviewed archive mismatch before Done', async t => {
+  const f = await fixture(t);
+  const raw = {...diagnosisSession(), totalRequired: 1, totalOptional: 0, installedCount: 1,
+    mods: {requires_myTag: {status:'installed', type:'requires', modId:'m'}}};
+  f.state.session = {collections: {activeSession: raw}, notifications: {dialogs: []}};
+  f.state.persistent.mods.cyberpunk2077.m.archiveId = 'historical-archive';
+  f.state.persistent.profiles.p.modState.m = {enabled: true};
+  const review = {};
+  const binding = {requestId:'private-start', committed:true, matchesActiveSession: active => active === raw,
+    prepared:{review}, plan:{bindings:[{tag:'myTag', downloadId:'planned-archive'}]}};
+  const diagnose = () => inspection.diagnoseCollectionInstall(f.api, f.selectors,
+    {gameId:'cyberpunk2077',profileId:'p'}, null, binding);
+  const first = diagnose();
+  assert.equal(first.next.reason, 'private_archive_bindings_need_review');
+  assert.deepEqual(first.privateReview.archiveMismatches, [{
+    tag:'myTag', installedModId:'m', expectedArchiveId:'planned-archive', actualArchiveId:'historical-archive',
+  }]);
+  assert.equal(first.installationCompleted, false);
+  review.reusedOwners = [{tag:'myTag', modId:'m', archiveId:'historical-archive'}];
+  assert.equal(diagnose().privateReview.archiveMismatchCount, 0);
+  f.state.session.collections.activeSession = structuredClone(raw);
+  assert.equal(diagnose().privateReview, undefined);
+});
+
 test('collection diagnosis serves bounded native member and dialog metadata over authenticated MCP', async t => {
   const s = await server(t);
   try {

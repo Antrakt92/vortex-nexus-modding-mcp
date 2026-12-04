@@ -4,7 +4,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { matchingDownloads, positiveId, validDownloadId, catalogFromDisk } = require('./download-identity.cjs');
+const { matchingDownloadIndex, positiveId, validDownloadId, catalogFromDisk } = require('./download-identity.cjs');
 const { LIMITS, inspectCollectionZip, relativePayloadPath } = require('./own-zip.cjs');
 
 const gameId = 'cyberpunk2077';
@@ -83,13 +83,12 @@ function bindTrackedDownloads(rules, state, selectors, util) {
   const files = state.persistent?.downloads?.files;
   if (!record(files) || Object.keys(files).length > 5000) return { reason: 'REQUIRED_TRACKED_DOWNLOAD_STATE_UNAVAILABLE' };
   const readCatalog = typeof util?.getVortexPath === 'function' ? catalogFromDisk(util) : () => [];
-  let catalogRows;
-  const catalog = () => catalogRows ??= readCatalog();
+  const matchDownloads = matchingDownloadIndex(files, state, selectors, readCatalog);
   const bindings = [];
   for (const row of expected) {
     let matches;
     try {
-      matches = matchingDownloads(files, { gameId, nexusModId: row.modId, nexusFileId: row.fileId }, state, selectors, catalog);
+      matches = matchDownloads({ gameId, nexusModId: row.modId, nexusFileId: row.fileId });
     } catch (error) {
       if (!['AMBIGUOUS_DOWNLOAD_IDENTITY', 'AMBIGUOUS_EXISTING_DOWNLOAD'].includes(error?.message)) throw error;
       return { reason: 'REQUIRED_TRACKED_DOWNLOAD_AMBIGUOUS' };

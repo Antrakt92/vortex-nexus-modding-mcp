@@ -10,7 +10,8 @@ const PATH_FIELD = /^(?:game|staging|download)Path$/;
 const COLLECTION_MEMBER_STATES = ['installed', 'failed', 'ignored', 'pending', 'downloading', 'downloaded', 'installing', 'optional'];
 const COLLECTION_DIAGNOSIS_REASONS = ['session_unavailable', 'update_prompt_observed', 'wizard_prompt_observed',
   'dialog_observed', 'no_active_session', 'collection_mismatch', 'member_inventory_limit_or_unknown',
-  'member_metadata_unavailable', 'observe_progress', 'required_members_need_review', 'done_prompt_observed', 'native_stall_observed'];
+  'member_metadata_unavailable', 'observe_progress', 'required_members_need_review', 'done_prompt_observed', 'native_stall_observed',
+  'private_archive_bindings_need_review'];
 const COLLECTION_DIAGNOSIS_READS = ['health', 'read_collection_update_prompt', 'read_collection_wizard', 'read_native_dialog',
   'wait_for_collection_activity', 'read_collection_health', 'read_collection_dialog'];
 function insist(ok, code) { if (!ok) throw new Error(code); }
@@ -177,6 +178,11 @@ function operational(kind, trail) {
       if (['gameId', 'profileId'].includes(trail[0])) return trail[0];
       if (trail[0] === 'status') return 'collectionDiagnosisStatus';
       if (['collectionModId', 'sessionId'].includes(trail[0])) return 'collectionDiagnosisId';
+    }
+    if (trail[0] === 'privateReview') {
+      if (trail.length === 2 && trail[1] === 'startRequestId') return 'collectionDiagnosisId';
+      if (trail.length === 4 && trail[1] === 'archiveMismatches' && /^\d+$/.test(trail[2])
+        && ['tag', 'installedModId', 'expectedArchiveId', 'actualArchiveId'].includes(trail[3])) return 'collectionDiagnosisId';
     }
     if (trail[0] === 'next') {
       if (trail.length === 2 && trail[1] === 'reason') return 'collectionDiagnosisReason';

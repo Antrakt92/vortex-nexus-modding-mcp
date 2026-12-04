@@ -2,13 +2,34 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 const require = createRequire(import.meta.url);
-const {matchingDownloads} = require('./download-identity.cjs');
+const {matchingDownloads, matchingDownloadIndex} = require('./download-identity.cjs');
 const {listDownloads} = require('./inspection.cjs');
 
 const item = (fileId = 43) => ({game: ['cyberpunk2077'], state: 'finished', size: 4,
   modInfo: {nexus: {ids: {gameId: 'cyberpunk2077', modId: 42, fileId}}, meta: {gameId: 3333}}});
 const selectors = {activeGameId: () => 'cyberpunk2077', knownGames: () => [{id: 'cyberpunk2077'}]};
 const args = {gameId: 'cyberpunk2077', nexusModId: 42, nexusFileId: 43};
+
+test('batch archive matching retains single-lookup ambiguity and uses one catalogue snapshot', () => {
+  let reads = 0;
+  const catalog = () => {reads++; return [{id:3333, domain_name:'cyberpunk2077'}];};
+  const batch = matchingDownloadIndex({a:item(), b:item(44)}, {}, selectors, catalog);
+  assert.deepEqual(batch(args).map(([id]) => id), ['a']);
+  assert.deepEqual(batch({...args,nexusFileId:44}).map(([id]) => id), ['b']);
+  assert.deepEqual(batch({...args,nexusFileId:50}), []);
+  assert.equal(reads, 1);
+  const missingFile = item(), missingMod = item(), conflictingIds = item(50);
+  delete missingFile.modInfo.nexus.ids.fileId;
+  delete missingMod.modInfo.nexus.ids.modId;
+  conflictingIds.modInfo.fileId = 43;
+  for (const extra of [missingFile, missingMod, conflictingIds]) {
+    const records = {a:item(), extra};
+    assert.throws(() => matchingDownloads(records, args, {}, selectors, catalog), /AMBIGUOUS_DOWNLOAD_IDENTITY/);
+    assert.throws(() => matchingDownloadIndex(records, {}, selectors, catalog)(args), /AMBIGUOUS_DOWNLOAD_IDENTITY/);
+  }
+  assert.throws(() => matchingDownloadIndex({a:item(), b:item()}, {}, selectors, catalog)(args),
+    /AMBIGUOUS_EXISTING_DOWNLOAD/);
+});
 
 test('inventory reads a numeric game catalogue once per projection, never across projections', () => {
   const state = {persistent: {downloads: {files: Object.fromEntries(Array.from({length: 100}, (_, i) => ['d' + i, item(i + 1)]))}}};

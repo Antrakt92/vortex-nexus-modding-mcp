@@ -129,6 +129,19 @@ test('collection diagnosis preserves exact next reads, states and IDs while scru
     assert.throws(() => safe({...diagnosis, ...invalid}, api(), kind), /OPERATIONAL_VALUE_NOT_CURATED/);
 });
 
+test('private archive diagnosis preserves operational IDs but refuses secret overlap and paths', () => {
+  const kind = 'diagnose_collection_install';
+  const row = {tag:'required-tag', installedModId:'stock-owner',
+    expectedArchiveId:'selected-archive', actualArchiveId:'reused-archive'};
+  const value = {privateReview: {startRequestId:'private-start', archiveMismatchCount:1,
+    archiveMismatches:[row], archiveMismatchesTruncated:false},
+    next:{reason:'private_archive_bindings_need_review', readTools:[]}};
+  assert.deepEqual(safe(value, api(undefined, {name:'reused-archive'}), kind), value);
+  assert.throws(() => safe(value, api('reused-archive'), kind), /OPERATIONAL_SECRET_OVERLAP/);
+  row.actualArchiveId = 'C:/private/archive.zip';
+  assert.throws(() => safe(value, api(), kind), /OPERATIONAL_VALUE_NOT_CURATED/);
+});
+
 const dialogResult=()=>({...completion(),operation:'respond_collection_dialog',action:'update_current_profile',dialogId:'dialog-a',sessionId:'session-a',memberKey:'member-a',downloadId:'download-a',oldModIds:['old-a'],nativeDialogDismissalVerified:true,installationCompleted:false});
 test('dialog operational metadata survives account collisions across receipt/status/reconcile',()=>{const c=dialogResult();delete c.transition;delete c.nativeTransitionVerified;const account={name:'update_current_profile',label:'dialog-a',id:'session-a'};for(const kind of ['receipt','operation_status','respond_collection_dialog'])assert.deepEqual(safe(c,api(undefined,account),kind),c);assert.deepEqual(safe({completion:c},api(undefined,account),'reconcile_operation'),{completion:c});});
 test('read dialog finite policy preserves identity and honest unverified origin flags',()=>{const c={schema:'collection-dialog-readiness/1',status:'ready',reason:'COLLECTION_DIALOG_PREFLIGHT_REQUIRED',sourceAdmitted:true,callbackOriginVerified:false,targetArchiveIdentityVerified:false,nativeTransitionVerified:false,...identity(),action:'update_current_profile',dialogId:'dialog-a',sessionId:'session-a',memberKey:'member-a',downloadId:'download-a',oldModIds:['old-a']};assert.deepEqual(safe(c,api(undefined,{name:'ready'}),'read_collection_dialog'),c);for(const [key,value]of [['callbackOriginVerified',true],['targetArchiveIdentityVerified',true],['nativeTransitionVerified',true],['action','update_all_profiles'],['status','clicked'],['reason','https://private.invalid']])assert.throws(()=>safe({...c,[key]:value},api(),'read_collection_dialog'),/OPERATIONAL_VALUE_NOT_CURATED/);});

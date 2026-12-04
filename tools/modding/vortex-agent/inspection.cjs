@@ -140,7 +140,25 @@ function collectionMemberIssue(state, gameId, profileId, memberKey, type, status
       ?? displayLabel(rule?.extra?.name) ?? displayLabel(reference?.logicalFileName), nexus};
 }
 
-function diagnoseCollectionInstall(api, selectors, {gameId, profileId, collectionModId, limit = 50}, document = globalThis.document) {
+function privateArchiveIssues(binding, session, state) {
+  if (!binding?.committed || !binding.matchesActiveSession(session)) return undefined;
+  const reused = new Map((binding.prepared.review.reusedOwners ?? []).map(row => [row.tag, row]));
+  const owners = state.persistent.mods?.[session.gameId] ?? {};
+  return binding.plan.bindings.flatMap(({tag, downloadId}) => {
+    const member = session.mods['requires_' + tag];
+    if (member?.type !== 'requires' || member.status !== 'installed' || typeof member.modId !== 'string'
+      || !Object.hasOwn(owners, member.modId)) return [];
+    const actual = owners[member.modId];
+    const accepted = reused.get(tag);
+    if (actual?.state !== 'installed' || actual.type === 'collection' || actual.archiveId === downloadId
+      || (accepted?.modId === member.modId && accepted.archiveId === actual.archiveId)) return [];
+    return [{tag: diagnosisId(tag), installedModId: diagnosisId(member.modId),
+      expectedArchiveId: diagnosisId(downloadId), actualArchiveId: diagnosisId(actual.archiveId)}];
+  });
+}
+
+function diagnoseCollectionInstall(api, selectors, {gameId, profileId, collectionModId, limit = 50},
+  document = globalThis.document, privateBinding) {
   const state = api.getState();
   const {collectionSession} = collectionHealthFromState(state, selectors);
   insist(selectors.activeGameId(state) === gameId && selectors.activeProfileId(state) === profileId,
@@ -180,19 +198,25 @@ function diagnoseCollectionInstall(api, selectors, {gameId, profileId, collectio
   const issues = session.memberIdentity.map(([key, type, status, modId]) =>
     collectionMemberIssue(state, gameId, profileId, key, type, status, modId, raw.mods[key]))
     .filter(Boolean).sort((a, b) => Number(b.type === 'requires') - Number(a.type === 'requires') || priority[a.issue] - priority[b.issue]);
+  const archiveIssues = privateArchiveIssues(privateBinding, raw, state);
+  const privateReview = archiveIssues === undefined ? undefined : {
+    startRequestId: diagnosisId(privateBinding.requestId), archiveMismatchCount: archiveIssues.length,
+    archiveMismatches: archiveIssues.slice(0, limit), archiveMismatchesTruncated: archiveIssues.length > limit,
+  };
   const requiredIssues = issues.filter(row => row.type === 'requires');
   const requiresAttention = requiredIssues.some(row => priority[row.issue] <= priority.required_flag_unknown);
   let guidance = next('observe_progress', 'wait_for_collection_activity');
   if (front) guidance = next('dialog_observed', 'read_collection_dialog', 'read_native_dialog');
   else if (renderer.prompts.downloadUpdate) guidance = next('update_prompt_observed', 'read_collection_update_prompt');
   else if (renderer.prompts.installNow) guidance = next('wizard_prompt_observed', 'read_collection_wizard');
+  else if (archiveIssues?.length) guidance = next('private_archive_bindings_need_review');
   else if (requiresAttention) guidance = next('required_members_need_review', 'read_collection_health');
   else if (requiredIssues.length === 0 && Array.isArray(dialogs) && renderer.prompts.done) guidance = next('done_prompt_observed', 'read_collection_wizard');
   else if (session.stalled) guidance = next('native_stall_observed', 'wait_for_collection_activity');
   return {...base, status: 'observed', collectionModId: diagnosisId(session.collectionId), sessionId: diagnosisId(session.sessionId),
     memberCounts: {...session.statuses, total: session.totalMembers}, issueCount: issues.length,
     requiredIssueCount: requiredIssues.length, issuesTruncated: issues.length > limit,
-    issues: issues.slice(0, limit), next: guidance};
+    issues: issues.slice(0, limit), ...(privateReview && {privateReview}), next: guidance};
 }
 
 function collectionActivitySnapshot(api, selectors, { gameId, profileId }, document) {

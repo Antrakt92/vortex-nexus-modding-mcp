@@ -61,6 +61,7 @@ function register(server, api, options = {}) {
     privateCollectionStart: async (args, effect, beforeCompletion, proveArchive, onRelease) => {
       const start = privateStarts.get(api);
       if (!start) throw Error('COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
+      start.assertAvailable();
       const admit = createWizardHostAdmission(api, util, { requiredBundledWizard: true });
       const prepared = await preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive);
       const { rules } = prepared;
@@ -71,6 +72,7 @@ function register(server, api, options = {}) {
       prepared.validate = () => { verify(); originals.revalidate(); };
       const result = await start(args, prepared, effect, beforeCompletion, onRelease);
       privateBindings.set(api, { ...args, ...result, prepared, committed: false,
+        matchesActiveSession: active => start.matchesActiveSession(args.requestId, result.sessionId, active),
         postprocessVerified: () => start.hasPostprocessWitness(args.requestId, result.sessionId),
         plan: { ...originals, rules: byTag, augmentedRules: byTag, patches: prepared.review.patches } });
       return result;
@@ -217,8 +219,9 @@ function register(server, api, options = {}) {
     args => readCollectionReleaseState(api, selectors, args), false,
     'Read the active Cyberpunk profile, enabled flags, record digests and allowlisted stored ordering metadata in a single Vortex state read. No game files, conflict rescan or native effects. Pair with independent disk evidence.');
   add('diagnose_collection_install', {gameId: id, profileId: id, collectionModId: z.string().min(1).max(512).optional(),
-    limit: z.number().int().min(1).max(100).default(50)}, args => diagnoseCollectionInstall(api, selectors, args), false,
-    'Explain the active collection install using one Vortex metadata snapshot. Optionally pin the local collection mod ID. Reports exact native member states, required members with missing or disabled owners, front dialog and known renderer prompts, and which read to call next. No actions, completion claim or game file verification.');
+    limit: z.number().int().min(1).max(100).default(50)},
+    args => diagnoseCollectionInstall(api, selectors, args, undefined, privateBindings.get(api)), false,
+    'Explain the active collection install using one Vortex metadata snapshot. Optionally pin the local collection mod ID. Reports member states, missing or disabled required owners, tracked archive mismatches for the current reviewed private Start, front dialog and known renderer prompts. No actions, completion claim or game file verification.');
   add('wait_for_collection_activity', { gameId: id, profileId: id,
     afterCursor: pins.sha256.optional(), timeoutMs: z.number().int().min(1).max(15000).default(12000) },
     (args, signal) => waitForCollectionActivity(api, selectors, args, signal), false,

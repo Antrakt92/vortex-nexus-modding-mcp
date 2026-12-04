@@ -110,6 +110,17 @@ For larger collections, use the existing exact-pair download join for up to 100
 Nexus pairs, batch enable/disable IDs and deploy once. Do not ask for every mod's
 rules individually or deploy after each change.
 
+Private collection Start now checks the renderer's native driver eligibility
+before reading and hashing the reviewed archives. The effect still checks this
+eligibility again with the original context.
+
+Tracked archive matching indexes the download snapshot once per verification
+pass. In a synthetic run with 244 required members and 461 download records,
+20 alternating measurements after five warmups had median times of 5.71 ms
+for repeated lookups and 0.31 ms for the indexed join. The two joins returned
+identical records. This times only the metadata join, without native install,
+disk hashing or deployment. Each later verification pass creates a new index.
+
 ## Evidence and limits — 30 October 2026
 
 Two historical single-own installation receipts recorded 60 / 68 guard calls,

@@ -90,16 +90,33 @@ function resolveDownload(item, state, selectors, lookupDomain = () => undefined)
   return { gameId, domain, modId, fileId, ambiguous: ambiguous || games.length > 1,
     complete: !ambiguous && !!gameId && !!modId && !!fileId, games };
 }
-function matchingDownloads(files, args, state, selectors, catalog) {
-  const matches = [];
+function matchingDownloadIndex(files, state, selectors, catalog) {
+  const index = new Map();
   const snapshot = catalogSnapshot(catalog);
-  for (const [id, item] of Object.entries(files)) {
+  for (const row of Object.entries(files)) {
+    const [, item] = row;
     const info = item?.modInfo || {};
-    const mods = [info.nexus?.ids?.modId, info.modId].map(positiveId);
-    const ids = [info.nexus?.ids?.fileId, info.fileId].map(positiveId);
-    const modMatch = mods.includes(args.nexusModId), fileMatch = ids.includes(args.nexusFileId);
-    const relevant = modMatch && (fileMatch || ids.every(id => id === null)) || fileMatch && mods.every(id => id === null);
-    if (!relevant) continue;
+    const ids = key => [...new Set([info.nexus?.ids?.[key], info[key]].map(positiveId).filter(id => id !== null))];
+    const mods = ids('modId'), versions = ids('fileId');
+    for (const mod of mods.length ? mods : [null]) {
+      for (const file of versions.length ? versions : [null]) {
+        if (mod === null && file === null) continue;
+        const key = `${mod}:${file}`;
+        if (!index.has(key)) index.set(key, []);
+        index.get(key).push(row);
+      }
+    }
+  }
+  return args => {
+    const mod = args.nexusModId, file = args.nexusFileId;
+    if (positiveId(mod) !== mod || positiveId(file) !== file || mod === null || file === null) return [];
+    const candidates = [`${mod}:${file}`, `${mod}:null`, `null:${file}`].flatMap(key => index.get(key) ?? []);
+    return matchDownloadRows(candidates, args, state, selectors, snapshot);
+  };
+}
+function matchDownloadRows(rows, args, state, selectors, snapshot) {
+  const matches = [];
+  for (const [id, item] of rows) {
     const identity = resolveDownload(item, state, selectors, snapshot);
     if (!identity.ambiguous && identity.gameId && identity.gameId !== args.gameId) {
       if (identity.domain === domainForGame(args.gameId, state, selectors)) throw Error('AMBIGUOUS_DOWNLOAD_IDENTITY');
@@ -113,4 +130,15 @@ function matchingDownloads(files, args, state, selectors, catalog) {
   if (matches.length > 1) throw Error('AMBIGUOUS_EXISTING_DOWNLOAD');
   return matches;
 }
-module.exports = { ACTIVE, TERMINAL, validDownloadId, positiveId, domainForGame, resolveDownload, matchingDownloads, catalogFromDisk, catalogSnapshot };
+function matchingDownloads(files, args, state, selectors, catalog) {
+  const rows = Object.entries(files).filter(([, item]) => {
+    const info = item?.modInfo || {};
+    const mods = [info.nexus?.ids?.modId, info.modId].map(positiveId);
+    const ids = [info.nexus?.ids?.fileId, info.fileId].map(positiveId);
+    const modMatch = mods.includes(args.nexusModId), fileMatch = ids.includes(args.nexusFileId);
+    return modMatch && (fileMatch || ids.every(id => id === null)) || fileMatch && mods.every(id => id === null);
+  });
+  return matchDownloadRows(rows, args, state, selectors, catalogSnapshot(catalog));
+}
+module.exports = { ACTIVE, TERMINAL, validDownloadId, positiveId, domainForGame, resolveDownload, matchingDownloads,
+  matchingDownloadIndex, catalogFromDisk, catalogSnapshot };

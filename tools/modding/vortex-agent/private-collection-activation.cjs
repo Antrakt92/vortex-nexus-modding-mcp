@@ -191,7 +191,7 @@ function createPrivateCollectionStart(api, selectors, voteGuard) {
   async function start(args, prepared, effect, beforeCompletion, onRelease, {
     waitMs = 15000, now = () => performance.now(), pause = sleep,
   } = {}) {
-    need(voteGuard && fresh && !inFlight, 'FRESH_DRIVER_REQUIRED');
+    start.assertAvailable();
     const ticket = { gameId:args.gameId, profileId:args.profileId, modId:args.modId, requestId:args.requestId, dispatching:false,
       resumeEvents: 0, startedEvents: 0, interfered: false };
     inFlight = ticket;
@@ -251,13 +251,15 @@ function createPrivateCollectionStart(api, selectors, voteGuard) {
       trackedReviewSHA256: args.trackedReviewSHA256, sessionId, started: true,
       rejectedUnaddressableVote: true, requiredCount: prepared.targets.length, installationCompleted: false };
   }
-  start.hasPostprocessWitness = (requestId, sessionId) => {
-    const active = api.getState().session?.collections?.activeSession;
+  start.assertAvailable = () => need(voteGuard && fresh && !inFlight, 'FRESH_DRIVER_REQUIRED');
+  start.matchesActiveSession = (requestId, sessionId, active) => {
     return Boolean(postprocessTicket && !postprocessTicket.interfered && postprocessTicket.requestId === requestId
-      && postprocessTicket.postprocessSessionId === sessionId && active?.sessionId === sessionId
+      && active?.sessionId === sessionId
       && active.collectionId === postprocessTicket.modId && active.profileId === postprocessTicket.profileId
       && active.gameId === postprocessTicket.gameId);
   };
+  start.hasPostprocessWitness = (requestId, sessionId) => postprocessTicket?.postprocessSessionId === sessionId
+    && start.matchesActiveSession(requestId, sessionId, api.getState().session?.collections?.activeSession);
   return start;
 }
 

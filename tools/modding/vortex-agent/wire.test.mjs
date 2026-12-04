@@ -164,6 +164,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints',
+      'retire_reviewed_collection', 'pause_collection_install',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
     const observe = async args => JSON.parse((await call('tools/call',

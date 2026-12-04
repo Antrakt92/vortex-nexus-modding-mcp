@@ -62,6 +62,16 @@ records. It reports the full issue count and at most `limit` rows (default 50,
 maximum 100), with required members first. An unavailable or capped inventory
 never implies that the other members are installed.
 
+During a reviewed private Start in the current renderer, the same read compares
+installed required owners against the tracked archive plan. If stock Vortex
+reuses an owner associated with another archive, `privateReview` reports the
+tag, installed mod ID, selected download ID, and owner archive ID as soon as
+that member is installed. The report lists any mismatches outside the reviewed
+reuse declarations. Check it during installation and before native Done.
+An archive mismatch requires independent original and staged-tree evidence
+before adding a reuse declaration to a subsequent immutable review. This
+observation does not amend the active review or certify an owner's bytes.
+
 Follow `next.readTools` to verify the current blocker. A queued dialog is
 reported independently of member status. The report does not associate an
 arbitrary dialog with one member, authorize a response, or claim completion.
@@ -69,7 +79,9 @@ An absent session is only an idle observation, even if an old progress bar is
 visible. This tool requires an adapter build that advertises it.
 
 On native-dialog activity, use `read_native_dialog` to get the fresh approved
-controls and fingerprint. Answer only with the matching typed operation and
+controls and fingerprint. New questions behind the same fingerprint no longer
+invalidate the read if the previously observed tail still exists in order.
+A different front still requires a new read. Answer only with the matching typed operation and
 its normal context and authorization. Renderer-only collection wizard or
 update prompts still have their own `read_collection_wizard` and
 `read_collection_update_prompt` commands. An absent session or a timeout
