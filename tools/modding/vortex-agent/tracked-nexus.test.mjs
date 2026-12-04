@@ -592,6 +592,38 @@ test('fatal native scope stays vetoed after unwind/expiry and pause remains a si
   const direct = createNativeStopBoundary({ ...scope, collectionOwnerId: null }); direct.fail(Error('FAILED'));
   assert.equal(events.length, 1); assert.equal(direct.observation().pauseUnavailable, true);
 });
+test('generated dependency check skips ignored requires and keeps native find order',
+  { skip: !process.env.VORTEX_TRACKED_REFERENCE }, async () => {
+    const {adaptTrackedIndex} = await import('./prepare-tracked-nexus.mjs');
+    const input = fs.readFileSync(path.join(process.env.VORTEX_TRACKED_REFERENCE, 'index.reference.js'));
+    const code = adaptTrackedIndex(input).toString().split('\n');
+    const helpers = ['lookupFromDownload', 'idOnlyRef', 'safeReference', 'dependencyCheck']
+      .map(name => code.find(line => line.startsWith('function ' + name + '(')));
+    const calls = [];
+    const util = {testModReference(mod, reference) {
+      if (!reference?.fileExpression) throw Error('NATIVE_REFERENCE_UNAVAILABLE');
+      calls.push([mod.id ?? 'download', reference.fileExpression]);
+      return mod.id === 'old' || reference.fileExpression === 'fits';
+    }};
+    const check = new Function('util', 'must', helpers.join('\n') + '\nreturn dependencyCheck;')(
+      util, (ok, code) => {if (!ok) throw Error(code);});
+    const old = {installationPath: 'old'};
+    const rule = (fileExpression, overrides) => ({type: 'requires', reference: {fileExpression}, ...overrides});
+    const owner = {rules: [rule('fits', {ignored: true}), rule('breaks', {ignored: false}), rule('fits')]};
+    const api = {getState: () => ({persistent: {mods: {cyberpunk2077: {owner, old}}}})};
+    const download = {game: ['cyberpunk2077'], modInfo: {}};
+    assert.deepEqual(check(api, 'old', download, 'cyberpunk2077').broken,
+      [{owner: 'owner', reference: {fileExpression: 'breaks'}}]);
+    assert.deepEqual(calls, [['old', 'breaks'], ['download', 'breaks']]);
+
+    calls.length = 0;
+    owner.rules = [rule('breaks', {ignored: true}), rule('fits'), rule('breaks')];
+    assert.deepEqual(check(api, 'old', download, 'cyberpunk2077').broken, []);
+    assert.deepEqual(calls, [['old', 'fits'], ['download', 'fits']]);
+
+    owner.rules = [rule('fits', {ignored: true}), {type:'requires'}];
+    assert.throws(() => check(api, 'old', download, 'cyberpunk2077'), /NATIVE_REFERENCE_UNAVAILABLE/);
+  });
 test('maintained generated consumer invokes lifecycle and sticky stop; unknown source stays refused',
   { skip: !process.env.VORTEX_TRACKED_REFERENCE }, async () => {
     const { adaptTrackedIndex } = await import('./prepare-tracked-nexus.mjs'), input = fs.readFileSync(path.join(process.env.VORTEX_TRACKED_REFERENCE, 'index.reference.js'));

@@ -57,6 +57,9 @@ function once(source, old, replacement) {
 export function adaptTrackedIndex(input) {
   need(sha(input) === catalog.entrySHA256, 'TRACKED_REFERENCE_ENTRY_DRIFT');
   let text = input.toString('utf8');
+  // Stock InstallManager picks the first matching non-ignored requires for each owner.
+  text = once(text, ".find(r=>r.type==='requires'&&util.testModReference(old,r.reference))",
+    ".find(r=>r.type==='requires'&&r.ignored!==true&&util.testModReference(old,r.reference))");
   text = once(text, 'baseline.packages.length===2',
     'Array.isArray(baseline.packages)&&baseline.packages.length===cfg.reviewedPackages.length');
   text = once(text, "baseline.packages.forEach(targetPackage);must(new Set(baseline.packages.map(p=>p.nexusModId)).size===2&&new Set(baseline.packages.map(p=>p.expectedModId)).size===2,'DUPLICATE_PACKAGE_TARGETS');",

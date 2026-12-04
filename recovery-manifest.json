@@ -3216,7 +3216,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/prepare-tracked-nexus.mjs",
-      "sha256_lf": "921dd454a82dad6a8dd423253f64d4a511c7c42369509e473e87b9d945241ebc"
+      "sha256_lf": "818ffc8921b52ef41eae036a332f0e7da5ddd71d0ff5d3fe1351f0fa60e8f236"
     },
     {
       "path": "tools/modding/vortex-agent/prepared-destination.test.py",
@@ -3368,7 +3368,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-nexus.test.mjs",
-      "sha256_lf": "f739a3d425b886c46ee798d196c1570b33dcf1ee24380fcd7e5aa90b146c6fca"
+      "sha256_lf": "0a192be0397687b28131aaa3bc5a9fb440cad720ed3fab0d4ab4898598efd32d"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-preferences.cjs",
