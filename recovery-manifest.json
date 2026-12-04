@@ -855,6 +855,18 @@
       "sha256_lf": "32c6247b369d2e635712bfb8e15825e27959cbfa8ad4868ddf7f486117e54f11"
     },
     {
+      "path": "tools/modding/vortex-agent/collection-hdiff.md",
+      "sha256_lf": "ec8fd8418b694418da890cdf245e7ff0e14f39bd60225be8f46f5b248a2c7609"
+    },
+    {
+      "path": "tools/modding/vortex-agent/collection-hdiff.mjs",
+      "sha256_lf": "6a77e4fb74fac42f5ff28e44491b2f9ff632a14118c824744d8c5feab07b538e"
+    },
+    {
+      "path": "tools/modding/vortex-agent/collection-hdiff.test.mjs",
+      "sha256_lf": "36912d5e0d817ed1b97003b466d888a0ba741ed9a6f89f231fc34be9c7de4b8b"
+    },
+    {
       "path": "tools/modding/vortex-agent/collection-optional-native-source.test.mjs",
       "sha256_lf": "a4a8d6d47aabb09fca8d16c82cf6e3ebf204b82918e8bef46f6b83d4d3f72113"
     },
