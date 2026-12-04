@@ -182,9 +182,19 @@ capture before generating `ROOT-CAPTURE-REVIEW.json`. Its schema is
 `tracked-capture-host-review/1`. Set `readCaptureOnly` and
 `nativeMetadataLookupApproved` to true. Set `installApproved` and
 `updaterUpgradeAuthorized` to false. Include `expectedHostVersion` (2.11.0),
-`expectedProfileId`, `expiresAtUTC`, and the lowercase SHA-256 values
+`expectedProfileId`, `issuedAtUTC`, `expiresAtUTC`, and the lowercase SHA-256 values
 `readySHA256`, `preparedSHA256`, `effectiveSHA256`, `admissionSHA256` and
 `hostManifestSHA256`. The latter pins `stock-vortex-2.11.0-admission.json`.
+Bind `captureExpiresAtUTC` in both configs to the same `expiresAtUTC`. The
+2.11.0 renderer checks this deadline before reading state or publishing proof.
+The source admission uses `reviewedScope` set to
+`read-only-tracked-capture-on-official-2.11.0`, records the reviewed disk
+extension census and binds `captureEntrypointSHA256` and `captureBodySHA256`
+to the final generated entrypoint and `capture.cjs`. Keep `installApproved`
+and `activationGranted` false in the source admission.
+Use UTC timestamps with `Z` and at most three fractional digits throughout
+this packet. In PowerShell, use
+`[DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)`.
 Native `lookupModMeta` may query the metadata database and populate its cache
 on a miss. The capture does not guarantee cache-only behavior.
 
@@ -209,9 +219,20 @@ generating a root review or an armed config. The native temp path can be overrid
 and native temp identity when the loaded adapter advertises it. Unavailable
 data remains unknown. Updating source on disk does not add the tool to an
 already running bundle.
+An empty activity sample can omit operations waiting for a native lock.
+`shutdownPermit` remains false even when the sample is empty.
 
 With a fresh exclusive window, follow [the authorized normal-close procedure](AUTHORIZED-RESTART.md)
 and save its stopped-host receipt as `CLOSE-RESULT.json` in the same kit.
+Bind `close` in the review to `mode`, the positive numeric `priorMainPid`, and
+`priorMainCreationTime` as a decimal Windows FILETIME ticks string. The mode is
+`verified-manual-normal-close` or `reviewed-native-normal-close`. After exit,
+the reviewed observer emits schema `tracked-capture-close-result/1`, the same
+three fields, `rootReviewSHA256`, `hostSHA256` from `READY.prepared.json`,
+`observedAtUTC`, `allVortexProcessesExited: true` and `forceUsed: false`. The
+observation must be inside the approved window and no later than the current
+time. Review the observer's receipt output before coordinating this close.
+Keep the receipt from the original close attempt for reconciliation.
 After every Vortex process and the game have exited, hash the exact receipt
 and use the stopped-host materializer:
 
@@ -225,8 +246,24 @@ It leaves the attempt and any partial staging in place after an error for
 reconciliation. It does not restart Vortex. Root starts the reviewed executable
 normally after inspecting the result, then verifies the capture receipts and
 compares the loaded extension census, all profile flags and protected proof.
+Check `completed.json` against the SHA-256 of `CAPTURE-ATTEMPT.json` and every
+listed evidence file. The configuration digest in these receipts describes the
+parsed configuration. The root review separately pins the raw `reviewed.json`
+bytes. Reconcile any attempt or partial evidence without a valid completion
+receipt before preparing another generation. A metadata lookup may already
+have populated the cache.
 The install helper stays held until the actual previous provider and disabled
 new-owner path have been reviewed separately.
+
+For a separate disabled owner, require the captured native selector to return
+no previous record or one that is disabled in the active profile. Keep the
+active DEV provider and other profiles pinned. Review the exact target ID and
+staging path for absence, and require no dependency that would need `Ignore`.
+During installation use only the reviewed version choice for the active profile.
+The callback must settle on the exact new record, staged payload and disabled
+state with the previous provider preserved. A capture receipt establishes the
+inputs to this review. A verified install receipt and independent readback
+establish the resulting owner.
 
 Local tests:
 

@@ -151,6 +151,7 @@ def prepare(kit, observed_path, ledger_path, archive, output):
         'health':context, 'expectedHostVersion':'2.11.0','guard':str(TOOL/'guard.cjs'), 'sourcePins':source_pins,
         'diskBaseline':pin(ledger_path,limit=64*1024*1024), 'manifestPath':str(manifest_file),
         'admissionFile':None,'admissionSHA256':None,'nativeTempPath':None,'nativeTempNodeId':None,
+        'captureExpiresAtUTC':None,
         'pluginPath':str(user_plugins/f'tracked-capture-{package["nexusModId"]}-{package["nexusFileId"]}'),
         'packages':[{**package,'archive':str(archive),'requiredDownloadId':download['id'],
                      'expectedModId':candidate,'md5':hashlib.md5(payload,usedforsecurity=False).hexdigest(),
@@ -164,7 +165,8 @@ def prepare(kit, observed_path, ledger_path, archive, output):
         'manifestPairs':len(ledger['records']),'settings':len(ledger['settings']),'loadedDynamicCount':len(rows),
         'trackedOwnerCandidate':candidate,
         'missingFields':['readNativeTempPathAndIdentity','trackedReadCaptureSourceAdmissionAndHostClosure',
-            'freshToolsAndDeploymentActivityAndRootApproval','boundReadyMapAndReadOnlyEffectiveConfig'],
+            'freshToolsAndDeploymentActivityAndRootApproval','reviewBoundCaptureDeadline',
+            'boundReadyMapAndReadOnlyEffectiveConfig'],
         'hostPathToPrepare':str(mapped_host_path)}
     output.mkdir()
     for name,value in [('BINDINGS-STATUS.json',packet),('SOURCE-ADMISSION.candidate.json',admission),

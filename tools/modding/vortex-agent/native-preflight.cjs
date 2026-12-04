@@ -215,6 +215,8 @@ async function readNativePreflight(api, selectors, util, options = {}) {
 }
 // Stock 2.11 renderer map: base session reducer 954, deploy 697,
 // purge 733, queued auto-deploy 734, and getVortexPath 1184.
+// Deploy and purge can wait for the activation lock before registering activity.
+// This observes published activity only and cannot authorize shutdown.
 function readNativeHostActivity(api, selectors, util, {gameId, profileId}) {
   const state = api.getState();
   insist(selectors.activeGameId(state) === gameId && selectors.activeProfileId(state) === profileId
@@ -250,11 +252,15 @@ function readNativeHostActivity(api, selectors, util, {gameId, profileId}) {
   try {
     const temp = util.getVortexPath('temp');
     insist(extensionPath(temp), 'INVALID_NATIVE_TEMP');
+    const before = fs.lstatSync(temp,{bigint:true});
+    insist(before.isDirectory() && !before.isSymbolicLink() && before.ino > 0n, 'INVALID_NATIVE_TEMP');
     const actual = fs.realpathSync.native(temp);
-    insist(path.relative(temp,actual) === '' && !fs.lstatSync(temp).isSymbolicLink(), 'INVALID_NATIVE_TEMP');
-    const observed = fs.statSync(temp,{bigint:true});
-    insist(observed.isDirectory() && observed.ino > 0n, 'INVALID_NATIVE_TEMP');
-    nativeTemp = {path:actual, nodeId:`${observed.dev}:${observed.ino}`};
+    insist(path.relative(temp,actual) === '', 'INVALID_NATIVE_TEMP');
+    const after = fs.lstatSync(temp,{bigint:true});
+    // Bind the path and node to the same observed directory generation.
+    insist(after.isDirectory() && !after.isSymbolicLink() && before.dev === after.dev
+      && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs, 'INVALID_NATIVE_TEMP');
+    nativeTemp = {path:actual, nodeId:`${after.dev}:${after.ino}`};
   } catch { /* A missing path is not a trusted native temp binding. */ }
   return {gameId, profileId, activity, nativeTemp, shutdownPermit:false, nativeEffects:false};
 }

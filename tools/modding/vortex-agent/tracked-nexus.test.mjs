@@ -323,12 +323,12 @@ function profileFixture(t) {
   return {root, planFile, bytes, installKit, capture};
 }
 
-function modeledQuiet(dir) {
+function modeledQuiet(dir, clock = Date) {
   const file = path.join(dir, 'capture.cjs'), mod = {exports: {}};
   let touched = 0;
   const denied = new Proxy({}, {get() { touched++; throw Error('UNEXPECTED_NATIVE_ACCESS'); }});
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {module: mod, exports: mod.exports,
-    Buffer, process: denied, setTimeout() { throw Error('UNEXPECTED_NATIVE_TIMER'); },
+    Buffer, Date: clock, process: denied, setTimeout() { throw Error('UNEXPECTED_NATIVE_TIMER'); },
     require(id) {
       if (['original-fs', 'fs', 'node:fs'].includes(id)) return denied;
       if (id.startsWith('./')) return {};
@@ -336,7 +336,8 @@ function modeledQuiet(dir) {
     },
   }, {filename: file, timeout: 1000});
   assert.equal(typeof mod.exports.quiet, 'function');
-  return {quiet: mod.exports.quiet, untouched: () => assert.equal(touched, 0)};
+  return {quiet: mod.exports.quiet, assertCaptureExpiry: mod.exports.assertCaptureExpiry, dependents: mod.exports.dependents,
+    untouched: () => assert.equal(touched, 0)};
 }
 
 function quietContext(profileId = ordinaryProfile) {
@@ -411,6 +412,235 @@ test('legacy no-profile capture keeps its exact generated source and cannot sile
     const ordinary = f.capture('ordinary', {profileId: ordinaryProfile});
     const code = fs.readFileSync(path.join(ordinary.output, 'capture.cjs'), 'utf8');
     assert.equal(sha(Buffer.from(code.replace(`h.profileId===${JSON.stringify(ordinaryProfile)}`, "h.profileId==='ptndev1016'"))), LEGACY_CAPTURE_BODY_SHA256);
+  });
+
+function quiet211() {
+  const c = quietContext();
+  c.state.app.appVersion = c.cfg.expectedHostVersion = '2.11.0';
+  c.state.settings.profiles = {nextProfileId: ordinaryProfile};
+  c.state.persistent.profiles = {[ordinaryProfile]: {gameId: c.cfg.health.gameId}};
+  c.state.persistent.downloads = {files:{}};
+  c.state.session.base.activity = {mods: []};
+  c.cfg.captureExpiresAtUTC = new Date(Date.now() + 60000).toISOString();
+  return c;
+}
+
+test('2.11 capture reads actual host activity and refuses context drift or an expired review',
+  {skip: !captureReferencesAvailable}, t => {
+    const f = profileFixture(t), c = f.capture('v211', {profileId: ordinaryProfile, hostVersion: '2.11.0'});
+    const {quiet, untouched, dependents} = modeledQuiet(c.output), ready = quiet211();
+    assert.doesNotThrow(() => quiet(ready.state, ready.cfg, ready.selectors));
+    for (const fraction of ['.1Z', '.15Z', '.155Z', 'Z']) {
+      ready.cfg.captureExpiresAtUTC = new Date(Date.now() + 60000).toISOString().replace(/\.\d{3}Z$/, fraction);
+      assert.doesNotThrow(() => quiet(ready.state, ready.cfg, ready.selectors));
+    }
+    for (const [change, code] of [
+      [x => {x.state.session.base.activity.mods = ['deployment'];}, 'PENDING_NATIVE_ACTIVITY'],
+      [x => {x.state.session.base.activity.mods = ['deployment_pending'];}, 'PENDING_NATIVE_ACTIVITY'],
+      [x => {x.state.session.base.activity.mods = ['purging'];}, 'PENDING_NATIVE_ACTIVITY'],
+      [x => {x.state.session.base.activity.another = ['busy'];}, 'PENDING_NATIVE_ACTIVITY'],
+      [x => {delete x.state.session.base.activity;}, 'NATIVE_ACTIVITY_UNAVAILABLE'],
+      [x => {delete x.state.session.base.toolsRunning;}, 'NATIVE_ACTIVITY_UNAVAILABLE'],
+      [x => {x.state.session.base.activity.mods = '';}, 'NATIVE_ACTIVITY_UNAVAILABLE'],
+      [x => {x.state.persistent.downloads.files.unrelated = {state:'started'};}, 'ACTIVE_DOWNLOAD_IN_PROGRESS'],
+      [x => {x.state.persistent.downloads.files.unrelated = {state:'unexpected'};}, 'DOWNLOAD_STATE_UNRECOGNIZED'],
+      [x => {x.state.settings.profiles.nextProfileId = 'different';}, 'ACTIVE_CONTEXT_CHANGED'],
+      [x => {delete x.state.persistent.profiles[ordinaryProfile];}, 'ACTIVE_CONTEXT_CHANGED'],
+      [x => {delete x.cfg.captureExpiresAtUTC;}, 'CAPTURE_EXPIRY_REQUIRED'],
+      [x => {x.cfg.captureExpiresAtUTC = '2025-02-30T00:00:00.000Z';}, 'CAPTURE_EXPIRY_REQUIRED'],
+      [x => {x.cfg.captureExpiresAtUTC = '0000-02-01T00:00:00.000Z';}, 'CAPTURE_EXPIRY_REQUIRED'],
+      [x => {x.cfg.captureExpiresAtUTC = new Date(Date.now() - 1).toISOString();}, 'CAPTURE_REVIEW_EXPIRED'],
+    ]) {
+      const state = quiet211(); change(state);
+      assert.throws(() => quiet(state.state, state.cfg, state.selectors), new RegExp(code));
+    }
+    const verified = verifyTrackedCapture(c.output);
+    assert(verified.missingBindings.includes('nativeTempNodeId'));
+    assert(verified.missingBindings.includes('captureExpiresAtUTC'));
+    const old = {id:'old'}, requires = (ignored, fileExpression) => ({type:'requires', ignored, reference:{fileExpression}});
+    ready.state.persistent.mods.cyberpunk2077 = {old, owner:{rules:[requires(true,'bad'), requires(false,'fits'), requires(false,'bad')]}};
+    const rows = dependents(ready.state, old, {}, 'cyberpunk2077',{
+      testModReference: (item, reference) => item.id === 'old' || reference.fileExpression === 'fits',
+      findModByRef: () => undefined,
+    });
+    assert.deepEqual(Array.from(rows,r => [r.rule.ignored,r.nativeHelperSelectsRule,r.nativeHelperWouldReportBroken]),
+      [[true,false,false],[false,true,false],[false,false,false]]);
+    ready.state.persistent.mods.cyberpunk2077.owner.rules = [requires(true,'fits'), requires(false,'bad'), requires(false,'fits')];
+    assert.deepEqual(Array.from(dependents(ready.state, old, {}, 'cyberpunk2077',{
+      testModReference: (item, reference) => item.id === 'old' || reference.fileExpression === 'fits',
+      findModByRef: () => undefined,
+    }),r => r.nativeHelperWouldReportBroken), [false,true,false]);
+    untouched(); inert(c.output);
+  });
+
+test('2.11 generated entry flushes the exclusive attempt before lookup and never replays partial outputs',
+  {skip: !captureReferencesAvailable}, async t => {
+    const f = profileFixture(t), kit = f.capture('v211', {profileId: ordinaryProfile, hostVersion: '2.11.0'});
+    const code = fs.readFileSync(path.join(kit.output, 'index.prepared.js'), 'utf8');
+    let ms = Date.parse('2026-12-04T10:00:00Z');
+    const {state, cfg, selectors} = quiet211();
+    Object.assign(cfg, {purpose: 'tracked-nexus-read-capture/1', pluginPath: kit.output, control: f.root,
+      activationApproved: true, freshRootDiskBaselineFinalized: true, helperSHA256: sha(code),
+      captureExpiresAtUTC: '2026-12-04T10:05:00Z'});
+    class Clock extends Date {
+      constructor(...args) { super(...(args.length ? args : [ms])); }
+      static now() { return ms; }
+    }
+    const modeled = modeledQuiet(kit.output, Clock);
+    async function run({orphan, flushFails = false, lookupFails = false, expiryDuringLookup = false} = {}) {
+      const writes = new Map(orphan ? [[orphan, '{}']] : []), synced = new Set(), mod = {exports:{}};
+      let callback, captureCalls = 0, attemptClosed = false;
+      const memory = {
+        readdirSync() { return [...writes.keys()]; },
+        readFileSync(name) {
+          const leaf = path.basename(name);
+          if (leaf === 'index.js') return Buffer.from(code);
+          assert(writes.has(leaf)); return Buffer.from(writes.get(leaf));
+        },
+        openSync(name, mode) {
+          assert.equal(mode, 'wx');
+          const fd = path.basename(name);
+          if (writes.has(fd)) throw Object.assign(Error('already exists'), {code:'EEXIST'});
+          writes.set(fd, ''); return fd;
+        },
+        writeFileSync(fd, bytes) { writes.set(fd, bytes.toString()); },
+        fsyncSync(fd) {
+          if (flushFails && fd === 'CAPTURE-ATTEMPT.json') throw Object.assign(Error('flush failure'), {code:'EIO'});
+          synced.add(fd);
+        },
+        closeSync(fd) { if (fd === 'CAPTURE-ATTEMPT.json') attemptClosed = true; },
+      };
+      vm.runInNewContext(code, {module: mod, __dirname: kit.output, __filename: path.join(kit.output,'index.js'),
+        Buffer, Date: Clock,
+        setTimeout(fn, delay) {
+          if (delay === 0) { callback = fn; return; }
+          if (delay === 250) { ms += 250; queueMicrotask(fn); }
+        },
+        clearTimeout() {},
+        require(id) {
+          if (id === 'original-fs') return memory;
+          if (id === 'path') return path;
+          if (id === '@nexusmods/vortex-api') return {selectors, util:{}};
+          if (id === './reviewed.json') return cfg;
+          if (id === './capture.cjs') return {
+            hashBytes:sha, rawDigests:() => '', digest:x => sha(JSON.stringify(x)),
+            quiet: modeled.quiet, assertCaptureExpiry: modeled.assertCaptureExpiry,
+            capture() {
+              captureCalls++;
+              assert(synced.has('CAPTURE-ATTEMPT.json')); assert(attemptClosed);
+              if (lookupFails) throw Error('NATIVE_METADATA_LOOKUP_FAILED');
+              if (expiryDuringLookup) ms = Date.parse(cfg.captureExpiresAtUTC);
+              return {stageInventory:{providers:[{id:'reviewed'}]},
+                installBaseline:{protectedStageFiles:[],settingsPins:[]}, rawRecordAndStateDigests:{},
+                health:{stagingPath:'fixture-staging'}, nativeTemp:{path:'fixture-temp',nodeId:'1:2'}};
+            },
+          };
+          assert.fail(id);
+        },
+      });
+      mod.exports({once(fn) {fn();}, api:{awaitUI:async () => {}, getState:() => state}});
+      await callback();
+      return {writes, synced, captureCalls};
+    }
+      for (const orphan of ['CAPTURE-ATTEMPT.json', '34650-187534-start.json', '34650-187534-lookup.json']) {
+        const {writes,captureCalls} = await run({orphan});
+        assert.deepEqual([...writes.keys()], [orphan]); assert.equal(captureCalls, 0);
+      }
+      const flush = await run({flushFails:true});
+      assert.equal(flush.captureCalls, 0); assert(flush.writes.has('CAPTURE-ATTEMPT.json'));
+      assert.equal(JSON.parse(flush.writes.get('failed.json')).metadataLookupMayHaveAffectedCache, false);
+      const failure = await run({lookupFails:true});
+      assert.equal(failure.captureCalls, 1);
+      assert.equal(JSON.parse(failure.writes.get('failed.json')).attemptSHA256, sha(failure.writes.get('CAPTURE-ATTEMPT.json')));
+      assert.equal(JSON.parse(failure.writes.get('failed.json')).metadataLookupMayHaveAffectedCache, true);
+      const success = await run(), terminal = JSON.parse(success.writes.get('completed.json'));
+      assert.equal(success.captureCalls, 1);
+      assert.equal(terminal.attemptSHA256, sha(success.writes.get('CAPTURE-ATTEMPT.json')));
+      assert.deepEqual(Object.keys(terminal.evidence).sort(), ['BASELINE.json','INSTALL-HELPER-BINDINGS.json','STAGE-INVENTORY.json','capture.json']);
+      for (const [file, hash] of Object.entries(terminal.evidence)) {
+        assert(success.synced.has(file)); assert.equal(hash, sha(success.writes.get(file)));
+      }
+      assert(success.synced.has('completed.json')); assert.equal(terminal.noInstallEnableRemoveDeploy, true);
+      const bindings = JSON.parse(success.writes.get('INSTALL-HELPER-BINDINGS.json'));
+      assert.equal(bindings.activationApproved,false); assert.equal(bindings.allActivationHold,true);
+      assert.equal(bindings.requiresPrimaryReviewAndFreshInstallContext,true);
+      const expired = await run({expiryDuringLookup:true});
+      assert.equal(expired.captureCalls, 1);
+      assert.equal(JSON.parse(expired.writes.get('failed.json')).code, 'CAPTURE_REVIEW_EXPIRED');
+      assert(!expired.writes.has('completed.json'));
+  });
+
+test('2.11 capture checks activity, temp, archive, staging, preference and admission after native lookup',
+  {skip: !captureReferencesAvailable}, async t => {
+    const f = profileFixture(t), kit = f.capture('v211', {profileId: ordinaryProfile, hostVersion: '2.11.0'});
+    const source = fs.readFileSync(path.join(kit.output, 'capture.cjs'), 'utf8');
+    let calls = 0;
+    async function run(change) {
+      const {state, cfg, selectors} = quiet211(), gameId = cfg.health.gameId, mod = {exports:{}};
+      const control = fs.mkdtempSync(path.join(f.root, 'disk-check-'));
+      const roots = {};
+      for (const key of ['gamePath','stagingPath','downloadPath','nativeTempPath']) {
+        roots[key] = path.join(control, key); fs.mkdirSync(roots[key]);
+      }
+      const nodeId = p => {const s = fs.lstatSync(p, {bigint:true}); return s.dev + ':' + s.ino;};
+      Object.assign(cfg.health, roots, {filesystemIds: Object.fromEntries(Object.entries(roots).map(([k,p]) => [k,nodeId(p)]))});
+      const dir = path.join(roots.gamePath, 'bin/x64/plugins/cyber_engine_tweaks/mods');
+      const red4ext = path.join(roots.gamePath, 'red4ext/plugins');
+      fs.mkdirSync(dir, {recursive:true}); fs.mkdirSync(red4ext, {recursive:true});
+      const archive = path.join(roots.downloadPath,'reviewed.zip'), manifestPath = path.join(roots.gamePath,'manifest.json');
+      const stage = path.join(roots.stagingPath,'installed-provider');
+      fs.mkdirSync(stage); fs.writeFileSync(path.join(stage,'original.txt'), 'original');
+      const baselinePath = path.join(control,'baseline-input.json'), admissionFile = path.join(control,'admission-input.json');
+      const pin = {key:'34650-187534', nexusModId:34650, nexusFileId:187534, archive, bytes:3,
+        sha256:sha('zip'), md5:'a'.repeat(32), requiredDownloadId:'tracked', expectedModId:'future'};
+      fs.writeFileSync(archive, 'zip'); fs.writeFileSync(manifestPath,'{}');
+      const baseline = {manifestSHA256:sha('{}'),records:[],settings:[],
+        preferenceDiscovery:{schema:'read-capture-preference-discovery/1',roots:[dir,red4ext],
+          extensions:['.db','.ini','.json','.sqlite3'],files:[],excludedLogLinks:[]}};
+      fs.writeFileSync(baselinePath,JSON.stringify(baseline));
+      fs.writeFileSync(admissionFile,JSON.stringify({newChangedSourceReviewComplete:true}));
+      Object.assign(cfg,{control,sourcePins:{},guard:'mock-guard',admissionFile,admissionSHA256:sha(fs.readFileSync(admissionFile)),
+        diskBaseline:{path:baselinePath,sha256:sha(fs.readFileSync(baselinePath))},manifestPath,packages:[pin],
+        nativeTempPath:roots.nativeTempPath, nativeTempNodeId:nodeId(roots.nativeTempPath)});
+      state.settings.gameMode = {discovered:{[gameId]:{path:roots.gamePath}}};
+      state.persistent.mods[gameId] = {existing:{state:'installed',installationPath:'installed-provider'}};
+      state.persistent.downloads = {files:{tracked:{state:'finished',game:[gameId],modInfo:{modId:pin.nexusModId,fileId:pin.nexusFileId},
+        size:pin.bytes,fileMD5:pin.md5,localPath:'reviewed.zip'}}};
+      selectors.installPathForGame = () => roots.stagingPath;
+      selectors.downloadPathForGame = () => roots.downloadPath;
+      vm.runInNewContext(source, {module:mod, Buffer, Date, setTimeout, clearTimeout, process:{pid:1}, require(id) {
+        if (id === 'original-fs') return fs;
+        if (id === './native-selectors.cjs') return {findPreviousVersionMod:() => undefined, metaLookupMatch:() => undefined};
+        if (id === './nexus-identity.cjs') return {project:() => ({modId:pin.nexusModId,fileId:pin.nexusFileId})};
+        if (id === './tool-timestamps.cjs') return {comparable:() => ''};
+        if (id === './extractor-admission.cjs') return {admission(_api,_cfg,proof) {
+          assert.equal(proof.newChangedSourceReviewComplete,true);
+          return {status:'source-admitted',allLoadedDynamicPathsKnown:true};
+        }};
+        if (id === './scope.cjs') return {validate() {}};
+        if (id === 'mock-guard') return {stopped() {}};
+        assert(isBuiltin(id)); return require(id);
+      }});
+      const api = {getState:() => state, async lookupModMeta() {
+        calls++;
+        if (change) change({state,archive,dir,stage,admissionFile,temp:roots.nativeTempPath});
+        return [];
+      }};
+      return mod.exports.capture(api,selectors,{getVortexPath:() => roots.nativeTempPath,
+        testModReference:() => false, findModByRef:() => undefined},cfg);
+    }
+    assert.equal((await run()).rows.length, 1);
+    await assert.rejects(run(({state}) => {state.session.base.activity.mods.push('deployment');}), /PENDING_NATIVE_ACTIVITY/);
+    await assert.rejects(run(({archive}) => {
+      fs.renameSync(archive, archive + '.original'); fs.writeFileSync(archive,'zip');
+    }), /ARCHIVE_IDENTITY_CHANGED_DURING_CAPTURE/);
+    await assert.rejects(run(({temp}) => {
+      fs.renameSync(temp, temp + '-original'); fs.mkdirSync(temp);
+    }), /NATIVE_TEMP_IDENTITY_CHANGED/);
+    await assert.rejects(run(({dir}) => {fs.writeFileSync(path.join(dir,'new.ini'),'fresh');}), /PREFERENCE_FILE_SET_CHANGED/);
+    await assert.rejects(run(({stage}) => {fs.writeFileSync(path.join(stage,'new.txt'),'fresh');}), /OLD_STAGE_INVENTORY_CHANGED_DURING_CAPTURE/);
+    await assert.rejects(run(({admissionFile}) => {fs.writeFileSync(admissionFile, '{}');}), /FRESH_SOURCE_ADMISSION_REQUIRED/);
+    assert.equal(calls,7);
   });
 
 test('capture contract and non-null bound health cannot retarget a prepared profile, even before materialization',

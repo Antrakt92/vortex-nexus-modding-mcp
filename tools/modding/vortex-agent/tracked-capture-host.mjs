@@ -12,6 +12,13 @@ const scratch = path.resolve(here, '../../../local-state');
 const stock = hosts.officialLocalInstallHost('2.11.0');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const isSHA = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+function utc(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(value)) return NaN;
+  if (value.startsWith('0000')) return NaN;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return NaN;
+  return new Date(parsed).toISOString().slice(0, 19) === value.slice(0, 19) ? parsed : NaN;
+}
 const need = (condition, code) => {if (!condition) throw Error(code);};
 const samePath = (a, b) => typeof a === 'string' && typeof b === 'string'
   && path.isAbsolute(a) && path.isAbsolute(b)
@@ -35,10 +42,16 @@ function readBounded(file, limit) {
   const fd = fs.openSync(file, 'r');
   try {
     const before = fs.fstatSync(fd, {bigint: true});
-    need(before.size <= BigInt(limit) && stamp(before) === stamp(fs.lstatSync(file, {bigint: true})),
+    need(before.isFile() && before.nlink === 1n && before.size <= BigInt(limit)
+      && stamp(before) === stamp(fs.lstatSync(file, {bigint: true})),
       'CAPTURE_HOST_INPUT_IDENTITY_OR_LIMIT');
-    const bytes = fs.readFileSync(fd);
-    need(BigInt(bytes.length) === before.size && stamp(before) === stamp(fs.fstatSync(fd, {bigint: true}))
+    const bytes = Buffer.allocUnsafe(Number(before.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const read = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
+      need(read > 0, 'CAPTURE_HOST_INPUT_CHANGED');
+      offset += read;
+    }
+    need(fs.readSync(fd, Buffer.alloc(1)) === 0 && stamp(before) === stamp(fs.fstatSync(fd, {bigint: true}))
       && stamp(before) === stamp(fs.lstatSync(file, {bigint: true})), 'CAPTURE_HOST_INPUT_CHANGED');
     return bytes;
   } finally {fs.closeSync(fd);}
@@ -59,13 +72,30 @@ export function verifyReadOnlyBinding(prepared, effective, review, observed, now
     && review.installApproved === false && review.updaterUpgradeAuthorized === false
     && review.nativeMetadataLookupApproved === true && review.expectedHostVersion === '2.11.0'
     && review.expectedProfileId === prepared.health.profileId, 'CAPTURE_HOST_ROOT_REVIEW_REQUIRED');
-  need(typeof review.expiresAtUTC === 'string'
-    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(review.expiresAtUTC)
-    && Date.parse(review.expiresAtUTC) > now, 'CAPTURE_HOST_ROOT_REVIEW_EXPIRED');
+  need(utc(review.expiresAtUTC) > now, 'CAPTURE_HOST_ROOT_REVIEW_EXPIRED');
+  need(prepared.captureExpiresAtUTC === review.expiresAtUTC, 'CAPTURE_HOST_RUNTIME_DEADLINE_UNBOUND');
+  const close = review.close;
+  need(utc(review.issuedAtUTC) <= now && close && Object.keys(close).sort().join(',') === 'mode,priorMainCreationTime,priorMainPid'
+    && ['verified-manual-normal-close','reviewed-native-normal-close'].includes(close.mode)
+    && Number.isInteger(close.priorMainPid) && close.priorMainPid > 0 && close.priorMainPid <= 0xffffffff
+    && typeof close.priorMainCreationTime === 'string' && /^[1-9]\d{0,18}$/.test(close.priorMainCreationTime)
+    && BigInt(close.priorMainCreationTime) <= 9223372036854775807n,
+  'CAPTURE_HOST_CLOSE_BINDING_REQUIRED');
   for (const key of ['readySHA256','preparedSHA256','effectiveSHA256','admissionSHA256','hostManifestSHA256']) {
     need(isSHA(review[key]) && review[key] === observed[key], 'CAPTURE_HOST_ROOT_PINS_CHANGED');
   }
   need(review.admissionSHA256 === prepared.admissionSHA256, 'CAPTURE_HOST_WRONG_SOURCE_ADMISSION');
+}
+
+export function verifyCaptureSourceScope(admission, prepared) {
+  need(admission?.newChangedSourceReviewComplete === true
+    && admission.reviewedScope === 'read-only-tracked-capture-on-official-2.11.0'
+    && admission.installApproved === false && admission.activationGranted === false
+    && Array.isArray(admission.allDiskExtensions) && admission.allDiskExtensions.length > 0,
+  'CAPTURE_HOST_EXTENSION_SOURCE_REVIEW_REQUIRED');
+  need(isSHA(prepared.helperSHA256) && isSHA(prepared.modulePins?.['capture.cjs'])
+    && admission.captureEntrypointSHA256 === prepared.helperSHA256
+    && admission.captureBodySHA256 === prepared.modulePins['capture.cjs'], 'CAPTURE_HOST_REVIEWED_SOURCE_DIFFERS');
 }
 
 function normalPluginPath(config, userData) {
@@ -98,14 +128,16 @@ export function verifyTrackedCaptureHost(kit, rootReviewSHA256) {
   const effective = json.parseStrictJSON(effectiveBytes, {maxBytes: 8 * 1024 * 1024});
   const admissionBytes = readBounded(path.resolve(prepared.admissionFile), 1024 * 1024);
   const admission = json.parseStrictJSON(admissionBytes);
-  need(admission?.newChangedSourceReviewComplete === true && Array.isArray(admission.allDiskExtensions)
-    && admission.allDiskExtensions.length > 0, 'CAPTURE_HOST_EXTENSION_SOURCE_REVIEW_REQUIRED');
+  verifyCaptureSourceScope(admission, prepared);
   const bound = verifyTrackedCapture(dir, {materialization: true});
   need(bound.hostVersion === '2.11.0', 'CAPTURE_HOST_EXACT_211_KIT_REQUIRED');
   const observed = {readySHA256:sha(readyBytes), preparedSHA256:sha(preparedBytes),
     effectiveSHA256:sha(effectiveBytes), admissionSHA256:sha(admissionBytes),
     hostManifestSHA256:sha(readBounded(path.join(here, 'stock-vortex-2.11.0-admission.json'), 1024 * 1024))};
   verifyReadOnlyBinding(prepared, effective, json.parseStrictJSON(approval), observed, Date.now());
+  const effectiveRow = ready.filesToCopy.find(row => row.destination === 'reviewed.json');
+  need(effectiveRow?.source === 'reviewed.json' && effectiveRow.sha256 === observed.effectiveSHA256,
+    'CAPTURE_HOST_EFFECTIVE_COPY_DIFFERS');
   const appData = process.env.APPDATA;
   need(typeof appData === 'string' && path.isAbsolute(appData), 'CAPTURE_HOST_ORDINARY_USERDATA_REQUIRED');
   const target = normalPluginPath(prepared, path.join(appData,'Vortex'));

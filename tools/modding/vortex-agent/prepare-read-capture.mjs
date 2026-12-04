@@ -103,8 +103,8 @@ function replaceOnce(value, old, replacement) {
   need(value.split(old).length === 2, 'READ_CAPTURE_UNSUPPORTED_TEMPLATE');
   return value.replace(old, replacement);
 }
-// Applied only to the independently hash-pinned Menu capture body.
-const captureProofHelpers = String.raw`function captureOrdinary(p){const rows=[];for(let a=path.resolve(p);;a=path.dirname(a)){const s=fs.lstatSync(a,{bigint:true});need(!s.isSymbolicLink(),'CAPTURE_REPARSE');if(a!==path.resolve(p))need(s.isDirectory(),'CAPTURE_PARENT_NOT_DIRECTORY');rows.push([a,String(s.dev)+':'+String(s.ino)]);if(a===path.dirname(a))return rows;}}
+// Applied to independently hash-pinned native capture bodies.
+export const captureProofHelpers = String.raw`function captureOrdinary(p){const rows=[];for(let a=path.resolve(p);;a=path.dirname(a)){const s=fs.lstatSync(a,{bigint:true});need(!s.isSymbolicLink(),'CAPTURE_REPARSE');if(a!==path.resolve(p))need(s.isDirectory(),'CAPTURE_PARENT_NOT_DIRECTORY');rows.push([a,String(s.dev)+':'+String(s.ino)]);if(a===path.dirname(a))return rows;}}
 function captureParentsCurrent(rows){for(const [p,id]of rows){const s=fs.lstatSync(p,{bigint:true});need(!s.isSymbolicLink()&&String(s.dev)+':'+String(s.ino)===id,'CAPTURE_PATH_CHANGED');}}
 function reviewedCaptureJSON(file, expected, maxBytes, code) {
   const parents=captureOrdinary(file),before=fs.lstatSync(file,{bigint:true});
