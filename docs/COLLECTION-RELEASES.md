@@ -77,6 +77,70 @@ first request without a receipt. A failure, interlock or out-of-order receipt
 causes a refusal. This is a historical read and grants no replay permission.
 For native Start and Done, still verify the current renderer and session.
 
+### Register and resume by workflow ID
+
+The workflow CLI uses the same guarded release runner and independent disk
+verification. Register a `collection-workflow/1` plan with the pinned
+`before` capture, `root` (`modId` and `trackedReviewSHA256`) and
+`deployment.expected`. These paths are absolute and remain under approved
+local task scratch. The CLI derives the phase IDs from the complete frozen
+plan. It captures the post-deploy and post-conflict evidence after their
+matching receipts, under the same workflow ID.
+
+```powershell
+node tools/modding/vortex-agent/collection-workflow.mjs --register ABSOLUTE_PLAN PLAN_SHA256
+node tools/modding/vortex-agent/collection-workflow.mjs --preflight WORKFLOW_ID
+node tools/modding/vortex-agent/collection-workflow.mjs --run WORKFLOW_ID
+node tools/modding/vortex-agent/collection-workflow.mjs --status WORKFLOW_ID
+```
+
+Registration and status are separate from applying the plan. Preflight joins
+the exact reviewed Nexus pairs against one bounded observed download inventory.
+An unobserved row is inconclusive, and shown archive records still need disk
+proof. It also reports incoming dependencies and profile usage for exact
+approved old owners, and identifies installed archive owners that need
+independent postimage proof for reviewed patches.
+Run waits for activity for up to 30 seconds per invocation by default.
+`--wait-ms 0` returns the next stable waiting state immediately.
+
+Optional `downloadApprovals` lists exact recipe tags. The workflow pins each
+download by the original review's Nexus mod/file IDs, byte count and SHA-256.
+It never auto-installs from the download operation. When a new download record
+is created, Stage uses a fresh pinned capture only after proving that precisely
+the approved finished records were added and that deployment and every other
+captured field match the original baseline. Reuse of a pre-existing archive
+still requires the native SHA-256 receipt and the later Start checks.
+
+Optional `dialogApprovals` lists exact `memberKey`, incoming `downloadId`,
+`nexusModId`, `nexusFileId` and `oldModId` values. It permits the typed stock
+Update current profile action for a single source-bound private question.
+The adapter checks the current Start, member, archive, old owner, profile,
+and freshly observed fingerprint before clicking. Multiple candidates,
+dependency warnings, other profiles and unapproved choices are held.
+The stock Vortex 2.11.0 private collection dependency path omits the effective
+profile from its install event. Those questions are held for review even
+when the active profile and planned Nexus file match.
+The workflow journals the exact action before dispatch and compares cached
+terminal records with the adapter when a client resumes. A proved no-effect
+refusal includes its native error code. An unknown outcome keeps the original
+request ID for reconciliation.
+
+Register a separate `collection-workflow-continuation/1` record using
+`--register-continuation ABSOLUTE_PLAN PLAN_SHA256` for the same workflow ID and
+the applicable `startFallback`, `finishRecovery` or `reuseReviewSHA256` fields.
+Use `--run WORKFLOW_ID --continuation CONTINUATION_ID` and, for the admitted
+post-restart Start route, append `--after-restart`. The original phase IDs
+and durable observations remain attached to the workflow.
+
+Before a patch-only update, compare the affected staged files to the newly
+reviewed postimages. Stock Vortex 2.11.0 matches installed owners by the
+tracked file and installer specification. The native patch map records
+original CRC values, and unchanged CRC values can match a prior installed
+owner even when the new patch or postimage SHA-256 differs. Existing owners
+that satisfy Start are skipped during installation. Stock postprocessing
+does not replay the new delta on those owners. Use the exact clean original
+and verify the new postimages before accepting such a change.
+
 Include `root` with `modId` and `trackedReviewSHA256` in that plan to use
 `collect-release-state.mjs --run-install ABSOLUTE_PLAN PLAN_SHA256`. It imports
 the disabled root and tries the stock Install Now control for that exact

@@ -521,6 +521,15 @@ cannot recover the old active session.
    checks the current owner trees, and writes the supplemental review when all
    files match. The input must describe complete expected owner trees from
    independent evidence, rather than a merged deployment manifest.
+   For direct-layout Cyberpunk ZIPs with a complete reviewed file inventory,
+   `prepare-canonical-owner-evidence.mjs --plan ABSOLUTE_JSON --sha256 PLAN_SHA`
+   can build those trees offline. Its `collection-canonical-owner-plan/1` plan
+   uses layout `cyberpunk-direct-zip/1`, a pinned `review`, and member rows with
+   `tag`, `modId`, `archiveId`, `canonicalDownloadId`, `archive` and `patches`.
+   Patch rows bind `destination`, a pinned native replay `receipt`,
+   `operationId` and `postimage`. Paths are relative to the task directory.
+   Archives with unknown layout or installer choices still require independent
+   canonical installation evidence.
 3. Keep the renderer running, and wait for `privateReview.postprocessVerified`.
    Call `finish_reviewed_private_collection` with the original
    `trackedReviewSHA256`, Start request and session, and the supplemental

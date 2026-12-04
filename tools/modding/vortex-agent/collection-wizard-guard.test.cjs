@@ -16,7 +16,7 @@ async function fixture(t) {
       downloads: { files: {} }, nexus: { userInfo: { userId: 1 } } },
     session: { collections: { sessionHistory: {} }, notifications: { dialogs: [] } } };
   let mode = 'idle', clicks = 0, writes = 0, versionRead = async () => '2.31', clickBehavior;
-  const selectors = { activeGameId: () => gameId, activeProfileId: () => profileId,
+  const selectors = { activeGameId: () => gameId, activeProfileId: () => profileId,lastActiveProfileForGame:()=>profileId,
     discoveryByGame: () => ({ path: dir }), installPathForGame: () => dir, downloadPathForGame: () => dir };
   const api = { events: new EventEmitter(), getState: () => state, awaitUI: async () => {},
     translate: (key, opts) => key.replace(/\{\{(\w+)\}\}/g, (_, name) => opts.replace[name]) };
@@ -195,6 +195,51 @@ test('real dialog controller and guard commit exact response with repeated compl
  await handlers.get('will-install-mod')(b.gameId,'incoming','provisional');
  const ops=createOperations(f.api,{},f.selectors,{dialog,receipts:path.join(f.dir,'receipts'),stopped:()=>{}}),r=await ops.respond_collection_dialog(args);
  assert.equal(answers,1);assert.equal(r.nativeDialogDismissalVerified,true);const a=await f.read(args.requestId+'.attempt.json'),c=await f.read(args.requestId+'.completion.json');assert.equal(receipts.validCompletion(c,a),true);assert.equal(c.installationCompleted,false);await assert.rejects(fs.access(path.join(f.dir,'receipts/unresolved.json')));
+});
+
+test('real private dialog guard proves dismissal and pins the same target in the receipt',async t=>{
+  const f=await fixture(t),{createCollectionDialogController}=require('./collection-dialog-controller.cjs'),
+    {QUESTION_TEXT,ACTIONS}=require('./collection-dialog-policy.cjs');
+  const b={gameId:f.args.gameId,profileId:f.args.profileId,modId:'owner',archiveId:'archive',
+    startRequestId:'private_start_a',trackedReviewSHA256:'a'.repeat(64),sessionId:'session-a',epochReady:true,invalidated:false};
+  f.state.session.collections.activeSession={sessionId:b.sessionId,collectionId:b.modId,gameId:b.gameId,profileId:b.profileId,
+    mods:{requires_tag:{status:'installing',type:'requires',rule:{type:'requires',reference:{repo:{gameId:b.gameId,modId:12,fileId:34}}}}}};
+  f.state.persistent.mods[b.gameId].other.attributes={modId:12};
+  f.state.persistent.downloads.files.incoming={state:'finished',game:[b.gameId],modInfo:{nexus:{ids:{gameId:b.gameId,modId:12,fileId:34}}}};
+  const stockQuestion={id:'dialog-a',type:'question',title:'Old mod',defaultAction:undefined,actions:[...ACTIONS],
+    content:{text:QUESTION_TEXT,options:{wrap:true},checkboxes:[{id:'remember',value:false,text:'Remember my choice'}]}};
+  const handlers=new Map();
+  f.api.onAsync=(name,fn)=>handlers.set(name,fn);
+  let answers=0;
+  f.api.closeDialog=(id,action,input)=>{
+    assert.ok(require('node:fs').existsSync(path.join(f.dir,'receipts/unresolved.json')));
+    assert.equal(id,'dialog-a');assert.equal(action,'Update current profile');assert.deepEqual(input,{remember:false});
+    answers++;
+    f.state.session.notifications.dialogs.shift();
+  };
+  const admit=async()=>({hostVersion:'2.11.0'});admit.revalidate=()=>true;
+  const privateDialog=createCollectionDialogController(f.api,{selectors:f.selectors,util:{renderModName:mod=>mod.type==='collection'?'Collection':'Old mod'},
+    getBinding:()=>b,admit,admitRead:admit,authorizePrivateTarget:(scope,target)=>{
+      assert.equal(scope.startRequestId,'private_start_a');assert.equal(target.downloadId,'incoming');
+    },pollMs:1,transitionTimeoutMs:20});
+  await handlers.get('will-install-mod')(b.gameId,'incoming','provisional',{profileId:b.profileId,
+    modReference:{tag:'tag',repo:{repository:'nexus',gameId:b.gameId,modId:12,fileId:34}}});
+  f.state.session.notifications.dialogs=[stockQuestion];
+  const ready=await privateDialog.readiness();
+  const names=['modId','archiveId','startRequestId','trackedReviewSHA256','sessionId','memberKey','downloadId',
+    'nexusModId','nexusFileId','oldModId','fingerprint','dialogId','action'];
+  const args={...f.common,requestId:'private_dialog_response',...Object.fromEntries(names.map(key=>[key,ready[key]]))};
+  const ops=createOperations(f.api,{},f.selectors,{privateDialog,receipts:path.join(f.dir,'receipts'),stopped:()=>{}});
+  const result=await ops.respond_private_collection_dialog(args);
+  assert.equal(answers,1);assert.equal(result.nativeDialogDismissalVerified,true);
+  const attempt=await f.read(args.requestId+'.attempt.json'),completion=await f.read(args.requestId+'.completion.json');
+  assert.equal(receipts.validCompletion(completion,attempt),true);
+  assert.equal(completion.installationCompleted,false);
+  for(const key of names)assert.equal(completion[key],args[key]);
+  await assert.rejects(fs.access(path.join(f.dir,'receipts/unresolved.json')),{code:'ENOENT'});
+  const reconciled=await ops.reconcile_operation({requestId:args.requestId});
+  assert.equal(reconciled.terminalOperationVerified,true);
+  assert.equal(reconciled.completion.fingerprint,args.fingerprint);
 });
 
 test('update prompt named guard commits dismissal through shared durable intent with two checks',async t=>{const f=await fixture(t);const args={...f.common,requestId:'update_prompt_01',oldModId:'old-owner',collectionId:123,collectionSlug:'some-slug',revisionNumber:13,action:'download_update'};let clicks=0,checks=0,commits=0;const result={oldModId:args.oldModId,collectionId:123,collectionSlug:args.collectionSlug,revisionNumber:13,action:args.action,nativePromptDismissalVerified:true,installationCompleted:false};const updatePrompt={async prepare(){await fs.access(path.join(f.dir,'receipts/mutation.lock'));},validate(){},click(){assert.ok(require('fs').existsSync(path.join(f.dir,'receipts/unresolved.json')));clicks++;},async waitForTransition(){return result;},verifyTransition(a,r){assert.equal(a,args);assert.equal(r,result);checks++;},committed(){commits++;}};const ops=createOperations(f.api,{},f.selectors,{updatePrompt,receipts:path.join(f.dir,'receipts'),stopped:()=>{}});const status=await ops.advance_collection_update_prompt(args);assert.equal(clicks,1);assert.equal(checks,2);assert.equal(commits,1);assert.equal(status.installationCompleted,false);const a=await f.read(args.requestId+'.attempt.json'),c=await f.read(args.requestId+'.completion.json');assert.equal(receipts.validCompletion(c,a),true);await assert.rejects(fs.access(path.join(f.dir,'receipts/unresolved.json')));});

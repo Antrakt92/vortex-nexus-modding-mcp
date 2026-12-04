@@ -325,8 +325,16 @@ async function proveTrackedDownloads({ rules, readState, selectors, util, pins, 
     for (const verify of proofs) requireProof(verify() !== false, 'REQUIRED_TRACKED_FILE_PROOF_INVALID');
     verifyBindings();
   }
+  const memberProofs = new Map(observed.bindings.map((row,index) => [row.tag,proofs[index]]));
+  function revalidateMember(tag) {
+    const verify = memberProofs.get(tag);
+    requireProof(verify, 'REQUIRED_TRACKED_PIN_IDENTITY_MISMATCH');
+    verifyBindings();
+    requireProof(verify() !== false, 'REQUIRED_TRACKED_FILE_PROOF_INVALID');
+    verifyBindings();
+  }
   revalidate();
-  return { bindings: Object.freeze(observed.bindings.map(row => Object.freeze({ ...row }))), revalidate };
+  return { bindings: Object.freeze(observed.bindings.map(row => Object.freeze({ ...row }))), revalidate,revalidateMember };
 }
 
 // Redux takes a rule snapshot before adding the revision's native fileName

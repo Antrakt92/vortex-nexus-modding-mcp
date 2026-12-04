@@ -568,7 +568,61 @@ if (input.wizardProbe) {
   const provenance = read('userdata/plugins/vortex-agent/provenance.json');
   assert.equal(provenance.pluginSha256, input.fixtureRuntimeSha256);
 
-  if (sameRenderer) {
+  if (sameRenderer && probe.privateStage.sameRenderer.previous) {
+    const privateProbe=probe.privateStage,previous=privateProbe.sameRenderer.previous;
+    const earlier=event('private-release-native-previous-owner');
+    const started=event('private-release-same-renderer-start-verified');
+    const {question,actualDialog,memberInstallEvents}=event('private-release-native-version-question');
+    const held=event('private-release-native-version-held');
+    const prefix='local-state/vortex-agent-build/receipts/';
+    const operation=(id,kind)=>{
+      const attempt=read(prefix+id+'.attempt.json'),completion=read(prefix+id+'.completion.json');
+      assert.equal(attempt.operation,kind);
+      assert.ok(receipts.validCompletion(completion,attempt));
+      return {attempt,completion};
+    };
+    const old=operation(earlier.installRequestId,'install_local_archive');
+    const enabled=operation(earlier.enableRequestId,'set_mods_enabled');
+    const stage=operation(held.stageRequestId,'stage_reviewed_collection');
+    const start=operation(held.startRequestId,'start_reviewed_private_collection');
+    assert.equal(result.restartResult,undefined);
+    assert.equal(held.rendererPid,receipt.rendererPid);
+    assert.equal(started.rendererPid,receipt.rendererPid);
+    assert.equal(start.completion.stageRequestId,stage.attempt.requestId);
+    assert.equal(start.completion.sessionId,held.sessionId);
+    assert.equal(stage.completion.modId,privateProbe.modId);
+    assert.equal(stage.completion.trackedReviewSHA256,privateProbe.trackedReviewSHA256);
+    assert.equal(old.attempt.parameters.archivePath,previous.archivePath);
+    assert.equal(old.completion.modId,earlier.modId);
+    assert.equal(old.completion.downloadId,earlier.downloadId);
+    assert.deepEqual(enabled.attempt.parameters.modIds,[earlier.modId]);
+    assert.equal(enabled.completion.enabled,true);
+    assert.equal(question.status,'held');
+    assert.equal(question.reason,'COLLECTION_DIALOG_PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+    assert.equal(question.sourceAdmitted,true);
+    assert.equal(question.callbackOriginVerified,false);
+    assert.equal(actualDialog.type,'question');
+    assert.deepEqual(actualDialog.actions,['Cancel','Update all profiles','Update current profile']);
+    assert.equal(memberInstallEvents.length,1);
+    assert.equal(memberInstallEvents[0].hasExplicitProfile,false);
+    assert.equal(memberInstallEvents[0].profileId,null);
+    assert.equal(memberInstallEvents[0].archiveId,held.selectedArchiveId);
+    assert.equal(memberInstallEvents[0].tag,privateProbe.lifecycle.tag);
+    assert.deepEqual(memberInstallEvents[0].repo,{repository:'nexus',gameId:'cyberpunk2077',
+      modId:privateProbe.lifecycle.modId,fileId:privateProbe.lifecycle.fileId});
+    assert.equal(held.frontDialogStillPresent,true);
+    assert.equal(held.answerIntentAbsent,true);
+    assert.equal(held.answerRequestId,input.runId+'_same_renderer_version_answer');
+    assert.ok(!fs.readdirSync(path.join(root,prefix)).some(name=>name.startsWith(held.answerRequestId)));
+    assert.equal(held.oldCurrentEnabled,true);
+    assert.equal(held.oldArchiveId,earlier.downloadId);
+    assert.notEqual(held.oldArchiveId,held.selectedArchiveId);
+    assert.equal(held.inactiveProfile.id,previous.profileId);
+    assert.deepEqual(held.inactiveProfile,earlier.inactiveProfile);
+    assert.equal(fixtureFile(previous.archivePath),previous.archiveSHA256);
+    assert.equal(fixtureFile(earlier.staged.path),previous.payloadSHA256);
+    assert.equal(fixtureFile(path.join(input.downloads,privateProbe.lifecycle.archiveName)),privateProbe.lifecycle.archiveSHA256);
+  } else if (sameRenderer) {
     const privateProbe = probe.privateStage;
     const proof = event('private-release-same-renderer-verified');
     assert.equal(proof.rendererPid,receipt.rendererPid);
@@ -1208,7 +1262,9 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
     ? ['private native staging rejects a changed state digest and durably binds the exact before snapshot'] : []),
   ...(input.wizardProbe?.privateStage?.retirement ? ['stock Remove collection retired only the disabled root and its own archive with exact keeper and retained member state'] : []),
   ...(input.wizardProbe?.privateStage?.restart ? ['new stock renderer reconciles the private stage and verifies the disabled root from the original release plan'] : []),
-  ...(input.wizardProbe?.privateStage?.sameRenderer ? ['stock private Stage, Install Now, Done, deployment and conflict scan complete in one renderer']
+  ...(input.wizardProbe?.privateStage?.sameRenderer ? (input.wizardProbe.privateStage.sameRenderer.previous
+    ? ['stock private previous-version question lacks an explicit native target profile; typed tool holds without an intent or answer']
+    : ['stock private Stage, Install Now, Done, deployment and conflict scan complete in one renderer'])
     : input.wizardProbe?.privateStage?.pause ? ['stock private Pause retains exact history, staged root and protected metadata with no Done']
     : input.wizardProbe?.privateStage?.lifecycle ? ['private stock Start, Done, deployment and conflict scan complete the same pinned release chain'] : []),
   ...(input.wizardProbe?.privateStage?.reuse ? ['stock selected the historical archive owner and finished the same session using a separately pinned proof of identical payload'] : []),

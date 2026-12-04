@@ -1,9 +1,12 @@
 'use strict';
 const {performance}=require('node:perf_hooks');
+const {createHash}=require('node:crypto');
 const {isProxy} = require('node:util/types');
 const {validateCollectionDialog} = require('./collection-dialog-policy.cjs');
 const {createWizardHostAdmission} = require('./collection-wizard-host.cjs');
 const IDENTITY = ['gameId','profileId','modId','archiveId','collectionId','revisionId','revisionNumber'];
+const PRIVATE_IDENTITY = ['gameId','profileId','modId','archiveId','startRequestId','trackedReviewSHA256'];
+const PRIVATE_PINS = ['sessionId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint'];
 const fail = code => {throw Error('COLLECTION_DIALOG_'+code);};
 const need = (value,code) => {if(!value)fail(code);};
 function field(object,key) {
@@ -48,14 +51,19 @@ function fingerprint(input) {
 function positive(value){if(typeof value==='string'&&/^[1-9][0-9]*$/.test(value))value=Number(value);
   return Number.isSafeInteger(value)&&value>0?value:null;}
 const pick=(value,keys)=>Object.fromEntries(keys.map(key=>[key,field(value,key)]));
-const sameIdentity=(a,b)=>IDENTITY.every(key=>a[key]===b[key]);
 
 // Internal controller only. getBinding is captured from the genuine wizard
 // controller, not an MCP request/provider. Sources and all live records remain
 // source-owned. Stock dialog has NO incoming archive/callback-origin field;
 // observed will-install-mod + metadata joins establish only the bounded epoch
 // family, never cryptographic/private-callback archive attribution.
-function createCollectionDialogController(api,{selectors,util,getBinding,admit,admitRead,transitionTimeoutMs=15000,pollMs=100}={}) {
+function createCollectionDialogController(api,{selectors,util,getBinding,authorizePrivateTarget,
+  admit,admitRead,transitionTimeoutMs=15000,pollMs=100}={}) {
+  const isPrivate = typeof authorizePrivateTarget === 'function';
+  const identity = isPrivate ? PRIVATE_IDENTITY : IDENTITY;
+  const sameIdentity = (a,b) => identity.every(key => a[key] === b[key]);
+  const oldFlags = (persistent,oldModId) => entries(field(persistent,'profiles'))
+    .map(([id,row])=>[id,field(field(row,'modState'),oldModId)]);
   need(Number.isSafeInteger(transitionTimeoutMs)&&transitionTimeoutMs>0&&transitionTimeoutMs<=15000
     &&Number.isSafeInteger(pollMs)&&pollMs>0&&pollMs<=1000,'WAIT_BOUND_INVALID');
   need(typeof getBinding==='function'&&typeof api?.getState==='function'&&typeof api?.closeDialog==='function'
@@ -72,11 +80,27 @@ function createCollectionDialogController(api,{selectors,util,getBinding,admit,a
   function binding(){const b=copy(getBinding());need(b&&b.epochReady===true&&b.invalidated===false&&typeof b.sessionId==='string','BINDING_UNAVAILABLE');return b;}
   // Installed stock InstallManager awaits this event BEFORE previous-version
   // detection and userVersionChoice; it supplies actual game/archive/mod IDs.
-  api.onAsync('will-install-mod',async(gameId,archiveId,modId)=>{
+  api.onAsync('will-install-mod',async(gameId,archiveId,modId,fullInfo)=>{
     try{methods();need(typeof archiveId==='string'&&archiveId.length>0&&typeof modId==='string'&&modId.length>0,'LIFECYCLE_INVALID');
       need(!attempts.has(archiveId)&&attempts.size<4096,'LIFECYCLE_AMBIGUOUS');
       let b=null;try{b=binding();}catch(_){/* Pre-epoch work can only be retired by its real success event. */}
-      attempts.set(archiveId,{gameId,archiveId,modId,binding:b});
+      let priorDialogIds,nativeTarget;
+      if (isPrivate && b) {
+        const state=getState.call(api);
+        const queue=copy(field(field(field(state,'session'),'notifications'),'dialogs'));
+        need(Array.isArray(queue)&&queue.length<=128&&queue.every(row=>typeof row?.id==='string'),'DIALOGS_UNAVAILABLE');
+        priorDialogIds=new Set(queue.map(row=>row.id));
+        // Stock InstallManager can use a private batch profile different from
+        // the currently displayed profile. An absent profileId proves nothing.
+        const ref=field(fullInfo,'modReference'),repo=field(ref,'repo');
+        nativeTarget={
+          profileId:field(fullInfo,'profileId'),
+          lastActive:selectors.lastActiveProfileForGame?.(state,gameId),
+          tag:field(ref,'tag'),repository:field(repo,'repository'),gameId:field(repo,'gameId'),
+          modId:positive(field(repo,'modId')),fileId:positive(field(repo,'fileId')),
+        };
+      }
+      attempts.set(archiveId,{gameId,archiveId,modId,binding:b,priorDialogIds,nativeTarget});
     }catch(_){lifecycleHeld=true;}
   });
   api.events.on('did-install-mod',(gameId,archiveId,modId)=>{
@@ -100,8 +124,8 @@ function createCollectionDialogController(api,{selectors,util,getBinding,admit,a
     const rawMods=field(field(persistent,'mods'),game),rawDownloads=field(field(persistent,'downloads'),'files');
     const rawOwner=field(rawMods,b.modId),attrs=field(rawOwner,'attributes');
     const owner={id:b.modId,archiveId:field(rawOwner,'archiveId'),state:field(rawOwner,'state'),type:field(rawOwner,'type'),
-      collectionId:positive(field(attrs,'collectionId')),revisionId:positive(field(attrs,'revisionId')),
-      revisionNumber:positive(field(attrs,'revisionNumber')??field(attrs,'version'))};
+      ...(!isPrivate && {collectionId:positive(field(attrs,'collectionId')),revisionId:positive(field(attrs,'revisionId')),
+        revisionNumber:positive(field(attrs,'revisionNumber')??field(attrs,'version'))})};
     const members=[];
     for(const [memberKey,row]of entries(rawMembers))if(field(row,'status')==='installing'){
       const rule=field(row,'rule'),repo=field(field(rule,'reference'),'repo'),type=field(row,'type');
@@ -113,7 +137,8 @@ function createCollectionDialogController(api,{selectors,util,getBinding,admit,a
       const ids=field(field(field(row,'modInfo'),'nexus'),'ids'),modId=positive(field(ids,'modId')),fileId=positive(field(ids,'fileId'));
       if(!members.some(m=>m.repo.modId===modId&&m.repo.fileId===fileId))continue;
       const games=field(row,'game'),declared=field(ids,'gameId');
-      need(Array.isArray(games)&&games.includes(game)&&(declared===undefined||declared===game),'DOWNLOAD_GAME_AMBIGUOUS');
+      need(Array.isArray(games)&&games.includes(game)&&(!isPrivate||games.length===1)
+        &&(declared===undefined||declared===game),'DOWNLOAD_GAME_AMBIGUOUS');
       downloads.push({id,state:field(row,'state'),gameId:game,nexusModId:modId,nexusFileId:fileId});
     }
     const mods=[];
@@ -136,12 +161,33 @@ function createCollectionDialogController(api,{selectors,util,getBinding,admit,a
     }
     const attempt=attempts.get(target.downloadId);need(attempt&&attempt.binding,'INSTALL_NOT_OBSERVED');
     need(pendingDialogs.filter(d=>d.title===pendingDialogs[0].title).length===1,'DIALOG_ORIGIN_AMBIGUOUS');
-    const pins={owner:rawOwner,member:field(rawMembers,target.memberKey),download:field(rawDownloads,target.downloadId),
-      oldMods:target.oldModIds.map(id=>({id,record:field(rawMods,id)}))};
+    const rawMember = field(rawMembers,target.memberKey);
+    if (isPrivate) {
+      need(attempts.size === 1,'PRIVATE_TARGET_AMBIGUOUS');
+      need(attempt.priorDialogIds&&!attempt.priorDialogIds.has(target.dialogId),'PRIVATE_DIALOG_PREDATES_INSTALL');
+      const observed=attempt.nativeTarget;
+      need(observed?.profileId===profile&&observed.lastActive===profile
+        && selectors.lastActiveProfileForGame?.(s,game)===profile,'PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+      need(typeof observed.tag==='string'&&'requires_'+observed.tag===target.memberKey
+        && observed.repository==='nexus'&&observed.gameId===game
+        && observed.modId===target.nexusModId&&observed.fileId===target.nexusFileId,'PRIVATE_INSTALL_REFERENCE_UNVERIFIED');
+      authorizePrivateTarget(b,target,copy(rawMember));
+    }
+    const oldIds = isPrivate ? [target.oldModId] : target.oldModIds;
+    const flags = isPrivate ? oldFlags(persistent,target.oldModId) : undefined;
+    const pins={owner:rawOwner,member:rawMember,download:field(rawDownloads,target.downloadId),
+      oldMods:oldIds.map(id=>({id,record:field(rawMods,id)})),
+      ...(isPrivate && {oldFlags:flags})};
     const stamp=fingerprint(pins);methods();need(fingerprint(binding())===fingerprint(b),'BINDING_CHANGED');
-    return {input,target,stamp,queue:pendingDialogs,binding:b,attempt};
+    const privateTarget = isPrivate ? {...target,fingerprint:createHash('sha256')
+      .update(fingerprint([b,target,attempt.modId,attempt.nativeTarget,pendingDialogs[0],stamp])).digest('hex')} : target;
+    return {input,target:privateTarget,stamp,queue:pendingDialogs,binding:b,attempt,
+      ...(isPrivate && {otherOldFlags:fingerprint(flags.filter(([id])=>id!==profile))})};
   }
-  function expectedFrom(args){return copy({...pick(args,IDENTITY),dialogId:field(args,'dialogId'),action:field(args,'action')});}
+  function expectedFrom(args){return copy({...pick(args,identity),dialogId:field(args,'dialogId'),action:field(args,'action')});}
+  function verifyRequestPins(args,target) {
+    if (isPrivate) need(PRIVATE_PINS.every(key => field(args,key) === target[key]),'PRIVATE_TARGET_CHANGED');
+  }
   function hold(record,error){
     if(record&&prepared===record&&record.phase!=='completed'){
       // No answer has been attempted in these phases. Retire ONLY this failed
@@ -158,6 +204,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,admit,a
     try{need(r&&r.phase==='prepared'&&!r.checking,'PREPARATION_REQUIRED');r.checking=true;
       need(r.requestId===field(args,'requestId')&&fingerprint(expectedFrom(args))===r.expectedKey,'REQUEST_CHANGED');
       writeAdmission.revalidate(r.proof);const now=project(r.expected);
+      verifyRequestPins(args,now.target);
       need(now.stamp===r.stamp&&now.attempt===r.attempt,'PREPARATION_CHANGED');
       need(now.queue.length>=r.queue.length&&fingerprint(now.queue.slice(0,r.queue.length))===fingerprint(r.queue),'PREPARATION_CHANGED');
       writeAdmission.revalidate(r.proof);
@@ -174,8 +221,10 @@ function createCollectionDialogController(api,{selectors,util,getBinding,admit,a
       &&field(session,'gameId')===b.gameId&&field(session,'stalled')!==true,'SESSION_CHANGED');
     const owner=field(field(field(field(s,'persistent'),'mods'),b.gameId),b.modId),attrs=field(owner,'attributes');
     need(field(owner,'state')==='installed'&&field(owner,'type')==='collection'&&field(owner,'archiveId')===b.archiveId
-      &&positive(field(attrs,'collectionId'))===b.collectionId&&positive(field(attrs,'revisionId'))===b.revisionId
-      &&positive(field(attrs,'revisionNumber')??field(attrs,'version'))===b.revisionNumber,'OWNER_CHANGED');
+      &&(isPrivate||positive(field(attrs,'collectionId'))===b.collectionId&&positive(field(attrs,'revisionId'))===b.revisionId
+      &&positive(field(attrs,'revisionNumber')??field(attrs,'version'))===b.revisionNumber),'OWNER_CHANGED');
+    if(isPrivate)need(fingerprint(oldFlags(field(s,'persistent'),r.target.oldModId)
+      .filter(([id])=>id!==b.profileId))===r.otherOldFlags,'OTHER_PROFILE_CHANGED');
     const dialogs=copy(field(field(field(s,'session'),'notifications'),'dialogs'));
     need(Array.isArray(dialogs),'DIALOGS_UNAVAILABLE');if(dialogs.some(d=>d.id===r.target.dialogId))return false;
     const remaining=r.queue.slice(1);need(dialogs.length>=remaining.length&&fingerprint(dialogs.slice(0,remaining.length))===fingerprint(remaining),'OTHER_DIALOG_ANSWERED');
@@ -183,16 +232,18 @@ function createCollectionDialogController(api,{selectors,util,getBinding,admit,a
   }
   return Object.freeze({
     readiness(){const work=reading.then(async()=>{
-      const out={schema:'collection-dialog-readiness/1',status:'held',reason:'COLLECTION_DIALOG_UNAVAILABLE',sourceAdmitted:false,
+      const out={schema:isPrivate?'private-collection-dialog-readiness/1':'collection-dialog-readiness/1',
+        status:'held',reason:'COLLECTION_DIALOG_UNAVAILABLE',sourceAdmitted:false,
         callbackOriginVerified:false,targetArchiveIdentityVerified:false,nativeTransitionVerified:false};
-      try{const proof=await readAdmission();readAdmission.revalidate(proof);out.sourceAdmitted=true;
+      try{const proof=await readAdmission();readAdmission.revalidate(proof);
+        need(!isPrivate||proof.hostVersion==='2.11.0','SOURCE_NOT_ADMITTED');out.sourceAdmitted=true;
         need(!prepared||prepared.phase==='completed','ACTION_ALREADY_PENDING');
         const b=binding(),s=getState.call(api),dialogs=field(field(field(s,'session'),'notifications'),'dialogs');
         need(Array.isArray(dialogs)&&dialogs.length>0,'DIALOGS_UNAVAILABLE');
-        const expected={...pick(b,IDENTITY),dialogId:field(dialogs[0],'id'),action:'update_current_profile'};
+        const expected={...pick(b,identity),dialogId:field(dialogs[0],'id'),action:'update_current_profile'};
         const p=project(expected);readAdmission.revalidate(proof);
         Object.assign(out,expected,{status:'ready',reason:'COLLECTION_DIALOG_PREFLIGHT_REQUIRED',sessionId:b.sessionId,
-          memberKey:p.target.memberKey,downloadId:p.target.downloadId,oldModIds:p.target.oldModIds});
+          ...(isPrivate ? p.target : {memberKey:p.target.memberKey,downloadId:p.target.downloadId,oldModIds:p.target.oldModIds})});
       }catch(e){out.reason=/^COLLECTION_(?:DIALOG|WIZARD)_[A-Z0-9_]+$/.test(e?.message)?e.message:'COLLECTION_DIALOG_UNAVAILABLE';}return out;
     });reading=work.catch(()=>{});return work;},
     async prepare(args){need(!prepared||prepared.phase==='completed','ACTION_ALREADY_PENDING');
@@ -200,6 +251,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,admit,a
       need(!noEffectRequests.has(requestId),'REQUEST_ALREADY_USED');
       const r={phase:'checking',requestId,expected,expectedKey:fingerprint(expected)};prepared=r;
       try{r.proof=await writeAdmission();need(prepared===r&&r.phase==='checking','REENTRY');
+        need(!isPrivate||r.proof.hostVersion==='2.11.0','SOURCE_NOT_ADMITTED');
         const p=project(expected);Object.assign(r,p,{phase:'prepared',checking:false});validate(args);
       }catch(e){hold(r,e);}
     },

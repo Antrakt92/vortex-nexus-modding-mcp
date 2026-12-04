@@ -15,6 +15,9 @@ const HOST = Object.freeze({
   wasmSHA256: '5b474e58a1f9c60aa2f0163ae626052734d3a259ce2c9be3fac9e472cc1dfb1e',
   wasmBytes: 509447,
 });
+export const COLLECTION_HDIFF_PROVENANCE = Object.freeze({
+  appAsarSHA256:HOST.appAsarSHA256, wasmSHA256:HOST.wasmSHA256,
+});
 const SHA = /^[a-f0-9]{64}$/;
 const CRC = /^[A-F0-9]{8}$/;
 const MAX_INPUT_BYTES = 2 ** 31;

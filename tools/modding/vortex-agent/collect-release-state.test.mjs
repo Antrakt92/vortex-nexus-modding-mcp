@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation} from './collect-release-state.mjs';
+import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture,
+  reviewApprovedDownloadBaseline, runReleaseInstallation} from './collect-release-state.mjs';
 import receipts from './receipts.cjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -61,20 +62,62 @@ async function fixture(t, drift, payload = 'x') {
       if (++reads === 2 && drift === 'manifest') await fs.writeFile(manifest,'replacement');
       return {gameId:context.gameId,profileId:context.profileId,nativeEffects:false,diskDeploymentVerified:false,
         tags:[],raw:{serializationSchema:'sorted-object-keys-arrays-ordered-Date-ISO-v1',
-          mods:[{id:reads > 1 && drift === 'state' ? 'changed' : 'same'}],profiles:[],downloads:[]}};
+          mods:[{id:reads > 1 && drift === 'state' ? 'changed' : 'same'}],profiles:[],downloads:[],gameDownloads:0}};
     },
     async capture() {
       await fs.mkdir(output);
       const file = path.join(output,'ROOT-DISK-BEFORE.json');
       const data = JSON.stringify({schema:'root-current-physical-ledger/1',health:context,
         manifestSHA256:sha('test manifest'),records:[{game,stage,nodeId:`${managed.dev}:${managed.ino}`,
-          bytes:Buffer.byteLength(payload),sha256:sha(payload),links:2}],noManagedWrites:true,
+          bytes:Buffer.byteLength(payload),sha256:sha(payload),links:2}],noManagedWrites:true,settings:[],
+        preferenceDiscovery:{schema:'read-capture-preference-discovery/1',files:[]},
         sourceProof:input,sourceProofSHA256:inputSHA256});
       await fs.writeFile(file,data);
       return {file,sha256:sha(data),status:'captured',noManagedWrites:true,health:context,manifestPairs:1};
     },
   }};
 }
+
+test('download successor keeps the same disk evidence and accepts only exact added finished rows', async t => {
+  const {args} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const original = JSON.parse(await fs.readFile(proof.file,'utf8'));
+  const before = {path:proof.file,sha256:proof.sha256};
+  const newRow = {id:'approved-archive',state:'finished'};
+  const added = {...original.state,raw:{...original.state.raw,downloads:[newRow],gameDownloads:1}};
+  const capture = (state,updateDisk) => async ({output}) => {
+    await fs.mkdir(output);
+    let disk = original.disk;
+    if (updateDisk) {
+      const current = JSON.parse(await fs.readFile(disk.path,'utf8'));
+      const data = JSON.stringify({...current,...updateDisk});
+      const updated = path.join(output,'ROOT-DISK-BEFORE.json');
+      await fs.writeFile(updated,data);
+      disk = {...disk,path:updated,sha256:sha(data)};
+    }
+    const file = path.join(output,'RELEASE-STATE-AND-DISK.json');
+    const data = JSON.stringify({...original,disk,state,stateSHA256:sha(JSON.stringify(state))});
+    await fs.writeFile(file,data);
+    return {file,sha256:sha(data)};
+  };
+  const options = {before,workflowId:sha('approved workflow'),createdDownloadIds:[newRow.id],call:args.call};
+  assert.equal(await reviewApprovedDownloadBaseline(options),null);
+  const latest = await reviewApprovedDownloadBaseline({...options,apply:true,takeSnapshot:capture(added)});
+  assert.deepEqual(await reviewApprovedDownloadBaseline(options),latest);
+  assert.notEqual(latest.path,before.path);
+  for (const [label,state,disk] of [
+    ['changed mod',{...added,raw:{...added.raw,mods:[{id:'collateral-mod'}]}}],
+    ['unrelated download',{...added,raw:{...added.raw,downloads:[newRow,{id:'stray',state:'finished'}],gameDownloads:2}}],
+    ['unfinished',{...added,raw:{...added.raw,downloads:[{...newRow,state:'started'}]}}],
+    ['changed preference',added,{settings:[{path:'protected.ini',sha256:sha('changed')}]}],
+    ['newly discovered preference',added,{preferenceDiscovery:{schema:'read-capture-preference-discovery/1',files:['new.ini']}}],
+  ]) {
+    const trial = {...options,workflowId:sha(label)};
+    await assert.rejects(reviewApprovedDownloadBaseline({...trial,apply:true,takeSnapshot:capture(state,disk)}),
+      /DOWNLOAD_BASELINE_COLLATERAL_CHANGED/);
+    assert.equal(await reviewApprovedDownloadBaseline(trial),null);
+  }
+});
 
 test('capture binds one immutable archive, stable native reads and the exact physical proof', async t => {
   const {args} = await fixture(t);

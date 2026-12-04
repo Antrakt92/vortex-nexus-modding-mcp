@@ -12,6 +12,7 @@ const need = (value, code) => {if (!value) throw new Refusal(code);};
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const tuple = ['gameId','profileId','modId','archiveId','collectionId','revisionId','revisionNumber'];
+const privateTuple = ['gameId','profileId','modId','archiveId','startRequestId','trackedReviewSHA256'];
 function closed(value, keys) {
   need(value && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).sort().join(',') === [...keys].sort().join(','), 'SHAPE_INVALID');
@@ -43,17 +44,20 @@ function snapshot(input) {
 function validate(input) {
   const v = snapshot(input); closed(v,['expected','binding','native','pendingDialogs']);
   const {expected:e,binding:b,native:n,pendingDialogs:dialogs} = v;
-  closed(e,[...tuple,'dialogId','action']); closed(b,[...tuple,'sessionId','epochReady','invalidated']);
+  const isPrivate = Object.hasOwn(e,'startRequestId');
+  const identity = isPrivate ? privateTuple : tuple;
+  closed(e,[...identity,'dialogId','action']); closed(b,[...identity,'sessionId','epochReady','invalidated']);
   need(e.gameId === 'cyberpunk2077' && e.action === 'update_current_profile', 'ACTION_UNSUPPORTED');
   need(['profileId','modId','archiveId','dialogId'].every(key => id(e[key]))
-    && ['collectionId','revisionId','revisionNumber'].every(key => positive(e[key])), 'IDENTITY_INVALID');
-  need(tuple.every(key => e[key] === b[key]) && id(b.sessionId) && b.epochReady === true && b.invalidated === false, 'BINDING_CHANGED');
+    && (isPrivate ? /^[A-Za-z0-9_-]{8,80}$/.test(e.startRequestId ?? '') && /^[a-f0-9]{64}$/.test(e.trackedReviewSHA256 ?? '')
+      : ['collectionId','revisionId','revisionNumber'].every(key => positive(e[key]))), 'IDENTITY_INVALID');
+  need(identity.every(key => e[key] === b[key]) && id(b.sessionId) && b.epochReady === true && b.invalidated === false, 'BINDING_CHANGED');
   closed(n,['sourceAdmitted','gameId','profileId','nextProfileId','owner','session','members','downloads','mods']);
   need(n.sourceAdmitted === true, 'SOURCE_NOT_ADMITTED');
   need(n.gameId === e.gameId && n.profileId === e.profileId && n.nextProfileId === e.profileId, 'CONTEXT_CHANGED');
-  closed(n.owner,['id','archiveId','state','type','collectionId','revisionId','revisionNumber']);
+  closed(n.owner,['id','archiveId','state','type',...(isPrivate ? [] : ['collectionId','revisionId','revisionNumber'])]);
   need(n.owner.id === e.modId && n.owner.archiveId === e.archiveId && n.owner.state === 'installed' && n.owner.type === 'collection'
-    && ['collectionId','revisionId','revisionNumber'].every(key => n.owner[key] === e[key]), 'OWNER_CHANGED');
+    && (isPrivate || ['collectionId','revisionId','revisionNumber'].every(key => n.owner[key] === e[key])), 'OWNER_CHANGED');
   closed(n.session,['sessionId','collectionId','gameId','profileId','stalled']);
   need(n.session.sessionId === b.sessionId && n.session.collectionId === e.modId && n.session.gameId === e.gameId
     && n.session.profileId === e.profileId && n.session.stalled === false, 'SESSION_CHANGED');
@@ -98,14 +102,18 @@ function validate(input) {
   // chosen; return every candidate honestly for subsequent flag reconciliation.
   need(old.length > 0 && old.length <= 100 && positive(old[0].nexusModId)
     && old.every(mod => mod.type !== 'collection' && mod.nexusModId === old[0].nexusModId), 'OLD_MOD_AMBIGUOUS');
+  if (isPrivate) need(old.length === 1 && n.members.length === 1, 'PRIVATE_TARGET_AMBIGUOUS');
   const members = n.members.filter(member => member.repo.modId === old[0].nexusModId);
   need(members.length === 1, 'TARGET_AMBIGUOUS'); const member = members[0];
   const matches = n.downloads.filter(download => download.gameId === member.repo.gameId && download.nexusModId === member.repo.modId
     && download.nexusFileId === member.repo.fileId);
   need(matches.length === 1 && matches[0].state === 'finished', 'DOWNLOAD_AMBIGUOUS');
   return Object.freeze({action:e.action,dialogId:d.id,sessionId:b.sessionId,modId:e.modId,archiveId:e.archiveId,
-    collectionId:e.collectionId,revisionId:e.revisionId,revisionNumber:e.revisionNumber,profileId:e.profileId,
-    memberKey:member.memberKey,downloadId:matches[0].id,oldModIds:Object.freeze(old.map(mod=>mod.id).sort())});
+    profileId:e.profileId,memberKey:member.memberKey,downloadId:matches[0].id,
+    ...(isPrivate ? {startRequestId:e.startRequestId,trackedReviewSHA256:e.trackedReviewSHA256,
+      nexusModId:member.repo.modId,nexusFileId:member.repo.fileId,oldModId:old[0].id}
+      : {collectionId:e.collectionId,revisionId:e.revisionId,revisionNumber:e.revisionNumber,
+        oldModIds:Object.freeze(old.map(mod=>mod.id).sort())})});
 }
 function validateCollectionDialog(input) {
   try {return validate(input);} catch (error) {throw new Error(error instanceof Refusal ? error.message : 'COLLECTION_DIALOG_INPUT_INVALID');}

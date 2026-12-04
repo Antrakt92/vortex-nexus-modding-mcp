@@ -231,7 +231,8 @@ async function main() {
   const privatePauseProbe = process.argv.includes('--wizard-private-pause-probe');
   const privateReuseRecoveryProbe = process.argv.includes('--wizard-private-reuse-recovery-probe');
   const privateReuseProbe = privateReuseRecoveryProbe || process.argv.includes('--wizard-private-reuse-probe');
-  const privateSameRendererProbe = process.argv.includes('--wizard-private-same-renderer-probe');
+  const privateDialogProbe = process.argv.includes('--wizard-private-dialog-probe');
+  const privateSameRendererProbe = privateDialogProbe || process.argv.includes('--wizard-private-same-renderer-probe');
   const privateLifecycleProbe = privatePauseProbe || privateReuseProbe || privateSameRendererProbe
     || process.argv.includes('--wizard-private-lifecycle-probe');
   must(!privateReuseProbe || !privatePauseProbe && memberCount === 1, 'PRIVATE_REUSE_REQUIRES_SINGLE_LIFECYCLE_MEMBER');
@@ -466,6 +467,14 @@ async function main() {
         const archivePath = path.join(path.dirname(input.archive),archiveName);
         fs.writeFileSync(archivePath, original, {flag:'wx'});
         sameRenderer = {archivePath};
+        if (privateDialogProbe) {
+          const previousPath = path.join(path.dirname(input.archive),'native-private-previous.zip');
+          const previousPayload = Buffer.from('OWN SYNTHETIC PRIVATE COLLECTION PREVIOUS VERSION\n');
+          const previous = zip(packages[0].payloadPath,previousPayload);
+          fs.writeFileSync(previousPath,previous,{flag:'wx'});
+          sameRenderer.previous = {archivePath:previousPath,archiveSHA256:sha(previous),archiveBytes:previous.length,
+            payloadSHA256:sha(previousPayload),profileId:'private-dialog-fixture-inactive'};
+        }
       }
       const source = { type:'nexus', modId:1000000011, fileId:1000000012, fileSize:original.length,
         md5:crypto.createHash('md5').update(original).digest('hex'), tag:'native-private-stage-member', updatePolicy:'exact' };

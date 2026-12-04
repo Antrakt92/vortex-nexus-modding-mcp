@@ -25,7 +25,7 @@ function extraFields(bytes) {
 }
 
 // ZIP proof reads bounded buffers only. It neither extracts files nor runs installers.
-function inspectZip(bytes, decodePath) {
+function inspectZip(bytes, decodePath, visitFile) {
   need(Buffer.isBuffer(bytes) && bytes.length >= 22 && bytes.length <= LIMITS.archiveBytes, 'OWN_BINDER_ARCHIVE_LIMIT');
   let end = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65557); at--) {
@@ -78,7 +78,10 @@ function inspectZip(bytes, decodePath) {
     catch { throw Error('OWN_BINDER_ZIP_CONTENT_INVALID'); }
     need(content.length === unpacked && crc32(content) === crc, 'OWN_BINDER_ZIP_CONTENT_INVALID');
     if (directory) need(unpacked === 0 && packed === 0, 'OWN_BINDER_UNSUPPORTED_ZIP');
-    else { output[clean] = sha(content); sizes[clean] = unpacked; }
+    else {
+      output[clean] = sha(content); sizes[clean] = unpacked;
+      visitFile?.(clean, content, crc);
+    }
     cursor = next;
   }
   need(cursor === end && Object.keys(output).length > 0, 'OWN_BINDER_UNSUPPORTED_ZIP');
@@ -95,12 +98,35 @@ function inspectZip(bytes, decodePath) {
     crcVerified: true, payloadFiles: Object.keys(output).length };
 }
 
+function decodeOwnPath(rawName) {
+  need([...rawName].every(b => b < 128), 'OWN_BINDER_UNSAFE_PAYLOAD_PATH');
+  const name = rawName.toString('ascii'), directory = name.endsWith('/');
+  return { directory, clean: relative(name, directory) };
+}
+
 function inspectOwnZip(bytes) {
-  return inspectZip(bytes, rawName => {
-    need([...rawName].every(b => b < 128), 'OWN_BINDER_UNSAFE_PAYLOAD_PATH');
-    const name = rawName.toString('ascii'), directory = name.endsWith('/');
-    return { directory, clean: relative(name, directory) };
+  return inspectZip(bytes, decodeOwnPath);
+}
+
+function plainCyberpunkPath(file) {
+  return /^(?:archive\/pc\/mod\/|r6\/scripts\/|r6\/tweaks\/|red4ext\/plugins\/|bin\/x64\/plugins\/cyber_engine_tweaks\/mods\/)/.test(file)
+    || /^r6\/input\/[^/]+\.xml$/.test(file);
+}
+
+function inspectPlainCyberpunkZip(bytes) {
+  const fileDigests = Object.create(null);
+  const proof = inspectZip(bytes, decodeOwnPath, (name, content, crc) => {
+    need(plainCyberpunkPath(name), 'OWN_BINDER_PLAIN_CYBERPUNK_LAYOUT_REQUIRED');
+    fileDigests[name] = { md5:crypto.createHash('md5').update(content).digest('hex'),
+      crc32:crc.toString(16).toUpperCase().padStart(8, '0') };
   });
+  const directories = new Set();
+  for (const file of Object.keys(proof.payload)) {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i++) directories.add(parts.slice(0, i).join('/'));
+  }
+  need(proof.payloadDirectories.every(dir => directories.has(dir)), 'OWN_BINDER_PLAIN_CYBERPUNK_LAYOUT_REQUIRED');
+  return {...proof,fileDigests};
 }
 
 function inspectCollectionZip(bytes) {
@@ -122,4 +148,5 @@ function inspectCollectionZip(bytes) {
   return review;
 }
 
-module.exports = { LIMITS, inspectOwnZip, inspectCollectionZip, relativePayloadPath: relative };
+module.exports = { LIMITS, inspectOwnZip, inspectCollectionZip, inspectPlainCyberpunkZip, plainCyberpunkPath,
+  relativePayloadPath: relative };

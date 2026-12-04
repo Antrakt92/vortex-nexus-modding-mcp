@@ -148,6 +148,26 @@ async function readPinned(ref, limit) {
   const bytes = await verifyFile(ref.path, ref.sha256, limit, true);
   return JSON.parse(bytes);
 }
+export {readPinned as readPinnedReleaseFile};
+
+function reviewedRelativePath(entry) {
+  const relative = typeof entry?.path === 'string' ? entry.path.split('/') : [];
+  need(relative.length && relative.every(part => part && !/[\\:\x00-\x1f]/.test(part) && !['.','..'].includes(part))
+    && typeof entry.owner === 'string' && entry.owner && !/[\\/:\x00-\x1f]/.test(entry.owner)
+    && !['.','..'].includes(entry.owner) && digest(entry.sha256) && Number.isSafeInteger(entry.bytes) && entry.bytes >= 0,
+  'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  return relative;
+}
+
+export async function readExpectedReleaseDeployment(deployment,candidateSHA256) {
+  const expected = deployment ? await readPinned(deployment.expected,8 * 1024 * 1024) : null;
+  need(!deployment || expected?.schema === 'collection-expected-deployment/1'
+    && digest(candidateSHA256) && expected.candidateSHA256 === candidateSHA256 && Array.isArray(expected.files)
+    && expected.files.length > 0 && expected.files.length <= LIMITS.pairs, 'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  if (expected) need(new Set(expected.files.map(row => reviewedRelativePath(row).join('/').toLowerCase())).size === expected.files.length,
+    'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  return expected;
+}
 
 async function validatedSnapshot(ref) {
   const snapshot = await readPinned(ref, receiptLimit);
@@ -315,11 +335,7 @@ async function checkReviewedDeployment(ref, initial, expected, afterTime) {
   need(index.size === physical.records.length && expected.files.length === index.size,
     'RELEASE_INSTALL_DEPLOYMENT_COUNT_DIFFERS');
   for (const entry of expected.files) {
-    const relative = typeof entry?.path === 'string' ? entry.path.split('/') : [];
-    need(relative.length && relative.every(part => part && !/[\\:\x00-\x1f]/.test(part) && !['.','..'].includes(part))
-      && typeof entry.owner === 'string' && entry.owner && !/[\\/:\x00-\x1f]/.test(entry.owner)
-      && !['.','..'].includes(entry.owner) && digest(entry.sha256) && Number.isSafeInteger(entry.bytes) && entry.bytes >= 0,
-    'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+    const relative = reviewedRelativePath(entry);
     const key = path.join(...relative).toLowerCase(), row = index.get(key);
     need(row?.game === path.join(gamePath,...relative) && row.stage === path.join(stagingPath,entry.owner,...relative)
       && row.sha256 === entry.sha256 && row.bytes === entry.bytes && Number.isSafeInteger(row.links) && row.links >= 2,
@@ -368,6 +384,44 @@ async function captureDeploymentCheckpoint({before, initial, physical, phase, ca
   return snapshot;
 }
 
+export async function reviewApprovedDownloadBaseline({before,workflowId,createdDownloadIds,apply = false,
+    call = createToolCaller(),takeSnapshot = collectReleaseState}) {
+  need(digest(workflowId) && Array.isArray(createdDownloadIds) && createdDownloadIds.length > 0
+    && createdDownloadIds.length <= 512 && new Set(createdDownloadIds).size === createdDownloadIds.length
+    && createdDownloadIds.every(id => typeof id === 'string' && /^[^\x00-\x1f\x7f]{1,512}$/.test(id)),
+  'RELEASE_DOWNLOAD_BASELINE_PINS_REQUIRED');
+  const {snapshot:initial,physical} = await validatedSnapshot(before);
+  const phase = 'AFTER-DOWNLOADS-' + workflowId;
+  const created = new Set(createdDownloadIds);
+  const validate = async ref => {
+    const {snapshot,physical:updatedDisk} = await validatedSnapshot(ref);
+    const [old, current] = [initial.state,snapshot.state];
+    const observedNew = current.raw.downloads.filter(item => created.has(item.id));
+    need(same(snapshot.context,initial.context) && same(snapshot.candidate,initial.candidate)
+      && Date.parse(snapshot.atUTC) >= Date.parse(initial.atUTC) && snapshot.disk.manifestSHA256 === initial.disk.manifestSHA256
+      && same(updatedDisk.records,physical.records) && Array.isArray(physical.settings)
+      && same(updatedDisk.settings,physical.settings) && physical.preferenceDiscovery?.schema === 'read-capture-preference-discovery/1'
+      && same(updatedDisk.preferenceDiscovery,physical.preferenceDiscovery) && !old.raw.downloads.some(item => created.has(item.id))
+      && observedNew.length === created.size && new Set(observedNew.map(item => item.id)).size === created.size
+      && observedNew.every(item => item.state === 'finished')
+      && current.raw.gameDownloads === old.raw.gameDownloads + created.size
+      && same({...current,raw:{...current.raw,gameDownloads:old.raw.gameDownloads,
+        downloads:current.raw.downloads.filter(item => !created.has(item.id))}},old),
+    'RELEASE_DOWNLOAD_BASELINE_COLLATERAL_CHANGED');
+  };
+  if (!apply) {
+    let stored;
+    try { stored = receiptIO.readJSON(path.join(path.dirname(before.path),`RELEASE-${phase}.json`)); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    need(stored.phase === phase && same(stored.before,before),'RELEASE_DOWNLOAD_BASELINE_DIFFERS');
+    await validate(stored.snapshot);
+    return stored.snapshot;
+  }
+  const ref = await captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
+  await validate(ref);
+  return ref;
+}
+
 export async function runReleaseInstallation({before, requests, root, deployment, after, reuseReviewSHA256, finishRecovery,
     startFallback, restartConfirmed = false,
     call = createToolCaller(), takeSnapshot = collectReleaseState}) {
@@ -385,10 +439,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
   root = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256};
   const result = (status, observed, next) => ({status, completed:Object.keys(observed),
     next:next ? {step:next,requestId:requestForStep(requests,next,finishRecovery,startFallback)} : null, replayAllowed:false});
-  const expected = deployment ? await readPinned(deployment.expected,8 * 1024 * 1024) : null;
-  need(!deployment || expected?.schema === 'collection-expected-deployment/1'
-    && expected.candidateSHA256 === initial.candidate.sha256 && Array.isArray(expected.files)
-    && expected.files.length > 0 && expected.files.length <= LIMITS.pairs, 'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  const expected = await readExpectedReleaseDeployment(deployment,initial.candidate.sha256);
   const capture = (phase, validate) => captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
 
   for (;;) {

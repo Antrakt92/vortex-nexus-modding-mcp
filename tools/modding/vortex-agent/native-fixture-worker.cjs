@@ -222,7 +222,7 @@ function fixtureRepository(api, source, boundary) {
 
 async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   const {privateStage:probe,members:[expectedMember]} = input.wizardProbe;
-  const {archivePath} = probe.sameRenderer, source = probe.lifecycle;
+  const {archivePath,previous} = probe.sameRenderer, source = probe.lifecycle;
   const state = () => api.getState(), context = Object.fromEntries(
     ['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'].map(key=>[key,health[key]]));
   must(sha(contained(archivePath)) === source.archiveSHA256 && state().session.collections.activeSession === undefined,
@@ -239,6 +239,40 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
     api.store.dispatch(actions.setDownloadModInfo(selectedArchiveId,key,value));
   const lookups = fixtureRepository(api,source,boundary);
   const request = suffix => input.runId + '_same_renderer_' + suffix;
+  const memberInstallEvents=[];
+  if(previous)api.onAsync('will-install-mod',async(gameId,archiveId,modId,info)=>{
+    if(gameId!==G||archiveId!==selectedArchiveId)return;
+    const ref=info?.modReference,repo=ref?.repo;
+    memberInstallEvents.push({gameId,archiveId,modId,hasExplicitProfile:Object.hasOwn(info??{},'profileId'),
+      profileId:info?.profileId??null,tag:ref?.tag??null,repo:repo&&{
+        repository:repo.repository,gameId:repo.gameId,modId:Number(repo.modId),fileId:Number(repo.fileId),
+      }});
+  });
+  let old;
+  if (previous) {
+    const installed = await rpc(token,'install_local_archive',{...context,requestId:request('old_install'),
+      archivePath:previous.archivePath,size:previous.archiveBytes,sha256:previous.archiveSHA256});
+    const {modId,downloadId} = installed;
+    must(installed.installedRecordVerified === true && installed.enabled === false
+      && state().persistent.mods[G]?.[modId]?.archiveId === downloadId,'FIXTURE_PRIVATE_PREVIOUS_INSTALL_UNVERIFIED');
+    const installedPath = state().persistent.mods[G][modId].installationPath;
+    const staged = diskProof(contained(path.join(input.stage,installedPath,expectedMember.payloadPath)));
+    must(staged.sha256 === previous.payloadSHA256,'FIXTURE_PRIVATE_PREVIOUS_BYTES_DIFFERS');
+    // Both mod payloads are installed by stock Vortex. Only the local fixture's
+    // synthetic Nexus identifiers are seeded, like the tracked member above.
+    for (const [key,value] of Object.entries({modId:source.modId,fileId:source.fileId-1,newestFileId:source.fileId,version:'0.9.0'}))
+      api.store.dispatch(actions.setModAttribute(G,modId,key,value));
+    const inactiveProfile = {id:previous.profileId,gameId:G,name:'PRIVATE previous fixture profile',
+      modState:{[modId]:{enabled:true,enabledTime:1}},lastActivated:0,features:{}};
+    api.store.dispatch(actions.setProfile(inactiveProfile));
+    await rpc(token,'set_mods_enabled',{...context,requestId:request('old_enable'),modIds:[modId],enabled:true});
+    must(state().persistent.profiles[P]?.modState?.[modId]?.enabled === true
+      && state().persistent.profiles[previous.profileId]?.modState?.[modId]?.enabled === true,
+    'FIXTURE_PRIVATE_PREVIOUS_PROFILES_UNVERIFIED');
+    old={modId,downloadId,staged,installRequestId:request('old_install'),enableRequestId:request('old_enable'),
+      inactiveProfile:structuredClone(state().persistent.profiles[previous.profileId])};
+    note('private-release-native-previous-owner',{...old,fileId:source.fileId-1,selectedArchiveId});
+  }
   const rootPins = {modId:probe.modId,trackedReviewSHA256:probe.trackedReviewSHA256};
   const stage = await rpc(token,'stage_reviewed_collection',{...context,...rootPins,requestId:request('stage')});
   must(stage.enabled === false && stage.modId === probe.modId && state().session.collections.activeSession === undefined,
@@ -260,6 +294,43 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   must(start.stageRequestId === stageRequestId && start.started === true, 'FIXTURE_SAME_RENDERER_START_UNVERIFIED');
   note('private-release-same-renderer-start-verified',{rendererPid:process.pid, readiness,
     stageRequestId,requestId:request('start'),sessionId:start.sessionId});
+  if (old) {
+    const readyDeadline = Date.now()+15000;
+    let question, observed;
+    do {
+      question = await rpc(token,'read_private_collection_dialog',{});
+      observed = state().session.notifications.dialogs?.[0];
+      if (observed && question.reason === 'COLLECTION_DIALOG_PRIVATE_INSTALL_PROFILE_UNVERIFIED') break;
+      await new Promise(resolve=>setTimeout(resolve,200));
+    } while (Date.now() < readyDeadline);
+    const actualDialog=observed&&{id:observed.id,type:observed.type,title:observed.title,actions:observed.actions};
+    note('private-release-native-version-question',{question,actualDialog,memberInstallEvents});
+    const after=state(),active=after.session.collections.activeSession;
+    const currentProfile=after.persistent.profiles[P],inactiveProfile=after.persistent.profiles[previous.profileId];
+    const answerRequestId=request('version_answer');
+    const answerIntentAbsent=['attempt','completion','failed'].every(state=>
+      !fs.existsSync(contained(path.join(input.adapterReceipts,answerRequestId+'.'+state+'.json'))));
+    const answerLedgers=fs.readdirSync(input.adapterReceipts).filter(name=>name.startsWith(answerRequestId));
+    must(question.status === 'held' && question.sourceAdmitted === true
+      && question.reason === 'COLLECTION_DIALOG_PRIVATE_INSTALL_PROFILE_UNVERIFIED'
+      && question.callbackOriginVerified === false && actualDialog?.type === 'question'
+      && actualDialog.id === after.session.notifications.dialogs?.[0]?.id
+      && isDeepStrictEqual(actualDialog.actions,['Cancel','Update all profiles','Update current profile'])
+      && memberInstallEvents.length === 1 && memberInstallEvents[0].hasExplicitProfile === false
+      && memberInstallEvents[0].profileId === null && memberInstallEvents[0].tag === source.tag
+      && isDeepStrictEqual(memberInstallEvents[0].repo,{repository:'nexus',gameId:G,modId:source.modId,fileId:source.fileId})
+      && active?.sessionId === start.sessionId && active.mods['requires_'+source.tag]?.status === 'installing'
+      && after.persistent.mods[G]?.[old.modId]?.archiveId === old.downloadId
+      && currentProfile?.modState?.[old.modId]?.enabled === true
+      && isDeepStrictEqual(inactiveProfile,old.inactiveProfile)
+      && diskProof(old.staged.path).sha256 === previous.payloadSHA256
+      && sha(contained(path.join(input.downloads,source.archiveName))) === source.archiveSHA256
+      && answerIntentAbsent && answerLedgers.length === 0,'FIXTURE_PRIVATE_VERSION_HOLD_UNVERIFIED');
+    note('private-release-native-version-held',{rendererPid:process.pid,stageRequestId,startRequestId:request('start'),
+      sessionId:start.sessionId,answerRequestId,answerIntentAbsent,frontDialogStillPresent:true,
+      oldCurrentEnabled:true,inactiveProfile,oldArchiveId:old.downloadId,selectedArchiveId});
+    return;
+  }
   let settled;
   const settleDeadline = Date.now() + 30000;
   do {
