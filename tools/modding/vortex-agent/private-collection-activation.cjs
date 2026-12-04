@@ -81,13 +81,35 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   if (review.variantMigration === undefined) return null;
   const planned = review.variantMigration;
   need(Array.isArray(planned) && planned.length > 0 && planned.length <= 8 && planned.every(row => row &&
-    Object.keys(row).sort().join(',') === 'files,modId,rollbackProfileId,tag'
-    && validDownloadId(row.rollbackProfileId) && row.rollbackProfileId !== args.profileId), 'VARIANT_PLAN_INVALID');
+    Object.keys(row).every(key=>['files','legacyOwners','modId','rollbackProfileId','rollbackRootId','rollbackTag','tag'].includes(key))
+    && validDownloadId(row.modId) && validDownloadId(row.tag) && row.files && typeof row.files === 'object'
+    && validDownloadId(row.rollbackProfileId) && row.rollbackProfileId !== args.profileId
+    && (row.rollbackRootId === undefined && row.rollbackTag === undefined
+      || validDownloadId(row.rollbackRootId) && validDownloadId(row.rollbackTag))
+    && (row.legacyOwners === undefined || Array.isArray(row.legacyOwners) && row.legacyOwners.length <= 8
+      && row.legacyOwners.every(owner=>owner && Object.keys(owner).sort().join(',') === 'files,modId'))), 'VARIANT_PLAN_INVALID');
   const migrated = new Map(planned.map(row=>[row.tag,row]));
   need(migrated.size === planned.length, 'VARIANT_PLAN_INVALID');
   const newTags = new Set(patchRows.filter(row=>row.status === 'no_reuse').map(row=>row.tag));
   const readState = () => api.getState().persistent;
   const readMods = () => readState().mods[args.gameId];
+  const rollbackRules = new Map(planned.filter(row=>row.rollbackRootId !== undefined).map(row=>{
+    const root = readMods()[row.rollbackRootId];
+    const rules = root?.rules?.filter(rule=>rule.type === 'requires' && !rule.ignored && rule.reference?.tag === row.rollbackTag);
+    need(root?.type === 'collection' && root.state === 'installed' && rules?.length === 1,'VARIANT_ROLLBACK_ROOT_CHANGED');
+    return [row.tag,structuredClone(rules[0])];
+  }));
+  const verifyRollback = (row,mods,profiles) => {
+    const expected = rollbackRules.get(row.tag);
+    if (!expected) return;
+    const root = mods[row.rollbackRootId];
+    const current = root?.rules?.filter(rule=>rule.type === 'requires' && !rule.ignored && rule.reference?.tag === row.rollbackTag);
+    need(root?.type === 'collection' && root.state === 'installed'
+      && profiles[row.rollbackProfileId]?.modState?.[row.rollbackRootId]?.enabled === true
+      && current?.length === 1 && isDeepStrictEqual(current[0],expected)
+      && util.findModByRef(structuredClone(expected.reference),mods,undefined,util.ruleInstallSpec(expected))?.id === row.modId,
+    'VARIANT_ROLLBACK_ROOT_CHANGED');
+  };
   const checkCollision = binding => {
     const mods = readMods();
     const candidates = Object.entries(mods).filter(([,owner])=>owner.archiveId === binding.downloadId);
@@ -98,20 +120,30 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
     }
     const profiles = readState().profiles;
     const rule = rules.find(candidate=>candidate.reference.tag === row.tag);
-    const old = candidates[0]?.[1];
+    const old = mods[row.modId];
     const oldList = old?.attributes?.fileList;
     const newList = rule?.fileList;
-    need(candidates.length === 1 && candidates[0][0] === row.modId
-      && old?.state === 'installed' && old.type !== 'collection'
+    const newSpec = util.ruleInstallSpec(rule);
+    const ids = new Set([row.modId,...(row.legacyOwners ?? []).map(owner=>owner.modId)]);
+    need(candidates.length === 1+(row.legacyOwners?.length ?? 0) && ids.size === candidates.length
+      && candidates.every(([id,owner])=>{
+        const singleton = {[id]:owner};
+        return ids.has(id) && owner.id === id && owner.state === 'installed' && owner.type !== 'collection'
+          && util.findModByRef({id},singleton) === owner
+          && util.findModByRef({id},singleton,undefined,newSpec) === undefined
+          && (id === row.modId || profiles[args.profileId]?.modState?.[id]?.enabled !== true);
+      }), 'VARIANT_COLLISION_CHANGED');
+    need(old?.archiveId === binding.downloadId
       && profiles[args.profileId]?.modState?.[row.modId]?.enabled === true
       && profiles[row.rollbackProfileId]?.gameId === args.gameId
-      && profiles[row.rollbackProfileId].modState?.[row.modId]?.enabled === true
-      && Array.isArray(oldList) && oldList.length > 1 && Array.isArray(newList)
+      && profiles[row.rollbackProfileId].modState?.[row.modId]?.enabled === true, 'VARIANT_COLLISION_CHANGED');
+    if (rollbackRules.has(row.tag)) verifyRollback(row,mods,profiles);
+    else need(Array.isArray(oldList) && oldList.length > 1 && Array.isArray(newList)
       && !isDeepStrictEqual(oldList,newList)
       && isDeepStrictEqual([...oldList].sort((a,b)=>a.path.localeCompare(b.path)),
         [...newList].sort((a,b)=>a.path.localeCompare(b.path)))
       && util.findModByRef(rule.reference,mods,undefined,util.ruleInstallSpec({...rule,fileList:oldList})) === old,
-    'VARIANT_COLLISION_CHANGED');
+    'VARIANT_ROLLBACK_RULE_REQUIRED');
   };
   const selected = bindings.filter(binding=>newTags.has(binding.tag));
   need([...migrated.keys()].every(tag=>selected.some(binding=>binding.tag===tag)), 'VARIANT_PLAN_INVALID');
@@ -121,14 +153,18 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   };
   verifyCollisions();
   const bindingsByTag = new Map(selected.map(row=>[row.tag,row]));
-  const oldReview = {...review,reusedOwners:planned.map(row=>({tag:row.tag,modId:row.modId,files:row.files,
-    archiveId:bindingsByTag.get(row.tag).downloadId}))};
-  const owners = new Map(planned.map(row=>[row.modId,structuredClone(readMods()[row.modId])]));
+  const proofs = planned.flatMap(row=>[row,...(row.legacyOwners ?? [])].map(owner=>({modId:owner.modId,files:owner.files,
+    archiveId:bindingsByTag.get(row.tag).downloadId})));
+  const owners = new Map(proofs.map(row=>[row.modId,structuredClone(readMods()[row.modId])]));
+  need(owners.size === proofs.length && proofs.length <= 20,'VARIANT_PLAN_INVALID');
+  const proofRows = proofs.map((row,index)=>({...row,tag:`retained-${index}`}));
+  const oldReview = {required:proofRows.map(({tag})=>({tag})),reusedOwners:proofRows};
   const proveOld = async () => {
     const proof = await provePrivateReusedOwners(args.stagingPath,oldReview,readMods);
     const verify = () => {
       const mods = readMods();
       need([...owners].every(([id,owner])=>isDeepStrictEqual(mods[id],owner)), 'VARIANT_OWNER_CHANGED');
+      planned.forEach(row=>verifyRollback(row,mods,readState().profiles));
       proof.revalidate();
     };
     verify();

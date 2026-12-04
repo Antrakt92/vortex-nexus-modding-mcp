@@ -736,6 +736,21 @@ if (input.wizardProbe) {
       assert.deepEqual(variants.staged,proof.staged);
       assert.deepEqual(variants.deployed,proof.deployed);
       assert.equal(variants.oldFiles.length,variant.oldFileList.length);
+      if (variant.cloneRequestId) {
+        const evidence = event('private-release-native-rollback-cloned');
+        const prefix = 'local-state/vortex-agent-build/receipts/' + variant.cloneRequestId;
+        const cloneAttempt = read(prefix + '.attempt.json'), cloneCompletion = read(prefix + '.completion.json');
+        assert.ok(receipts.validAttempt(cloneAttempt) && receipts.validCompletion(cloneCompletion,cloneAttempt));
+        assert.equal(cloneCompletion.clonedProfileId,variant.profileId);
+        assert.equal(cloneCompletion.profileActivated,false);
+        assert.equal(evidence.legacyOwner,variant.legacyModId);
+        assert.equal(evidence.selectedArchiveId,proof.selectedArchiveId);
+        assert.equal(evidence.cloned.clonedProfileId,cloneCompletion.clonedProfileId);
+        assert.equal(fixtureFile(evidence.copyProof.path),fixtureFile(evidence.sourceProof.path));
+        assert.notEqual(fs.statSync(evidence.copyProof.path,{bigint:true}).ino,fs.statSync(evidence.sourceProof.path,{bigint:true}).ino);
+        assert.equal(variants.legacyFiles.length,variant.oldFileList.length);
+        for (const old of variants.legacyFiles) assert.equal(fixtureFile(old.path),old.sha256);
+      }
       for (const old of variants.oldFiles) assert.equal(fixtureFile(old.path),old.sha256);
       const oldTarget = variants.oldFiles.find(file=>file.path.replaceAll('\\','/').endsWith(patch.relativePath));
       assert.equal(oldTarget?.sha256,patch.sourceSha256);

@@ -233,7 +233,9 @@ async function main() {
   const privateReuseProbe = privateReuseRecoveryProbe || process.argv.includes('--wizard-private-reuse-probe');
   const privateDialogProbe = process.argv.includes('--wizard-private-dialog-probe');
   const privateStalePatchProbe = process.argv.includes('--wizard-private-stale-patch-probe');
+  const patchVariantWithoutOldList = process.argv.includes('--wizard-private-patch-variant-without-old-list');
   const privatePatchVariantProbe = process.argv.includes('--wizard-private-patch-variant-probe');
+  must(!patchVariantWithoutOldList || privatePatchVariantProbe,'PRIVATE_VARIANT_PROBE_REQUIRED');
   const privateSameRendererProbe = privateDialogProbe || privateStalePatchProbe || privatePatchVariantProbe
     || process.argv.includes('--wizard-private-same-renderer-probe');
   must([privateDialogProbe,privateStalePatchProbe,privatePatchVariantProbe].filter(Boolean).length <= 1,
@@ -479,7 +481,18 @@ async function main() {
         fs.writeFileSync(archivePath, original, {flag:'wx'});
         sameRenderer = {archivePath};
         if (stalePatch) sameRenderer.stalePatch = stalePatch;
-        if (privatePatchVariantProbe) sameRenderer.patchVariant = {oldFileList,fileList,profileId:'patch-variant-rollback'};
+        if (privatePatchVariantProbe) {
+          const archivePath = path.join(path.dirname(input.archive),'legacy-patch-sibling.zip');
+          const note = Buffer.from('Independent legacy fixture ZIP');
+          const legacy = Buffer.concat([original,note]);
+          legacy.writeUInt16LE(note.length,original.length-2);
+          fs.writeFileSync(archivePath,legacy,{flag:'wx'});
+          const cloneRequestId = input.runId+'_variant_clone';
+          sameRenderer.patchVariant = {oldFileList,fileList,legacyArchive:archivePath,legacyModId:'legacy-patch-sibling',
+            cloneRequestId,cloneName:'Patch variant rollback fixture',
+            ...(patchVariantWithoutOldList && {rollbackRootId:'fixture-old-collection',rollbackTag:'fixture-legacy-layout'}),
+            profileId:'mcp-'+sha(JSON.stringify(['native-agent-fixture',cloneRequestId])).slice(0,24)};
+        }
         if (privateDialogProbe) {
           const previousPath = path.join(path.dirname(input.archive),'native-private-previous.zip');
           const previousPayload = Buffer.from('OWN SYNTHETIC PRIVATE COLLECTION PREVIOUS VERSION\n');
@@ -507,7 +520,10 @@ async function main() {
           originalCRC32:stalePatch.sourceCrc32,assetPath:stalePatch.patchPath,assetSHA256:stalePatch.patchSha256,
           targetSHA256:stalePatch.expectedSha256,
         }] : [],...(privatePatchVariantProbe && {variantMigration:[{tag:source.tag,modId:path.basename(archiveName,'.zip'),
-          rollbackProfileId:sameRenderer.patchVariant.profileId,files:Object.fromEntries(files.map(([name,bytes])=>[name,sha(bytes)]))}]})};
+          rollbackProfileId:sameRenderer.patchVariant.profileId,files:Object.fromEntries(files.map(([name,bytes])=>[name,sha(bytes)])),
+          legacyOwners:[{modId:sameRenderer.patchVariant.legacyModId,files:Object.fromEntries(files.map(([name,bytes])=>[name,sha(bytes)]))}],
+          ...(patchVariantWithoutOldList && {rollbackRootId:sameRenderer.patchVariant.rollbackRootId,
+            rollbackTag:sameRenderer.patchVariant.rollbackTag})}]})};
       const reviewBytes = Buffer.from(JSON.stringify(review));
       const trackedReviewSHA256 = sha(reviewBytes);
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});

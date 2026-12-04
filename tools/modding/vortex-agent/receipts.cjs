@@ -3,7 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
-const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install']);
+const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value);
 const dialogIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
@@ -35,6 +35,8 @@ function validParameters(a, operation) {
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'stageRequestId']
     : operation === 'refresh_private_collection_conflicts'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'manifestSHA256']
+    : operation === 'clone_active_cyberpunk_profile'
+    ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','cloneName']
     : operation === 'retire_reviewed_collection'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'expectedRootSHA256', 'keeperSHA256']
     : ['finish_reviewed_private_collection','pause_collection_install'].includes(operation)
@@ -59,6 +61,8 @@ function validParameters(a, operation) {
     && (!requestId(a.stageRequestId) || a.stageRequestId.toLowerCase() === a.requestId.toLowerCase())) return false;
   if (operation === 'refresh_private_collection_conflicts' && !(typeof a.manifestSHA256 === 'string'
     && /^[a-f0-9]{64}$/.test(a.manifestSHA256))) return false;
+  if (operation === 'clone_active_cyberpunk_profile' && !(a.gameId === 'cyberpunk2077' && typeof a.cloneName === 'string'
+    && /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9])?$/.test(a.cloneName))) return false;
   if (operation === 'retire_reviewed_collection' && !(a.gameId === 'cyberpunk2077' && typeof a.modId === 'string'
     && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId)
     && [a.expectedRootSHA256, a.keeperSHA256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)))) return false;
@@ -131,6 +135,12 @@ function validCompletion(value, attempt) {
     && ['modId', 'downloadId', 'trackedReviewSHA256', 'manifestSHA256'].every(key => value[key] === a[key])
     && value.recalculationVerified === true && Number.isSafeInteger(value.count) && value.count >= 0
     && value.hasUnsolvedConflicts === (value.count > 0);
+  if (value.operation === 'clone_active_cyberpunk_profile') return keys(value,[...fields,'clonedProfileId','cloneName',
+    'profileFileCount','profileFilesSHA256','modStateSHA256','profileActivated'])
+    && /^mcp-[a-f0-9]{24}$/.test(value.clonedProfileId ?? '') && value.clonedProfileId !== a.profileId
+    && value.cloneName === a.cloneName && value.profileActivated === false
+    && Number.isSafeInteger(value.profileFileCount) && value.profileFileCount >= 0 && value.profileFileCount <= 2048
+    && [value.profileFilesSHA256,value.modStateSHA256].every(hash=>typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash));
   if (value.operation === 'retire_reviewed_collection') {
     const passed = ['rootRemoved', 'memberModsPreserved', 'memberDownloadsPreserved',
       'profilesPreserved', 'settingsPreserved', 'deploymentManifestPreserved'];

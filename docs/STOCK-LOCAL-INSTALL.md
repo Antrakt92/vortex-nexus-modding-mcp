@@ -304,15 +304,31 @@ remain the same. The old rule still matches the old installed spec. The new
 rule must report `no_reuse` and the selected download must be the one archive
 owned by the old installed record.
 
-The immutable private review can bind the existing owner through
-`variantMigration`. Each row contains `tag`, `modId`, `rollbackProfileId` and
-`files`, the exact SHA-256 map of the full retained staged tree. The old owner
-must be enabled in the target profile and in the distinct rollback profile
-before Start. Verify that the rollback profile retains its original collection
-root and rule bindings. Stock Vortex has a **Profiles → Clone** action that
-copies the profile directory and flags. No general profile-clone operation is
-available through this MCP. The migration fixture uses a prepared rollback
-profile and does not qualify the Clone dialog.
+The immutable private review binds each migrated member through
+`variantMigration`. A row contains `tag`, `modId`, `rollbackProfileId` and
+`files`, the exact relative-path-to-SHA-256 map of the full old staged tree.
+If the same canonical download ID has other installed owners, add
+`legacyOwners` containing `{modId, files}` for every other owner in that
+archive group. Each tree is verified before Start and retained through Done.
+The selected owner must be enabled in the active and rollback profiles. All
+listed legacy siblings must already be disabled in the active profile.
+Set `rollbackRootId` and `rollbackTag` to bind the exact old collection rule
+when the spec differs for reasons other than file-list order, including a
+previous owner without a file list. The old rule must still resolve to the
+specified old owner before and after the migration. The old root must remain
+enabled in the rollback profile.
+
+Call `read_profile_clone_readiness` for the active Cyberpunk profile. An
+ordinary enabled mod with actionable dependency rules can trigger native
+installation when stock sees its copied flags; these owners block the clone.
+
+Use `clone_active_cyberpunk_profile` with the ordinary write context (`gameId`,
+`profileId`, `requestId`, game/staging/download paths and their `filesystemIds`)
+and a unique `cloneName`. It copies the stock profile directory and registers
+one inactive profile with the original flags and features. Verify the returned
+`clonedProfileId` against the fresh profile inventory; use that ID for the
+immutable review. The operation has no profile-switch or deployment step.
+Reconcile its original request before retrying an uncertain clone.
 
 Disable automatic deployment before the migration and keep the game closed.
 Keep the old root and originals for recovery. Disable only the old root in the
@@ -333,8 +349,9 @@ installs or the full AUDIT5 collection.
 
 Run the paired required wizard fixture with
 `--wizard-private-patch-variant-probe`, then run `native-fixture-verify.mjs`
-on its output. The installer uses a synthetic repository identity and an
-ordinary archive in the isolated instance.
+on its output. Append `--wizard-private-patch-variant-without-old-list` for
+the rollback-root-anchored route. Both probes use a synthetic repository
+identity and an ordinary archive in the isolated instance.
 
 ## Verification boundary
 

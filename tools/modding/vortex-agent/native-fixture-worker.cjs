@@ -245,14 +245,49 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
       && state().persistent.profiles[P]?.modState?.[staleOwnerId]?.enabled !== true,
       'FIXTURE_STALE_PATCH_OWNER_INSTALL_UNVERIFIED');
     const attrs = {...fixtureIds,source:'nexus',version:'1.0.0',fileMD5:source.md5,referenceTag:source.tag,
-      patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32},...(patchVariant && {fileList:patchVariant.oldFileList})};
+      patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32},...(patchVariant && !patchVariant.rollbackRootId && {fileList:patchVariant.oldFileList})};
     for (const [key,value] of Object.entries(attrs)) api.store.dispatch(actions.setModAttribute(G,staleOwnerId,key,value));
     if (patchVariant) {
       api.store.dispatch(actions.setAutoDeployment(false));
-      api.store.dispatch(actions.setProfile({id:patchVariant.profileId,gameId:G,name:'Patch variant rollback fixture',
-        modState:{[staleOwnerId]:{enabled:true,enabledTime:1}},lastActivated:0,features:{}}));
+      const legacyArchive = await native(api,'import-downloads',cb=>[[contained(patchVariant.legacyArchive)],values=>cb(null,values),true]);
+      const [legacyArchiveId] = legacyArchive;
+      const legacyOwner = await native(api,'start-install-download', cb => [legacyArchiveId,
+        {allowAutoEnable:false,profileId:P},cb]);
+      must(legacyOwner === patchVariant.legacyModId && legacyArchiveId !== selectedArchiveId,'FIXTURE_LEGACY_OWNER_UNVERIFIED');
+      api.store.dispatch(actions.setModArchiveId(G,legacyOwner,selectedArchiveId));
       await rpc(token,'set_mods_enabled',{...context,requestId:input.runId+'_variant_old_enable',modIds:[staleOwnerId],enabled:true});
       await rpc(token,'deploy_mods',{...context,requestId:input.runId+'_variant_old_deploy'});
+      if (patchVariant.rollbackRootId) {
+        const root = {id:patchVariant.rollbackRootId,state:'installed',type:'collection',
+          installationPath:patchVariant.rollbackRootId,rules:[{type:'requires',
+            reference:{id:staleOwnerId,tag:patchVariant.rollbackTag}}]};
+        api.store.dispatch(actions.addMod(G,root));
+        await rpc(token,'set_mods_enabled',{...context,requestId:input.runId+'_variant_old_root_enable',modIds:[root.id],enabled:true});
+      }
+      const profileDir = contained(path.join(input.userData,G,'profiles',P));
+      fs.mkdirSync(profileDir,{recursive:true});
+      const profileFile = path.join(profileDir,'variant-profile-fixture.txt');
+      fs.writeFileSync(profileFile,'private fixture preference',{flag:'wx'});
+      // Let the stock mod-enabled dependency callback finish before cloning.
+      await new Promise(resolve=>setTimeout(resolve,6500));
+      const quiet = await rpc(token,'read_native_host_activity',{gameId:G,profileId:P});
+      must(quiet.activity.available && quiet.activity.modActivityCount === 0
+        && quiet.activity.otherActivityCount === 0,'FIXTURE_CLONE_HOST_NOT_IDLE');
+      const cloned = await rpc(token,'clone_active_cyberpunk_profile',{...context,
+        requestId:patchVariant.cloneRequestId,cloneName:patchVariant.cloneName});
+      const active = state().persistent.profiles[P], rollback = state().persistent.profiles[patchVariant.profileId];
+      const cloneFile = contained(path.join(input.userData,G,'profiles',patchVariant.profileId,path.basename(profileFile)));
+      const copyProof = diskProof(cloneFile), sourceProof = diskProof(profileFile);
+      must(cloned.clonedProfileId === patchVariant.profileId && cloned.profileActivated === false
+        && rollback.name === patchVariant.cloneName && isDeepStrictEqual(rollback.modState,active.modState)
+        && rollback.modState[staleOwnerId]?.enabled === true && copyProof.sha256 === sourceProof.sha256
+        && copyProof.filesystemId !== sourceProof.filesystemId,'FIXTURE_PROFILE_CLONE_UNVERIFIED');
+      note('private-release-native-rollback-cloned',{cloned,copyProof,sourceProof,legacyOwner,selectedArchiveId});
+      if (patchVariant.rollbackRootId) {
+        must(rollback.modState[patchVariant.rollbackRootId]?.enabled === true,'FIXTURE_CLONE_ROOT_UNVERIFIED');
+        await rpc(token,'set_mods_enabled',{...context,requestId:input.runId+'_variant_old_root_disable',
+          modIds:[patchVariant.rollbackRootId],enabled:false});
+      }
     }
   }
   for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
@@ -302,16 +337,18 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   let variantBaseline;
   if (patchVariant) {
     const mods = state().persistent.mods[G], rule = mods[probe.modId].rules.find(r => r.reference.tag === source.tag);
-    const oldRule = {...rule,fileList:patchVariant.oldFileList};
+    const oldRule = patchVariant.rollbackRootId ? mods[patchVariant.rollbackRootId].rules[0] : {...rule,fileList:patchVariant.oldFileList};
     must(isDeepStrictEqual(rule.fileList,patchVariant.fileList)
       && util.findModByRef(rule.reference,mods,undefined,util.ruleInstallSpec(rule)) === undefined
       && util.findModByRef(oldRule.reference,mods,undefined,util.ruleInstallSpec(oldRule)) === readPatchOwner(),
       'FIXTURE_VARIANT_RULES_NOT_EXCLUSIVE');
     const ready = await rpc(token,'read_private_collection_patch_readiness',{gameId:G,profileId:P,...rootPins,downloadId:stage.downloadId});
     must(ready.status === 'ready' && ready.rows[0]?.status === 'no_reuse','FIXTURE_VARIANT_NOT_READY');
-    const files = patchVariant.oldFileList.map(({path:relative})=>diskProof(contained(path.join(input.stage,readPatchOwner().installationPath,relative))));
-    variantBaseline = {owner:structuredClone(readPatchOwner()),profile:structuredClone(state().persistent.profiles[patchVariant.profileId]),
-      rules:structuredClone(mods[probe.modId].rules),files,oldRule};
+    const captureFiles = owner=>patchVariant.oldFileList.map(({path:relative})=>
+      diskProof(contained(path.join(input.stage,owner.installationPath,relative))));
+    const files = captureFiles(readPatchOwner()), legacyFiles = captureFiles(mods[patchVariant.legacyModId]);
+    variantBaseline = {owner:structuredClone(readPatchOwner()),legacy:structuredClone(mods[patchVariant.legacyModId]),profile:structuredClone(state().persistent.profiles[patchVariant.profileId]),
+      rules:structuredClone(mods[probe.modId].rules),files,legacyFiles,oldRule};
   }
   if (stalePatch && !patchVariant) {
     const members = state().persistent.mods[G];
@@ -472,9 +509,11 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
   if (patchVariant) {
     const now = state(), mods = now.persistent.mods[G], [rule] = mods[probe.modId].rules;
     must(member.modId !== staleOwnerId && isDeepStrictEqual(readPatchOwner(),variantBaseline.owner)
+      && isDeepStrictEqual(mods[patchVariant.legacyModId],variantBaseline.legacy)
+      && now.persistent.profiles[P].modState[patchVariant.legacyModId]?.enabled !== true
       && isDeepStrictEqual(now.persistent.profiles[patchVariant.profileId],variantBaseline.profile)
       && isDeepStrictEqual(mods[probe.modId].rules,variantBaseline.rules)
-      && variantBaseline.files.every(file=>{
+      && [...variantBaseline.files,...variantBaseline.legacyFiles].every(file=>{
         const observed = diskProof(file.path);
         return observed.sha256 === file.sha256 && observed.filesystemId === file.filesystemId;
       })
@@ -483,7 +522,7 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
       && now.persistent.profiles[P].modState[member.modId]?.enabled === true
       && now.persistent.profiles[P].modState[staleOwnerId]?.enabled !== true,'FIXTURE_VARIANT_MIGRATION_UNVERIFIED');
     note('private-release-native-variant-verified',{staleOwnerId,newOwnerId:member.modId,selectedArchiveId,staged,deployed,
-      oldFiles:variantBaseline.files,rollbackProfile:variantBaseline.profile.id});
+      oldFiles:variantBaseline.files,legacyFiles:variantBaseline.legacyFiles,rollbackProfile:variantBaseline.profile.id});
   }
   must(conflicts.recalculationVerified === true && conflicts.count === 0 && staged.sha256 === expectedSHA
     && staged.sha256 === deployed.sha256 && staged.filesystemId === deployed.filesystemId

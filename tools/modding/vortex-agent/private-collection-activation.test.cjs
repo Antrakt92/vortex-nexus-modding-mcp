@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const {isDeepStrictEqual} = require('node:util');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -566,7 +567,10 @@ test('patch variant admission requires one exact canonical owner, rollback profi
     patchRows:[{tag:'member',status:'no_reuse'}],
   };
   const bindings = [{tag:'member',downloadId:'canonical'}];
-  const util = {ruleInstallSpec:rule=>rule.fileList,findModByRef:(_,mods)=>mods.old};
+  const util = {ruleInstallSpec:rule=>rule.fileList,findModByRef:(ref,mods,_,spec)=>{
+    const candidate = mods[ref.id ?? 'old'];
+    return spec === undefined || isDeepStrictEqual(candidate?.attributes?.fileList,spec) ? candidate : undefined;
+  }};
   const admission = await provePrivateVariantMigration(api,args,prepared,bindings,util);
   assert.deepEqual(admission.ownerIds,['old']);
   admission.verifyRetained();
