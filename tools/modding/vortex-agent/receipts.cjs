@@ -3,7 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
-const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts']);
+const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value);
 const dialogIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
@@ -15,12 +15,16 @@ function at(value) {
 }
 const keys = (value, allowed) => object(value) && Object.keys(value).every(k => allowed.includes(k));
 const common = ['protocol', 'receiptVersion', 'requestId', 'operation', 'gameId', 'profileId', 'at'];
+const privateDialogPins = ['modId','archiveId','startRequestId','trackedReviewSHA256','sessionId',
+  'dialogId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint','action'];
 function validParameters(a, operation) {
   if (!operations.has(operation)) return false;
   const allowed = operation === 'respond_native_dialog'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','dialogId','fingerprint','action']
     : operation === 'advance_collection_update_prompt'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','oldModId','collectionId','collectionSlug','revisionNumber','action']
+    : operation === 'respond_private_collection_dialog'
+    ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds', ...privateDialogPins]
     : operation === 'respond_collection_dialog'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber', 'dialogId', 'action']
     : operation === 'advance_collection_wizard'
@@ -28,18 +32,21 @@ function validParameters(a, operation) {
     : operation === 'stage_reviewed_collection'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'trackedReviewSHA256', 'releaseBaseline']
     : operation === 'start_reviewed_private_collection'
-    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256']
+    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'stageRequestId']
     : operation === 'refresh_private_collection_conflicts'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'manifestSHA256']
-    : operation === 'finish_reviewed_private_collection'
-    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'startRequestId', 'sessionId']
+    : operation === 'retire_reviewed_collection'
+    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'expectedRootSHA256', 'keeperSHA256']
+    : ['finish_reviewed_private_collection','pause_collection_install'].includes(operation)
+    ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'startRequestId', 'sessionId',
+      ...(operation === 'finish_reviewed_private_collection' ? ['reuseReviewSHA256'] : [])]
     : ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modIds', 'enabled', 'downloadId', 'size', 'sha256', 'archivePath', 'nexusModId', 'nexusFileId', 'reuseOnly'];
   if (!keys(a, allowed)
     || !id(a.gameId) || !id(a.profileId) || !requestId(a.requestId)) return false;
   if (!['gamePath', 'stagingPath', 'downloadPath'].every(k => typeof a[k] === 'string' && path.isAbsolute(a[k])
     && typeof a.filesystemIds?.[k] === 'string' && /^\d+:\d+$/.test(a.filesystemIds[k]))) return false;
   if (!keys(a.filesystemIds, ['gamePath', 'stagingPath', 'downloadPath'])) return false;
-  if (['stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts'].includes(operation) && !(a.gameId === 'cyberpunk2077'
+  if (['stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'pause_collection_install'].includes(operation) && !(a.gameId === 'cyberpunk2077'
     && typeof a.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId)
     && typeof a.trackedReviewSHA256 === 'string' && /^[a-f0-9]{64}$/.test(a.trackedReviewSHA256))) return false;
   if (operation === 'stage_reviewed_collection' && a.releaseBaseline !== undefined) {
@@ -47,11 +54,19 @@ function validParameters(a, operation) {
     if (!keys(a.releaseBaseline, pins) || !pins.every(key => typeof a.releaseBaseline[key] === 'string'
       && /^[a-f0-9]{64}$/.test(a.releaseBaseline[key]))) return false;
   }
-  if (['start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts'].includes(operation) && !validDownloadId(a.downloadId)) return false;
+  if (['start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'pause_collection_install'].includes(operation) && !validDownloadId(a.downloadId)) return false;
+  if (operation === 'start_reviewed_private_collection' && a.stageRequestId !== undefined
+    && (!requestId(a.stageRequestId) || a.stageRequestId.toLowerCase() === a.requestId.toLowerCase())) return false;
   if (operation === 'refresh_private_collection_conflicts' && !(typeof a.manifestSHA256 === 'string'
     && /^[a-f0-9]{64}$/.test(a.manifestSHA256))) return false;
-  if (operation === 'finish_reviewed_private_collection' && (!requestId(a.startRequestId)
+  if (operation === 'retire_reviewed_collection' && !(a.gameId === 'cyberpunk2077' && typeof a.modId === 'string'
+    && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId)
+    && [a.expectedRootSHA256, a.keeperSHA256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)))) return false;
+  if (['finish_reviewed_private_collection','pause_collection_install'].includes(operation) && (!requestId(a.startRequestId)
     || a.startRequestId === a.requestId || !dialogIdentity(a.sessionId))) return false;
+  if (operation === 'finish_reviewed_private_collection' && a.reuseReviewSHA256 !== undefined
+    && (typeof a.reuseReviewSHA256 !== 'string' || !/^[a-f0-9]{64}$/.test(a.reuseReviewSHA256)
+      || a.reuseReviewSHA256 === a.trackedReviewSHA256)) return false;
   if (operation === 'respond_native_dialog' && !(dialogIdentity(a.dialogId)
     && typeof a.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(a.fingerprint)
     && ['ignore_dependencies','update_current_profile'].includes(a.action))) return false;
@@ -60,6 +75,12 @@ function validParameters(a, operation) {
     && (a.trackedReviewSHA256 === undefined || (typeof a.trackedReviewSHA256 === 'string'
       && /^[a-f0-9]{64}$/.test(a.trackedReviewSHA256) && a.action !== 'finish_without_optionals'))
     && ['install_now', 'done', 'finish_without_optionals'].includes(a.action))) return false;
+  if (operation === 'respond_private_collection_dialog' && !(a.gameId === 'cyberpunk2077' && a.action === 'update_current_profile'
+    && [a.modId,a.archiveId,a.dialogId,a.oldModId].every(id)
+    && [a.sessionId,a.memberKey,a.downloadId].every(dialogIdentity) && a.archiveId !== a.downloadId
+    && requestId(a.startRequestId) && a.startRequestId.toLowerCase() !== a.requestId.toLowerCase()
+    && [a.trackedReviewSHA256,a.fingerprint].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))
+    && [a.nexusModId,a.nexusFileId].every(value => Number.isSafeInteger(value) && value > 0))) return false;
   if (operation === 'respond_collection_dialog' && !(a.gameId === 'cyberpunk2077' && id(a.modId) && id(a.archiveId) && id(a.dialogId)
     && ['collectionId', 'revisionId', 'revisionNumber'].every(key => Number.isSafeInteger(a[key]) && a[key] > 0)
     && a.action === 'update_current_profile')) return false;
@@ -99,8 +120,9 @@ function validCompletion(value, attempt) {
     && value.enabled === false && value.installedRecordVerified === true
     && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified >= 1 && value.payloadFilesVerified <= 4096;
   if (value.operation === 'start_reviewed_private_collection') return keys(value, [...fields, 'modId', 'downloadId',
-    'trackedReviewSHA256', 'sessionId', 'started', 'rejectedUnaddressableVote', 'requiredCount', 'installationCompleted'])
+    'trackedReviewSHA256', 'sessionId', 'started', 'rejectedUnaddressableVote', 'requiredCount', 'installationCompleted', 'stageRequestId'])
     && value.modId === a.modId && value.downloadId === a.downloadId && value.trackedReviewSHA256 === a.trackedReviewSHA256
+    && value.stageRequestId === a.stageRequestId
     && dialogIdentity(value.sessionId) && value.started === true && value.rejectedUnaddressableVote === true
     && value.installationCompleted === false && Number.isSafeInteger(value.requiredCount)
     && value.requiredCount >= 1 && value.requiredCount <= 512;
@@ -109,9 +131,24 @@ function validCompletion(value, attempt) {
     && ['modId', 'downloadId', 'trackedReviewSHA256', 'manifestSHA256'].every(key => value[key] === a[key])
     && value.recalculationVerified === true && Number.isSafeInteger(value.count) && value.count >= 0
     && value.hasUnsolvedConflicts === (value.count > 0);
+  if (value.operation === 'retire_reviewed_collection') {
+    const passed = ['rootRemoved', 'memberModsPreserved', 'memberDownloadsPreserved',
+      'profilesPreserved', 'settingsPreserved', 'deploymentManifestPreserved'];
+    return keys(value, [...fields, 'modId', 'expectedRootSHA256', 'keeperSHA256', 'rootArchiveRemoved', ...passed])
+      && ['modId', 'expectedRootSHA256', 'keeperSHA256'].every(key => value[key] === a[key])
+      && passed.every(key => value[key] === true) && typeof value.rootArchiveRemoved === 'boolean';
+  }
+  if (value.operation === 'pause_collection_install') return keys(value, [...fields, 'modId', 'downloadId',
+    'trackedReviewSHA256', 'sessionId', 'startRequestId', 'paused', 'nativeSessionRetained', 'installationCompleted',
+    'protectedStatePreserved', 'deploymentManifestPreserved', 'pauseCountBefore', 'pauseCountAfter'])
+    && ['modId','downloadId','trackedReviewSHA256','sessionId','startRequestId'].every(key => value[key] === a[key])
+    && value.paused === true && value.nativeSessionRetained === true && value.installationCompleted === false
+    && value.protectedStatePreserved === true && value.deploymentManifestPreserved === true
+    && Number.isSafeInteger(value.pauseCountBefore) && value.pauseCountBefore >= 0
+    && Number.isSafeInteger(value.pauseCountAfter) && value.pauseCountAfter === value.pauseCountBefore + 1;
   if (value.operation === 'finish_reviewed_private_collection') return keys(value, [...fields, 'modId', 'downloadId',
-    'trackedReviewSHA256', 'sessionId', 'transition', 'nativeTransitionVerified'])
-    && ['modId', 'downloadId', 'trackedReviewSHA256', 'sessionId'].every(k => value[k] === a[k])
+    'trackedReviewSHA256', 'sessionId', 'transition', 'nativeTransitionVerified', 'reuseReviewSHA256'])
+    && ['modId', 'downloadId', 'trackedReviewSHA256', 'sessionId', 'reuseReviewSHA256'].every(k => value[k] === a[k])
     && value.transition === 'finished' && value.nativeTransitionVerified === true;
   if (value.operation === 'respond_native_dialog') return keys(value,[...fields,'schema','action','dialogId','nativeDialogDismissalVerified','remember','abortOnly','callbackOriginVerified','targetArchiveIdentityVerified','installationCompleted','dialogDismissalOnly'])
     && value.schema === 'native-dialog-response/1' && value.action === a.action && value.dialogId === a.dialogId
@@ -124,6 +161,9 @@ function validCompletion(value, attempt) {
   if (value.operation === 'advance_collection_update_prompt') return keys(value,[...fields,'oldModId','collectionId','collectionSlug','revisionNumber','action','nativePromptDismissalVerified','installationCompleted'])
     && ['oldModId','collectionId','collectionSlug','revisionNumber','action'].every(key=>value[key] === a[key])
     && value.nativePromptDismissalVerified === true && value.installationCompleted === false;
+  if (value.operation === 'respond_private_collection_dialog') return keys(value,[...fields,...privateDialogPins,'nativeDialogDismissalVerified','installationCompleted'])
+    && privateDialogPins.every(key => value[key] === a[key])
+    && value.nativeDialogDismissalVerified === true && value.installationCompleted === false;
   if (value.operation === 'respond_collection_dialog') return keys(value, [...fields, 'modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber', 'dialogId', 'action', 'sessionId', 'memberKey', 'downloadId', 'oldModIds', 'nativeDialogDismissalVerified', 'installationCompleted'])
     && ['modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber', 'dialogId', 'action'].every(key => value[key] === a[key])
     && ['sessionId', 'memberKey', 'downloadId'].every(key => dialogIdentity(value[key]))

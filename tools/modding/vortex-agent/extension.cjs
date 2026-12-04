@@ -1,15 +1,19 @@
 'use strict';
 const http = require('node:http');
+const { isDeepStrictEqual } = require('node:util');
 const { McpServer } = require('@modelcontextprotocol/server');
 const { NodeStreamableHTTPServerTransport, localhostHostValidation, localhostOriginValidation } = require('@modelcontextprotocol/node');
 const { z } = require('zod');
 const { actions, selectors, util, log } = require('@nexusmods/vortex-api');
 const control = require('./vortexControl');
-const { createOperations, safe } = require('./guard.cjs');
+const { context, createOperations, safe } = require('./guard.cjs');
 const { getCollectionWizardController } = require('./collection-wizard-controller.cjs');
 const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
+const { pauseCollectionInstall } = require('./private-collection-pause.cjs');
+const { createPrivateCollectionRetirement } = require('./private-collection-retirement.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
-const { createPrivateCollectionStart, preparePrivateCollectionActivation, finishPrivateCollection } = require('./private-collection-activation.cjs');
+const { createPrivateCollectionStart, preparePrivateCollectionActivation, privateFinishControl, matchesPrivateOrigin,
+  finishPrivateCollection, readPrivateCollectionPatchTargets } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
@@ -18,6 +22,8 @@ const { proveTrackedDownloads } = require('./collection-wizard-tracked.cjs');
 const { createCollectionDialogController } = require('./collection-dialog-controller.cjs');
 const { getCollectionUpdatePromptController } = require('./collection-update-prompt.cjs');
 const dialogControllers = new WeakMap();
+const privateDialogs = new WeakMap();
+const privateDialogEpochs = new WeakMap();
 const privateStarts = new WeakMap();
 const privateBindings = new WeakMap();
 const conflictWitnesses = new WeakMap();
@@ -25,13 +31,53 @@ function initializePrivateCollectionActivation(context) {
   const witness = createConflictRefreshWitness(context);
   if (witness) conflictWitnesses.set(context.api, witness);
   const voteGuard = createPrivateCollectionVoteGuard(context);
-  if (voteGuard) privateStarts.set(context.api, createPrivateCollectionStart(context.api, selectors, voteGuard));
+  if (voteGuard) privateStarts.set(context.api, createPrivateCollectionStart(context.api, selectors, voteGuard, { util }));
 }
 function collectionControllers(api) {
   const wizard = getCollectionWizardController(api, { selectors, util });
   if (!dialogControllers.has(api)) dialogControllers.set(api, createCollectionDialogController(api, { selectors, util, getBinding: () => wizard.dialogBinding() }));
+  const lazyPrivateAdmission = () => {
+    let admission;
+    const invoke = () => (admission ??= createWizardHostAdmission(api,util,{requiredBundledWizard:true}))();
+    invoke.revalidate = proof => {
+      if (!admission) throw Error('COLLECTION_DIALOG_PRIVATE_ADMISSION_UNAVAILABLE');
+      return admission.revalidate(proof);
+    };
+    return invoke;
+  };
+  if (!privateDialogs.has(api)) privateDialogs.set(api,createCollectionDialogController(api, {
+    selectors,util,
+    admit:lazyPrivateAdmission(),
+    admitRead:lazyPrivateAdmission(),
+    getBinding() {
+      const observed = privateDialogEpochs.get(api), state = api.getState();
+      const active = state.session?.collections?.activeSession;
+      if (!observed || typeof active?.sessionId !== 'string'
+        || !observed.matchesActiveSession(active) || !matchesPrivateOrigin(state,selectors,observed.args))
+        throw Error('COLLECTION_DIALOG_PRIVATE_START_EPOCH_UNAVAILABLE');
+      const {gameId,profileId,modId,downloadId,requestId,trackedReviewSHA256} = observed.args;
+      return {gameId,profileId,modId,archiveId:downloadId,startRequestId:requestId,trackedReviewSHA256,
+        sessionId:active.sessionId,epochReady:true,invalidated:false};
+    },
+    authorizePrivateTarget(binding,target,rawMember) {
+      const active = privateBindings.get(api);
+      if (!active?.committed || active.requestId !== binding.startRequestId || active.sessionId !== binding.sessionId)
+        throw Error('COLLECTION_DIALOG_PRIVATE_START_NOT_COMMITTED');
+      const tag = target.memberKey.startsWith('requires_') ? target.memberKey.slice('requires_'.length) : '';
+      const planned = active.plan.bindings.find(row => row.tag === tag);
+      const rule = active.plan.rules.get(tag);
+      if (!planned || planned.modId !== target.nexusModId || planned.fileId !== target.nexusFileId
+        || planned.downloadId !== target.downloadId || !rule
+        || !isDeepStrictEqual(JSON.parse(JSON.stringify(rawMember.rule)),rule))
+        throw Error('COLLECTION_DIALOG_PRIVATE_MEMBER_UNREVIEWED');
+      if (!isDeepStrictEqual(api.getState().persistent?.mods?.[binding.gameId]?.[binding.modId]?.rules,active.prepared.rules))
+        throw Error('COLLECTION_DIALOG_PRIVATE_RULES_CHANGED');
+      active.prepared.verifyFiles();
+      active.plan.revalidateMember(tag);
+    },
+  }));
   const updatePrompt = getCollectionUpdatePromptController(api, { selectors, util });
-  return { wizard, dialog: dialogControllers.get(api), updatePrompt };
+  return { wizard, dialog: dialogControllers.get(api), privateDialog:privateDialogs.get(api), updatePrompt };
 }
 const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
@@ -46,27 +92,38 @@ const { publicErrorCode } = require('./serialization.cjs');
 const { localInstallAdmission } = require('./local-install-binding.cjs');
 const { validInstallDiagnostics, PHASES, STATES, REASONS, WAITS, METRICS } = require('./install-diagnostics.cjs');
 function register(server, api, options = {}) {
-  const { wizard, dialog, updatePrompt } = collectionControllers(api);
+  const { wizard, dialog, privateDialog, updatePrompt } = collectionControllers(api);
   const credentials = options.credentials || [];
   const catalog = catalogFromDisk(util);
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
-  const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, updatePrompt,
+  const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, privateDialog, updatePrompt,
+    privateCollectionRetire: (...args) => createPrivateCollectionRetirement(api, selectors, util,
+      createWizardHostAdmission(api, util, { requiredBundledWizard: true }))(...args),
     privateCollectionStage: (...args) => createPrivateCollectionStage(api,
       createWizardHostAdmission(api, util, { requiredBundledWizard: true }), undefined,
-      input => readCollectionReleaseState(api, selectors, input))(...args),
+      input => readCollectionReleaseState(api, selectors, input),
+      (input, downloadId) => privateStarts.get(api)?.observeStage(input, downloadId))(...args),
     privateCollectionStart: async (args, effect, beforeCompletion, proveArchive, onRelease) => {
       const start = privateStarts.get(api);
       if (!start) throw Error('COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
+      start.assertAvailable(args);
       const admit = createWizardHostAdmission(api, util, { requiredBundledWizard: true });
-      const prepared = await preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive);
+      const prepared = await preparePrivateCollectionActivation(api, selectors, args, admit, proveArchive, undefined, util);
       const { rules } = prepared;
       const byTag = new Map(rules.map(rule => [rule.reference.tag, JSON.parse(JSON.stringify(rule))]));
       const originals = await proveTrackedDownloads({ rules, readState: () => api.getState(), selectors, util,
         pins: prepared.targets, proveArchive });
       const verify = prepared.validate;
       prepared.validate = () => { verify(); originals.revalidate(); };
-      const result = await start(args, prepared, effect, beforeCompletion, onRelease);
+      const epoch = {args,matchesActiveSession: active => start.matchesActiveSession(args.requestId,active.sessionId,active)};
+      privateDialogEpochs.set(api,epoch);
+      let result;
+      try { result = await start(args, prepared, effect, beforeCompletion, onRelease); }
+      catch (error) { if (privateDialogEpochs.get(api) === epoch) privateDialogEpochs.delete(api); throw error; }
       privateBindings.set(api, { ...args, ...result, prepared, committed: false,
+        matchesActiveSession: active => start.matchesActiveSession(args.requestId, result.sessionId, active),
+        postprocessVerified: () => start.hasPostprocessWitness(args.requestId, result.sessionId),
+        doneControlReady: () => Boolean(privateFinishControl(api, util, args).button),
         plan: { ...originals, rules: byTag, augmentedRules: byTag, patches: prepared.review.patches } });
       return result;
     },
@@ -80,7 +137,14 @@ function register(server, api, options = {}) {
         throw Error('COLLECTION_WIZARD_PRIVATE_FINISH_START_BINDING_REQUIRED');
       return finishPrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion, onRelease);
     },
-    privateCollectionFinishCommitted: () => privateBindings.delete(api),
+    privateCollectionFinishCommitted: () => {privateBindings.delete(api);privateDialogEpochs.delete(api);},
+    privateCollectionPause: (args, effect, beforeCompletion, onRelease) =>
+      pauseCollectionInstall(api, selectors, util, args, privateBindings.get(api), effect, beforeCompletion, onRelease),
+    privateCollectionPauseCommitted: args => {
+      if (privateBindings.get(api)?.requestId === args.startRequestId) {
+        privateBindings.delete(api);privateDialogEpochs.delete(api);
+      }
+    },
     refreshPrivateCollectionConflicts: (args, effect, beforeCompletion, onRelease) =>
       refreshPrivateCollectionConflicts(api, selectors, args,
         createWizardHostAdmission(api, util, { requiredBundledWizard: true }),
@@ -100,7 +164,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const status = z.strictObject({ protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
@@ -114,7 +178,16 @@ function register(server, api, options = {}) {
     revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     action: z.enum(['install_now', 'done', 'finish_without_optionals', 'update_current_profile', 'download_update', 'cancel', 'ignore_dependencies']).optional(), transition: z.enum(['started', 'finished']).optional(),
     nativeTransitionVerified: z.literal(true).optional(),
-    trackedReviewSHA256: pins.sha256.optional(),
+    trackedReviewSHA256: pins.sha256.optional(), reuseReviewSHA256: pins.sha256.optional(),
+    expectedRootSHA256: pins.sha256.optional(), keeperSHA256: pins.sha256.optional(),
+    rootRemoved: z.literal(true).optional(), rootArchiveRemoved: z.boolean().optional(),
+    memberModsPreserved: z.literal(true).optional(), memberDownloadsPreserved: z.literal(true).optional(),
+    profilesPreserved: z.literal(true).optional(), settingsPreserved: z.literal(true).optional(),
+    deploymentManifestPreserved: z.literal(true).optional(),
+    startRequestId: id.optional(), stageRequestId: id.optional(),
+    paused: z.literal(true).optional(), nativeSessionRetained: z.literal(true).optional(),
+    protectedStatePreserved: z.literal(true).optional(),
+    pauseCountBefore: z.number().int().nonnegative().optional(), pauseCountAfter: z.number().int().positive().optional(),
     manifestSHA256: pins.sha256.optional(), count: z.number().int().nonnegative().optional(),
     hasUnsolvedConflicts: z.boolean().optional(), recalculationVerified: z.literal(true).optional(),
     gameId: id.optional(), profileId: id.optional(), dialogId: id.optional(), sessionId: z.string().min(1).max(512).optional(),
@@ -123,6 +196,8 @@ function register(server, api, options = {}) {
     schema: z.literal('native-dialog-response/1').optional(),
     status: z.literal('complete').optional(),
     fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    nexusModId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+    nexusFileId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     remember: z.literal(false).optional(), abortOnly: z.boolean().optional(),
     callbackOriginVerified: z.literal(false).optional(), targetArchiveIdentityVerified: z.literal(false).optional(),
     dialogDismissalOnly: z.literal(true).optional(),
@@ -199,28 +274,70 @@ function register(server, api, options = {}) {
     args => readCollectionReleaseState(api, selectors, args), false,
     'Read the active Cyberpunk profile, enabled flags, record digests and allowlisted stored ordering metadata in a single Vortex state read. No game files, conflict rescan or native effects. Pair with independent disk evidence.');
   add('diagnose_collection_install', {gameId: id, profileId: id, collectionModId: z.string().min(1).max(512).optional(),
-    limit: z.number().int().min(1).max(100).default(50)}, args => diagnoseCollectionInstall(api, selectors, args), false,
-    'Explain the active collection install using one Vortex metadata snapshot. Optionally pin the local collection mod ID. Reports exact native member states, required members with missing or disabled owners, front dialog and known renderer prompts, and which read to call next. No actions, completion claim or game file verification.');
+    limit: z.number().int().min(1).max(100).default(50)},
+    args => diagnoseCollectionInstall(api, selectors, args, undefined, privateBindings.get(api)), false,
+    'Explain the active collection install using one Vortex metadata snapshot. Optionally pin the local collection mod ID. Reports member states, missing or disabled required owners, tracked archive mismatches for the current reviewed private Start, front dialog and known renderer prompts. No actions, completion claim or game file verification.');
   add('wait_for_collection_activity', { gameId: id, profileId: id,
     afterCursor: pins.sha256.optional(), timeoutMs: z.number().int().min(1).max(15000).default(12000) },
     (args, signal) => waitForCollectionActivity(api, selectors, args, signal), false,
     'Read a bounded collection progress and front native-dialog queue and renderer marker snapshot, or wait for its change using afterCursor. Collection counters, stall, queue and modal markers are observational. Read the dedicated wizard or update prompt before responding. Read the exact native dialog and reconcile original request IDs before any guarded response or retry. No profile switch, dialog response or deployment proof.');
   add('read_collection_wizard', {}, () => wizard.readiness(), false,
     'Read source-admitted collection wizard readiness and exact collection identity. No action, installation or deployment proof.');
+  add('retire_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    expectedRootSHA256: pins.sha256, keeperSHA256: pins.sha256 }, operations.retire_reviewed_collection, true,
+    'Remove one exact obsolete disabled private Cyberpunk collection root in stock Vortex 2.11.0 using the native Remove collection prompt. Preserves member mods and downloads. Can remove the root archive after matching the verified keeper. Requires explicit authorization, root fingerprints and a durable request ID.');
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     trackedReviewSHA256: pins.sha256,
     releaseBaseline:z.strictObject({candidateSHA256:pins.sha256,manifestSHA256:pins.sha256,
-      stateSHA256:pins.sha256}).optional() }, operations.stage_reviewed_collection, true,
+      stateSHA256:pins.sha256}).optional() }, async args => {
+    const result = await operations.stage_reviewed_collection(args);
+    privateStarts.get(api)?.commitStage(args, result);
+    return result;
+  }, true,
     'Install one reviewed private collection ZIP as a disabled root on admitted stock Vortex 2.11.0. The ZIP lives at collection-inbox/<modId>.zip in the adapter build workspace. Requires the exact tracked review digest. Releases no members and performs no deployment.');
   add('start_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256 },
+    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, stageRequestId: write.requestId.optional() },
     operations.start_reviewed_private_collection, true,
-    'Start the stock required installer for one staged private Cyberpunk collection on an admitted fresh Vortex 2.11.0 process. Pins the exact local root, tracked originals, review, profile and filesystem. Success verifies session start only. Reconcile effects and verify installation, native Done and deployed bytes separately.');
+    'Start the stock required installer for one staged private Cyberpunk collection on admitted Vortex 2.11.0. Supply stageRequestId only when read_private_collection_start verifies the original same-renderer Install Now query. Without it, use the reviewed fresh renderer. Success proves session start only.');
+  add('read_private_collection_patch_readiness', {gameId:z.literal('cyberpunk2077'),profileId:id,
+    modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),downloadId:z.string().min(1).max(512),
+    trackedReviewSHA256:pins.sha256}, async args => {
+    const active = context(api,selectors);
+    if (active.gameId !== args.gameId || active.profileId !== args.profileId || !active.stagingPath
+      || !active.filesystemIds.stagingPath) throw Error('COLLECTION_WIZARD_PRIVATE_PATCH_PREFLIGHT_CONTEXT_CHANGED');
+    const admit = createWizardHostAdmission(api,util,{requiredBundledWizard:true});
+    const report = await readPrivateCollectionPatchTargets(api,selectors,{...active,...args},admit,util);
+    if (!isDeepStrictEqual(context(api,selectors),active)) throw Error('COLLECTION_WIZARD_PRIVATE_PATCH_PREFLIGHT_CONTEXT_CHANGED');
+    return {...args,...report};
+  },false,'Read exact staged postimages for owners stock Vortex may reuse in one reviewed private collection. Reports stale or unverifiable patch targets before Start.');
+  add('read_private_collection_start', {gameId:z.literal('cyberpunk2077'), profileId:id,
+    modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), downloadId:z.string().min(1).max(512),
+    trackedReviewSHA256:pins.sha256, stageRequestId:write.requestId}, async args => {
+    const start = privateStarts.get(api);
+    let status = start?.stagedStatus(args) ?? 'unavailable';
+    if (status === 'ready') {
+      try {
+        const admit = createWizardHostAdmission(api, util, {requiredBundledWizard:true});
+        const proof = await admit();
+        if (proof.hostVersion !== '2.11.0') status = 'source_unavailable';
+        else {
+          admit.revalidate(proof);
+          status = start.stagedStatus(args);
+        }
+      } catch (_) { status = 'source_unavailable'; }
+    }
+    return {...args,status,nativeEffects:false};
+  }, false, 'Read same-renderer private Install Now readiness for the exact completed Stage request. Pending is observational. Restart required means the current renderer does not have a verified query. Performs no action.');
+  add('pause_collection_install', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256,
+    startRequestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/), sessionId: z.string().min(1).max(512) },
+    operations.pause_collection_install, true,
+    'Pause one settled private collection session from its exact original Start in the current renderer. Verifies the stock paused transition and preserves member mods, downloads, profiles, settings and manifest. Does not finish installation or restart Vortex.');
   add('finish_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256,
-    startRequestId: write.requestId, sessionId: z.string().min(1).max(512) },
+    startRequestId: write.requestId, sessionId: z.string().min(1).max(512), reuseReviewSHA256: pins.sha256.optional() },
     operations.finish_reviewed_private_collection, true,
-    'Confirm native Done for the exact private collection started in this host generation. Requires every selected native member and reviewed staged patch output. Verifies terminal native history. Verify deployed bytes separately.');
+    'Confirm native Done for the exact private collection started in this host generation. Optional reuseReviewSHA256 adds independently reviewed staged owner evidence for exact archive mismatches after native postprocessing. All original recipe and archive pins still apply. Verifies terminal native history. Verify deployed bytes separately.');
   add('refresh_private_collection_conflicts', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, manifestSHA256: pins.sha256 },
     operations.refresh_private_collection_conflicts, true,
@@ -246,6 +363,15 @@ function register(server, api, options = {}) {
     revisionNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     action: z.literal('update_current_profile') }, operations.respond_collection_dialog, true,
     'Answer only one exact stock previous-version collection question with Update current profile and remember=false. Requires source admission, retained observed lifecycle epoch, exact identities and unique requestId. Verifies dialog dismissal only, never installation, callback origin, target archive identity or deployment. Reconcile uncertain effects before retry.');
+  add('read_private_collection_dialog', {}, () => privateDialog.readiness(), false,
+    'Read one stock previous-version question joined to the original committed private Start and its tracked member. Returns a fingerprint and exact member, download and old owner identities only for an unambiguous single native install. Callback origin is not exposed by stock Vortex.');
+  add('respond_private_collection_dialog', {...write, modId:id, archiveId:id, dialogId:id,
+    startRequestId:write.requestId, trackedReviewSHA256:pins.sha256, sessionId:z.string().min(1).max(512),
+    memberKey:z.string().min(1).max(512), downloadId:z.string().min(1).max(512), oldModId:id,
+    nexusModId:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    nexusFileId:z.number().int().positive().max(Number.MAX_SAFE_INTEGER), fingerprint:pins.sha256,
+    action:z.literal('update_current_profile')}, operations.respond_private_collection_dialog, true,
+    'Answer one exact bound private collection previous-version question using Update current profile and remember=false. Supply the verified scope, member, Nexus file, download, old owner and fingerprint. Confirms dismissal only. Reconcile uncertain effects using the same request ID.');
   add('list_dialogs', {}, () => dialogs(api));
   add('read_native_dialog', {gameId:id,profileId:id}, operations.read_native_dialog, false,
     'Observe the current first stock installation question, including when other questions are queued. Returns a fresh fingerprint and typed Cancel, Ignore dependencies or Update current profile actions. Does not establish callback origin, archive identity or installation completion.');

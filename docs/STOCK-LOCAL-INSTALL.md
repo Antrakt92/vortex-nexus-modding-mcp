@@ -263,6 +263,38 @@ hardlinks and restoration of original files and identities. The fixture
 closed normally. The ordinary active profile, mod projection, process
 cohort and deployment manifest were preserved.
 
+## When a collection would reuse stale patched files
+
+Run `read_private_collection_patch_readiness` for the exact staged private
+root and its review digest before Start. A `stale` row identifies the matched
+installed owner, its archive ID, the destination and the expected SHA-256.
+`isolated_clean_install_required` means the reviewed collection needs to be
+tested from a clean instance before any replacement is considered.
+
+Stock Vortex 2.11.0 skips installing dependencies that already match their
+reference and install specification. The patch specification describes the
+original CRC, so new patch bytes can produce a different destination without
+invalidating the match. The binary patch worker runs during installation on
+the pristine original. A forced reinstall of the same archive can trigger the
+native replacement or variant flow even under a different archive name.
+Depending on the native selection, Vortex can remove the old owner or disable
+colliding owners in the target profile. `install_local_archive` covers own
+local packages with different provenance and refuses tracked Nexus originals.
+
+For a clean verification, use a separate Vortex instance with separate user
+data, staging, downloads and deployment directories. Profiles in one instance
+share installed records and staged bytes. Import the verified original from
+the exact reviewed Nexus file and SHA-256, with no matching installed owner in
+the isolated instance. Verify the review digest, run the private collection
+Start and Done, and compare the staged and deployed destinations against the
+reviewed target hashes. Keep the existing instance and its owner as rollback
+inputs. Any later migration of that owner must account for its consumers,
+profile flags, rules and rollback separately from the clean verification.
+
+Run the paired 2.11.0 [required wizard fixture](BACKGROUND-COLLECTION-WIZARD.md#official-vortex-2110)
+with `--wizard-private-stale-patch-probe` to check the held report and the
+separate refusal of a direct Start request. Both use a synthetic package.
+
 ## Verification boundary
 
 On 2026-11-03, an isolated instance of official Vortex 2.9.1 passed:

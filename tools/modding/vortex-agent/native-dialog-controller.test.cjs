@@ -3,10 +3,10 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const {createNativeDialogController}=require('./native-dialog-controller.cjs'),{QUESTION_TEXT}=require('./collection-dialog-policy.cjs');
 const DEPENDENCY_TEXT="You're updating a mod that others depend upon and the update doesn't seem to be compatible (according to the dependency information). If you continue we have to disable these dependencies, otherwise you'll continually get warnings about it.";
 function dialog(family='dependency',id='first'){return{id,type:'question',title:family==='dependency'?'Updating may break dependencies':'Existing mod',defaultAction:undefined,content:{text:family==='dependency'?DEPENDENCY_TEXT:QUESTION_TEXT,options:{wrap:true},checkboxes:[{id:'remember',value:false,text:'Remember my choice'}]},actions:family==='dependency'?['Cancel','Ignore']:['Cancel','Update all profiles','Update current profile']};}
-function fixture({queue=[dialog()],close,admit}={}){let clock=100,globalHeld=false,readCalls=0;const state={persistent:{profiles:{profile:{gameId:'game'}}},settings:{profiles:{nextProfileId:'profile'}},session:{notifications:{dialogs:queue}}},calls=[],scopeCalls=[];
+function fixture({queue=[dialog()],close,admit,onRead}={}){let clock=100,globalHeld=false,readCalls=0;const state={persistent:{profiles:{profile:{gameId:'game'}}},settings:{profiles:{nextProfileId:'profile'}},session:{notifications:{dialogs:queue}}},calls=[],scopeCalls=[];
  const api={getState:()=>state,closeDialog(id,label,input){calls.push({id,label,input});if(close)return close(state,id,label,input);state.session.notifications.dialogs=state.session.notifications.dialogs.filter(d=>d.id!==id);}};
  const selectors={activeGameId:()=> 'game',activeProfileId:()=> 'profile'};
- const controller=createNativeDialogController(api,{selectors,now:()=>clock,sleep:async ms=>{clock+=ms;},transitionTimeoutMs:10,pollMs:1,assertRead:()=>{readCalls++;},async assertRespond(a,ctx,scope){scopeCalls.push(scope);assert.equal(ctx,'owned');if(globalHeld&&!scope.abortOnly)throw Error('GLOBAL_UNRESOLVED');if(admit)await admit(state,a,scope,scopeCalls.length);}});
+ const controller=createNativeDialogController(api,{selectors,now:()=>clock,sleep:async ms=>{clock+=ms;},transitionTimeoutMs:10,pollMs:1,assertRead:()=>{readCalls++;return onRead?.(state,readCalls);},async assertRespond(a,ctx,scope){scopeCalls.push(scope);assert.equal(ctx,'owned');if(globalHeld&&!scope.abortOnly)throw Error('GLOBAL_UNRESOLVED');if(admit)await admit(state,a,scope,scopeCalls.length);}});
  return{controller,api,state,selectors,calls,scopeCalls,get readCalls(){return readCalls;},held(){globalHeld=true;},tick(ms){clock+=ms;},async read(){return controller.read({gameId:'game',profileId:'profile'});},args(r,action){return{gameId:'game',profileId:'profile',dialogId:r.dialogId,fingerprint:r.fingerprint,action};}};
 }
 test('reads only actual front among three and offers typed safe choices, never all-profiles',async()=>{const f=fixture({queue:[dialog(),dialog('version','second'),dialog('dependency','third')]});const r=await f.read();assert.equal(r.queueSize,3);assert.deepEqual(r.eligibleActions,['cancel','ignore_dependencies']);assert.equal(r.callbackOriginVerified,false);assert.equal(r.targetArchiveIdentityVerified,false);assert.equal(r.dialogDismissalOnly,true);
@@ -37,6 +37,23 @@ test('dismissal accepts a new follow-up ahead of the retained queue',async()=>{
 });
 
 test('empty queue does not create a usable observed target',async()=>{const f=fixture({queue:[]}),r=await f.read();assert.equal(r.status,'empty');assert.deepEqual(r.eligibleActions,[]);assert.equal(f.calls.length,0);});
+
+test('read tolerates new tail questions while holding the exact front and existing tail order', async () => {
+  const f = fixture({queue: [dialog(), dialog('version', 'tail')], onRead(state, n) {
+    if (n === 2) state.session.notifications.dialogs.push(dialog('version', 'new-tail'));
+  }});
+  const ready = await f.read();
+  assert.equal(ready.dialogId, 'first');
+  assert.equal(ready.queueSize, 3);
+  assert.equal((await f.controller.respond(f.args(ready, 'cancel'), 'owned')).nativeDialogDismissalVerified, true);
+  assert.deepEqual(f.state.session.notifications.dialogs.map(row => row.id), ['tail', 'new-tail']);
+
+  const changed = fixture({queue: [dialog(), dialog('version', 'tail')], onRead(state, n) {
+    if (n === 2) state.session.notifications.dialogs.unshift(dialog('version', 'new-front'));
+  }});
+  await assert.rejects(changed.read(), /READ_CHANGED/);
+  assert.equal(changed.calls.length, 0);
+});
 
 test('dismissal retains questions queued during admission',async()=>{
  const later=dialog('version','queued-during-admission');

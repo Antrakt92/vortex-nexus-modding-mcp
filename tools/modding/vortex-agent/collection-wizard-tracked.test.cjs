@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { fixtureDirectory } = require('./test-fixture-directory.cjs');
-const { trackedDownloadReadiness, verifyTrackedSession, readTrackedReview, reviewedTrackedPins, proveStagedReview } = require('./collection-wizard-tracked.cjs');
+const { trackedDownloadReadiness, verifyTrackedSession, readTrackedReview, reviewedTrackedPins, proveStagedReview,
+  proveTrackedPatchTargets } = require('./collection-wizard-tracked.cjs');
 
 function fixture() {
   const gameId = 'cyberpunk2077', hash = 'a'.repeat(32);
@@ -145,8 +146,30 @@ function sessionFixture() {
   const member = { type: 'requires', status: 'installed', rule, modId: 'installed-owner' };
   const session = { totalRequired: 1, totalOptional: 0, mods: { ['requires_' + tag]: member } };
   const mods = { 'installed-owner': { state: 'installed', archiveId: 'exact' } };
-  return { member, augmented, session, mods, verify: complete => verifyTrackedSession(session, plan, mods, { complete }) };
+  return { member, augmented, session, mods, plan, verify: complete => verifyTrackedSession(session, plan, mods, { complete }) };
 }
+
+test('patch targets use one owner snapshot per proof and keep file and owner checks', async t => {
+  const f = sessionFixture();
+  const stage = fixtureDirectory(t, path.join(require('./paths.cjs').workspace, 'local-state', 'vortex-agent-tests'), 'tracked-targets-');
+  const ownerId = f.member.modId;
+  f.mods[ownerId].installationPath = 'patch-owner';
+  fs.mkdirSync(path.join(stage, 'patch-owner'));
+  f.plan.patches = ['one.txt', 'two.txt'].map(destination => {
+    fs.writeFileSync(path.join(stage, 'patch-owner', destination), destination);
+    return {tag:f.member.rule.reference.tag, destination, targetSHA256:createHash('sha256').update(destination).digest('hex')};
+  });
+  let reads = 0;
+  const revalidate = await proveTrackedPatchTargets(stage, f.session, f.plan, () => {reads++; return f.mods;});
+  assert.equal(reads, 1);
+  revalidate();
+  assert.equal(reads, 2);
+  f.mods[ownerId].installationPath = 'changed-owner';
+  assert.throws(revalidate, /TRACKED_REVIEW_OWNER_PATH_CHANGED/);
+  f.mods[ownerId].installationPath = 'patch-owner';
+  fs.writeFileSync(path.join(stage, 'patch-owner', 'two.txt'), 'modified');
+  assert.throws(revalidate, /TRACKED_REVIEW_STAGED_CHANGED/);
+});
 
 test('requires an exact installed archive owner before finishing a tracked session', () => {
   const f = sessionFixture();

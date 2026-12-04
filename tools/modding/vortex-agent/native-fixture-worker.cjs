@@ -119,6 +119,7 @@ function verifyPlanClientSources() {
     && Object.keys(pins).length > 0 && Object.keys(pins).length <= 64, 'FIXTURE_CLIENT_SOURCE_SCOPE');
   const entry = input.wizardProbe?.releaseCaptureProbe ? 'collect-release-state.mjs' : 'session.mjs';
   const seen = new Set(), pending = [entry];
+  if (input.wizardProbe?.privateStage?.reuse?.recoverAfterRefusal) pending.push('prepare-reuse-review.mjs');
   while (pending.length) {
     const relative = pending.pop(); if (seen.has(relative)) continue;
     must(/^[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/.test(relative) && pins[relative], 'FIXTURE_CLIENT_SOURCE_SCOPE');
@@ -167,7 +168,7 @@ function native(api, name, args) {
     try { must(api.events.emit(name, ...args(cb)), 'NO_NATIVE_LISTENER_' + name); } catch (err) { reject(err); }
   }), 'NATIVE_EVENT_TIMEOUT_' + name);
 }
-function rpc(token, name, args = {}, acceptedToolErrors = []) {
+function rpc(token, name, args = {}, acceptedToolErrors = [], requireStructuredResult = false) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
     const req = http.request('http://127.0.0.1:3702/mcp', { method: 'POST', headers: {
@@ -185,7 +186,12 @@ function rpc(token, name, args = {}, acceptedToolErrors = []) {
             const refused = JSON.parse(resultText)?.error;
             must(acceptedToolErrors.includes(refused), 'FIXTURE_TOOL_ERROR_' + name + '_' + resultText);
             resolve({ refused });
-          } else resolve(JSON.parse(resultText));
+          } else {
+            const result = JSON.parse(resultText);
+            must(!requireStructuredResult || isDeepStrictEqual(payload.result.structuredContent,result),
+              'FIXTURE_TOOL_STRUCTURED_RESULT_UNVERIFIED_' + name);
+            resolve(result);
+          }
         } catch (err) { reject(err); }
       });
     });
@@ -198,6 +204,257 @@ module.exports = context => {
   context.once(() => { setTimeout(() => { void run(context.api); }, 3000); });
   return true;
 };
+function fixtureRepository(api, source, boundary) {
+  let lookups = 0;
+  must(typeof api.registerRepositoryLookup === 'function', 'FIXTURE_REPOSITORY_LOOKUP_UNAVAILABLE');
+  api.registerRepositoryLookup('nexus',true, async reference => {
+    boundary();
+    must(reference.repository === 'nexus' && reference.gameId === G
+      && String(reference.modId) === String(source.modId) && String(reference.fileId) === String(source.fileId),
+      'FIXTURE_UNREVIEWED_REPOSITORY_LOOKUP');
+    lookups++;
+    return [{key:'isolated-fixture-original',value:{gameId:G,domainName:G,fileName:source.archiveName,
+      fileMD5:source.md5,fileSizeBytes:source.archiveBytes,fileVersion:'1.0.0',
+      sourceURI:'https://fixture.invalid/locally-installed',details:{modId:String(source.modId),fileId:String(source.fileId)}}}];
+  });
+  return () => lookups;
+}
+
+async function sameRendererPrivateProbe(api, token, health, boundary, note) {
+  const {privateStage:probe,members:[expectedMember]} = input.wizardProbe;
+  const {archivePath,previous,stalePatch} = probe.sameRenderer, source = probe.lifecycle;
+  const state = () => api.getState(), context = Object.fromEntries(
+    ['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'].map(key=>[key,health[key]]));
+  must(sha(contained(archivePath)) === source.archiveSHA256 && state().session.collections.activeSession === undefined,
+    'FIXTURE_SAME_RENDERER_INPUT_CHANGED');
+  const [selectedArchiveId] = await native(api,'import-downloads',cb=>[[archivePath],values=>cb(null,values),true]);
+  await wait(()=>state().persistent.downloads.files[selectedArchiveId]?.state === 'finished','FIXTURE_SAME_RENDERER_IMPORT_TIMEOUT');
+  const original = state().persistent.downloads.files[selectedArchiveId];
+  must(original.localPath === source.archiveName && original.size === source.archiveBytes && original.fileMD5 === source.md5
+    && sha(contained(path.join(input.downloads,original.localPath))) === source.archiveSHA256,
+    'FIXTURE_SAME_RENDERER_ARCHIVE_UNVERIFIED');
+  const fixtureIds = {modId:source.modId,fileId:source.fileId};
+  let staleOwnerId;
+  if (stalePatch) {
+    // Install the pristine bytes through the fixture's native installer, then seed
+    // the same metadata stock would retain after applying an older patch from
+    // that original. The actual staged bytes must differ from the new postimage.
+    staleOwnerId = await native(api,'start-install-download', cb => [selectedArchiveId,
+      {allowAutoEnable:false,profileId:P},cb]);
+    must(state().persistent.mods[G]?.[staleOwnerId]?.archiveId === selectedArchiveId
+      && state().persistent.profiles[P]?.modState?.[staleOwnerId]?.enabled !== true,
+      'FIXTURE_STALE_PATCH_OWNER_INSTALL_UNVERIFIED');
+    const attrs = {...fixtureIds,source:'nexus',version:'1.0.0',fileMD5:source.md5,referenceTag:source.tag,
+      patches:{[stalePatch.relativePath]:stalePatch.sourceCrc32}};
+    for (const [key,value] of Object.entries(attrs)) api.store.dispatch(actions.setModAttribute(G,staleOwnerId,key,value));
+  }
+  for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
+    'nexus.ids':{...fixtureIds,gameId:G},meta:{domainName:G,details:fixtureIds}}))
+    api.store.dispatch(actions.setDownloadModInfo(selectedArchiveId,key,value));
+  const lookups = fixtureRepository(api,source,boundary);
+  const request = suffix => input.runId + '_same_renderer_' + suffix;
+  const memberInstallEvents=[];
+  if(previous)api.onAsync('will-install-mod',async(gameId,archiveId,modId,info)=>{
+    if(gameId!==G||archiveId!==selectedArchiveId)return;
+    const ref=info?.modReference,repo=ref?.repo;
+    memberInstallEvents.push({gameId,archiveId,modId,hasExplicitProfile:Object.hasOwn(info??{},'profileId'),
+      profileId:info?.profileId??null,tag:ref?.tag??null,repo:repo&&{
+        repository:repo.repository,gameId:repo.gameId,modId:Number(repo.modId),fileId:Number(repo.fileId),
+      }});
+  });
+  let old;
+  if (previous) {
+    const installed = await rpc(token,'install_local_archive',{...context,requestId:request('old_install'),
+      archivePath:previous.archivePath,size:previous.archiveBytes,sha256:previous.archiveSHA256});
+    const {modId,downloadId} = installed;
+    must(installed.installedRecordVerified === true && installed.enabled === false
+      && state().persistent.mods[G]?.[modId]?.archiveId === downloadId,'FIXTURE_PRIVATE_PREVIOUS_INSTALL_UNVERIFIED');
+    const installedPath = state().persistent.mods[G][modId].installationPath;
+    const staged = diskProof(contained(path.join(input.stage,installedPath,expectedMember.payloadPath)));
+    must(staged.sha256 === previous.payloadSHA256,'FIXTURE_PRIVATE_PREVIOUS_BYTES_DIFFERS');
+    // Both mod payloads are installed by stock Vortex. Only the local fixture's
+    // synthetic Nexus identifiers are seeded, like the tracked member above.
+    for (const [key,value] of Object.entries({modId:source.modId,fileId:source.fileId-1,newestFileId:source.fileId,version:'0.9.0'}))
+      api.store.dispatch(actions.setModAttribute(G,modId,key,value));
+    const inactiveProfile = {id:previous.profileId,gameId:G,name:'PRIVATE previous fixture profile',
+      modState:{[modId]:{enabled:true,enabledTime:1}},lastActivated:0,features:{}};
+    api.store.dispatch(actions.setProfile(inactiveProfile));
+    await rpc(token,'set_mods_enabled',{...context,requestId:request('old_enable'),modIds:[modId],enabled:true});
+    must(state().persistent.profiles[P]?.modState?.[modId]?.enabled === true
+      && state().persistent.profiles[previous.profileId]?.modState?.[modId]?.enabled === true,
+    'FIXTURE_PRIVATE_PREVIOUS_PROFILES_UNVERIFIED');
+    old={modId,downloadId,staged,installRequestId:request('old_install'),enableRequestId:request('old_enable'),
+      inactiveProfile:structuredClone(state().persistent.profiles[previous.profileId])};
+    note('private-release-native-previous-owner',{...old,fileId:source.fileId-1,selectedArchiveId});
+  }
+  const rootPins = {modId:probe.modId,trackedReviewSHA256:probe.trackedReviewSHA256};
+  const stage = await rpc(token,'stage_reviewed_collection',{...context,...rootPins,requestId:request('stage')});
+  must(stage.enabled === false && stage.modId === probe.modId && state().session.collections.activeSession === undefined,
+    'FIXTURE_SAME_RENDERER_STAGE_UNVERIFIED');
+  if (stalePatch) {
+    const members = state().persistent.mods[G];
+    const rule = members[probe.modId].rules.find(rule => rule.reference.tag === source.tag);
+    const owner = members[staleOwnerId];
+    must(rule?.type === 'requires' && owner?.state === 'installed' && owner.archiveId === selectedArchiveId
+      && util.findModByRef(rule.reference,members,undefined,util.ruleInstallSpec(rule)) === owner,
+      'FIXTURE_STALE_PATCH_NATIVE_MATCH_UNVERIFIED');
+    const staged = diskProof(contained(path.join(input.stage,owner.installationPath,stalePatch.relativePath)));
+    const deployed = contained(path.join(input.game,stalePatch.relativePath));
+    must(staged.sha256 === stalePatch.sourceSha256 && !fs.existsSync(deployed), 'FIXTURE_STALE_PATCH_INPUT_UNVERIFIED');
+    const before = structuredClone({mods:members,profiles:state().persistent.profiles,downloads:state().persistent.downloads.files});
+    const report = await rpc(token,'read_private_collection_patch_readiness',
+      {gameId:G,profileId:P,...rootPins,downloadId:stage.downloadId});
+    const expected = {tag:source.tag,ownerId:staleOwnerId,archiveId:selectedArchiveId,
+      destination:stalePatch.relativePath,targetSHA256:stalePatch.expectedSha256,status:'stale'};
+    const startRequestId = request('start');
+    must(report.status === 'held' && report.nativeEffects === false && report.blockingTargets === 1
+      && report.remediation === 'isolated_clean_install_required' && report.rows?.length === 1
+      && Object.entries(expected).every(([key,value]) => report.rows[0][key] === value)
+      && state().session.collections.activeSession === undefined
+      && !fs.readdirSync(input.adapterReceipts).some(name => name.startsWith(startRequestId))
+      && isDeepStrictEqual(before,{mods:state().persistent.mods[G],profiles:state().persistent.profiles,downloads:state().persistent.downloads.files})
+      && isDeepStrictEqual(staged,diskProof(staged.path)) && !fs.existsSync(deployed), 'FIXTURE_STALE_PATCH_HOLD_UNVERIFIED');
+    // Verify the mutation's own check independently of the read-only stop.
+    const directRequestId = request('direct_refusal');
+    const refusalCode = 'COLLECTION_WIZARD_PRIVATE_PATCH_TARGETS_HELD';
+    const refused = await rpc(token,'start_reviewed_private_collection',{...context,...rootPins,downloadId:stage.downloadId,
+      stageRequestId:request('stage'),requestId:directRequestId},[refusalCode]);
+    const direct = await rpc(token,'reconcile_operation',{requestId:directRequestId});
+    must(refused.refused === refusalCode && direct.failure?.errorCode === refusalCode
+      && direct.failure.effectsMayHaveOccurred === false && direct.interlock === null && direct.completion === null
+      && state().session.collections.activeSession === undefined
+      && isDeepStrictEqual(before,{mods:state().persistent.mods[G],profiles:state().persistent.profiles,downloads:state().persistent.downloads.files})
+      && isDeepStrictEqual(staged,diskProof(staged.path)) && !fs.existsSync(deployed), 'FIXTURE_STALE_PATCH_DIRECT_GUARD_UNVERIFIED');
+    note('private-release-native-stale-patch-held',{report,staged,rendererPid:process.pid,
+      stageRequestId:request('stage'),startRequestId,directRequestId,nativeMatcherSelectedOwner:staleOwnerId,
+      rootDownloadId:stage.downloadId});
+    return;
+  }
+  const readinessArgs = {gameId:G,profileId:P,...rootPins,downloadId:stage.downloadId,stageRequestId:request('stage')};
+  const readinessDeadline = Date.now() + 15000;
+  let readiness;
+  for (;;) {
+    readiness = await rpc(token,'read_private_collection_start',readinessArgs);
+    must(readiness.nativeEffects === false && Object.keys(readinessArgs).every(key=>readiness[key]===readinessArgs[key]),
+      'FIXTURE_SAME_RENDERER_READINESS_SCOPE_CHANGED');
+    if (readiness.status === 'ready') break;
+    must(readiness.status === 'pending' && Date.now() < readinessDeadline,
+      'FIXTURE_SAME_RENDERER_READINESS_' + readiness.status + '_' + readiness.reason);
+    await new Promise(resolve=>setTimeout(resolve,200));
+  }
+  const {stageRequestId,gameId,profileId,...origin} = readinessArgs;
+  const start = await rpc(token,'start_reviewed_private_collection',{...context,...origin,stageRequestId,requestId:request('start')});
+  must(start.stageRequestId === stageRequestId && start.started === true, 'FIXTURE_SAME_RENDERER_START_UNVERIFIED');
+  note('private-release-same-renderer-start-verified',{rendererPid:process.pid, readiness,
+    stageRequestId,requestId:request('start'),sessionId:start.sessionId});
+  if (old) {
+    const readyDeadline = Date.now()+15000;
+    let question, observed;
+    do {
+      question = await rpc(token,'read_private_collection_dialog',{});
+      observed = state().session.notifications.dialogs?.[0];
+      if (observed && question.reason === 'COLLECTION_DIALOG_PRIVATE_INSTALL_PROFILE_UNVERIFIED') break;
+      await new Promise(resolve=>setTimeout(resolve,200));
+    } while (Date.now() < readyDeadline);
+    const actualDialog=observed&&{id:observed.id,type:observed.type,title:observed.title,actions:observed.actions};
+    note('private-release-native-version-question',{question,actualDialog,memberInstallEvents});
+    const after=state(),active=after.session.collections.activeSession;
+    const currentProfile=after.persistent.profiles[P],inactiveProfile=after.persistent.profiles[previous.profileId];
+    const answerRequestId=request('version_answer');
+    const answerIntentAbsent=['attempt','completion','failed'].every(state=>
+      !fs.existsSync(contained(path.join(input.adapterReceipts,answerRequestId+'.'+state+'.json'))));
+    const answerLedgers=fs.readdirSync(input.adapterReceipts).filter(name=>name.startsWith(answerRequestId));
+    must(question.status === 'held' && question.sourceAdmitted === true
+      && question.reason === 'COLLECTION_DIALOG_PRIVATE_INSTALL_PROFILE_UNVERIFIED'
+      && question.callbackOriginVerified === false && actualDialog?.type === 'question'
+      && actualDialog.id === after.session.notifications.dialogs?.[0]?.id
+      && isDeepStrictEqual(actualDialog.actions,['Cancel','Update all profiles','Update current profile'])
+      && memberInstallEvents.length === 1 && memberInstallEvents[0].hasExplicitProfile === false
+      && memberInstallEvents[0].profileId === null && memberInstallEvents[0].tag === source.tag
+      && isDeepStrictEqual(memberInstallEvents[0].repo,{repository:'nexus',gameId:G,modId:source.modId,fileId:source.fileId})
+      && active?.sessionId === start.sessionId && active.mods['requires_'+source.tag]?.status === 'installing'
+      && after.persistent.mods[G]?.[old.modId]?.archiveId === old.downloadId
+      && currentProfile?.modState?.[old.modId]?.enabled === true
+      && isDeepStrictEqual(inactiveProfile,old.inactiveProfile)
+      && diskProof(old.staged.path).sha256 === previous.payloadSHA256
+      && sha(contained(path.join(input.downloads,source.archiveName))) === source.archiveSHA256
+      && answerIntentAbsent && answerLedgers.length === 0,'FIXTURE_PRIVATE_VERSION_HOLD_UNVERIFIED');
+    note('private-release-native-version-held',{rendererPid:process.pid,stageRequestId,startRequestId:request('start'),
+      sessionId:start.sessionId,answerRequestId,answerIntentAbsent,frontDialogStillPresent:true,
+      oldCurrentEnabled:true,inactiveProfile,oldArchiveId:old.downloadId,selectedArchiveId});
+    return;
+  }
+  let settled;
+  const settleDeadline = Date.now() + 30000;
+  do {
+    settled = await rpc(token,'diagnose_collection_install',{gameId,profileId,collectionModId:probe.modId});
+    if (settled.privateReview?.postprocessVerified === true && settled.renderer?.prompts?.done === true) break;
+    await new Promise(resolve=>setTimeout(resolve,250));
+  } while (Date.now() < settleDeadline);
+  const active = state().session.collections.activeSession;
+  const member = active?.mods?.['requires_' + source.tag];
+  const installed = state().persistent.mods[G]?.[member?.modId];
+  must(lookups() > 0 && settled.privateReview?.postprocessVerified === true && active?.sessionId === start.sessionId
+    && member?.status === 'installed' && installed?.archiveId === selectedArchiveId, 'FIXTURE_SAME_RENDERER_MEMBER_UNVERIFIED');
+  const {inspect} = require('./collection-wizard-dom.cjs');
+  const observeDone = expectedTarget => {
+    const {candidate,...view} = inspect(document,{t:(...args)=>api.translate(...args)});
+    const modal = document.querySelector('#install-finished-dialog');
+    const styleChain = [];
+    for (let node=modal; node && styleChain.length<12; node=node.parentElement) {
+      const style = document.defaultView.getComputedStyle(node);
+      styleChain.push({tag:node.tagName,id:node.id,classes:node.getAttribute('class'),display:style.display,
+        opacity:style.opacity,visibility:style.visibility,hidden:node.hidden,ariaHidden:node.getAttribute('aria-hidden'),
+        rectangles:node.getClientRects().length});
+    }
+    return {view,hasCandidate:Boolean(candidate),styleChain,
+      ...(expectedTarget && {clickedExactCandidate:candidate?.element === expectedTarget})};
+  };
+  const firstView = observeDone();
+  const rootOwner = state().persistent.mods[G][probe.modId];
+  const expectedControl = {expectedName:util.renderModName(rootOwner,{version:false}),
+    expectedRevision:rootOwner.attributes?.version ?? '0'};
+  note('private-release-same-renderer-early-done',{firstView,doneControlReady:settled.privateReview.doneControlReady,...expectedControl});
+  must(settled.privateReview.doneControlReady === false && firstView.view.reason === 'wizard_not_visible'
+    && firstView.styleChain[0]?.opacity === '0','FIXTURE_SAME_RENDERER_FINISH_FADE_NOT_OBSERVED');
+  // Dispatch immediately through MCP; production waits for the actual enabled
+  // control. The fixture observes that click without steering the renderer.
+  let clickedView, clickCount = 0;
+  const observeClick = event => {
+    if (event.target?.closest?.('#install-finished-dialog')) {
+      clickCount++;
+      clickedView = observeDone(event.target.closest('button'));
+    }
+  };
+  document.addEventListener('click',observeClick,true);
+  let finish;
+  try {
+    finish = await rpc(token,'finish_reviewed_private_collection',{...context,...origin,requestId:request('finish'),
+      sessionId:start.sessionId,startRequestId:request('start')},[],true);
+  } finally { document.removeEventListener('click',observeClick,true); }
+  note('private-release-same-renderer-finish-control',{clickedView,clickCount,...expectedControl});
+  must(clickCount === 1 && clickedView?.clickedExactCandidate === true && clickedView.view.phase === 'finish'
+    && clickedView.view.buttons?.length === 1 && clickedView.view.buttons[0].action === 'done'
+    && clickedView.styleChain[0]?.opacity !== '0', 'FIXTURE_SAME_RENDERER_VISIBLE_FINISH_NOT_OBSERVED');
+  must(finish.nativeTransitionVerified === true && finish.sessionId === start.sessionId
+    && state().session.collections.activeSession === undefined
+    && state().session.collections.sessionHistory?.[start.sessionId]?.mods?.['requires_' + source.tag]?.modId === member.modId,
+    'FIXTURE_SAME_RENDERER_FINISH_UNVERIFIED');
+  await rpc(token,'deploy_mods',{...context,requestId:request('deploy')});
+  const manifestSHA256 = sha(contained(path.join(input.game,'vortex.deployment.json')));
+  const conflicts = await rpc(token,'refresh_private_collection_conflicts',{...context,...origin,requestId:request('conflicts'),manifestSHA256});
+  const staged = diskProof(contained(path.join(input.stage,installed.installationPath,expectedMember.payloadPath)));
+  const deployed = diskProof(contained(path.join(input.game,expectedMember.payloadPath)));
+  must(conflicts.recalculationVerified === true && conflicts.count === 0 && staged.sha256 === expectedMember.payloadSha256
+    && staged.sha256 === deployed.sha256 && staged.filesystemId === deployed.filesystemId
+    && staged.links >= 2 && deployed.links >= 2,
+    'FIXTURE_SAME_RENDERER_DEPLOYMENT_UNVERIFIED');
+  note('private-release-same-renderer-verified',{rendererPid:process.pid, readiness,
+    requests:Object.fromEntries(['stage','start','finish','deploy','conflicts'].map(step=>[step,request(step)])),
+    sessionId:start.sessionId, memberModId:member.modId, selectedArchiveId, fixtureLookups:lookups(),
+    manifestSHA256, staged,deployed});
+}
+
 async function requiredWizardProbe(api, token, health, boundary, note) {
   boundary();
   const probe = input.wizardProbe, state = () => api.getState();
@@ -214,6 +471,10 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
   api.store.dispatch({ type: 'SET_USER_INFO', payload: { userId: user.memberId, name: user.name } });
   const version = await util.getGame(G).getInstalledVersion(selectors.discoveryByGame(state(), G));
   must(typeof version === 'string' && version !== '0.0.0' && version.length > 0, 'WIZARD_PROBE_VERSION_UNAVAILABLE');
+  if (probe.privateStage?.sameRenderer) {
+    await sameRendererPrivateProbe(api,token,health,boundary,note);
+    return;
+  }
   const ids = { collectionId: 1000000001, revisionId: 1000000002, revisionNumber: 1,
     collectionSlug: 'offline-required-vortex-fixture' };
   const collectionInfo = { id: ids.collectionId, slug: ids.collectionSlug, name: probe.collectionName ?? 'Private Required Wizard Fixture',
@@ -426,26 +687,46 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
   if (probe.releaseCaptureProbe) {
     boundary();
     const privateProbe = probe.privateStage;
-    if (privateProbe?.lifecycle) {
-      const source = privateProbe.lifecycle;
+    if (privateProbe?.lifecycle || privateProbe?.retirement) {
+      const source = privateProbe.lifecycle || privateProbe.retirement;
       const member = state().persistent.mods[G][verifiedMembers[0].memberModId];
-      const file = state().persistent.downloads.files[member.archiveId];
+      let originalArchiveId = member.archiveId;
+      if (privateProbe.reuse) {
+        const historical = state().persistent.downloads.files[member.archiveId];
+        must(historical?.state === 'finished'
+          && sha(contained(path.join(input.downloads,historical.localPath))) === privateProbe.reuse.historicalSHA256
+          && sha(contained(privateProbe.reuse.archivePath)) === source.archiveSHA256
+          && privateProbe.reuse.historicalSHA256 !== source.archiveSHA256, 'FIXTURE_REUSE_INPUTS_UNVERIFIED');
+        [originalArchiveId] = await native(api, 'import-downloads', cb => [
+          [privateProbe.reuse.archivePath], values => cb(null, values), true,
+        ]);
+        await wait(() => state().persistent.downloads.files[originalArchiveId]?.state === 'finished',
+          'FIXTURE_REUSE_CANONICAL_IMPORT_TIMEOUT');
+        must(originalArchiveId && originalArchiveId !== member.archiveId, 'FIXTURE_REUSE_ARCHIVES_NOT_DISTINCT');
+        // Model the historical collection's prior reference to this owner. Native
+        // installation already bound its real archiveId; retain that identity.
+        api.store.dispatch(actions.setModAttribute(G,member.id,'referenceTag',source.tag));
+      }
+      const file = state().persistent.downloads.files[originalArchiveId];
       must(file?.state === 'finished' && file.size === source.archiveBytes && file.fileMD5 === source.md5
         && sha(contained(path.join(input.downloads,file.localPath))) === source.archiveSHA256
         && file.localPath === source.archiveName, 'FIXTURE_PRIVATE_ORIGINAL_UNVERIFIED');
       const fixtureIds = {modId:source.modId,fileId:source.fileId};
       for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
         'nexus.ids':{...fixtureIds,gameId:G},meta:{domainName:G,details:fixtureIds}}))
-        api.store.dispatch(actions.setDownloadModInfo(member.archiveId,key,value));
-      for (const [key,value] of Object.entries({...fixtureIds,fileMD5:source.md5,source:'nexus'}))
+        api.store.dispatch(actions.setDownloadModInfo(originalArchiveId,key,value));
+      for (const [key,value] of Object.entries({...fixtureIds,...(!privateProbe.reuse ? {fileMD5:source.md5} : {}),source:'nexus'}))
         api.store.dispatch(actions.setModAttribute(G,member.id,key,value));
-      const requestId = input.runId + '_disable_public_fixture_root';
-      await rpc(token,'set_mods_enabled',{...context,requestId,modIds:[modId],enabled:false});
-      const confirmed = await rpc(token,'reconcile_operation',{requestId});
-      must(confirmed.terminalOperationVerified === true && confirmed.completion.enabled === false,
-        'FIXTURE_PUBLIC_ROOT_DISABLE_UNVERIFIED');
-      note('private-release-fixture-original-prepared',{archiveId:member.archiveId,memberModId:member.id,
-        archiveSHA256:source.archiveSHA256,sha256:verifiedMembers[0].staged.sha256});
+      if (privateProbe.lifecycle) {
+        const requestId = input.runId + '_disable_public_fixture_root';
+        await rpc(token,'set_mods_enabled',{...context,requestId,modIds:[modId],enabled:false});
+        const confirmed = await rpc(token,'reconcile_operation',{requestId});
+        must(confirmed.terminalOperationVerified === true && confirmed.completion.enabled === false,
+          'FIXTURE_PUBLIC_ROOT_DISABLE_UNVERIFIED');
+      }
+      note('private-release-fixture-original-prepared',{archiveId:originalArchiveId,memberModId:member.id,
+        archiveSHA256:source.archiveSHA256,sha256:verifiedMembers[0].staged.sha256,
+        ...(privateProbe.reuse ? {historicalArchiveId:member.archiveId} : {})});
     }
     verifyPlanClientSources();
     const collector = path.join(input.planClientRoot, 'collect-release-state.mjs');
@@ -499,6 +780,8 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       'WIZARD_PRIVATE_STAGE_DRIFT_NOT_REFUSED');
       let discardedResponse = false;
       const automated = await runReleaseInstallation({...plan,call:async (name,args) => {
+        if (name === 'read_private_collection_start' && privateProbe.restart)
+          return {...args,status:'restart_required',nativeEffects:false};
         const response = await rpc(token,name,args);
         if (name !== 'stage_reviewed_collection') return response;
         discardedResponse = true;
@@ -523,6 +806,23 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
         && status.root.downloadId === observed.completion.downloadId && status.replayAllowed === false,
       'WIZARD_PRIVATE_RELEASE_STATUS_UNVERIFIED');
       note('required-wizard-private-release-status', {planSHA256, status});
+      if (privateProbe.retirement) {
+        const keepers = contained(path.join(path.dirname(input.adapterReceipts), 'collection-retirement-keepers'));
+        fs.mkdirSync(keepers);
+        const keeper = contained(path.join(keepers, candidate.sha256 + '.zip'));
+        fs.copyFileSync(candidate.path, keeper, fs.constants.COPYFILE_EXCL);
+        const fingerprint = await rpc(token, 'read_mod_record_fingerprints', { ...scope, modIds:[privateModId] });
+        const retireRequestId = input.runId + '_private_retire';
+        const result = await rpc(token, 'retire_reviewed_collection', { ...context, modId:privateModId,
+          expectedRootSHA256:fingerprint.records[0].recordDigest, keeperSHA256:candidate.sha256, requestId:retireRequestId });
+        const reconciled = await rpc(token, 'reconcile_operation', { requestId:retireRequestId });
+        must(result.rootRemoved && result.rootArchiveRemoved && result.memberModsPreserved
+          && result.memberDownloadsPreserved && result.profilesPreserved && result.settingsPreserved
+          && reconciled.terminalOperationVerified && sha(manifestFile) === before.releaseBaseline.manifestSHA256
+          && fs.existsSync(stagedRecipe.path) === false && sha(keeper) === candidate.sha256,
+        'WIZARD_PRIVATE_RETIREMENT_UNVERIFIED');
+        note('required-wizard-private-retirement-verified', { retireRequestId, keeper, result });
+      }
     }
     verifyPlanClientSources();
     boundary();
@@ -690,19 +990,50 @@ async function run(api) {
         // Stock dependency gathering awaits its repository provider even when the member
         // is installed. This isolated fixture has no Nexus credentials or real file IDs.
         const source = probe.lifecycle;
-        let fixtureLookups = 0;
-        must(typeof api.registerRepositoryLookup === 'function', 'FIXTURE_REPOSITORY_LOOKUP_UNAVAILABLE');
-        api.registerRepositoryLookup('nexus',true, async reference => {
-          boundary();
-          must(reference.repository === 'nexus' && reference.gameId === G
-            && String(reference.modId) === String(source.modId) && String(reference.fileId) === String(source.fileId),
-          'FIXTURE_UNREVIEWED_REPOSITORY_LOOKUP');
-          fixtureLookups++;
-          return [{key:'isolated-fixture-original',value:{gameId:G,domainName:G,fileName:source.archiveName,
-            fileMD5:source.md5,fileSizeBytes:source.archiveBytes,fileVersion:'1.0.0',
-            sourceURI:'https://fixture.invalid/locally-installed',details:{modId:String(source.modId),fileId:String(source.fileId)}}}];
-        });
-        const options = {...plan,restartConfirmed:true,call:(name,args) => {
+        const fixtureLookups = fixtureRepository(api,source,boundary);
+        if (probe.pause) {
+          const scoped = { ...health, gameId:G, profileId:P };
+          const context = Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds']
+            .map(key=>[key,scoped[key]]));
+          const identity = { modId:probe.modId, downloadId:status.root.downloadId, trackedReviewSHA256:probe.trackedReviewSHA256 };
+          let postprocessed=0;
+          const observePostprocess=(game,mod)=>{ if(game===G && mod===probe.modId) postprocessed++; };
+          api.events.on('collection-postprocess-complete',observePostprocess);
+          const started = await rpc(token, 'start_reviewed_private_collection', { ...context, ...identity, requestId:plan.requests.start });
+          await wait(() => {
+            const view=require('./collection-wizard-dom.cjs').inspect(document,{ t:(...args)=>api.translate(...args) });
+            const c=api.getState().session.collections.activeSession;
+            return postprocessed===1 && c?.sessionId===started.sessionId && c.installedCount===c.totalRequired
+              && view.status==='observed' && view.phase==='finish' && view.buttons?.length===1
+              && view.buttons[0].action==='done' && view.buttons[0].enabled===true;
+          },'FIXTURE_PAUSE_REVIEW_NOT_SETTLED');
+          api.events.removeListener('collection-postprocess-complete',observePostprocess);
+          const snap = () => {
+            const live = api.getState(), {mods,profiles,downloads}=live.persistent;
+            return structuredClone({mods,profiles,downloads,settings:live.settings});
+          };
+          const before=snap();
+          const nativeSession=structuredClone(api.getState().session.collections.activeSession);
+          const manifestFile=contained(path.join(input.game,'vortex.deployment.json'));
+          const beforeManifest=sha(manifestFile), requestId=input.runId+'_pause';
+          const result=await rpc(token,'pause_collection_install',{ ...context, ...identity, requestId,
+            sessionId:started.sessionId, startRequestId:plan.requests.start });
+          const settled=await rpc(token,'reconcile_operation',{requestId});
+          const after=snap();
+          const postCollections=api.getState().session.collections;
+          before.mods[G][probe.modId].attributes.collectionPauseCount=(before.mods[G][probe.modId].attributes.collectionPauseCount??0)+1;
+          must(result.paused===true && result.installationCompleted===false && settled.terminalOperationVerified===true
+            && isDeepStrictEqual(before,after) && beforeManifest===sha(manifestFile)
+            && postCollections.activeSession===undefined
+            && isDeepStrictEqual(postCollections.sessionHistory[started.sessionId],nativeSession)
+            && fixtureLookups()>0,'FIXTURE_PAUSE_TERMINAL_UNVERIFIED');
+          note('private-release-native-pause-verified',{started, result, requestId, protectedPlanVerified:true,
+            manifestSHA256:beforeManifest, terminalHistoryVerified:true});
+          receipt.status='passed';
+          return;
+        }
+        let reuseAcknowledgement;
+        const options = {...plan,restartConfirmed:true,call:async (name,args) => {
           if (name === 'finish_reviewed_private_collection') {
             const view = require('./collection-wizard-dom.cjs').inspect(document,{t:(...args) => api.translate(...args)});
             const owner = api.getState().persistent.mods[G][probe.modId];
@@ -710,26 +1041,145 @@ async function run(api) {
             note('private-release-fixture-finish-control',{view:safe,hasCandidate:!!candidate,
               expectedName:util.renderModName(owner,{version:false}),expectedRevision:owner.attributes?.version ?? '0'});
           }
-          return rpc(token,name,args);
+          const reviewedReuse = name === 'finish_reviewed_private_collection' && args.reuseReviewSHA256 !== undefined;
+          const result = await rpc(token,name,args,[],reviewedReuse);
+          if (reviewedReuse) reuseAcknowledgement = result;
+          return result;
         }};
         const deadline = Date.now() + 45000;
-        let qualification = await runReleaseInstallation(options);
-        while (qualification.status === 'waiting_for_members' && Date.now() < deadline) {
-          await new Promise(resolve => setTimeout(resolve,300));
-          qualification = await runReleaseInstallation(options);
+        const waiting = new Set(['waiting_for_members','waiting_for_done_control','waiting_for_postprocess']);
+        const follow = async (value, requestPlan) => {
+          while (waiting.has(value.status) && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve,300));
+            value = await runReleaseInstallation(requestPlan);
+          }
+          return value;
+        };
+        let qualification = await follow(await runReleaseInstallation(options),options);
+        if (probe.reuse) {
+          const {tag} = source, {historicalArchiveId,memberModId,archiveId} = prepared;
+          const expected = {tag, installedModId:memberModId, expectedArchiveId:archiveId, actualArchiveId:historicalArchiveId};
+          const active = api.getState().session.collections.activeSession;
+          const member = active?.mods?.['requires_' + tag];
+          const stagedOwner = api.getState().persistent.mods[G]?.[memberModId];
+          const finishIntent = contained(path.join(path.dirname(plan.before.path),`RELEASE-INTENT-${plan.requests.finish}.json`));
+          must(qualification.status === 'reuse_review_required' && qualification.privateReview.archiveMismatchCount === 1
+            && isDeepStrictEqual(qualification.privateReview.archiveMismatches,[expected])
+            && !fs.existsSync(finishIntent) && member?.status === 'installed' && member.modId === memberModId
+            && stagedOwner?.archiveId === historicalArchiveId && archiveId !== historicalArchiveId,
+            'FIXTURE_NATIVE_HISTORICAL_OWNER_NOT_REUSED');
+          const reviewDir = contained(path.join(path.dirname(input.adapterReceipts),'collection-review'));
+          const original = JSON.parse(fs.readFileSync(contained(path.join(reviewDir,probe.trackedReviewSHA256 + '.json'))));
+          const expectedPayload = input.wizardProbe.members[0];
+          const staged = diskProof(contained(path.join(input.stage,stagedOwner.installationPath,expectedPayload.payloadPath)));
+          must(staged.sha256 === expectedPayload.payloadSha256, 'FIXTURE_REUSE_PAYLOAD_CHANGED');
+          const amendment = {...original,reusedOwners:[{tag,modId:memberModId,archiveId:historicalArchiveId,
+            files:{[input.wizardProbe.members[0].payloadPath]:staged.sha256}}]};
+          let reuseReviewSHA256;
+          if (probe.reuse.recoverAfterRefusal) {
+            const scope = {gameId:G,profileId:P,collectionModId:probe.modId,limit:20};
+            let observed;
+            do {
+              observed = await rpc(token,'diagnose_collection_install',scope);
+              if (observed.privateReview?.postprocessVerified === true) break;
+              await new Promise(resolve=>setTimeout(resolve,200));
+            } while (Date.now() < deadline);
+            must(observed.privateReview?.postprocessVerified === true && observed.sessionId === active.sessionId,
+              'FIXTURE_REUSE_PREPARER_POSTPROCESS_UNVERIFIED');
+            const evidenceFile = contained(path.join(root,'local-state','reuse-canonical-evidence.json'));
+            const proof = {schema:'collection-historical-owner-evidence/1',sourceReviewSHA256:probe.trackedReviewSHA256,
+              exactCurrentSessionBindingVerified:false,activationPermitted:false,reuseProof:[{tag,modId:memberModId,
+                archiveId:historicalArchiveId,canonicalDownloadId:archiveId,canonicalArchiveSHA256:source.archiveSHA256,
+                files:{[expectedPayload.payloadPath]:expectedPayload.payloadSha256},patches:[]}]};
+            const proofBytes = Buffer.from(JSON.stringify(proof));
+            const proofSHA256 = crypto.createHash('sha256').update(proofBytes).digest('hex');
+            fs.writeFileSync(evidenceFile,proofBytes,{flag:'wx'});
+            verifyPlanClientSources();
+            const module = path.join(input.planClientRoot,'prepare-reuse-review.mjs');
+            const {prepareReuseReview} = await import(pathToFileURL(module).href);
+            const preparedReview = await prepareReuseReview({proofFile:evidenceFile,proofSHA256,startRequestId:plan.requests.start,
+              call:(name,args)=>rpc(token,name,args),workspace:root});
+            must(preparedReview.status === 'prepared' && preparedReview.sessionId === active.sessionId
+              && preparedReview.reusedOwnerCount === 1 && preparedReview.nativeEffects === false
+              && sha(contained(preparedReview.file)) === preparedReview.reuseReviewSHA256
+              && isDeepStrictEqual(JSON.parse(fs.readFileSync(preparedReview.file)),amendment),
+              'FIXTURE_REUSE_PREPARER_RESULT_UNVERIFIED');
+            reuseReviewSHA256 = preparedReview.reuseReviewSHA256;
+            note('private-release-historical-review-prepared',{evidenceFile,proofSHA256,preparedReview});
+          } else {
+            const bytes = Buffer.from(JSON.stringify(amendment));
+            reuseReviewSHA256 = crypto.createHash('sha256').update(bytes).digest('hex');
+            fs.writeFileSync(contained(path.join(reviewDir,reuseReviewSHA256 + '.json')),bytes,{flag:'wx'});
+          }
+          const sessionId = active.sessionId;
+          note('private-release-historical-owner-confirmed',{...expected,sessionId,
+            startRequestId:qualification.privateReview.startRequestId,staged,reuseReviewSHA256,doneIntentAbsent:true});
+          let finishRequestId = plan.requests.finish, withReuse = {...options,reuseReviewSHA256}, refusalFiles;
+          if (probe.reuse.recoverAfterRefusal) {
+            const initialRequestId = plan.requests.finish;
+            const identity = {modId:probe.modId,downloadId:status.root.downloadId,trackedReviewSHA256:probe.trackedReviewSHA256,
+              startRequestId:plan.requests.start,sessionId};
+            const scope = Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds']
+              .map(key=>[key,health[key]]));
+            const code = 'COLLECTION_WIZARD_PRIVATE_FINISH_SESSION_UNVERIFIED_ARCHIVE';
+            const intent = {schema:'collection-release-install-intent/1',before:plan.before,
+              requestId:initialRequestId,step:'finish',root:plan.root};
+            // Recreate the legacy runner's durable local intent before its one explicit Done call.
+            const handle = fs.openSync(finishIntent,'wx');
+            try { fs.writeFileSync(handle,JSON.stringify(intent)); fs.fsyncSync(handle); }
+            finally { fs.closeSync(handle); }
+            const refusal = await rpc(token,'finish_reviewed_private_collection',{...scope,...identity,requestId:initialRequestId},[code]);
+            const observed = await rpc(token,'reconcile_operation',{requestId:initialRequestId});
+            must(refusal.refused === code && observed.adapterTerminalReceiptObserved === true
+              && observed.failure?.errorCode === code && observed.failure.effectsMayHaveOccurred === false
+              && observed.interlock === null && observed.completion === null
+              && api.getState().session.collections.activeSession?.sessionId === sessionId,
+              'FIXTURE_REUSE_ORIGINAL_REFUSAL_NOT_SETTLED');
+            refusalFiles = [finishIntent,...['attempt','failed'].map(suffix =>
+              contained(path.join(input.adapterReceipts,`${initialRequestId}.${suffix}.json`)))].map(file=>({file,sha256:sha(file)}));
+            finishRequestId = input.runId + '_private_finish_recovery';
+            withReuse = {...options,finishRecovery:{requestId:finishRequestId,reuseReviewSHA256}};
+            note('private-release-original-done-refused',{originalRequestId:initialRequestId,sessionId,code,refusalFiles});
+          }
+          qualification = await runReleaseInstallation(withReuse);
+          if (waiting.has(qualification.status)) {
+            const replacementIntent = contained(path.join(path.dirname(plan.before.path),`RELEASE-INTENT-${finishRequestId}.json`));
+            const replacementAttempt = contained(path.join(input.adapterReceipts,`${finishRequestId}.attempt.json`));
+            must(api.getState().session.collections.activeSession?.sessionId === sessionId
+              && !fs.existsSync(replacementIntent) && !fs.existsSync(replacementAttempt),
+              'FIXTURE_REUSE_SESSION_OR_INTENT_CHANGED_WHILE_WAITING');
+            note('private-release-historical-control-wait',{status:qualification.status,requestId:finishRequestId,
+              sessionId,replacementIntentAbsent:true,replacementAttemptAbsent:true});
+            qualification = await follow(qualification,withReuse);
+          }
+          const finish = await rpc(token,'reconcile_operation',{requestId:finishRequestId});
+          const history = api.getState().session.collections.sessionHistory?.[sessionId];
+          must(reuseAcknowledgement?.requestId === finishRequestId && reuseAcknowledgement.sessionId === sessionId
+            && reuseAcknowledgement.reuseReviewSHA256 === reuseReviewSHA256 && reuseAcknowledgement.transition === 'finished'
+            && reuseAcknowledgement.nativeTransitionVerified === true
+            && finish.terminalOperationVerified === true && finish.completion?.reuseReviewSHA256 === reuseReviewSHA256
+            && finish.completion.sessionId === sessionId && history?.mods?.['requires_' + tag]?.modId === memberModId
+            && (!refusalFiles || refusalFiles.every(({file,sha256})=>sha(file)===sha256))
+            && api.getState().persistent.mods[G]?.[memberModId]?.archiveId === historicalArchiveId,
+            'FIXTURE_NATIVE_HISTORICAL_FINISH_UNVERIFIED');
+          note('private-release-historical-owner-finished',{sessionId,requestId:finishRequestId,
+            reuseReviewSHA256,archiveId:historicalArchiveId,acknowledgement:{
+              requestId:reuseAcknowledgement.requestId,sessionId:reuseAcknowledgement.sessionId,
+              reuseReviewSHA256:reuseAcknowledgement.reuseReviewSHA256,transition:reuseAcknowledgement.transition,
+              nativeTransitionVerified:reuseAcknowledgement.nativeTransitionVerified}});
         }
         if (qualification.status === 'reconciliation_required') {
           const held = await rpc(token,'reconcile_operation',{requestId:qualification.next.requestId});
           note('private-release-lifecycle-held',{qualification,failure:held.failure?.errorCode ?? null});
         }
-        if (qualification.status === 'waiting_for_members' || qualification.status === 'dialog_pending') {
+        if (waiting.has(qualification.status) || qualification.status === 'dialog_pending') {
           const activity = await rpc(token,'wait_for_collection_activity',{gameId:G,profileId:P,timeoutMs:1});
           note('private-release-lifecycle-wait',{status:qualification.status,
             collectionSession:activity.collectionSession,renderer:activity.renderer,nativeDialog:activity.nativeDialog});
         }
         must(qualification.status === 'native_chain_ready','FIXTURE_PRIVATE_LIFECYCLE_' + qualification.status.toUpperCase());
-        must(fixtureLookups > 0,'FIXTURE_REPOSITORY_LOOKUP_UNOBSERVED');
-        note('private-release-native-chain-verified',{qualification,fixtureLookups});
+        must(fixtureLookups() > 0,'FIXTURE_REPOSITORY_LOOKUP_UNOBSERVED');
+        note('private-release-native-chain-verified',{qualification,fixtureLookups:fixtureLookups()});
       }
       receipt.status = 'passed';
       return;

@@ -160,12 +160,24 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
       'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads',
       'list_mod_rules', 'find_mod_dependents', 'read_mod_lifecycle', 'assess_installed_candidates', 'list_file_conflicts', 'list_known_mod_conflicts',
-      'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
+      'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_private_collection_dialog', 'respond_private_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints',
+      'retire_reviewed_collection', 'pause_collection_install', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;
+    assert.equal(finishSchema.properties.reuseReviewSHA256.type, 'string');
+    assert.equal(finishSchema.required.includes('reuseReviewSHA256'), false);
+    const pauseSchema = list.tools.find(tool => tool.name === 'pause_collection_install').inputSchema;
+    assert.equal(Object.hasOwn(pauseSchema.properties, 'reuseReviewSHA256'), false);
+    const stagedStart = list.tools.find(tool => tool.name === 'read_private_collection_start');
+    assert.equal(stagedStart.annotations.readOnlyHint, true);
+    assert.equal(stagedStart.inputSchema.required.includes('stageRequestId'), true);
+    const startSchema = list.tools.find(tool => tool.name === 'start_reviewed_private_collection').inputSchema;
+    assert.equal(startSchema.properties.stageRequestId.type, 'string');
+    assert.equal(startSchema.required.includes('stageRequestId'), false);
     const observe = async args => JSON.parse((await call('tools/call',
       {name:'wait_for_collection_activity', arguments:{gameId:'cyberpunk2077',profileId:'p',...args}})).content[0].text);
     const snapshot = await observe({});

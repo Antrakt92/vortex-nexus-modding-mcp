@@ -25,6 +25,19 @@ history has a 15-second scan budget checked between filesystem reads. If the
 scan exceeds that budget, the response holds. Each running renderer also
 retains up to 4,096 attempted dialog keys in memory.
 
+During a live stock 2.11.0 collection install, multiple installation
+questions appeared between reading the first dialog and confirming it.
+Two attempts refused with `NATIVE_DIALOG_FRONT_CHANGED`. Both failed before
+invoking a response and left no global interlock. Reconcile the original
+request. Once it proves no effects and no retained interlock, take a fresh
+observation before answering the newly observed question with a new request.
+
+Follow-up: add a bounded wait for the same first dialog ID and fingerprint
+over an observation interval, and distinguish a different first ID from a
+changed fingerprint on the same ID. Retain the final synchronous proof and
+test both races, the expired wait, and an ambiguous post-response outcome
+before exposing the wait to workflows.
+
 Cancel is an abort-only control. It uses its own control journal and can answer a
 question while an earlier operation's global interlock is retained. It does not
 remove that interlock or claim the failed installation has been reconciled.
@@ -66,3 +79,56 @@ and collection wizard admission require separate evidence.
 A successful response proves that the selected question disappeared. It does not
 prove callback origin, archive identity, installation completion, rollback or disk
 deployment. Verify those separately before continuing a release.
+
+## Profile attribution for private collections on stock 2.11.0
+
+The private collection policy leaves a previous-version question pending when
+it cannot establish the affected profile. Stock **Update current profile**
+affects the profile captured by the installer. The active profile shown in
+Vortex and the collection's requested profile are insufficient evidence of
+which profile that callback will change.
+
+The stock collection driver names its requested profile in
+`install-dependencies`. The installer snapshots a shared dependency or
+recommendation context before entering its install concurrency limiter. The
+context has an empty item key and can be overwritten by a second request.
+When the operation ends, the context retains its last profile even if the
+depth returns to zero or the last writer is cancelled. A direct native
+`mod-enabled` route also starts dependency installation without the collection
+driver's event. These observations prevent a reliable join between the next
+install question and the last observed dependency request.
+
+The installer can also override the captured profile after resolving the
+target game or an explicit install option. `will-install-mod` passes the caller's
+options and a mod reference. The stock collection member path does not include
+a profile option, and the event does not export the installer's resolved
+profile. The previous-version prompt obtains a fresh dialog ID from the native
+dialog system and supplies no install identity. Its callback uses the resolved
+profile held by the installer.
+
+Run the pinned-source regression alongside the native dialog checks above.
+Point `VORTEX_EXTENSION_ADMISSION_REPO` at the local source clone containing
+commit `9c785f8ae3741def2421d6a1ed66cf52b1035414`. Also set
+`VORTEX_NATIVE_DIALOG_2110_APP_ASAR` to check the stock renderer's source map
+against the same source hashes. The test executes the stock context code under
+overlapping and cancelled operations and verifies the source path from
+collection Start to the callback.
+
+```powershell
+node --test tools/modding/vortex-agent/stock-dependency-profile.test.mjs
+```
+
+Future automatic handling requires a native source hook at prompt creation.
+Read the effective profile from the install closure, allocate the exact native
+dialog ID, and bind both to a process-local, single-use install identity with
+the game, archive, and old and candidate owners. Invalidate the binding when
+the question is dismissed or its install is cancelled. Recheck the approved
+profile, binding and current first question immediately before answering.
+
+Qualify any changed host through source admission and an isolated fixture with
+two profiles and real prior-version callbacks. The stock fixture should show a
+question without authoritative profile evidence, zero automatic responses, and
+unchanged flags and bytes in both profiles. The future hook fixture must prove
+that a queued competing install or profile switch cannot cause a wrong-profile
+response, that stale IDs cannot be reused, and that only the profile actually
+bound to a valid answer changes.

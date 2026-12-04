@@ -4,7 +4,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { matchingDownloads, positiveId, validDownloadId, catalogFromDisk } = require('./download-identity.cjs');
+const { matchingDownloadIndex, positiveId, validDownloadId, catalogFromDisk } = require('./download-identity.cjs');
 const { LIMITS, inspectCollectionZip, relativePayloadPath } = require('./own-zip.cjs');
 
 const gameId = 'cyberpunk2077';
@@ -83,13 +83,12 @@ function bindTrackedDownloads(rules, state, selectors, util) {
   const files = state.persistent?.downloads?.files;
   if (!record(files) || Object.keys(files).length > 5000) return { reason: 'REQUIRED_TRACKED_DOWNLOAD_STATE_UNAVAILABLE' };
   const readCatalog = typeof util?.getVortexPath === 'function' ? catalogFromDisk(util) : () => [];
-  let catalogRows;
-  const catalog = () => catalogRows ??= readCatalog();
+  const matchDownloads = matchingDownloadIndex(files, state, selectors, readCatalog);
   const bindings = [];
   for (const row of expected) {
     let matches;
     try {
-      matches = matchingDownloads(files, { gameId, nexusModId: row.modId, nexusFileId: row.fileId }, state, selectors, catalog);
+      matches = matchDownloads({ gameId, nexusModId: row.modId, nexusFileId: row.fileId });
     } catch (error) {
       if (!['AMBIGUOUS_DOWNLOAD_IDENTITY', 'AMBIGUOUS_EXISTING_DOWNLOAD'].includes(error?.message)) throw error;
       return { reason: 'REQUIRED_TRACKED_DOWNLOAD_AMBIGUOUS' };
@@ -326,8 +325,16 @@ async function proveTrackedDownloads({ rules, readState, selectors, util, pins, 
     for (const verify of proofs) requireProof(verify() !== false, 'REQUIRED_TRACKED_FILE_PROOF_INVALID');
     verifyBindings();
   }
+  const memberProofs = new Map(observed.bindings.map((row,index) => [row.tag,proofs[index]]));
+  function revalidateMember(tag) {
+    const verify = memberProofs.get(tag);
+    requireProof(verify, 'REQUIRED_TRACKED_PIN_IDENTITY_MISMATCH');
+    verifyBindings();
+    requireProof(verify() !== false, 'REQUIRED_TRACKED_FILE_PROOF_INVALID');
+    verifyBindings();
+  }
   revalidate();
-  return { bindings: Object.freeze(observed.bindings.map(row => Object.freeze({ ...row }))), revalidate };
+  return { bindings: Object.freeze(observed.bindings.map(row => Object.freeze({ ...row }))), revalidate,revalidateMember };
 }
 
 // Redux takes a rule snapshot before adding the revision's native fileName
@@ -368,12 +375,13 @@ function verifyTrackedSession(session, plan, installedMods, options) {
 }
 
 async function proveTrackedPatchTargets(stagingPath, session, plan, readInstalledMods, reusedOwners) {
-  requireProof(verifyTrackedSession(session, plan, readInstalledMods(), { complete: true, reusedOwners }),
+  const installed = readInstalledMods();
+  requireProof(verifyTrackedSession(session, plan, installed, { complete: true, reusedOwners }),
     'TRACKED_SESSION_UNVERIFIED');
   const owners = new Map();
   for (const patch of plan.patches) {
     const id = session.mods['requires_' + patch.tag].modId;
-    const owner = readInstalledMods()[id];
+    const owner = installed[id];
     if (!owners.has(id)) owners.set(id, { installationPath: owner.installationPath,
       stagedRootFiles: Object.create(null) });
     owners.get(id).stagedRootFiles[patch.destination.replaceAll('\\', '/')] = patch.targetSHA256;
@@ -381,13 +389,17 @@ async function proveTrackedPatchTargets(stagingPath, session, plan, readInstalle
   const proofs = [];
   for (const [id, owner] of owners) {
     const revalidate = await proveStagedReview(stagingPath, owner.installationPath, owner);
-    proofs.push(() => {
-      requireProof(readInstalledMods()[id]?.installationPath === owner.installationPath,
+    proofs.push(current => {
+      requireProof(current[id]?.installationPath === owner.installationPath,
         'TRACKED_REVIEW_OWNER_PATH_CHANGED');
       revalidate();
     });
   }
-  return () => proofs.forEach(revalidate => revalidate());
+  return () => {
+    if (proofs.length === 0) return;
+    const current = readInstalledMods();
+    proofs.forEach(revalidate => revalidate(current));
+  };
 }
 
 module.exports = { trackedDownloadReadiness, proveTrackedDownloads, verifyTrackedSession, trackedSessionMismatch, readTrackedReview, reviewedTrackedPins, proveStagedReview, provePrivateCollectionRoot, proveTrackedPatchTargets };

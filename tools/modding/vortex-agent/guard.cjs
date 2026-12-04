@@ -393,6 +393,23 @@ function createOperations(api, actions, selectors, options = {}) {
       }
     });
   }
+  const respondBoundDialog = (name, dialog, args) => {
+    insist(dialog && ['prepare','validate','respond','waitForTransition','verifyTransition'].every(key => typeof dialog[key] === 'function'),
+      'COLLECTION_DIALOG_CONTROLLER_UNAVAILABLE');
+    return mutate(name,args,async (effect,beforeCompletion) => {
+      const sync = (fn,code) => {
+        const value = fn();
+        if (value && typeof value.then === 'function') {void Promise.resolve(value).catch(() => {});throw Error(code);}
+        insist(value !== false,code);return value;
+      };
+      await dialog.prepare(args);check(args);
+      await effect(() => sync(() => dialog.respond(args),'COLLECTION_DIALOG_RESPONSE_MUST_BE_SYNCHRONOUS'),
+        () => sync(() => dialog.validate(args),'COLLECTION_DIALOG_VALIDATION_MUST_BE_SYNCHRONOUS'));
+      const result = await dialog.waitForTransition(args);
+      beforeCompletion(() => sync(() => dialog.verifyTransition(args,result),'COLLECTION_DIALOG_TRANSITION_MUST_BE_SYNCHRONOUS'));
+      return {gameId:args.gameId,...result};
+    });
+  };
   return {
     read_native_dialog: args => dialogs().read_native_dialog(args),
     respond_native_dialog: args => dialogs().respond_native_dialog(args),
@@ -422,6 +439,10 @@ function createOperations(api, actions, selectors, options = {}) {
       return result;
       }).then(result => { wizard.committed?.(args); return result; });
     },
+    retire_reviewed_collection: args => mutate('retire_reviewed_collection', args, (effect, beforeCompletion) => {
+      insist(typeof options.privateCollectionRetire === 'function', 'COLLECTION_RETIRE_CONTROLLER_UNAVAILABLE');
+      return options.privateCollectionRetire(args, effect, beforeCompletion);
+    }),
     stage_reviewed_collection: args => mutate('stage_reviewed_collection', args, (effect, beforeCompletion) => {
       insist(typeof options.privateCollectionStage === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionStage(args, effect, beforeCompletion,
@@ -433,6 +454,11 @@ function createOperations(api, actions, selectors, options = {}) {
         ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog,
           downloadId === args.downloadId), onRelease);
     }).then(result => { options.privateCollectionStartCommitted?.(args); return result; }),
+    pause_collection_install: args => mutate('pause_collection_install', args,
+      (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
+        insist(typeof options.privateCollectionPause === 'function', 'COLLECTION_PAUSE_CONTROLLER_UNAVAILABLE');
+        return options.privateCollectionPause(args, effect, beforeCompletion, onRelease);
+      }).then(result => { options.privateCollectionPauseCommitted?.(args); return result; }),
     finish_reviewed_private_collection: args => mutate('finish_reviewed_private_collection', args, (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
       insist(typeof options.privateCollectionFinish === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionFinish(args, effect, beforeCompletion, onRelease);
@@ -456,24 +482,8 @@ function createOperations(api, actions, selectors, options = {}) {
         return result;
       }).then(result=>{prompt.committed?.(args);return result;});
     },
-    respond_collection_dialog: args => {
-      const dialog = options.dialog;
-      insist(dialog && ['prepare', 'validate', 'respond', 'waitForTransition', 'verifyTransition'].every(key => typeof dialog[key] === 'function'),
-        'COLLECTION_DIALOG_CONTROLLER_UNAVAILABLE');
-      return mutate('respond_collection_dialog', args, async (effect, beforeCompletion) => {
-        const sync = (fn, code) => {
-          const value = fn();
-          if (value && typeof value.then === 'function') { void Promise.resolve(value).catch(() => {}); throw Error(code); }
-          insist(value !== false, code); return value;
-        };
-        await dialog.prepare(args); check(args);
-        await effect(() => sync(() => dialog.respond(args), 'COLLECTION_DIALOG_RESPONSE_MUST_BE_SYNCHRONOUS'),
-          () => sync(() => dialog.validate(args), 'COLLECTION_DIALOG_VALIDATION_MUST_BE_SYNCHRONOUS'));
-        const result = await dialog.waitForTransition(args);
-        beforeCompletion(() => sync(() => dialog.verifyTransition(args, result), 'COLLECTION_DIALOG_TRANSITION_MUST_BE_SYNCHRONOUS'));
-        return {gameId:args.gameId,...result};
-      });
-    },
+    respond_collection_dialog: args => respondBoundDialog('respond_collection_dialog',options.dialog,args),
+    respond_private_collection_dialog: args => respondBoundDialog('respond_private_collection_dialog',options.privateDialog,args),
     install_download: args => mutate('install_download', args, async () => {
       await archive(api, args, args.downloadId, selectors, catalog); check(args);
       // v2.7.2 InstallManager can silently replace by newestFileId/Nexus identity,

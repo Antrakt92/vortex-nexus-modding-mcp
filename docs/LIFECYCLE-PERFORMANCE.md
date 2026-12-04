@@ -110,6 +110,17 @@ For larger collections, use the existing exact-pair download join for up to 100
 Nexus pairs, batch enable/disable IDs and deploy once. Do not ask for every mod's
 rules individually or deploy after each change.
 
+Private collection Start now checks the renderer's native driver eligibility
+before reading and hashing the reviewed archives. The effect still checks this
+eligibility again with the original context.
+
+Tracked archive matching indexes the download snapshot once per verification
+pass. In a synthetic run with 244 required members and 461 download records,
+20 alternating measurements after five warmups had median times of 5.71 ms
+for repeated lookups and 0.31 ms for the indexed join. The two joins returned
+identical records. This times only the metadata join, without native install,
+disk hashing or deployment. Each later verification pass creates a new index.
+
 ## Evidence and limits — 30 October 2026
 
 Two historical single-own installation receipts recorded 60 / 68 guard calls,
@@ -173,6 +184,20 @@ events or task code. Its next implementation gates are:
    The installed Vortex removal route permanently deletes files and can disable a
    mod before its pre-remove hook. Callback success is not terminal disk proof.
    Download deletion remains a separate operation with all-game archive closure.
+
+A separate follow-up is a disable-only operation for one exact installed mod
+in explicitly named profiles. Collection exclusions can leave an obsolete
+mod enabled in an inactive development profile. The operation should bind
+the current host and all affected profile records, preserve unrelated flags,
+keep the active profile and deployment unchanged, and verify the selected
+flags after the native action. Qualify against stock Vortex with an isolated
+active and inactive profile pair before exposing it through MCP.
+
+Capture per-field fingerprints for newly installed collection members before
+a restart when exact persistent-record preservation matters. A whole-record
+digest can differ after hydration even when the owner, archive, rules,
+flags and full staged tree still match. Trace the changed fields from paired
+snapshots before classifying a difference as bookkeeping.
 
 There is no approved general install/remove worker yet. In particular, the
 current native installer can prompt to ignore dependencies before offering

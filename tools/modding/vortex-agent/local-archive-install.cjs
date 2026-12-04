@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { inspectOwnZip, LIMITS } = require('./own-zip.cjs');
+const { inspectOwnZip, plainCyberpunkPath, LIMITS } = require('./own-zip.cjs');
 const { validateLocalArchiveName, assertLocalArchiveAdmission } = require('./local-archive-policy.cjs');
 const { createInstallDiagnostics } = require('./install-diagnostics.cjs');
 const { TERMINAL, validDownloadId } = require('./download-identity.cjs');
@@ -47,8 +47,7 @@ function packageProof(args) {
     const proof = inspectOwnZip(bytes);
     need(proof.sha256 === args.sha256, 'LOCAL_ARCHIVE_HASH_MISMATCH');
     // This first installer handles ordinary own Cyberpunk files, never installer code.
-    need(Object.keys(proof.payload).every(p => /^(?:archive\/pc\/mod\/|r6\/scripts\/|r6\/tweaks\/|red4ext\/plugins\/|bin\/x64\/plugins\/cyber_engine_tweaks\/mods\/)/.test(p)
-      || /^r6\/input\/[^/]+\.xml$/.test(p)),
+    need(Object.keys(proof.payload).every(plainCyberpunkPath),
       'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
     verify();
     return { ...proof, verify, verifyPath: () => verifyPathGeneration(args.archivePath, generation, 'LOCAL_ARCHIVE_CHANGED'),

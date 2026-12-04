@@ -60,7 +60,10 @@ function createNativeDialogController(api,{selectors,assertRead,assertRespond,pe
  function evidence(){return{callbackOriginVerified:false,targetArchiveIdentityVerified:false,installationCompleted:false,dialogDismissalOnly:true};}
  return Object.freeze({
   async read(args){need(!busy,'ACTION_PENDING');busy=true;try{
-   const a=request(args);await assertRead(a);const first=capture(a);await assertRead(a);const current=capture(a);need(digest(first)===digest(current),'READ_CHANGED');observed=null;
+   const a=request(args);observed=null;await assertRead(a);const first=capture(a);await assertRead(a);const current=capture(a);
+   // New questions behind the same front do not invalidate its fingerprint.
+   need(digest(first.context)===digest(current.context)&&first.fingerprint===current.fingerprint,'READ_CHANGED');
+   retainTail(first,current);
    if(!current.front)return{schema:'native-dialog-readiness/1',status:'empty',queueSize:0,eligibleActions:[],...evidence()};
    const target=classify(current.front);observed={...current,at:now(),family:target.family,actions:target.actions};return{schema:'native-dialog-readiness/1',status:'ready',gameId:a.gameId,profileId:a.profileId,dialogId:current.front.id,fingerprint:current.fingerprint,family:target.family,title:current.front.title,queueSize:current.ids.length,eligibleActions:Object.keys(target.actions),...evidence()};
   }finally{busy=false;}

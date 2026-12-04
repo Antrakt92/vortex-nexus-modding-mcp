@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.17.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.17.0) | 2026-12-04 | Resumable private collection installs, early patch checks, and native pause and retirement |
 | [0.16.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.16.0) | 2026-12-04 | Read-only host activity, stronger Vortex receipts, and safer recovery |
 | [0.15.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.15.0) | 2026-12-03 | Live mod-plan preflight and stalled collection diagnosis |
 | [0.14.2](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.2) | 2026-12-02 | Reliable collection completion, bounded diagnostics, and safer Windows adapter upgrades |
@@ -29,6 +30,28 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.17.0 — 2026-12-04
+
+### Added
+
+- Register a reviewed private collection workflow once and resume it by ID. The
+  workflow keeps the original operation receipts, reconciles lost replies, and
+  can use the same-renderer Install Now control when the stock binding is verified.
+- Check the SHA-256 of reused members' patched files before Start or a proposed
+  restart. Report the exact blocking owner, file, and canonical original archive.
+- Pause a settled private install on stock Vortex 2.11.0 and retire an exact
+  obsolete private collection root while preserving its mods and their downloads.
+- Create and replay collection binary deltas offline with the stock 2.11.0 codec.
+  Verify the original CRC, expected output SHA-256, and patch size limit.
+
+### Fixed
+
+- Report archive-owner mismatches for the active collection session. Allow a
+  separately reviewed, verified reused owner to satisfy Done without replaying Start.
+- Keep private Update current profile questions pending when stock Vortex cannot
+  prove the affected profile. Document the source and isolated-runtime checks.
+- Avoid repeatedly hashing patched files while waiting for the Start control.
 
 ## 0.16.0 — 2026-12-04
 

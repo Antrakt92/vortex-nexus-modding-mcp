@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture, runReleaseInstallation} from './collect-release-state.mjs';
+import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture,
+  reviewApprovedDownloadBaseline, runReleaseInstallation} from './collect-release-state.mjs';
 import receipts from './receipts.cjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -61,20 +62,62 @@ async function fixture(t, drift, payload = 'x') {
       if (++reads === 2 && drift === 'manifest') await fs.writeFile(manifest,'replacement');
       return {gameId:context.gameId,profileId:context.profileId,nativeEffects:false,diskDeploymentVerified:false,
         tags:[],raw:{serializationSchema:'sorted-object-keys-arrays-ordered-Date-ISO-v1',
-          mods:[{id:reads > 1 && drift === 'state' ? 'changed' : 'same'}],profiles:[],downloads:[]}};
+          mods:[{id:reads > 1 && drift === 'state' ? 'changed' : 'same'}],profiles:[],downloads:[],gameDownloads:0}};
     },
     async capture() {
       await fs.mkdir(output);
       const file = path.join(output,'ROOT-DISK-BEFORE.json');
       const data = JSON.stringify({schema:'root-current-physical-ledger/1',health:context,
         manifestSHA256:sha('test manifest'),records:[{game,stage,nodeId:`${managed.dev}:${managed.ino}`,
-          bytes:Buffer.byteLength(payload),sha256:sha(payload),links:2}],noManagedWrites:true,
+          bytes:Buffer.byteLength(payload),sha256:sha(payload),links:2}],noManagedWrites:true,settings:[],
+        preferenceDiscovery:{schema:'read-capture-preference-discovery/1',files:[]},
         sourceProof:input,sourceProofSHA256:inputSHA256});
       await fs.writeFile(file,data);
       return {file,sha256:sha(data),status:'captured',noManagedWrites:true,health:context,manifestPairs:1};
     },
   }};
 }
+
+test('download successor keeps the same disk evidence and accepts only exact added finished rows', async t => {
+  const {args} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const original = JSON.parse(await fs.readFile(proof.file,'utf8'));
+  const before = {path:proof.file,sha256:proof.sha256};
+  const newRow = {id:'approved-archive',state:'finished'};
+  const added = {...original.state,raw:{...original.state.raw,downloads:[newRow],gameDownloads:1}};
+  const capture = (state,updateDisk) => async ({output}) => {
+    await fs.mkdir(output);
+    let disk = original.disk;
+    if (updateDisk) {
+      const current = JSON.parse(await fs.readFile(disk.path,'utf8'));
+      const data = JSON.stringify({...current,...updateDisk});
+      const updated = path.join(output,'ROOT-DISK-BEFORE.json');
+      await fs.writeFile(updated,data);
+      disk = {...disk,path:updated,sha256:sha(data)};
+    }
+    const file = path.join(output,'RELEASE-STATE-AND-DISK.json');
+    const data = JSON.stringify({...original,disk,state,stateSHA256:sha(JSON.stringify(state))});
+    await fs.writeFile(file,data);
+    return {file,sha256:sha(data)};
+  };
+  const options = {before,workflowId:sha('approved workflow'),createdDownloadIds:[newRow.id],call:args.call};
+  assert.equal(await reviewApprovedDownloadBaseline(options),null);
+  const latest = await reviewApprovedDownloadBaseline({...options,apply:true,takeSnapshot:capture(added)});
+  assert.deepEqual(await reviewApprovedDownloadBaseline(options),latest);
+  assert.notEqual(latest.path,before.path);
+  for (const [label,state,disk] of [
+    ['changed mod',{...added,raw:{...added.raw,mods:[{id:'collateral-mod'}]}}],
+    ['unrelated download',{...added,raw:{...added.raw,downloads:[newRow,{id:'stray',state:'finished'}],gameDownloads:2}}],
+    ['unfinished',{...added,raw:{...added.raw,downloads:[{...newRow,state:'started'}]}}],
+    ['changed preference',added,{settings:[{path:'protected.ini',sha256:sha('changed')}]}],
+    ['newly discovered preference',added,{preferenceDiscovery:{schema:'read-capture-preference-discovery/1',files:['new.ini']}}],
+  ]) {
+    const trial = {...options,workflowId:sha(label)};
+    await assert.rejects(reviewApprovedDownloadBaseline({...trial,apply:true,takeSnapshot:capture(state,disk)}),
+      /DOWNLOAD_BASELINE_COLLATERAL_CHANGED/);
+    assert.equal(await reviewApprovedDownloadBaseline(trial),null);
+  }
+});
 
 test('capture binds one immutable archive, stable native reads and the exact physical proof', async t => {
   const {args} = await fixture(t);
@@ -152,6 +195,9 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   retained = ['stage'];
   assert.deepEqual(await inspectReleaseCapture({before,requests,call}), {status:'awaiting_receipt',completed:['stage'],
     next:{step:'start',requestId:requests.start},root,sessionId:null,nativeEffects:false,replayAllowed:false});
+  await assert.rejects(runReleaseInstallation({before,requests,root:{...root,modId:'wrong-root'},call}),
+    /RELEASE_INSTALL_ROOT_CHANGED/);
+  await assert.rejects(fs.stat(path.join(output,'RELEASE-INSTALL-PLAN.json')),{code:'ENOENT'});
   await assert.rejects(finalizeReleaseCapture({before,after,requests,call}),/OPERATION_UNVERIFIED/);
   interlock = {requestId:requests.start};
   await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
@@ -184,7 +230,8 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
 });
 
 for (const mode of ['manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
-  'unavailable deployment dialog queue','missing receipt']) test(`release recovery with ${mode}`, async t => {
+  'unavailable deployment dialog queue','missing receipt','reviewed archive reuse','prior archive refusal',
+  'same renderer start','staged start no-effect fallback']) test(`release recovery with ${mode}`, async t => {
   const lostBeforeReceipt = mode === 'missing receipt';
   const payload = mode === 'empty managed file' ? '' : 'x';
   const {args,output,game} = await fixture(t,undefined,payload);
@@ -203,10 +250,27 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
       manifestSHA256:proof.releaseBaseline.manifestSHA256}],
   };
   const recorded = new Map(), writes = [];
+  const reuseReviewSHA256 = 'b'.repeat(64);
+  const finishRecovery = {requestId:'finish-recovery-123',reuseReviewSHA256};
+  const startFallback = {requestId:'start-fallback-123'};
+  const privateReview = {startRequestId:requests.start,archiveMismatchCount:1,
+    postprocessVerified:false,
+    archiveMismatches:[{tag:'tag',installedModId:'owner',actualArchiveId:'previous',expectedArchiveId:'selected'}]};
   let membersReady = false;
+  let stalePatch = false, patchReads = 0;
+  let startReadiness = ['same renderer start','staged start no-effect fallback'].includes(mode) ? 'pending' : 'restart_required';
   let deployDialog = mode === 'pending deployment dialog' ? {available:true,count:1} : null;
   const call = async (name, parameters) => {
     if (name === 'health') return args.call(name);
+    if (name === 'read_private_collection_start') return {...parameters,status:startReadiness,nativeEffects:false};
+    if (name === 'read_private_collection_patch_readiness') {
+      patchReads++;
+      return {...parameters,status:stalePatch ? 'held' : 'ready',nativeEffects:false,
+        blockingTargets:stalePatch ? 1 : 0,rows:stalePatch ? [{status:'stale'}] : []};
+    }
+    if (name === 'diagnose_collection_install') return {status:'observed',sessionId:'session',
+      ...(mode === 'same renderer start' || ['reviewed archive reuse','prior archive refusal','staged start no-effect fallback'].includes(mode)
+        ? {privateReview} : {})};
     if (name === 'wait_for_collection_activity') return {collectionSession:{available:true,present:true,stalled:false,counters:{
       totalRequired:1,installedCount:membersReady ? 1 : 0,failedCount:0,ignoredCount:0,totalOptional:0}},
     nativeDialog:writes.includes('finish') && deployDialog ? deployDialog : {available:true,count:0},
@@ -217,19 +281,107 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     if (name === 'reconcile_operation') return recorded.get(id) ?? empty;
     const step = Object.keys(entries).find(key => entries[key][0] === name);
     assert.ok(step);
-    assert.equal(id,requests[step]);
-    assert.equal(JSON.parse(await fs.readFile(path.join(output,`RELEASE-INTENT-${id}.json`),'utf8')).step,step);
+    const expectedId = step === 'finish' && ['prior archive refusal','staged start no-effect fallback'].includes(mode) ? finishRecovery.requestId
+      : step === 'start' && mode === 'staged start no-effect fallback' && writes.includes('start') ? startFallback.requestId
+      : requests[step];
+    assert.equal(id,expectedId);
+    const intent = JSON.parse(await fs.readFile(path.join(output,`RELEASE-INTENT-${id}.json`),'utf8'));
+    assert.equal(intent.step,step);
     writes.push(step);
     if (step === 'stage') assert.deepEqual(parameters.releaseBaseline,proof.releaseBaseline);
-    if (step === 'finish') assert.equal(parameters.startRequestId,requests.start);
+    if (step === 'start' && mode === 'same renderer start') {
+      assert.equal(parameters.stageRequestId,requests.stage);
+      assert.equal(intent.stageRequestId,requests.stage);
+    }
+    if (step === 'finish') {
+      assert.equal(parameters.startRequestId,mode === 'staged start no-effect fallback' ? startFallback.requestId : requests.start);
+      if (['reviewed archive reuse','prior archive refusal','staged start no-effect fallback'].includes(mode)) {
+        assert.equal(intent.reuseReviewSHA256,reuseReviewSHA256);
+        assert.equal(parameters.reuseReviewSHA256,reuseReviewSHA256);
+      }
+    }
     if (step === 'stage' && lostBeforeReceipt) throw Error('connection lost');
     const at = new Date(Date.parse(atUTC) + writes.length * 100).toISOString();
+    if (step === 'start' && mode === 'staged start no-effect fallback' && id === requests.start) {
+      assert.equal(parameters.stageRequestId,requests.stage);
+      const {attempt} = completedReceipt(name,parameters,at,{});
+      const {parameters: ignored, ...header} = attempt;
+      recorded.set(id,{...empty,attempt,adapterTerminalReceiptObserved:true,
+        failure:{...header,operationCompleted:false,effectsMayHaveOccurred:false,inspectBeforeRetry:false,
+          errorCode:'COLLECTION_WIZARD_PRIVATE_STAGED_CONTROL_CHANGED'}});
+      throw Error('native query changed');
+    }
     recorded.set(id,{...empty,adapterTerminalReceiptObserved:true,terminalOperationVerified:true,
-      ...completedReceipt(name,parameters,at,entries[step][1])});
+      ...completedReceipt(name,parameters,at,{...entries[step][1],
+        ...(step === 'start' && parameters.stageRequestId ? {stageRequestId:parameters.stageRequestId} : {}),
+        ...(step === 'finish' && parameters.reuseReviewSHA256 ? {reuseReviewSHA256:parameters.reuseReviewSHA256} : {})})});
     if (step === 'stage') throw Error('connection lost');
   };
   const options = {before,requests,root,call};
   const first = await runReleaseInstallation(options);
+  if (mode === 'staged start no-effect fallback') {
+    assert.equal(first.status,'waiting_for_start_query');
+    startReadiness = 'dialog_pending';
+    assert.equal((await runReleaseInstallation(options)).status,'dialog_pending');
+    startReadiness = 'source_unavailable';
+    assert.equal((await runReleaseInstallation(options)).status,'start_source_unavailable');
+    startReadiness = 'ready';
+    const refused = await runReleaseInstallation(options);
+    assert.equal(refused.status,'start_query_refused');
+    assert.equal(refused.startRefusal.originalRequestId,requests.start);
+    assert.deepEqual(await runReleaseInstallation(options),refused);
+    assert.deepEqual((await inspectReleaseCapture(options)).startRefusal,refused.startRefusal);
+    const beforeFallback = await runReleaseInstallation({...options,startFallback});
+    assert.equal(beforeFallback.status,'restart_required');
+    assert.equal(beforeFallback.next.requestId,startFallback.requestId);
+    const previous = recorded.get(requests.start);
+    recorded.set(requests.start,{...previous,interlock:{requestId:requests.start}});
+    await assert.rejects(runReleaseInstallation({...options,startFallback,restartConfirmed:true}),/START_FALLBACK_REFUSAL_UNVERIFIED/);
+    recorded.set(requests.start,previous);
+    assert.equal((await runReleaseInstallation({...options,startFallback,restartConfirmed:true})).status,'waiting_for_members');
+    membersReady = true;
+    privateReview.startRequestId = startFallback.requestId;
+    privateReview.postprocessVerified = true;
+    const at = new Date(Date.parse(atUTC) + 350).toISOString();
+    const finishParams = {...context,...owner,requestId:requests.finish,startRequestId:startFallback.requestId,sessionId:'session'};
+    const {attempt} = completedReceipt(entries.finish[0],finishParams,at,{});
+    const {parameters: ignored, ...header} = attempt;
+    const nativeFinishRefusal = {protocol:'vortex-agent/1',attempt,completion:null,interlock:null,receiptIssues:[],
+      incompleteCompletionObserved:false,adapterTerminalReceiptObserved:true,terminalOperationVerified:false,
+      failure:{...header,operationCompleted:false,effectsMayHaveOccurred:false,inspectBeforeRetry:false,
+        errorCode:'COLLECTION_WIZARD_PRIVATE_FINISH_SESSION_UNVERIFIED_ARCHIVE'}};
+    recorded.set(requests.finish,{...nativeFinishRefusal,attempt:{...attempt,parameters:{...finishParams,startRequestId:requests.start}}});
+    await assert.rejects(runReleaseInstallation({...options,startFallback,finishRecovery}),/RECOVERY_REFUSAL_UNVERIFIED/);
+    recorded.set(requests.finish,nativeFinishRefusal);
+    assert.equal((await runReleaseInstallation({...options,startFallback,finishRecovery})).status,'deployment_receipt_ready');
+    assert.deepEqual(writes,['stage','start','start','finish','deploy']);
+    const fallbackRecord = JSON.parse(await fs.readFile(path.join(output,'RELEASE-START-FALLBACK.json'),'utf8'));
+    assert.equal(fallbackRecord.originalFailureSHA256,sha(JSON.stringify(previous.failure)));
+    assert.ok(recorded.has(requests.start) && recorded.has(startFallback.requestId));
+    return;
+  }
+  if (mode === 'same renderer start') {
+    assert.equal(first.status,'waiting_for_start_query');
+    assert.equal((await runReleaseInstallation(options)).status,'waiting_for_start_query');
+    assert.equal(patchReads,0);
+    assert.deepEqual(writes,['stage']);
+    await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.start}.json`)),{code:'ENOENT'});
+    startReadiness = 'ready';
+    stalePatch = true;
+    assert.equal((await runReleaseInstallation(options)).status,'patch_targets_held');
+    await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.start}.json`)),{code:'ENOENT'});
+    stalePatch = false;
+    assert.equal((await runReleaseInstallation(options)).status,'waiting_for_members');
+    membersReady = true;
+    privateReview.archiveMismatchCount = 0;
+    privateReview.doneControlReady = false;
+    assert.equal((await runReleaseInstallation(options)).status,'waiting_for_done_control');
+    await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.finish}.json`)),{code:'ENOENT'});
+    privateReview.doneControlReady = true;
+    assert.equal((await runReleaseInstallation(options)).status,'deployment_receipt_ready');
+    assert.deepEqual(writes,['stage','start','finish','deploy']);
+    return;
+  }
   if (lostBeforeReceipt) {
     assert.equal(first.status,'reconciliation_required');
     assert.deepEqual(await runReleaseInstallation(options),first);
@@ -238,8 +390,64 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
   } else {
     assert.equal(first.status,'restart_required');
     assert.deepEqual(await runReleaseInstallation(options),first);
+    stalePatch = true;
+    assert.equal((await runReleaseInstallation(options)).status,'patch_targets_held');
+    await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.start}.json`)),{code:'ENOENT'});
+    stalePatch = false;
     assert.equal((await runReleaseInstallation({...options,restartConfirmed:true})).status,'waiting_for_members');
     membersReady = true;
+    if (mode === 'prior archive refusal') {
+      const refusalAt = new Date(Date.parse(atUTC) + 250).toISOString();
+      const parameters = {...context,...owner,requestId:requests.finish,startRequestId:requests.start,sessionId:'session'};
+      const {attempt} = completedReceipt(entries.finish[0],parameters,refusalAt,{});
+      const {parameters: ignored, ...attemptHeader} = attempt;
+      const failure = {...attemptHeader,operationCompleted:false,effectsMayHaveOccurred:false,inspectBeforeRetry:false,
+        errorCode:'COLLECTION_WIZARD_PRIVATE_FINISH_SESSION_UNVERIFIED_ARCHIVE'};
+      const old = {protocol:'vortex-agent/1',attempt,failure,completion:null,interlock:null,receiptIssues:[],
+        incompleteCompletionObserved:false,adapterTerminalReceiptObserved:true,terminalOperationVerified:false};
+      const originalIntent = path.join(output,`RELEASE-INTENT-${requests.finish}.json`);
+      await fs.writeFile(originalIntent,'retained original intent', {flag:'wx'});
+      const recoveryIntent = path.join(output,`RELEASE-INTENT-${finishRecovery.requestId}.json`);
+      for (const unsafe of [
+        {...old,adapterTerminalReceiptObserved:false},
+        {...old,interlock:{requestId:requests.finish}},
+        {...old,failure:{...failure,effectsMayHaveOccurred:true,inspectBeforeRetry:true}},
+        {...old,failure:{...failure,errorCode:'COLLECTION_WIZARD_PRIVATE_FINISH_TIMEOUT'}},
+        {...old,attempt:{...attempt,parameters:{...parameters,sessionId:'different-session'}}},
+      ]) {
+        recorded.set(requests.finish,unsafe);
+        await assert.rejects(runReleaseInstallation({...options,finishRecovery}),/RECOVERY_REFUSAL_UNVERIFIED/);
+        await assert.rejects(fs.stat(recoveryIntent),{code:'ENOENT'});
+      }
+      recorded.set(requests.finish,old);
+      assert.equal((await runReleaseInstallation({...options,finishRecovery})).status,'waiting_for_postprocess');
+      await assert.rejects(fs.stat(path.join(output,'RELEASE-FINISH-RECOVERY.json')),{code:'ENOENT'});
+      privateReview.postprocessVerified = true;
+      assert.equal((await runReleaseInstallation({...options,finishRecovery})).status,'deployment_receipt_ready');
+      assert.deepEqual(writes,['stage','start','finish','deploy']);
+      assert.equal(await fs.readFile(originalIntent,'utf8'),'retained original intent');
+      assert.equal((await inspectReleaseCapture({...options,finishRecovery})).finishRecovery.originalRequestId,requests.finish);
+      const report = JSON.parse(await fs.readFile(path.join(output,'RELEASE-FINISH-RECOVERY.json'),'utf8'));
+      assert.equal(report.originalFailureSHA256,sha(JSON.stringify(failure)));
+      assert.equal(report.reuseReviewSHA256,reuseReviewSHA256);
+      assert.equal(report.requestId,finishRecovery.requestId);
+      await assert.rejects(runReleaseInstallation({...options,finishRecovery:{...finishRecovery,requestId:'retry-another'}}),
+        /OPERATION_UNVERIFIED|RECEIPT_CHANGED/);
+      return;
+    }
+    if (mode === 'reviewed archive reuse') {
+      const blocked = await runReleaseInstallation(options);
+      assert.equal(blocked.status,'reuse_review_required');
+      assert.deepEqual(blocked.privateReview,privateReview);
+      assert.equal((await runReleaseInstallation({...options,reuseReviewSHA256})).status,'waiting_for_postprocess');
+      await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.finish}.json`)),{code:'ENOENT'});
+      privateReview.postprocessVerified = true;
+      assert.equal((await runReleaseInstallation({...options,reuseReviewSHA256})).status,'deployment_receipt_ready');
+      assert.deepEqual(writes,['stage','start','finish','deploy']);
+      await assert.rejects(runReleaseInstallation({...options,reuseReviewSHA256:'c'.repeat(64)}),
+        /REUSE_REVIEW_DIFFERS/);
+      return;
+    }
     if (mode === 'pending deployment dialog') {
       assert.deepEqual(await runReleaseInstallation(options),{status:'dialog_pending',completed:['stage','start','finish'],
         next:{step:'deploy',requestId:requests.deploy},replayAllowed:false});

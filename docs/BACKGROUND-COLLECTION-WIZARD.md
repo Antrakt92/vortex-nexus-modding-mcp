@@ -62,6 +62,15 @@ records. It reports the full issue count and at most `limit` rows (default 50,
 maximum 100), with required members first. An unavailable or capped inventory
 never implies that the other members are installed.
 
+During a reviewed private Start in the current renderer, the same read compares
+installed required owners against the tracked archive plan. If stock Vortex
+reuses an owner associated with another archive, `privateReview` reports the
+tag, installed mod ID, selected download ID, and owner archive ID as soon as
+that member is installed. The report lists any mismatches outside the reviewed
+reuse declarations. Check it during installation and before native Done.
+An archive mismatch requires independent original and staged-tree evidence.
+This read does not amend the active review or certify an owner's bytes.
+
 Follow `next.readTools` to verify the current blocker. A queued dialog is
 reported independently of member status. The report does not associate an
 arbitrary dialog with one member, authorize a response, or claim completion.
@@ -69,7 +78,9 @@ An absent session is only an idle observation, even if an old progress bar is
 visible. This tool requires an adapter build that advertises it.
 
 On native-dialog activity, use `read_native_dialog` to get the fresh approved
-controls and fingerprint. Answer only with the matching typed operation and
+controls and fingerprint. New questions behind the same fingerprint no longer
+invalidate the read if the previously observed tail still exists in order.
+A different front still requires a new read. Answer only with the matching typed operation and
 its normal context and authorization. Renderer-only collection wizard or
 update prompts still have their own `read_collection_wizard` and
 `read_collection_update_prompt` commands. An absent session or a timeout
@@ -343,6 +354,44 @@ require asking the user again. An unfamiliar question or a held readiness result
 requires diagnosis; it does not authorize replaying the installation.
 
 
+## Retire an obsolete private collection root
+
+Use `retire_reviewed_collection` on stock Vortex 2.11.0 for one explicitly
+approved obsolete private root at a time. This is separate from changing
+the game's profile selection, removing member mods or updating old rules.
+The stock previous-version check reads old collection rules even when their
+roots are disabled.
+
+1. Read `health`, check the active profile and exact filesystem identities,
+   then use `read_mod_lifecycle` and `read_mod_record_fingerprints` for the
+   root. Establish rollback inputs and the absence of other consumers. The
+   root must be disabled in every profile before removal.
+2. Keep the original ZIP as an ordinary file at
+   `collection-retirement-keepers/<keeperSHA256>.zip` under the runtime
+   `local-state/vortex-agent-build`. Retain the recipe and all patch assets.
+   The adapter checks the complete staged root against the keeper. If the
+   root archive is still tracked, the managed archive must match the keeper
+   and belong only to that root.
+3. Supply the live write context, exact `modId`, `expectedRootSHA256` from the
+   record fingerprint, `keeperSHA256`, and a fresh `requestId`. The admitted
+   stock Remove collection action keeps both destructive member options
+   false. Stock Vortex removes the root and may remove its own tracked ZIP.
+   Unfinished referenced downloads, incoming requires, a conflicting
+   dialog or a deployed root stop the operation.
+4. Save the original completion receipt. The adapter checks the exact root
+   and its managed archive are absent, other mod/download records and
+   profile/settings state are preserved, and the deployment manifest file
+   is unchanged. Check the actual deployed files and rollback evidence
+   independently. If the request becomes uncertain, reconcile its original
+   ID before any new mutation and retain the original keeper.
+
+This route is limited to complete, non-workshop, private collection roots.
+Keep an exclusive Vortex window from preflight through readback. The paired
+stock-host fixture adds `--wizard-private-retirement-probe` to the required
+wizard fixture. It stages a disabled private root, performs the real Vortex
+removal, and independently compares the retained keeper, member deployment
+and ordinary Vortex state.
+
 ## Start a staged private collection
 
 `start_reviewed_private_collection` accepts the normal write context plus the
@@ -352,6 +401,21 @@ the exact disabled local root, and all original tracked downloads with their
 reviewed bytes. The full ordered native rule snapshot is rechecked at dispatch.
 A competing enabled collection in the target profile stops
 the request before native dispatch.
+
+Call `read_private_collection_patch_readiness` with `gameId`, `profileId`,
+`modId`, `downloadId` and `trackedReviewSHA256` after staging. It uses the
+stock dependency matcher and checks the SHA-256 of every reviewed patch target
+that an installed owner would supply. `held` identifies affected tags, owners,
+destinations and canonical archive identities; `truncated` marks a bounded
+response. Both private Start routes repeat the gate and recheck verified files
+at dispatch. `no_reuse` means the stock matcher found no owner to skip, and
+stock may still ask about an existing archive or installed variant.
+
+For `isolated_clean_install_required`, use a separate Vortex user-data, staging
+and deployment instance with the exact canonical originals and immutable
+review. Verify their hashes and the new postimages there before considering a
+managed replacement. A second profile in the same Vortex shares staging. See
+[Stock local install](STOCK-LOCAL-INSTALL.md) for the clean verification route.
 
 The fixed stock resume event starts the collection driver directly. Its
 durable receipt verifies the target profile and native session, without
@@ -383,6 +447,33 @@ files, changed archive ownership, different member bindings and hash
 mismatches stop the request. Public revisions still require exact tracked
 archive IDs.
 
+### Pause at the private review screen
+
+`pause_collection_install` is available for a settled, required-only private
+installation in the original Vortex 2.11.0 renderer. Supply the live write
+context, `modId`, `downloadId`, the Start receipt's `trackedReviewSHA256` and
+`sessionId`, `startRequestId`, and a fresh `requestId`. The admitted session
+must be the exact current Start binding. It must have completed native collection
+postprocessing, all required members must be installed and enabled, and the stock
+Done control must be enabled. Active work or queued
+questions block the request.
+
+The adapter dispatches only the native collection pause. It checks that the
+exact pre-pause session moved into native history, the review screen closed
+and the root's `collectionPauseCount` increased once. All other mod and
+collection metadata, downloads, profiles, settings and the deployment
+manifest must stay unchanged. Keep the durable MCP receipt. Pause leaves the
+root enabled and does not create a Done completion. Reconcile the original
+request after a lost response. An uncertain terminal outcome keeps the
+mutation interlock.
+
+The paired native fixture uses `--wizard-private-pause-probe` with the required
+wizard options. It verifies both the native history and the authenticated
+MCP receipt on a synthetic test collection. The active session and stock
+session history exist only in the current renderer. A normal Vortex close
+flushes persistent state but does not invoke Pause or Done. Reopening Vortex
+cannot recover the old active session.
+
 ### Run the private workflow through MCP
 
 1. Read `health` and confirm the intended game, profile and paths. Use its
@@ -393,15 +484,18 @@ archive IDs.
    identify the loaded adapter bundle.
 2. [Stage the reviewed root](#stage-an-unpublished-collection) in the
    disabled state. Read back its exact `modId` and `downloadId` from the
-   successful completion receipt. Use a separate start request on the
-   admitted fresh renderer once it is safe to start and the intended
-   profile has no competing enabled collection. Staging marks the current
-   driver generation used. Follow the [authorized restart procedure](AUTHORIZED-RESTART.md)
-   before first start, while there is no running collection session.
+   successful completion receipt. Read `read_private_collection_start` with
+   those root pins, the active game/profile and the original `stageRequestId`.
+   If Vortex presents the verified Install Now control for that exact import,
+   start in the same renderer using that Stage request ID. If this route is
+   unavailable, follow the [authorized restart procedure](AUTHORIZED-RESTART.md)
+   before starting, while there is no running collection session.
 3. Call `start_reviewed_private_collection` with the write context,
    `modId`, `downloadId`, `trackedReviewSHA256` and a unique `requestId`.
    Retain the start request ID and the returned `sessionId`. A successful
-   start confirms that the native installer accepted this session.
+   start confirms that the native installer accepted this session. Retain the
+   `stageRequestId` when the receipt records the same-renderer route. For a
+   restart-based Start the field is omitted.
 4. Poll `read_collection_health` and observe the front question with
    `read_native_dialog`. Handle
    reviewed questions through [native dialog operations](NATIVE-DIALOGS.md)
@@ -425,11 +519,50 @@ archive IDs.
    receipt alone do not establish that a fresh scan completed. Gameplay
    and collection publication have separate gates.
 
-For a reused-archive refusal, compare the complete selected owner tree to
-a reviewed canonical stock installation, including patch postimages. A
-matching manifest or filename alone is insufficient. Preserve the original
-archive record and the start binding. A renderer restart loses the binding
-for that session.
+### Complete the same session when Vortex reuses a different archive
+
+1. Read the mismatch rows with `diagnose_collection_install`. Match the
+   exact installed owner tree to an independently reviewed canonical stock
+   installation, including every patch postimage. Keep the original archive
+   and the Start receipt.
+2. Save a separate digest-named review in `collection-review/` using the
+   same schema as the original review. Preserve every original field and
+   existing reuse row. Add only the proven mismatch rows to `reusedOwners`,
+   with the exact `tag`, `modId`, `archiveId` and complete file hash map.
+   With a pinned independent `collection-historical-owner-evidence/1` file,
+   run `prepare-reuse-review.mjs --proof ABSOLUTE_JSON --proof-sha256 SHA256
+   --start-request-id SUCCESSFUL_START_ID`. Use the fallback Start ID if it opened
+   the active session. The command reconciles that Start,
+   checks the current owner trees, and writes the supplemental review when all
+   files match. The input must describe complete expected owner trees from
+   independent evidence, rather than a merged deployment manifest.
+   For direct-layout Cyberpunk ZIPs with a complete reviewed file inventory,
+   `prepare-canonical-owner-evidence.mjs --plan ABSOLUTE_JSON --sha256 PLAN_SHA`
+   can build those trees offline. Its `collection-canonical-owner-plan/1` plan
+   uses layout `cyberpunk-direct-zip/1`, a pinned `review`, and member rows with
+   `tag`, `modId`, `archiveId`, `canonicalDownloadId`, `archive` and `patches`.
+   Patch rows bind `destination`, a pinned native replay `receipt`,
+   `operationId` and `postimage`. Paths are relative to the task directory.
+   Archives with unknown layout or installer choices still require independent
+   canonical installation evidence.
+3. Keep the renderer running, and wait for `privateReview.postprocessVerified`.
+   Call `finish_reviewed_private_collection` with the original
+   `trackedReviewSHA256`, Start request and session, and the supplemental
+   `reuseReviewSHA256`. Use a new finish request only after reconciliation
+   establishes that an earlier finish refusal had no effect and no interlock.
+   The receipt records both digests. Native Done and independent deployment
+   verification still apply.
+
+`--run-install` reports `reuse_review_required` before it writes a finish
+intent when diagnosis finds archive mismatches. Add `reuseReviewSHA256` to
+the runner input, keeping the planned request IDs. It waits for the native
+postprocess witness before binding the digest to its finish intent. For an
+already recorded archive refusal with no effects, supply `finishRecovery`
+with a new `requestId` and the supplemental `reuseReviewSHA256`. Keep the old
+request in `requests.finish`. The runner preserves the original and verifies
+its attempt, terminal failure and absence of an interlock before using the
+new ID. The same recovery data is required for subsequent inspection and
+finalization.
 
 ### Verify a fresh conflict scan
 

@@ -6,29 +6,41 @@ const {QUESTION_TEXT,ACTIONS}=require('./collection-dialog-policy.cjs');
 // Whole maintained controller and policy. Only host source admission, SDK
 // selectors/display, genuine-wizard binding and stock event callbacks are modeled.
 // No filesystem, Electron, install engine, UIA, dispatch or live API is executed.
-function fixture(){
-  const identity={gameId:'cyberpunk2077',profileId:'p',modId:'collection',archiveId:'collection-dl',collectionId:10,revisionId:20,revisionNumber:13};
+function fixture({privateSession=false,authorizePrivateTarget}={}){
+  const identity={gameId:'cyberpunk2077',profileId:'p',modId:'collection',archiveId:'collection-dl',
+    ...(privateSession ? {startRequestId:'private_start_1',trackedReviewSHA256:'a'.repeat(64)}
+      : {collectionId:10,revisionId:20,revisionNumber:13})};
   let b={...identity,sessionId:'session',epochReady:true,invalidated:false},writeProof,readProof,source=true;
-  const state={settings:{profiles:{nextProfileId:'p'}},persistent:{mods:{cyberpunk2077:{
+  const state={settings:{profiles:{nextProfileId:'p'}},persistent:{profiles:{p:{modState:{old:{enabled:true}}}},mods:{cyberpunk2077:{
     collection:{state:'installed',type:'collection',archiveId:'collection-dl',attributes:{collectionId:10,revisionId:20,revisionNumber:13,name:'Collection'}},
     old:{state:'installed',type:'',archiveId:'old-dl',attributes:{modId:123,name:'Synthetic mod',version:'1.0'}},
   }},downloads:{files:{dl:{state:'finished',game:['cyberpunk2077'],modInfo:{nexus:{ids:{gameId:'cyberpunk2077',modId:'123',fileId:'456'}}}}}}},
-    session:{collections:{activeSession:{sessionId:'session',collectionId:'collection',gameId:'cyberpunk2077',profileId:'p',mods:{rule:{
+    session:{collections:{activeSession:{sessionId:'session',collectionId:'collection',gameId:'cyberpunk2077',profileId:'p',mods:{[privateSession?'requires_tag':'rule']:{
       status:'installing',type:'requires',rule:{type:'requires',reference:{repo:{gameId:'cyberpunk2077',modId:'123',fileId:'456'}}},
     }}}},notifications:{dialogs:[dialog('d1','Synthetic mod 1.0')]}}};
   const asyncEvents=new Map(),calls=[];let onRead=()=>{},close=()=>{state.session.notifications.dialogs.shift();};
   const api={getState(){onRead();return state;},closeDialog(...args){calls.push(args);return close(...args);},
     events:new EventEmitter(),onAsync(name,fn){assert.equal(asyncEvents.has(name),false);asyncEvents.set(name,fn);}};
-  const admit=async()=>{assert.equal(source,true);writeProof={};return writeProof;};admit.revalidate=p=>{assert.equal(source,true);assert.equal(p,writeProof);};
-  const admitRead=async()=>{assert.equal(source,true);readProof={};return readProof;};admitRead.revalidate=p=>{assert.equal(source,true);assert.equal(p,readProof);};
-  const options={selectors:{activeGameId:()=>identity.gameId,activeProfileId:()=>identity.profileId},
+  const admit=async()=>{assert.equal(source,true);writeProof={hostVersion:'2.11.0'};return writeProof;};admit.revalidate=p=>{assert.equal(source,true);assert.equal(p,writeProof);};
+  const admitRead=async()=>{assert.equal(source,true);readProof={hostVersion:'2.11.0'};return readProof;};admitRead.revalidate=p=>{assert.equal(source,true);assert.equal(p,readProof);};
+  const options={selectors:{activeGameId:()=>identity.gameId,activeProfileId:()=>identity.profileId,lastActiveProfileForGame:()=>identity.profileId},
     util:{renderModName:mod=>mod.attributes.name+(mod.attributes.version?' '+mod.attributes.version:'')},
-    getBinding:()=>b,admit,admitRead,pollMs:1,transitionTimeoutMs:5};
+    getBinding:()=>b,admit,admitRead,pollMs:1,transitionTimeoutMs:5,
+    ...(privateSession && {authorizePrivateTarget:authorizePrivateTarget??(()=>{})})};
   const c=createCollectionDialogController(api,options),args={...identity,dialogId:'d1',action:'update_current_profile',requestId:'dialog_request_1'};
-  async function observe(archive='dl',mod='new',game='cyberpunk2077'){await asyncEvents.get('will-install-mod')(game,archive,mod,{download:state.persistent.downloads.files[archive]});}
+  async function observe(archive='dl',mod='new',game='cyberpunk2077',{existingDialog=false,profileId='p',omitProfile=false,fileId=456}={}){
+    const dialogs=state.session.notifications.dialogs;
+    if(privateSession&&!existingDialog)state.session.notifications.dialogs=[];
+    const info={download:state.persistent.downloads.files[archive],
+      ...(privateSession && {...(!omitProfile && {profileId}),modReference:{tag:'tag',repo:{repository:'nexus',gameId:game,modId:123,fileId}}})};
+    await asyncEvents.get('will-install-mod')(game,archive,mod,info);
+    state.session.notifications.dialogs=dialogs;
+  }
   return {c,args,api,state,options,calls,observe,get binding(){return b;},set binding(v){b=v;},set source(v){source=v;},
     set close(v){close=v;},set onRead(v){onRead=v;}};
 }
+const privatePins = ready => Object.fromEntries(['sessionId','memberKey','downloadId','nexusModId',
+  'nexusFileId','oldModId','fingerprint'].map(key=>[key,ready[key]]));
 function dialog(id,title){return {id,type:'question',title,defaultAction:undefined,content:{text:QUESTION_TEXT,options:{wrap:true},
   checkboxes:[{id:'remember',value:false,text:'Remember my choice'}]},actions:[...ACTIONS]};}
 
@@ -78,6 +90,87 @@ test('observed collection member joins source records and answers only exact cur
   assert.deepEqual(f.calls,[['d1','Update current profile',{remember:false}]]);
   const result=await f.c.waitForTransition(f.args);assert.equal(result.nativeDialogDismissalVerified,true);assert.equal(result.installationCompleted,false);
   assert.equal(f.c.verifyTransition(f.args,result),true);
+});
+
+test('private question accepts exactly one observed tracked install and attests a scoped answer',async()=>{
+  const proofs=[];
+  const f=fixture({privateSession:true,authorizePrivateTarget:(b,t,m)=>proofs.push([b,t,m])});
+  await f.observe();
+  const ready=await f.c.readiness();
+  assert.equal(ready.schema,'private-collection-dialog-readiness/1');
+  assert.equal(ready.status,'ready');
+  assert.equal(ready.callbackOriginVerified,false);
+  assert.equal(ready.targetArchiveIdentityVerified,false);
+  assert.equal(ready.nexusModId,123);
+  assert.equal(ready.nexusFileId,456);
+  assert.equal(ready.oldModId,'old');
+  assert.match(ready.fingerprint,/^[a-f0-9]{64}$/);
+  const args={...f.args,...privatePins(ready)};
+  await f.c.prepare(args);
+  f.c.respond(args);
+  const result=await f.c.waitForTransition(args);
+  assert.equal(f.c.verifyTransition(args,result),true);
+  assert.equal(result.fingerprint,ready.fingerprint);
+  assert.equal(result.startRequestId,'private_start_1');
+  assert.equal(result.installationCompleted,false);
+  assert.ok(proofs.length>=3);
+  assert.deepEqual(f.calls,[['d1','Update current profile',{remember:false}]]);
+});
+
+for (const [label,change] of [
+  ['different old owner',(_,args)=>{args.oldModId='other';}],
+  ['different target file',(_,args)=>{args.nexusFileId=457;}],
+  ['old profile flags changed',f=>{f.state.persistent.profiles.p.modState.old.enabled=false;}],
+  ['old archive changed',f=>{f.state.persistent.mods.cyberpunk2077.old.archiveId='different';}],
+  ['unproved session',(_,args)=>{args.sessionId='other';}],
+  ['different committed Start',(_,args)=>{args.startRequestId='wrong_start_1';}],
+  ['altered front content',f=>{f.state.session.notifications.dialogs[0].title='Other question';}],
+]) test('private question refuses '+label+' before callback',async()=>{
+  const f=fixture({privateSession:true});await f.observe();
+  const args={...f.args,...privatePins(await f.c.readiness())};
+  change(f,args);
+  await assert.rejects(f.c.prepare(args),/COLLECTION_DIALOG_/);
+  assert.equal(f.calls.length,0);
+});
+
+test('private question rejects uncommitted Start and ambiguous owner or parallel native install',async()=>{
+  let committed=false;
+  const f=fixture({privateSession:true,authorizePrivateTarget:()=>{
+    if(!committed)throw Error('COLLECTION_DIALOG_PRIVATE_START_NOT_COMMITTED');
+  }});
+  await f.observe();
+  assert.equal((await f.c.readiness()).reason,'COLLECTION_DIALOG_PRIVATE_START_NOT_COMMITTED');
+  committed=true;
+  const mods=f.state.persistent.mods.cyberpunk2077;
+  mods.ambiguous=structuredClone(mods.old);
+  assert.equal((await f.c.readiness()).reason,'COLLECTION_DIALOG_PRIVATE_TARGET_AMBIGUOUS');
+  delete mods.ambiguous;
+  await f.observe('unrelated','other');
+  assert.equal((await f.c.readiness()).status,'held');
+  assert.equal(f.calls.length,0);
+});
+
+test('a private question present before the install event cannot borrow the later native epoch',async()=>{
+  const f=fixture({privateSession:true});
+  await f.observe('dl','new','cyberpunk2077',{existingDialog:true});
+  assert.equal((await f.c.readiness()).reason,'COLLECTION_DIALOG_PRIVATE_DIALOG_PREDATES_INSTALL');
+  assert.equal(f.calls.length,0);
+});
+
+test('private question cannot infer the selected install profile from the displayed profile',async()=>{
+  for (const info of [{profileId:'inactive'},{omitProfile:true}]) {
+    const f=fixture({privateSession:true});
+    await f.observe('dl','new','cyberpunk2077',info);
+    assert.equal((await f.c.readiness()).reason,'COLLECTION_DIALOG_PRIVATE_INSTALL_PROFILE_UNVERIFIED');
+    assert.equal(f.calls.length,0);
+  }
+});
+
+test('private question refuses the native event for an unapproved reference',async()=>{
+  const f=fixture({privateSession:true});
+  await f.observe('dl','new','cyberpunk2077',{fileId:457});
+  assert.equal((await f.c.readiness()).reason,'COLLECTION_DIALOG_PRIVATE_INSTALL_REFERENCE_UNVERIFIED');
+  assert.equal(f.calls.length,0);
 });
 test('successful completed response permits the next exact queued member, with no automatic answer',async()=>{
   const f=fixture();const s=f.state;

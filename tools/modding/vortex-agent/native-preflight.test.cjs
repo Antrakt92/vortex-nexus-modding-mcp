@@ -36,7 +36,7 @@ test('missing extension API or state is partial and never claims an empty queue'
   if(mode==='extensions')delete f.state.app.extensions;if(mode==='throw')f.api.getLoadedExtensions=()=>{throw Error('secret');};
   if(mode==='primitive')f.api.getLoadedExtensions=()=>{throw 'private primitive';};
   const r=await f.run();assert.equal(r.status,'partial');assert.equal(r.extensions.available,false);assert.equal(r.extensions.complete,false);
-  assert.equal(r.extensions.pendingRemovalCount,null);assert.equal(r.extensions.pendingRemovalKeys,undefined);assert.equal(JSON.stringify(r).includes('private'),false);
+  assert.equal(r.extensions.pendingRemovalCount,null);assert.equal(r.extensions.pendingRemovalKeys,undefined);assert.equal(JSON.stringify(r.extensions).includes('private'),false);
  }
 });
 

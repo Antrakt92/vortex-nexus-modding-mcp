@@ -148,6 +148,26 @@ async function readPinned(ref, limit) {
   const bytes = await verifyFile(ref.path, ref.sha256, limit, true);
   return JSON.parse(bytes);
 }
+export {readPinned as readPinnedReleaseFile};
+
+function reviewedRelativePath(entry) {
+  const relative = typeof entry?.path === 'string' ? entry.path.split('/') : [];
+  need(relative.length && relative.every(part => part && !/[\\:\x00-\x1f]/.test(part) && !['.','..'].includes(part))
+    && typeof entry.owner === 'string' && entry.owner && !/[\\/:\x00-\x1f]/.test(entry.owner)
+    && !['.','..'].includes(entry.owner) && digest(entry.sha256) && Number.isSafeInteger(entry.bytes) && entry.bytes >= 0,
+  'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  return relative;
+}
+
+export async function readExpectedReleaseDeployment(deployment,candidateSHA256) {
+  const expected = deployment ? await readPinned(deployment.expected,8 * 1024 * 1024) : null;
+  need(!deployment || expected?.schema === 'collection-expected-deployment/1'
+    && digest(candidateSHA256) && expected.candidateSHA256 === candidateSHA256 && Array.isArray(expected.files)
+    && expected.files.length > 0 && expected.files.length <= LIMITS.pairs, 'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  if (expected) need(new Set(expected.files.map(row => reviewedRelativePath(row).join('/').toLowerCase())).size === expected.files.length,
+    'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+  return expected;
+}
 
 async function validatedSnapshot(ref) {
   const snapshot = await readPinned(ref, receiptLimit);
@@ -183,18 +203,83 @@ export async function recoverReleaseCapture({input, inputSHA256, output, candida
       stateSHA256:snapshot.stateSHA256}};
 }
 
-async function observeReleaseChain(initial, requests, call) {
+const requestForStep = (requests, step, recovery, startFallback) =>
+  (step === 'finish' ? recovery?.requestId : step === 'start' ? startFallback?.requestId : undefined) ?? requests[step];
+
+async function observePreEffectRefusal({originalId, expected, operation, codes, time, call, observation}) {
+  const row = observation ?? await call('reconcile_operation', {requestId:originalId});
+  const {attempt, failure} = row ?? {};
+  if (!(row?.protocol === 'vortex-agent/1' && row.completion === null && row.interlock === null
+    && row.incompleteCompletionObserved === false && row.adapterTerminalReceiptObserved === true
+    && row.terminalOperationVerified === false && Array.isArray(row.receiptIssues) && !row.receiptIssues.length
+    && receipts.validAttempt(attempt) && attempt.operation === operation
+    && Object.keys(attempt.parameters).length === Object.keys(expected).length
+    && Object.keys(expected).every(key => same(attempt.parameters[key],expected[key]))
+    && receipts.validFailure(failure,attempt) && failure.effectsMayHaveOccurred === false
+    && codes.includes(failure.errorCode) && Date.parse(attempt.at) >= time
+    && Date.parse(failure.at) >= Date.parse(attempt.at))) return null;
+  return {originalRequestId:originalId, originalAttemptSHA256:sha(JSON.stringify(attempt)),
+    originalFailureSHA256:sha(JSON.stringify(failure)), refusalAt:failure.at, errorCode:failure.errorCode};
+}
+
+const collectionRoot = ({completion}) => ({modId:completion.modId,downloadId:completion.downloadId,
+  trackedReviewSHA256:completion.trackedReviewSHA256});
+
+async function observeFinishRefusal({context, originalId, recovery, start, stage, time, call}) {
+  need(start && stage, 'RELEASE_FINISH_RECOVERY_START_UNVERIFIED');
+  const expected = {...context,...collectionRoot(stage),requestId:originalId,
+    startRequestId:start.attempt.requestId,sessionId:start.completion.sessionId};
+  const refusal = await observePreEffectRefusal({originalId,expected,time,call,operation:releaseOperations.finish,
+    codes:['COLLECTION_WIZARD_PRIVATE_FINISH_SESSION_UNVERIFIED_ARCHIVE']});
+  need(refusal && recovery.reuseReviewSHA256 !== expected.trackedReviewSHA256, 'RELEASE_FINISH_RECOVERY_REFUSAL_UNVERIFIED');
+  return {...refusal,requestId:recovery.requestId,reuseReviewSHA256:recovery.reuseReviewSHA256};
+}
+
+async function observeStagedStartRefusal({context, originalId, stage, time, call, observation}) {
+  if (!stage) return null;
+  const expected = {...context,...collectionRoot(stage),requestId:originalId,stageRequestId:stage.attempt.requestId};
+  return observePreEffectRefusal({originalId,expected,time,call,observation,operation:releaseOperations.start,
+    codes:['COLLECTION_WIZARD_PRIVATE_STAGED_CONTROL_UNVERIFIED','COLLECTION_WIZARD_PRIVATE_STAGED_CONTROL_CHANGED',
+      'COLLECTION_WIZARD_PRIVATE_FRESH_DRIVER_REQUIRED']});
+}
+
+async function observeReleaseChain(initial, requests, call, recovery, startFallback) {
   const context = initial.context;
   const ids = Object.keys(releaseOperations).map(key => requests?.[key]);
+  if (recovery !== undefined) {
+    need(recovery && Object.keys(recovery).sort().join(',') === 'requestId,reuseReviewSHA256'
+      && digest(recovery.reuseReviewSHA256), 'RELEASE_FINISH_RECOVERY_INVALID');
+    ids.push(recovery.requestId);
+  }
+  if (startFallback !== undefined) {
+    need(startFallback && Object.keys(startFallback).join(',') === 'requestId', 'RELEASE_START_FALLBACK_INVALID');
+    ids.push(startFallback.requestId);
+  }
   need(ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(id))
     && new Set(ids.map(id => id.toLowerCase())).size === ids.length, 'RELEASE_CAPTURE_BAD_REQUEST_IDS');
   const observed = {};
   let time = Date.parse(initial.atUTC);
-  let next = null;
+  let next = null, finishRecovery = null, startRefusal = null;
   for (const [key, operation] of Object.entries(releaseOperations)) {
-    const requestId = requests[key];
+    if (key === 'start' && startFallback) {
+      const refusal = await observeStagedStartRefusal({context,originalId:requests.start,stage:observed.stage,time,call});
+      need(refusal, 'RELEASE_START_FALLBACK_REFUSAL_UNVERIFIED');
+      startRefusal = {...refusal,requestId:startFallback.requestId};
+      time = Date.parse(refusal.refusalAt);
+    }
+    if (key === 'finish' && recovery) {
+      finishRecovery = await observeFinishRefusal({context, originalId:requests.finish, recovery,
+        start:observed.start, stage:observed.stage, time, call});
+      time = Date.parse(finishRecovery.refusalAt);
+    }
+    const requestId = requestForStep(requests, key, recovery, startFallback);
     const row = await call('reconcile_operation',{requestId});
     const {attempt, completion} = row ?? {};
+    if (key === 'start' && !startFallback && next === null && row?.failure) {
+      startRefusal = await observeStagedStartRefusal({context,originalId:requestId,stage:observed.stage,
+        time,call,observation:row});
+      if (startRefusal) { next = key; continue; }
+    }
     const clean = row?.protocol === 'vortex-agent/1' && row.incompleteCompletionObserved === false
       && row.failure === null && row.interlock === null && Array.isArray(row.receiptIssues) && !row.receiptIssues.length;
     if (clean && attempt === null && completion === null && row.terminalOperationVerified === false
@@ -217,19 +302,26 @@ async function observeReleaseChain(initial, requests, call) {
     manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256};
   const root = ['modId','downloadId','trackedReviewSHA256'];
   need((!stage || same(stage.attempt.parameters.releaseBaseline, baseline))
+    && (!start || (startFallback ? start.completion.stageRequestId === undefined
+      : start.completion.stageRequestId === undefined || start.completion.stageRequestId === stage.attempt.requestId))
     && (!finish || finish.attempt.parameters.startRequestId === start.attempt.requestId
-      && finish.completion.sessionId === start.completion.sessionId)
+      && finish.completion.sessionId === start.completion.sessionId
+      && (!recovery || finish.completion.reuseReviewSHA256 === recovery.reuseReviewSHA256))
     && [start,finish,conflicts].filter(Boolean).every(row => root.every(key => row.completion[key] === stage.completion[key]))
     && (!conflicts || conflicts.completion.count === 0), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
-  return {observed,next,time};
+  return {observed,next,time,finishRecovery,startRefusal};
 }
 
-export async function inspectReleaseCapture({before, requests, call = createToolCaller()}) {
+export async function inspectReleaseCapture({before, requests, finishRecovery, startFallback, call = createToolCaller()}) {
   const {snapshot} = await validatedSnapshot(before);
-  const {observed,next} = await observeReleaseChain(snapshot, requests, call);
+  const {observed,next,finishRecovery:verifiedRecovery,startRefusal} =
+    await observeReleaseChain(snapshot,requests,call,finishRecovery,startFallback);
   const stage = observed.stage?.completion;
-  return {status:next ? 'awaiting_receipt' : 'receipts_complete', completed:Object.keys(observed),
-    next:next ? {step:next,requestId:requests[next]} : null,
+  return {status:!startFallback && startRefusal ? 'start_query_refused' : next ? 'awaiting_receipt' : 'receipts_complete',
+    completed:Object.keys(observed),
+    next:next ? {step:next,requestId:requestForStep(requests,next,finishRecovery,startFallback)} : null,
+    ...(verifiedRecovery && {finishRecovery:verifiedRecovery}),
+    ...(startRefusal && (startFallback ? {startFallback:startRefusal} : {startRefusal})),
     root:stage ? {modId:stage.modId,downloadId:stage.downloadId,trackedReviewSHA256:stage.trackedReviewSHA256} : null,
     sessionId:observed.start?.completion.sessionId ?? null, nativeEffects:false, replayAllowed:false};
 }
@@ -243,11 +335,7 @@ async function checkReviewedDeployment(ref, initial, expected, afterTime) {
   need(index.size === physical.records.length && expected.files.length === index.size,
     'RELEASE_INSTALL_DEPLOYMENT_COUNT_DIFFERS');
   for (const entry of expected.files) {
-    const relative = typeof entry?.path === 'string' ? entry.path.split('/') : [];
-    need(relative.length && relative.every(part => part && !/[\\:\x00-\x1f]/.test(part) && !['.','..'].includes(part))
-      && typeof entry.owner === 'string' && entry.owner && !/[\\/:\x00-\x1f]/.test(entry.owner)
-      && !['.','..'].includes(entry.owner) && digest(entry.sha256) && Number.isSafeInteger(entry.bytes) && entry.bytes >= 0,
-    'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+    const relative = reviewedRelativePath(entry);
     const key = path.join(...relative).toLowerCase(), row = index.get(key);
     need(row?.game === path.join(gamePath,...relative) && row.stage === path.join(stagingPath,entry.owner,...relative)
       && row.sha256 === entry.sha256 && row.bytes === entry.bytes && Number.isSafeInteger(row.links) && row.links >= 2,
@@ -296,30 +384,74 @@ async function captureDeploymentCheckpoint({before, initial, physical, phase, ca
   return snapshot;
 }
 
-export async function runReleaseInstallation({before, requests, root, deployment, after, restartConfirmed = false,
+export async function reviewApprovedDownloadBaseline({before,workflowId,createdDownloadIds,apply = false,
+    call = createToolCaller(),takeSnapshot = collectReleaseState}) {
+  need(digest(workflowId) && Array.isArray(createdDownloadIds) && createdDownloadIds.length > 0
+    && createdDownloadIds.length <= 512 && new Set(createdDownloadIds).size === createdDownloadIds.length
+    && createdDownloadIds.every(id => typeof id === 'string' && /^[^\x00-\x1f\x7f]{1,512}$/.test(id)),
+  'RELEASE_DOWNLOAD_BASELINE_PINS_REQUIRED');
+  const {snapshot:initial,physical} = await validatedSnapshot(before);
+  const phase = 'AFTER-DOWNLOADS-' + workflowId;
+  const created = new Set(createdDownloadIds);
+  const validate = async ref => {
+    const {snapshot,physical:updatedDisk} = await validatedSnapshot(ref);
+    const [old, current] = [initial.state,snapshot.state];
+    const observedNew = current.raw.downloads.filter(item => created.has(item.id));
+    need(same(snapshot.context,initial.context) && same(snapshot.candidate,initial.candidate)
+      && Date.parse(snapshot.atUTC) >= Date.parse(initial.atUTC) && snapshot.disk.manifestSHA256 === initial.disk.manifestSHA256
+      && same(updatedDisk.records,physical.records) && Array.isArray(physical.settings)
+      && same(updatedDisk.settings,physical.settings) && physical.preferenceDiscovery?.schema === 'read-capture-preference-discovery/1'
+      && same(updatedDisk.preferenceDiscovery,physical.preferenceDiscovery) && !old.raw.downloads.some(item => created.has(item.id))
+      && observedNew.length === created.size && new Set(observedNew.map(item => item.id)).size === created.size
+      && observedNew.every(item => item.state === 'finished')
+      && current.raw.gameDownloads === old.raw.gameDownloads + created.size
+      && same({...current,raw:{...current.raw,gameDownloads:old.raw.gameDownloads,
+        downloads:current.raw.downloads.filter(item => !created.has(item.id))}},old),
+    'RELEASE_DOWNLOAD_BASELINE_COLLATERAL_CHANGED');
+  };
+  if (!apply) {
+    let stored;
+    try { stored = receiptIO.readJSON(path.join(path.dirname(before.path),`RELEASE-${phase}.json`)); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    need(stored.phase === phase && same(stored.before,before),'RELEASE_DOWNLOAD_BASELINE_DIFFERS');
+    await validate(stored.snapshot);
+    return stored.snapshot;
+  }
+  const ref = await captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
+  await validate(ref);
+  return ref;
+}
+
+export async function runReleaseInstallation({before, requests, root, deployment, after, reuseReviewSHA256, finishRecovery,
+    startFallback, restartConfirmed = false,
     call = createToolCaller(), takeSnapshot = collectReleaseState}) {
   const {snapshot:initial,physical} = await validatedSnapshot(before);
   need(typeof root?.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(root.modId)
     && digest(root.trackedReviewSHA256), 'RELEASE_INSTALL_ROOT_REQUIRED');
+  need(reuseReviewSHA256 === undefined || digest(reuseReviewSHA256) && reuseReviewSHA256 !== root.trackedReviewSHA256,
+    'RELEASE_INSTALL_REUSE_REVIEW_INVALID');
+  need(finishRecovery === undefined || reuseReviewSHA256 === undefined, 'RELEASE_FINISH_RECOVERY_INVALID');
+  const finishReview = finishRecovery?.reuseReviewSHA256 ?? reuseReviewSHA256;
   const context = initial.context;
   const scope = {gameId:context.gameId,profileId:context.profileId};
   const dir = path.dirname(before.path), parents = receiptIO.ancestry(dir);
   need(parents, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
   root = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256};
   const result = (status, observed, next) => ({status, completed:Object.keys(observed),
-    next:next ? {step:next,requestId:requests[next]} : null, replayAllowed:false});
-  const expected = deployment ? await readPinned(deployment.expected,8 * 1024 * 1024) : null;
-  need(!deployment || expected?.schema === 'collection-expected-deployment/1'
-    && expected.candidateSHA256 === initial.candidate.sha256 && Array.isArray(expected.files)
-    && expected.files.length > 0 && expected.files.length <= LIMITS.pairs, 'RELEASE_INSTALL_DEPLOYMENT_REVIEW_INVALID');
+    next:next ? {step:next,requestId:requestForStep(requests,next,finishRecovery,startFallback)} : null, replayAllowed:false});
+  const expected = await readExpectedReleaseDeployment(deployment,initial.candidate.sha256);
   const capture = (phase, validate) => captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
 
   for (;;) {
-    const {observed,next} = await observeReleaseChain(initial,requests,call);
-    saveReceipt(path.join(dir,'RELEASE-INSTALL-PLAN.json'), {before,requests,root});
+    const {observed,next,finishRecovery:verifiedRecovery,startRefusal} =
+      await observeReleaseChain(initial,requests,call,finishRecovery,startFallback);
+    need(finishReview === undefined || !observed.finish
+      || observed.finish.completion.reuseReviewSHA256 === finishReview, 'RELEASE_INSTALL_REUSE_REVIEW_DIFFERS');
     const storedRoot = observed.stage?.completion;
     need(!storedRoot || storedRoot.modId === root.modId && storedRoot.trackedReviewSHA256 === root.trackedReviewSHA256,
       'RELEASE_INSTALL_ROOT_CHANGED');
+    saveReceipt(path.join(dir,'RELEASE-INSTALL-PLAN.json'), {before,requests,root});
+    if (!startFallback && startRefusal) return {...result('start_query_refused',observed,next),startRefusal};
     if (next === null) {
       if (!expected || !after && deployment.snapshot) return result('conflicts_verified',observed,next);
       const validate = async ref => {
@@ -328,12 +460,12 @@ export async function runReleaseInstallation({before, requests, root, deployment
       };
       const final = after ?? await capture('AFTER-CONFLICTS',validate);
       await validate(final);
-      return {...result('native_chain_ready',observed,next),chain:await finalizeReleaseCapture({before,after:final,requests,call})};
+      return {...result('native_chain_ready',observed,next),
+        chain:await finalizeReleaseCapture({before,after:final,requests,finishRecovery,startFallback,call})};
     }
     if (next === 'conflicts' && !expected) return result('deployment_receipt_ready',observed,next);
-    if (next === 'start' && !restartConfirmed) return result('restart_required',observed,next);
 
-    const requestId = requests[next];
+    const requestId = requestForStep(requests,next,finishRecovery,startFallback);
     const intent = {schema:'collection-release-install-intent/1',before,requestId,step:next,root};
     const intentName = `RELEASE-INTENT-${requestId}.json`;
     const intentFile = path.join(dir,intentName);
@@ -345,6 +477,51 @@ export async function runReleaseInstallation({before, requests, root, deployment
 
     let pins = root, revalidateDeployment;
     if (storedRoot) pins = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,downloadId:storedRoot.downloadId};
+    let restartRequired = false;
+    if (next === 'start' && !restartConfirmed) {
+      restartRequired = Boolean(startFallback);
+      if (!restartRequired) {
+        const request = {...scope,...pins,stageRequestId:requests.stage};
+        let readiness;
+        try { readiness = await call('read_private_collection_start',request); }
+        catch (error) {
+          if (error?.message !== 'REMOTE_TOOL_FAILED') throw error;
+          restartRequired = true;
+        }
+        if (!restartRequired) {
+          need(readiness?.nativeEffects === false && Object.keys(request).every(key => readiness[key] === request[key]),
+            'RELEASE_INSTALL_START_READINESS_DIFFERS');
+          if (readiness.status === 'pending') return result('waiting_for_start_query',observed,next);
+          if (readiness.status === 'dialog_pending') return result('dialog_pending',observed,next);
+          if (readiness.status === 'source_unavailable') return result('start_source_unavailable',observed,next);
+          need(['ready','restart_required','unavailable'].includes(readiness.status), 'RELEASE_INSTALL_START_READINESS_INVALID');
+          restartRequired = readiness.status !== 'ready';
+          if (!restartRequired) {
+            pins.stageRequestId = request.stageRequestId;
+            intent.stageRequestId = request.stageRequestId;
+          }
+        }
+      }
+    }
+    if (next === 'start') {
+      const request = {...scope,modId:pins.modId,downloadId:pins.downloadId,trackedReviewSHA256:pins.trackedReviewSHA256};
+      let patchReadiness;
+      try { patchReadiness = await call('read_private_collection_patch_readiness',request); }
+      catch (error) {
+        if (error?.message !== 'REMOTE_TOOL_FAILED') throw error;
+        return result('start_patch_check_unavailable',observed,next);
+      }
+      need(patchReadiness?.nativeEffects === false
+        && Object.keys(request).every(key => patchReadiness[key] === request[key])
+        && ['ready','held'].includes(patchReadiness.status) && Number.isSafeInteger(patchReadiness.blockingTargets)
+        && patchReadiness.blockingTargets >= 0 && (patchReadiness.status === 'ready') === (patchReadiness.blockingTargets === 0)
+        && Array.isArray(patchReadiness.rows) && patchReadiness.rows.length <= 100
+        && (patchReadiness.status !== 'ready' || patchReadiness.rows.every(row => ['verified','no_reuse'].includes(row?.status))),
+      'RELEASE_INSTALL_PATCH_READINESS_DIFFERS');
+      if (patchReadiness.status === 'held') return {...result('patch_targets_held',observed,next),patchReadiness};
+    }
+    if (restartRequired) return result('restart_required',observed,next);
+    if (next === 'start' && startRefusal) saveReceipt(path.join(dir,'RELEASE-START-FALLBACK.json'), startRefusal);
     if (next === 'stage') pins = {...root,releaseBaseline:{candidateSHA256:initial.candidate.sha256,
       manifestSHA256:initial.disk.manifestSHA256,stateSHA256:initial.stateSHA256}};
     const activity = next === 'finish' || next === 'deploy'
@@ -361,7 +538,21 @@ export async function runReleaseInstallation({before, requests, root, deployment
         || !(counts?.totalRequired > 0 && counts.installedCount === counts.totalRequired
           && counts.ignoredCount === 0 && counts.failedCount === 0 && counts.totalOptional === 0))
         return result('waiting_for_members',observed,next);
-      pins = {...pins,startRequestId:requests.start,sessionId:observed.start.completion.sessionId};
+      pins = {...pins,startRequestId:observed.start.attempt.requestId,sessionId:observed.start.completion.sessionId};
+      const diagnosis = await call('diagnose_collection_install', {...scope,collectionModId:root.modId,limit:20});
+      const review = diagnosis?.privateReview;
+      if (diagnosis?.status !== 'observed' || diagnosis.sessionId !== pins.sessionId
+        || (review && review.startRequestId !== pins.startRequestId))
+        return result('waiting_for_members',observed,next);
+      if (review?.archiveMismatchCount > 0 && finishReview === undefined)
+        return {...result('reuse_review_required',observed,next),privateReview:review};
+      if (review?.doneControlReady === false) return result('waiting_for_done_control',observed,next);
+      if (finishReview !== undefined) {
+        if (review?.postprocessVerified !== true) return result('waiting_for_postprocess',observed,next);
+        pins.reuseReviewSHA256 = finishReview;
+        intent.reuseReviewSHA256 = finishReview;
+      }
+      if (verifiedRecovery) saveReceipt(path.join(dir,'RELEASE-FINISH-RECOVERY.json'), verifiedRecovery);
     }
     if (next === 'deploy') pins = {};
     if (next === 'conflicts') {
@@ -386,19 +577,21 @@ export async function runReleaseInstallation({before, requests, root, deployment
     try { revalidateDeployment?.(); await call(releaseOperations[next],{...context,requestId,...pins}); }
     catch { /* The original request receipt, rather than its response, determines progress. */ }
     let confirmed;
-    try { confirmed = await observeReleaseChain(initial,requests,call); }
+    try { confirmed = await observeReleaseChain(initial,requests,call,finishRecovery,startFallback); }
     catch { return result('reconciliation_required',observed,next); }
+    if (!startFallback && confirmed.startRefusal)
+      return {...result('start_query_refused',confirmed.observed,confirmed.next),startRefusal:confirmed.startRefusal};
     if (!confirmed.observed[next]) return result('reconciliation_required',observed,next);
-    if (next === 'stage') return result('restart_required',confirmed.observed,confirmed.next);
   }
 }
 
-export async function finalizeReleaseCapture({before, after, requests, call = createToolCaller()}) {
+export async function finalizeReleaseCapture({before, after, requests, finishRecovery, startFallback, call = createToolCaller()}) {
   const {snapshot:initial} = await validatedSnapshot(before), {snapshot:final} = await validatedSnapshot(after);
   const context = initial.context;
   need(same(context, final.context) && same(initial.candidate, final.candidate)
     && Date.parse(initial.atUTC) < Date.parse(final.atUTC), 'RELEASE_CAPTURE_PAIR_DIFFERS');
-  const {observed,next,time} = await observeReleaseChain(initial,requests,call);
+  const {observed,next,time,finishRecovery:verifiedRecovery,startRefusal} =
+    await observeReleaseChain(initial,requests,call,finishRecovery,startFallback);
   need(next === null, 'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
   need(observed.conflicts.completion.manifestSHA256 === final.disk.manifestSHA256
     && time <= Date.parse(final.atUTC), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
@@ -408,7 +601,8 @@ export async function finalizeReleaseCapture({before, after, requests, call = cr
   const record = {schema:'collection-release-native-chain/1', before, after, candidate:initial.candidate, context,
     operations:Object.fromEntries(Object.entries(observed).map(([key,row]) => [key,
       {requestId:row.attempt.requestId, at:row.completion.at, attemptSHA256:sha(JSON.stringify(row.attempt)),
-        completionSHA256:sha(JSON.stringify(row.completion))}])), nativeEffects:false};
+        completionSHA256:sha(JSON.stringify(row.completion))}])),
+    ...(verifiedRecovery && {finishRecovery:verifiedRecovery}), ...(startRefusal && {startFallback:startRefusal}), nativeEffects:false};
   const file = path.join(path.dirname(after.path),'RELEASE-NATIVE-CHAIN.json');
   return saveReceipt(file, record);
 }

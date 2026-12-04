@@ -67,7 +67,7 @@ function verifyReleaseBaseline(baseline, candidateSHA256, manifest, readMetadata
   need(sha(JSON.stringify(readMetadata())) === baseline.stateSHA256, 'RELEASE_BASELINE_DIFFERS');
 }
 
-function createPrivateCollectionStage(api, admit, root = build, readReleaseState) {
+function createPrivateCollectionStage(api, admit, root = build, readReleaseState, observeInstall) {
   return async (args, effect, beforeCompletion, proveArchive) => {
     const admission = await admit();
     need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
@@ -165,9 +165,12 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
       } else noOwner();
       need(isDeepStrictEqual(snapshot, initial), 'COLLATERAL_STATE_CHANGED');
     }
-    const modId = await effect(() => nativeCallback(api, 'start-install-download', cb => [
-      downloadId, { allowAutoEnable: false, profileId: args.profileId }, cb,
-    ]), () => verifyState(false));
+    const modId = await effect(() => {
+      observeInstall?.(args, downloadId);
+      return nativeCallback(api, 'start-install-download', cb => [
+        downloadId, { allowAutoEnable: false, profileId: args.profileId }, cb,
+      ]);
+    }, () => verifyState(false));
     need(modId === args.modId, 'ROOT_IDENTITY_CHANGED');
     const verifyStaged = await proveStagedReview(args.stagingPath, modId, review);
     const verify = () => { verifyState(true); verifyStaged(); verifyRootInventory(ownerPath, review.stagedRootFiles); };
