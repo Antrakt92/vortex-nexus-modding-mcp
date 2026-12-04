@@ -167,6 +167,52 @@ successful read capture, review `BASELINE.json`, `STAGE-INVENTORY.json`,
 `INSTALL-HELPER-BINDINGS.json`, metadata results and source admission before
 binding installation; do not invent missing installer/type/transfer evidence.
 
+## Review a stopped-host capture on official Vortex 2.11.0
+
+Use a fresh task-owned capture kit. Its held `reviewed.prepared.json` binds
+the exact profile, roots, tracked download, native temp, source evidence and
+independent disk baseline. The effective `reviewed.json` must be identical
+except that `activationApproved` is true and `allActivationHold` is false.
+Those flags arm only read capture. Keep `noEffects` true. Freeze the complete
+`READY.prepared.json` map and bind the task-owned normal-close helper as
+`host.prepared.ps1`. Reuse neither an old close attempt nor old source evidence.
+
+Root reviews the actual loaded extensions and installed source for this exact
+capture before generating `ROOT-CAPTURE-REVIEW.json`. Its schema is
+`tracked-capture-host-review/1`. Set `readCaptureOnly` and
+`nativeMetadataLookupApproved` to true. Set `installApproved` and
+`updaterUpgradeAuthorized` to false. Include `expectedHostVersion` (2.11.0),
+`expectedProfileId`, `expiresAtUTC`, and the lowercase SHA-256 values
+`readySHA256`, `preparedSHA256`, `effectiveSHA256`, `admissionSHA256` and
+`hostManifestSHA256`. The latter pins `stock-vortex-2.11.0-admission.json`.
+Native `lookupModMeta` may query the metadata database and populate its cache
+on a miss. The capture does not guarantee cache-only behavior.
+
+Verify both contracts before closing Vortex:
+
+```powershell
+node tools/modding/vortex-agent/prepare-tracked-nexus.mjs capture-verify KIT --materialization
+node tools/modding/vortex-agent/tracked-capture-host.mjs KIT ROOT_REVIEW_SHA256
+```
+
+With a fresh exclusive window, follow [the authorized normal-close procedure](AUTHORIZED-RESTART.md)
+and save its stopped-host receipt as `CLOSE-RESULT.json` in the same kit.
+After every Vortex process and the game have exited, hash the exact receipt
+and use the stopped-host materializer:
+
+```powershell
+python -B tools/modding/vortex-agent/tracked-capture-materialize.py KIT ROOT_REVIEW_SHA256 CLOSE_RESULT_SHA256
+```
+
+The materializer hashes every source, stages outside `plugins`, rechecks the
+review and stopped state, and publishes one previously absent extension.
+It leaves the attempt and any partial staging in place after an error for
+reconciliation. It does not restart Vortex. Root starts the reviewed executable
+normally after inspecting the result, then verifies the capture receipts and
+compares the loaded extension census, all profile flags and protected proof.
+The install helper stays held until the actual previous provider and disabled
+new-owner path have been reviewed separately.
+
 Local tests:
 
 ```powershell

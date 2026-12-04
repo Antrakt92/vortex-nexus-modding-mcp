@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "52f0080751edd2709805c31b821c9f1c06d8690596450a51859f95a97beb250c"
+      "sha256_lf": "bb13f24dbedb61164d85d8b8168da8fbcf43813e2d8c2995f9d449c7cf0ce16b"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -3353,6 +3353,22 @@
     {
       "path": "tools/modding/vortex-agent/tests.mjs",
       "sha256_lf": "e98743980e5ea724db595b3a0ab1525af86954fa2c083ae2864ea4602a1b5766"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-capture-host.mjs",
+      "sha256_lf": "f179538c226bfcdaaeb9cb6e234df8d951b6edcaa09c8abadb0f84bd96a31a5a"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-capture-host.test.mjs",
+      "sha256_lf": "8e464d4d5fc6fec03431b8ae77fa5286e0c9c5f125a1bebac015f642afb52855"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-capture-materialize.py",
+      "sha256_lf": "40c42403c5f80cf4ed9ba8f6928a591e251272906799296579e0fd29c35b77c8"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-capture-materialize.test.py",
+      "sha256_lf": "db9b5141b9856718b6f297b4d16ef48f2d687d3eaaa2ba3fe291bc460c729d95"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-nexus-policy.cjs",
