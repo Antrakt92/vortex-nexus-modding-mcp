@@ -3,7 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
-const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'retire_download']);
+const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'retire_download']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value);
 const dialogIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
@@ -32,11 +32,14 @@ function at(value) {
   return Number.isFinite(date.valueOf()) && date.toISOString() === value;
 }
 const keys = (value, allowed) => object(value) && Object.keys(value).every(k => allowed.includes(k));
+function validMemberKeys(value) {
+  return Array.isArray(value) && value.length > 0 && value.length <= 32
+    && new Set(value).size === value.length && value.every(dialogIdentity);
+}
 function validEarlyPause(value) {
   const pending = value?.pendingMemberKeys;
   return keys(value,['pendingMemberKeys','acceptNativePostprocess']) && value.acceptNativePostprocess === true
-    && Array.isArray(pending) && pending.length > 0 && pending.length <= 32
-    && new Set(pending).size === pending.length && pending.every(dialogIdentity);
+    && validMemberKeys(pending);
 }
 const common = ['protocol', 'receiptVersion', 'requestId', 'operation', 'gameId', 'profileId', 'at'];
 const privateDialogPins = ['modId','archiveId','startRequestId','trackedReviewSHA256','sessionId',
@@ -71,16 +74,17 @@ function validParameters(a, operation) {
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','cloneName']
     : operation === 'retire_reviewed_collection'
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'expectedRootSHA256', 'keeperSHA256']
-    : ['finish_reviewed_private_collection','pause_collection_install'].includes(operation)
+    : ['finish_reviewed_private_collection','pause_collection_install', 'dismiss_incomplete_private_collection'].includes(operation)
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'startRequestId', 'sessionId',
-      ...(operation === 'finish_reviewed_private_collection' ? ['reuseReviewSHA256'] : ['earlyPause'])]
+      ...(operation === 'finish_reviewed_private_collection' ? ['reuseReviewSHA256']
+        : operation === 'pause_collection_install' ? ['earlyPause'] : ['failedMemberKeys','manifestSHA256'])]
     : ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modIds', 'enabled', 'downloadId', 'size', 'sha256', 'archivePath', 'nexusModId', 'nexusFileId', 'reuseOnly'];
   if (!keys(a, allowed)
     || !id(a.gameId) || !id(a.profileId) || !requestId(a.requestId)) return false;
   if (!['gamePath', 'stagingPath', 'downloadPath'].every(k => typeof a[k] === 'string' && path.isAbsolute(a[k])
     && typeof a.filesystemIds?.[k] === 'string' && /^\d+:\d+$/.test(a.filesystemIds[k]))) return false;
   if (!keys(a.filesystemIds, ['gamePath', 'stagingPath', 'downloadPath'])) return false;
-  if (['stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'pause_collection_install'].includes(operation) && !(a.gameId === 'cyberpunk2077'
+  if (['stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'pause_collection_install', 'dismiss_incomplete_private_collection'].includes(operation) && !(a.gameId === 'cyberpunk2077'
     && typeof a.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId)
     && typeof a.trackedReviewSHA256 === 'string' && /^[a-f0-9]{64}$/.test(a.trackedReviewSHA256))) return false;
   if (operation === 'stage_reviewed_collection' && a.releaseBaseline !== undefined) {
@@ -88,7 +92,7 @@ function validParameters(a, operation) {
     if (!keys(a.releaseBaseline, pins) || !pins.every(key => typeof a.releaseBaseline[key] === 'string'
       && /^[a-f0-9]{64}$/.test(a.releaseBaseline[key]))) return false;
   }
-  if (['start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'pause_collection_install'].includes(operation) && !validDownloadId(a.downloadId)) return false;
+  if (['start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'pause_collection_install', 'dismiss_incomplete_private_collection'].includes(operation) && !validDownloadId(a.downloadId)) return false;
   if (operation === 'start_reviewed_private_collection' && a.stageRequestId !== undefined
     && (!requestId(a.stageRequestId) || a.stageRequestId.toLowerCase() === a.requestId.toLowerCase())) return false;
   if (operation === 'refresh_private_collection_conflicts' && !(typeof a.manifestSHA256 === 'string'
@@ -104,8 +108,10 @@ function validParameters(a, operation) {
   if (operation === 'retire_reviewed_collection' && !(a.gameId === 'cyberpunk2077' && typeof a.modId === 'string'
     && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId)
     && [a.expectedRootSHA256, a.keeperSHA256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)))) return false;
-  if (['finish_reviewed_private_collection','pause_collection_install'].includes(operation) && (!requestId(a.startRequestId)
+  if (['finish_reviewed_private_collection','pause_collection_install', 'dismiss_incomplete_private_collection'].includes(operation) && (!requestId(a.startRequestId)
     || a.startRequestId === a.requestId || !dialogIdentity(a.sessionId))) return false;
+  if (operation === 'dismiss_incomplete_private_collection'
+    && (!digest(a.manifestSHA256) || !validMemberKeys(a.failedMemberKeys))) return false;
   if (operation === 'pause_collection_install' && a.earlyPause !== undefined && !validEarlyPause(a.earlyPause)) return false;
   if (operation === 'finish_reviewed_private_collection' && a.reuseReviewSHA256 !== undefined
     && (typeof a.reuseReviewSHA256 !== 'string' || !/^[a-f0-9]{64}$/.test(a.reuseReviewSHA256)
@@ -216,6 +222,13 @@ function validCompletion(value, attempt) {
       && ['modId', 'expectedRootSHA256', 'keeperSHA256'].every(key => value[key] === a[key])
       && passed.every(key => value[key] === true) && typeof value.rootArchiveRemoved === 'boolean';
   }
+  if (value.operation === 'dismiss_incomplete_private_collection') return keys(value, [...fields, 'modId', 'downloadId',
+    'trackedReviewSHA256', 'sessionId', 'startRequestId', 'manifestSHA256', 'dismissedIncomplete',
+    'followupDismissed', 'failedCount', 'installationCompleted', 'protectedStatePreserved', 'deploymentManifestPreserved'])
+    && ['modId','downloadId','trackedReviewSHA256','sessionId','startRequestId','manifestSHA256'].every(key => value[key] === a[key])
+    && value.dismissedIncomplete === true && typeof value.followupDismissed === 'boolean'
+    && value.failedCount === a.failedMemberKeys.length && value.installationCompleted === false
+    && value.protectedStatePreserved === true && value.deploymentManifestPreserved === true;
   if (value.operation === 'pause_collection_install') return keys(value, [...fields, 'modId', 'downloadId',
     'trackedReviewSHA256', 'sessionId', 'startRequestId', 'paused', 'nativeSessionRetained', 'installationCompleted',
     'protectedStatePreserved', 'deploymentManifestPreserved', 'pauseCountBefore', 'pauseCountAfter',

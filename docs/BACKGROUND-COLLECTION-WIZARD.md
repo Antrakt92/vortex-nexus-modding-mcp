@@ -499,6 +499,25 @@ session history exist only in the current renderer. A normal Vortex close
 flushes persistent state but does not invoke Pause or Done. Reopening Vortex
 cannot recover the old active session.
 
+### Dismiss a terminal incomplete private installation
+
+Use `dismiss_incomplete_private_collection` after the original private Start
+reaches the stock **Collection installation incomplete** screen. Supply the
+same Start, root, archive, review and session identity as Pause, the complete
+`failedMemberKeys` list from `diagnose_collection_install`, the current
+`manifestSHA256`, and a fresh request ID. The session must contain only
+required members with terminal installed or failed outcomes, with at least
+one exact failed member, an empty native queue and idle Vortex.
+
+The operation clicks **Close** once and verifies that stock Vortex archived
+the exact failed session. If the same review still shows **Done** after
+settling, the operation rechecks the failed history and dismisses that
+residual control once. The result always reports
+`installationCompleted: false`. Profiles, rules, downloads, settings and the
+deployment manifest are preserved. Stock Vortex clears the root's
+install-start, pause-count and resume-count markers when archiving the
+failed session. Reconcile the original request after an uncertain result.
+
 ### Run the private workflow through MCP
 
 1. Read `health` and confirm the intended game, profile and paths. Use its
