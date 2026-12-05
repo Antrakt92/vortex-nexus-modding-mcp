@@ -197,10 +197,18 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
   baseline[args.gameId] ||= {};
   const profiles = structuredClone(api.getState().persistent.profiles || {});
   const baselineDownloadIds = new Set(Object.keys(api.getState().persistent.downloads?.files || {}));
-  const verifyTargetDisabled = (state = api.getState()) => {
-    need(Object.values(state.persistent.profiles ?? {}).every(profile =>
-      profile.gameId !== args.gameId || profile.modState?.[modId]?.enabled !== true),
-    'LOCAL_ARCHIVE_TARGET_ALREADY_ENABLED');
+  const verifyTargetDisabled = (state = api.getState(), enabledCode = 'LOCAL_ARCHIVE_TARGET_ALREADY_ENABLED') => {
+    const invalid = 'LOCAL_ARCHIVE_TARGET_FLAG_UNVERIFIABLE';
+    for (const profile of Object.values(state.persistent.profiles ?? {})) {
+      if (profile.gameId !== args.gameId || profile.modState === undefined) continue;
+      const { modState } = profile;
+      need(modState && typeof modState === 'object' && !Array.isArray(modState), invalid);
+      if (!Object.hasOwn(modState, modId)) continue;
+      const flag = modState[modId];
+      need(flag && typeof flag === 'object' && !Array.isArray(flag)
+        && Object.hasOwn(flag, 'enabled') && typeof flag.enabled === 'boolean', invalid);
+      need(flag.enabled === false, enabledCode);
+    }
   };
   verifyTargetDisabled();
   diagnostics.phase('package');
@@ -304,8 +312,9 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     need(installed === modId && active.hookSeen, 'LOCAL_ARCHIVE_INSTALLED_IDENTITY_MISMATCH');
     const verifiedInstalledState = () => {
       const state = api.getState(), mod = state.persistent.mods?.[args.gameId]?.[modId];
-      need(mod?.state === 'installed' && mod.installationPath === modId && mod.archiveId === active.downloadId
-        && state.persistent.profiles?.[args.profileId]?.modState?.[modId]?.enabled !== true, 'LOCAL_ARCHIVE_INSTALLED_RECORD_UNVERIFIED');
+      need(mod?.state === 'installed' && mod.id === modId && mod.installationPath === modId && mod.archiveId === active.downloadId,
+        'LOCAL_ARCHIVE_INSTALLED_RECORD_UNVERIFIED');
+      verifyTargetDisabled(state, 'LOCAL_ARCHIVE_INSTALLED_RECORD_UNVERIFIED');
       return state;
     };
     const verifyRecords = () => {

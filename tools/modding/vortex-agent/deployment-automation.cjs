@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {isDeepStrictEqual} = require('node:util');
-const {readNativeHostActivity} = require('./native-preflight.cjs');
+const {readNativeHostActivity,isPlainNativeRecord} = require('./native-preflight.cjs');
 
 const need = (condition,code) => { if (!condition) throw Error(`DEPLOYMENT_AUTOMATION_${code}`); };
 
@@ -11,9 +11,11 @@ function readDeploymentAutomation(api,selectors,util,args) {
   const {activity} = readNativeHostActivity(api,selectors,util,args);
   const pending = state.persistent?.deployment?.needToDeploy;
   const enabled = state.settings?.automation?.deploy;
-  need(args.gameId === 'cyberpunk2077' && typeof enabled === 'boolean' && pending && typeof pending === 'object'
-    && [true,false,undefined].includes(pending[args.gameId]),'SOURCE_UNAVAILABLE');
-  return {gameId:args.gameId,profileId:args.profileId,enabled,pendingDeployment:pending[args.gameId] === true,
+  need(args.gameId === 'cyberpunk2077' && typeof enabled === 'boolean'
+    && isPlainNativeRecord(pending),'SOURCE_UNAVAILABLE');
+  const flag = Object.getOwnPropertyDescriptor(pending,args.gameId);
+  need(!flag || (Object.hasOwn(flag,'value') && [true,false,undefined].includes(flag.value)),'SOURCE_UNAVAILABLE');
+  return {gameId:args.gameId,profileId:args.profileId,enabled,pendingDeployment:flag?.value === true,
     idle:activity.available && activity.runningToolCount === 0 && activity.modActivityCount === 0
       && activity.otherActivityCount === 0 && state.session?.collections?.activeSession === undefined
       && state.session?.notifications?.dialogs?.length === 0,globalSetting:true,nativeEffects:false};

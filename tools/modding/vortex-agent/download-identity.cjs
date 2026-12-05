@@ -19,9 +19,16 @@ function catalogFromDisk(util) {
     const file = path.join(util.getVortexPath('temp'), 'nexus_gamelist.json');
     const fd = disk.openSync(file, 'r');
     try {
-      if (disk.fstatSync(fd).size > 4 * 1024 * 1024) throw Error('NEXUS_CATALOG_TOO_LARGE');
-      const bytes = Buffer.alloc(4 * 1024 * 1024 + 1); const size = disk.readSync(fd, bytes, 0, bytes.length, 0);
-      if (size > 4 * 1024 * 1024) throw Error('NEXUS_CATALOG_TOO_LARGE');
+      const maxBytes = 4 * 1024 * 1024;
+      if (disk.fstatSync(fd).size > maxBytes) throw Error('NEXUS_CATALOG_TOO_LARGE');
+      const bytes = Buffer.alloc(maxBytes + 1);
+      let size = 0;
+      while (size < bytes.length) {
+        const read = disk.readSync(fd, bytes, size, bytes.length - size, size);
+        if (read === 0) break;
+        size += read;
+      }
+      if (size > maxBytes) throw Error('NEXUS_CATALOG_TOO_LARGE');
       const rows = JSON.parse(bytes.subarray(0, size).toString('utf8'));
       if (!Array.isArray(rows) || rows.length > 10000) throw Error('NEXUS_CATALOG_INVALID');
       return rows.map(row => ({ id: row.id, domain_name: row.domain_name }));
@@ -46,11 +53,34 @@ function catalogSnapshot(read = () => []) {
     return byId.get(numericId);
   };
 }
-function domainForGame(gameId, state, selectors) {
-  const game = selectors.knownGames?.(state)?.find(g => g.id === gameId);
-  return game?.details?.nexusPageId ?? aliases[gameId] ?? gameId;
+// Keep the Vortex game catalogue separate from the numeric Nexus catalogue.
+// Both are scoped to one state read or matching batch, including reuse preflight.
+function gameDomainSnapshot(state, selectors) {
+  const byGame = new Map(), byDomain = new Map();
+  let indexed = false;
+  function indexGames() {
+    if (indexed) return;
+    for (const game of selectors.knownGames?.(state) || []) {
+      const id = game.id;
+      // Keep the first known-game lookup and treat duplicate catalogue rows
+      // as multiple providers, as the previous find/filter did.
+      if (!byGame.has(id)) byGame.set(id, game.details?.nexusPageId ?? aliases[id] ?? id);
+      const domain = byGame.get(id);
+      byDomain.set(domain, byDomain.has(domain) ? null : id);
+    }
+    indexed = true;
+  }
+  return {
+    hasGame(id) { indexGames(); return byGame.has(id); },
+    domainForGame(id) { indexGames(); return byGame.get(id) ?? aliases[id] ?? id; },
+    uniqueGameForDomain(domain) {
+      indexGames();
+      if (!selectors.knownGames && !Object.values(aliases).includes(domain)) return domain;
+      return byDomain.get(domain) ?? null;
+    },
+  };
 }
-function resolveDownload(item, state, selectors, lookupDomain = () => undefined) {
+function resolveDownload(item, state, selectors, lookupDomain = () => undefined, gamesIndex = gameDomainSnapshot(state, selectors)) {
   const info = item?.modInfo || {}, ids = info.nexus?.ids || {}, meta = info.meta || {};
   let ambiguous = false;
   const mergeId = values => {
@@ -63,7 +93,7 @@ function resolveDownload(item, state, selectors, lookupDomain = () => undefined)
   if (Array.isArray(item?.game) && item.game.length === 0) ambiguous = true;
   const games = gameValues.filter(g => typeof g === 'string' && /^[a-z0-9_-]{1,200}$/.test(g));
   if (games.length !== gameValues.length || new Set(games).size !== games.length) ambiguous = true;
-  const domains = games.map(g => domainForGame(g, state, selectors));
+  const domains = games.map(g => gamesIndex.domainForGame(g));
   if (domains.some(domain => typeof domain !== 'string' || !/^[a-z0-9_-]{1,200}$/.test(domain) || /^\d+$/.test(domain))) ambiguous = true;
   for (const domain of [ids.gameId, meta.domainName]) if (present(domain)) {
     if (typeof domain !== 'string' || !/^[a-z0-9_-]{1,200}$/.test(domain) || /^\d+$/.test(domain)) ambiguous = true;
@@ -81,18 +111,14 @@ function resolveDownload(item, state, selectors, lookupDomain = () => undefined)
   const domain = domains[0] ?? null;
   // A Nexus domain can serve multiple Vortex games (SE/VR). Without record.game
   // only a unique installed provider mapping is enough to choose its directory.
-  let gameId = games.length === 1 ? games[0] : null;
-  if (!games.length && domain) {
-    const candidates = (selectors.knownGames?.(state) || []).filter(g => domainForGame(g.id, state, selectors) === domain);
-    if (candidates.length === 1) gameId = candidates[0].id;
-    else if (!selectors.knownGames && !Object.values(aliases).includes(domain)) gameId = domain;
-  }
+  const gameId = games.length === 1 ? games[0] : !games.length && domain ? gamesIndex.uniqueGameForDomain(domain) : null;
   return { gameId, domain, modId, fileId, ambiguous: ambiguous || games.length > 1,
     complete: !ambiguous && !!gameId && !!modId && !!fileId, games };
 }
 function matchingDownloadIndex(files, state, selectors, catalog) {
   const index = new Map();
   const snapshot = catalogSnapshot(catalog);
+  const gamesIndex = gameDomainSnapshot(state, selectors);
   for (const row of Object.entries(files)) {
     const [, item] = row;
     const info = item?.modInfo || {};
@@ -111,15 +137,15 @@ function matchingDownloadIndex(files, state, selectors, catalog) {
     const mod = args.nexusModId, file = args.nexusFileId;
     if (positiveId(mod) !== mod || positiveId(file) !== file || mod === null || file === null) return [];
     const candidates = [`${mod}:${file}`, `${mod}:null`, `null:${file}`].flatMap(key => index.get(key) ?? []);
-    return matchDownloadRows(candidates, args, state, selectors, snapshot);
+    return matchDownloadRows(candidates, args, state, selectors, snapshot, gamesIndex);
   };
 }
-function matchDownloadRows(rows, args, state, selectors, snapshot) {
+function matchDownloadRows(rows, args, state, selectors, snapshot, gamesIndex = gameDomainSnapshot(state, selectors)) {
   const matches = [];
   for (const [id, item] of rows) {
-    const identity = resolveDownload(item, state, selectors, snapshot);
+    const identity = resolveDownload(item, state, selectors, snapshot, gamesIndex);
     if (!identity.ambiguous && identity.gameId && identity.gameId !== args.gameId) {
-      if (identity.domain === domainForGame(args.gameId, state, selectors)) throw Error('AMBIGUOUS_DOWNLOAD_IDENTITY');
+      if (identity.domain === gamesIndex.domainForGame(args.gameId)) throw Error('AMBIGUOUS_DOWNLOAD_IDENTITY');
       continue;
     }
     // Unknown/conflicting game metadata for the same file must not authorize a
@@ -140,5 +166,5 @@ function matchingDownloads(files, args, state, selectors, catalog) {
   });
   return matchDownloadRows(rows, args, state, selectors, catalogSnapshot(catalog));
 }
-module.exports = { ACTIVE, TERMINAL, validDownloadId, positiveId, domainForGame, resolveDownload, matchingDownloads,
-  matchingDownloadIndex, catalogFromDisk, catalogSnapshot };
+module.exports = { ACTIVE, TERMINAL, validDownloadId, positiveId, resolveDownload, matchingDownloads,
+  matchingDownloadIndex, catalogFromDisk, catalogSnapshot, gameDomainSnapshot };

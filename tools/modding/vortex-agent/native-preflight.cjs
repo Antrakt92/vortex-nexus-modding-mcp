@@ -12,7 +12,7 @@ const insist = (ok, code) => {if (!ok) throw Error(code);};
 const clean = (s, limit, empty = false) => typeof s === 'string' && s.length <= limit && (empty || s.length > 0) && !/[\x00-\x1f\x7f]/.test(s);
 const objectSource = Function.prototype.toString.call(Object);
 function plain(o) {
-  if (o === null || typeof o !== 'object' || types.isProxy(o)) return false;
+  if (o === null || typeof o !== 'object' || types.isProxy(o) || Array.isArray(o)) return false;
   const proto = Object.getPrototypeOf(o);
   if (proto === null) return true;
   if (types.isProxy(proto) || Object.getPrototypeOf(proto) !== null) return false;
@@ -265,4 +265,4 @@ function readNativeHostActivity(api, selectors, util, {gameId, profileId}) {
   return {gameId, profileId, activity, nativeTemp, shutdownPermit:false, nativeEffects:false};
 }
 
-module.exports = {TIMEOUT_MS,readNativePreflight,readNativeHostActivity};
+module.exports = {TIMEOUT_MS,readNativePreflight,readNativeHostActivity,isPlainNativeRecord:plain};

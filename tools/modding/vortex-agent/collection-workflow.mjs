@@ -266,8 +266,7 @@ function noEffectCode(receipt,operation,args) {
     && receipt.terminalOperationVerified === false && receipt.adapterTerminalReceiptObserved === true
     && receipt.incompleteCompletionObserved === false && Array.isArray(receipt.receiptIssues) && receipt.receiptIssues.length === 0
     && receipts.validAttempt(attempt) && attempt.operation === operation && compare(attempt.parameters,args)
-    && receipts.validFailure(failure,attempt) && failure.effectsMayHaveOccurred === false
-    && Date.parse(failure.at) >= Date.parse(attempt.at) ? failure.errorCode : undefined;
+    && receipts.validFailure(failure,attempt) && failure.effectsMayHaveOccurred === false ? failure.errorCode : undefined;
 }
 
 const heldFields = (kind, requestId, code) => ({requestId,

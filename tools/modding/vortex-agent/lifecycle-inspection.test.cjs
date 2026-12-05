@@ -138,6 +138,18 @@ test('missing/unsupported targets and malformed requests fail before matching', 
   assert.equal(f.matches, 0);
 });
 
+test('lifecycle inspection refuses outgoing flags during a pending profile switch', () => {
+  const f = fixture();
+  f.state.settings = {profiles: {nextProfileId: 'normal'}};
+  assert.throws(() => f.read(), /LIFECYCLE_CONTEXT_UNSETTLED/);
+  assert.equal(f.matches, 0);
+  f.state.settings.profiles.nextProfileId = 'active';
+  const settled = f.read();
+  assert.equal(settled.profileId, 'active');
+  assert.equal(settled.mods[0].activeEnabled, false);
+  assert.equal(f.matches, 1);
+});
+
 test('wrong context, malformed native records and unavailable matcher never produce empty success', () => {
   const f = fixture();
   assert.throws(() => readModLifecycle(f.api, f.selectors, {}, f.args), /LIFECYCLE_MATCHER_UNAVAILABLE/);

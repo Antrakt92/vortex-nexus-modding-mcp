@@ -290,7 +290,21 @@ function localToolResult(result) {
   return {content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(['partial', 'stopped'].includes(result.status) ? {isError: true} : {})};
 }
 
-const CANCELLABLE_READS = new Set([INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, PREFLIGHT_PLAN_TOOL.name, INSPECT_PLAN_TOOL.name, 'wait_for_collection_activity','read_download_retirement_readiness']);
+// Only known observational calls may drop their response after dispatch.
+// Mutations still settle through the original response or durable receipts.
+const CANCELLABLE_READS = new Set([
+  INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, PREFLIGHT_PLAN_TOOL.name, INSPECT_PLAN_TOOL.name,
+  'health', 'read_local_install_readiness', 'read_native_preflight', 'read_native_host_activity',
+  'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'list_mod_rules',
+  'find_mod_dependents', 'read_mod_lifecycle', 'read_mod_record_fingerprints', 'assess_installed_candidates',
+  'list_file_conflicts', 'list_known_mod_conflicts', 'list_unsolved_conflicts', 'read_collection_health',
+  'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity',
+  'read_collection_wizard', 'read_profile_clone_readiness', 'read_deployment_automation',
+  'read_private_collection_patch_readiness', 'read_private_collection_start',
+  'read_collection_update_prompt', 'read_collection_dialog', 'read_private_collection_dialog',
+  'read_download_retirement_readiness', 'read_private_collection_install_specs',
+  'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
+]);
 async function cancellableRead(transport, method, params, signal) {
   signal.throwIfAborted();
   let abort;

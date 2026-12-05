@@ -83,7 +83,7 @@ function collectionControllers(api) {
   const updatePrompt = getCollectionUpdatePromptController(api, { selectors, util });
   return { wizard, dialog: dialogControllers.get(api), privateDialog:privateDialogs.get(api), updatePrompt };
 }
-const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
+const { dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
 const {readDownloadRetirementReadiness,MAX_RETIREMENT_PATH_LENGTH} = require('./download-retirement-readiness.cjs');
 const {retireDownload} = require('./download-retirement.cjs');
@@ -264,15 +264,7 @@ function register(server, api, options = {}) {
     'Read counts of tracked running tools, mod activity and deployment/purge from one active profile snapshot, plus native temp folder identity. Unavailable activity is unknown. This is not a shutdown permit or proof against concurrent work.');
   add('reconcile_operation', { requestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/) }, operations.reconcile_operation);
   add('list_profiles', { gameId: id.optional() }, a => control.listProfiles(api, a.gameId));
-  add('list_mods', { ...read, enabledOnly: z.boolean().optional(), nameFilter: id.optional() }, a => {
-    const state = api.store.getState(), gameId = a.gameId ?? selectors.activeGameId(state);
-    const mods = state.persistent?.mods?.[gameId];
-    // listMods reads the store. Give it the same snapshot used for enrichment.
-    return control.listMods({store: {getState: () => state}}, gameId, a).map(mod => {
-      const stateName = mods?.[mod.id]?.state;
-      return {...mod, installationState: typeof stateName === 'string' ? stateName : 'unknown', installed: stateName === 'installed'};
-    });
-  });
+  add('list_mods', { ...read, enabledOnly: z.boolean().optional(), nameFilter: id.optional() }, a => listMods(api, selectors, util, a));
   add('list_downloads', { ...read, states: z.array(id).max(10).default(['finished', 'started', 'paused', 'failed', 'init', 'finalizing']) }, a => listDownloads(api, selectors, a, catalog));
   const retirementTarget={gameId:z.literal('cyberpunk2077'),downloadId:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
     nexusModId:z.number().int().positive(),nexusFileId:z.number().int().positive()};

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const {setDeploymentAutomation} = require('./deployment-automation.cjs');
+const {readDeploymentAutomation,setDeploymentAutomation} = require('./deployment-automation.cjs');
 
 test('changes only the pinned auto-apply value and refuses restoration while deploy is pending', async t => {
   const gamePath = fs.mkdtempSync(path.join(os.tmpdir(),'vortex-deploy-setting-'));
@@ -27,6 +27,14 @@ test('changes only the pinned auto-apply value and refuses restoration while dep
   assert.doesNotThrow(verify);
   await assert.rejects(run(false,true),/DEPLOYMENT_PENDING/);
   assert.equal(effects,1);
+  const pending = state.persistent.deployment.needToDeploy;
+  for (const invalid of [[], Object.setPrototypeOf([], null), new Date(0)]) {
+    state.persistent.deployment.needToDeploy = invalid;
+    assert.throws(() => readDeploymentAutomation(api,selectors,util,{gameId,profileId}),/SOURCE_UNAVAILABLE/);
+    await assert.rejects(run(false,true),/SOURCE_UNAVAILABLE/);
+    assert.equal(effects,1);
+  }
+  state.persistent.deployment.needToDeploy = pending;
   state.persistent.deployment.needToDeploy[gameId]=false;
   assert.equal((await run(false,true)).enabled,true);
   assert.doesNotThrow(verify);

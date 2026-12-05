@@ -35,6 +35,8 @@ function readModLifecycle(api, selectors, util, args) {
   const state = api.getState(), gameId = selectors.activeGameId(state), profileId = selectors.activeProfileId(state);
   insist(id(gameId) && id(profileId) && (args.gameId === undefined || args.gameId === gameId)
     && state.persistent?.profiles?.[profileId]?.gameId === gameId, 'LIFECYCLE_CONTEXT_UNAVAILABLE');
+  const next = state.settings?.profiles?.nextProfileId;
+  insist(next === undefined || next === profileId, 'LIFECYCLE_CONTEXT_UNSETTLED');
   const allMods = state.persistent?.mods, profiles = state.persistent?.profiles;
   insist(object(allMods) && Object.hasOwn(allMods, gameId) && object(allMods[gameId]) && object(profiles), 'LIFECYCLE_STATE_INVALID');
   const mods = allMods[gameId], selected = args.modIds.map(modId => {

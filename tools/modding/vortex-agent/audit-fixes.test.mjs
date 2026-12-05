@@ -659,6 +659,54 @@ test('audit: a disable flag is only observed for an installed mod in the recorde
   f.state.persistent.mods.cyberpunk2077.m.state = 'downloaded';
   assert.equal((await read()).requestedFlagObserved, false);
 });
+test('audit: guard rejects malformed enable flags before dispatch', async t => {
+  for (const invalid of [{enabled: 'true'}, {}, null]) {
+    const f = await fixture(t);
+    f.state.persistent.profiles.p.modState.m = invalid;
+    const args = {...f.args, modIds: ['m'], enabled: false};
+    await assert.rejects(f.ops.set_mods_enabled(args), /ENABLED_FLAGS_UNVERIFIED/);
+    const observed = await f.ops.reconcile_operation({requestId: args.requestId});
+    assert.equal(f.calls(), 0);
+    assert.equal(observed.completion, null);
+    assert.equal(observed.failure.effectsMayHaveOccurred, false);
+    assert.equal(observed.interlock, null);
+    assert.equal(observed.enabledFlags[0].enabled, null);
+    assert.equal(observed.enabledFlags[0].requestedFlagObserved, false);
+  }
+});
+
+test('audit: guard retains the interlock if disable readback becomes malformed', async t => {
+  const f = await fixture(t);
+  f.state.persistent.profiles.p.modState.m = {enabled: true};
+  f.actions.setModsEnabled = async () => {
+    f.state.persistent.profiles.p.modState.m = {enabled: 'false'};
+  };
+  const args = {...f.args, modIds: ['m'], enabled: false};
+  await assert.rejects(f.ops.set_mods_enabled(args), /ENABLED_FLAGS_UNVERIFIED/);
+  const observed = await f.ops.reconcile_operation({requestId: args.requestId});
+  assert.equal(observed.completion, null);
+  assert.equal(observed.failure.effectsMayHaveOccurred, true);
+  assert.equal(observed.interlock.requestId, args.requestId);
+  assert.equal(observed.enabledFlags[0].enabled, null);
+  assert.equal(observed.enabledFlags[0].requestedFlagObserved, false);
+});
+
+test('audit: a failure receipt cannot predate its attempt', async t => {
+  const f = await fixture(t);
+  f.actions.setModsEnabled = async () => { throw Error('WRITE_FAILED'); };
+  const args = {...f.args, modIds: ['m'], enabled: true};
+  await assert.rejects(f.ops.set_mods_enabled(args), /WRITE_FAILED/);
+  const observed = await f.ops.reconcile_operation({requestId: args.requestId});
+  assert.equal(observed.failure.errorCode, 'WRITE_FAILED');
+  const failurePath = path.join(f.dir, 'receipts', args.requestId + '.failed.json');
+  const earlier = new Date(Date.parse(observed.attempt.at) - 1).toISOString();
+  await fs.writeFile(failurePath, JSON.stringify({...observed.failure, at: earlier}));
+  const inconsistent = await f.ops.reconcile_operation({requestId: args.requestId});
+  assert.equal(inconsistent.failure, null);
+  assert.equal(inconsistent.adapterTerminalReceiptObserved, true);
+  assert.deepEqual(inconsistent.receiptIssues, ['RECEIPT_SCHEMA_OR_IDENTITY_INVALID']);
+});
+
 test('audit: reconciliation inspects a request after a large unrelated receipt history', async t => {
   const f = await fixture(t);
   const args = {...f.args, modIds: ['m'], enabled: true};

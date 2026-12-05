@@ -141,7 +141,8 @@ function validAttempt(value) {
 function same(value, attempt) { return value?.requestId === attempt?.requestId && value?.operation === attempt?.operation
   && value?.gameId === attempt?.gameId && value?.profileId === attempt?.profileId; }
 function validFailure(value, attempt) {
-  return base(value) && same(value, attempt) && keys(value, [...common, 'operationCompleted', 'effectsMayHaveOccurred', 'inspectBeforeRetry', 'errorCode'])
+  return base(value) && same(value, attempt) && Date.parse(value.at) >= Date.parse(attempt.at)
+    && keys(value, [...common, 'operationCompleted', 'effectsMayHaveOccurred', 'inspectBeforeRetry', 'errorCode'])
     && value.operationCompleted === false && typeof value.effectsMayHaveOccurred === 'boolean' && value.inspectBeforeRetry === value.effectsMayHaveOccurred
     && typeof value.errorCode === 'string' && /^[A-Z][A-Z0-9_]+$/.test(value.errorCode);
 }

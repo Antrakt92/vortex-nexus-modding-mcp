@@ -137,6 +137,31 @@ test('aggregated UTF-8 filename bytes stay bounded even for native zero', () => 
   assert.throws(() => unresolvedConflicts(f.api, f.selectors, f.util), /NATIVE_CONFLICT_READ_LIMIT/);
 });
 
+test('conflict rule scan bounds both directions and counts irrelevant rules', () => {
+  const f = fixture(1);
+  let matcherCalls = 0;
+  f.util.testModReference = () => { matcherCalls++; return false; };
+  const rule = {type: 'after', reference: {id: 'unrelated'}};
+  f.addon.rules = Array(199_999).fill(rule);
+  f.base.rules = [{type: 'requires'}, rule];
+  assert.throws(() => unresolvedConflicts(f.api, f.selectors, f.util), /NATIVE_CONFLICT_READ_LIMIT/);
+  assert.equal(matcherCalls, 199_999);
+  f.addon.rules = [{type: 'requires'}, rule];
+  f.base.rules = [{type: 'requires'}, rule];
+  assert.equal(unresolvedConflicts(f.api, f.selectors, f.util).length, 1);
+});
+
+test('conflict rule matching requires a boolean and sanitizes failures', () => {
+  const f = fixture(1);
+  for (const value of [undefined, null, '', 0, 'true', {}]) {
+    f.util.testModReference = () => value;
+    assert.throws(() => unresolvedConflicts(f.api, f.selectors, f.util), /NATIVE_CONFLICT_MATCHER_INVALID/);
+  }
+  f.util.testModReference = () => { throw Error('private native diagnostic'); };
+  assert.throws(() => unresolvedConflicts(f.api, f.selectors, f.util),
+    error => error.message === 'NATIVE_CONFLICT_MATCHER_FAILED');
+});
+
 test('raw conflict map groups and row counts remain bounded even without new pairs', () => {
   const f = fixture(0);
   f.state.session.dependencies.conflicts = Object.fromEntries(Array.from({length: 20_000}, (_, i) => [`mod-${i}`, []]));

@@ -216,14 +216,16 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
   function verifyRequestPins(args,target) {
     if (isPrivate) need(PRIVATE_PINS.every(key => field(args,key) === target[key]),'PRIVATE_TARGET_CHANGED');
   }
+  function retireUninvoked(record) {
+    // Keep an ID tombstone alongside the guard's durable receipt. Ambiguous
+    // lifecycle or reentry state is never released as a no-effect failure.
+    if(record.reentered||lifecycleHeld||noEffectRequests.size>=4096){record.phase='held';return;}
+    noEffectRequests.add(record.requestId);record.phase='rejected';prepared=null;
+  }
   function hold(record,error){
     if(record&&prepared===record&&record.phase!=='completed'){
-      // No answer has been attempted in these phases. Retire ONLY this failed
-      // preparation, retaining a bounded local ID tombstone as well as the shared
-      // guard's failed receipt. Consumed/uncertain and lifecycle holds never reset.
-      if(['checking','prepared'].includes(record.phase)&&!record.reentered&&!lifecycleHeld&&noEffectRequests.size<4096){
-        noEffectRequests.add(record.requestId);record.phase='rejected';prepared=null;
-      }else record.phase='held';
+      if(['checking','prepared'].includes(record.phase))retireUninvoked(record);
+      else record.phase='held';
     }
     throw error;
   }
@@ -282,6 +284,12 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
         need(!isPrivate||r.proof.hostVersion==='2.11.0','SOURCE_NOT_ADMITTED');
         const p=project(expected,r.proof);Object.assign(r,p,{phase:'prepared',checking:false});validate(args);
       }catch(e){hold(r,e);}
+    },
+    releasePrepared(requestId) {
+      // The guard can fail after prepare returns but before invoking the response.
+      // A matching unconsumed preparation is the only state it still owns here.
+      const r=prepared;
+      if(r?.requestId===requestId&&r.phase==='prepared'&&!r.checking)retireUninvoked(r);
     },
     validate,
     respond(args){validate(args);const r=prepared;r.phase='waiting';
