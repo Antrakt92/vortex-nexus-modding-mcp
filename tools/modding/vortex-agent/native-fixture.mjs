@@ -231,7 +231,8 @@ async function main() {
   const privatePauseProbe = process.argv.includes('--wizard-private-pause-probe');
   const privateReuseRecoveryProbe = process.argv.includes('--wizard-private-reuse-recovery-probe');
   const privateReuseProbe = privateReuseRecoveryProbe || process.argv.includes('--wizard-private-reuse-probe');
-  const privateCancelPauseProbe = process.argv.includes('--wizard-private-dialog-cancel-pause-probe');
+  const typedEarlyPauseProbe = process.argv.includes('--wizard-private-early-pause-probe');
+  const privateCancelPauseProbe = typedEarlyPauseProbe || process.argv.includes('--wizard-private-dialog-cancel-pause-probe');
   const privateCancelProbe = privateCancelPauseProbe || process.argv.includes('--wizard-private-dialog-cancel-probe');
   const privateDialogProbe = privateCancelProbe || process.argv.includes('--wizard-private-dialog-probe');
   const privateStalePatchProbe = process.argv.includes('--wizard-private-stale-patch-probe');
@@ -522,7 +523,8 @@ async function main() {
           sameRenderer.previous = {archivePath:previousPath,archiveSHA256:sha(previous),archiveBytes:previous.length,
             payloadSHA256:sha(previousPayload),profileId:'private-dialog-fixture-inactive',
             ...(privateCancelProbe && {cancelProbe:true}),
-            ...(privateCancelPauseProbe && {cancelPauseProbe:true})};
+            ...(privateCancelPauseProbe && {cancelPauseProbe:true}),
+            ...(typedEarlyPauseProbe && {typedEarlyPauseProbe:true})};
         }
       }
       const source = { type:'nexus', modId:1000000011, fileId:1000000012, fileSize:original.length,
