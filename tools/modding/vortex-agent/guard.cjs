@@ -23,7 +23,19 @@ const processes = Object.freeze({
   fallout4: ['Fallout4.exe', 'f4se_loader.exe'],
 });
 function insist(ok, code) { if (!ok) throw new Error(code); }
-function effectiveEnabled(state, profileId, modId) { return state.persistent?.profiles?.[profileId]?.modState?.[modId]?.enabled === true; }
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function observedEnabled(modState, modId) {
+  if (modState === undefined) return false;
+  if (!isRecord(modState)) return null;
+  if (!Object.hasOwn(modState, modId)) return false;
+  const entry = modState[modId];
+  return isRecord(entry) && Object.hasOwn(entry, 'enabled') && typeof entry.enabled === 'boolean'
+    ? entry.enabled : null;
+}
+function observedProfileEnabled(state, {profileId, gameId}, modId) {
+  const profile = state.persistent?.profiles?.[profileId];
+  return profile?.gameId === gameId ? observedEnabled(profile.modState, modId) : null;
+}
 const PROCESS_SNAPSHOT_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -270,10 +282,16 @@ function createOperations(api, actions, selectors, options = {}) {
     receipts: dir, checkContext: check, commitCompletion,
     ordinaryMutation: (args, run) => mutate('respond_native_dialog', args, run), ...(options.nativeDialogOptions || {}),
   });
-  const flags = args => Object.fromEntries(Object.entries(api.getState().persistent?.profiles?.[args.profileId]?.modState || {})
-    .map(([id, item]) => [id, item.enabled === true]));
-  const unchangedFlags = (args, before, allowed = []) => {
-    const after = flags(args);
+  const flags = (args, state = api.getState()) => {
+    const modState = state.persistent?.profiles?.[args.profileId]?.modState;
+    insist(modState === undefined || isRecord(modState), 'ENABLED_FLAGS_UNVERIFIED');
+    return Object.fromEntries(Object.keys(modState ?? {}).map(id => {
+      const enabled = observedEnabled(modState, id);
+      insist(enabled !== null, 'ENABLED_FLAGS_UNVERIFIED');
+      return [id, enabled];
+    }));
+  };
+  const unchangedFlags = (args, before, allowed = [], after = flags(args)) => {
     insist([...new Set([...Object.keys(before), ...Object.keys(after)])].every(id => allowed.includes(id)
       || (before[id] === true) === (after[id] === true)), 'OTHER_ENABLED_FLAGS_CHANGED');
   };
@@ -505,17 +523,22 @@ function createOperations(api, actions, selectors, options = {}) {
     install_local_archive: args => mutate('install_local_archive', args, async (effect, beforeCompletion, diagnostics, measuredCheck, measuredContextCheck) =>
       installLocalArchive(api, args, { check: measuredCheck, checkContext: measuredContextCheck, effect, beforeCompletion, admitHost: options.admitLocalInstallHost, diagnostics })),
     set_mods_enabled: args => mutate('set_mods_enabled', args, async (effect, beforeCompletion) => {
-      const before = flags(args);
+      const initialState = api.getState();
+      const before = flags(args, initialState);
       const modIds = [...new Set(args.modIds)];
-      const identities = modIds.map(id => modIdentity(api.getState(), args.gameId, id));
-      const eligible = () => insist(modIds.every((id, index) => modIdentity(api.getState(), args.gameId, id) === identities[index]), 'MOD_RECORD_CHANGED');
-      const changed = modIds.filter(id => effectiveEnabled(api.getState(), args.profileId, id) !== args.enabled);
+      const identities = modIds.map(id => modIdentity(initialState, args.gameId, id));
+      const eligible = () => {
+        const state = api.getState();
+        insist(modIds.every((id, index) => modIdentity(state, args.gameId, id) === identities[index]), 'MOD_RECORD_CHANGED');
+        return flags(args, state);
+      };
+      const changed = modIds.filter(id => (before[id] === true) !== args.enabled);
       if (changed.length) await effect(() => actions.setModsEnabled(api, args.profileId, changed, args.enabled,
         { allowAutoDeploy: false, reason: 'user_manual', installed: true }), eligible);
       beforeCompletion(() => {
-        eligible();
-        insist(modIds.every(id => effectiveEnabled(api.getState(), args.profileId, id) === args.enabled), 'ENABLED_FLAGS_UNVERIFIED');
-        unchangedFlags(args, before, args.modIds);
+        const after = eligible();
+        insist(modIds.every(id => (after[id] === true) === args.enabled), 'ENABLED_FLAGS_UNVERIFIED');
+        unchangedFlags(args, before, args.modIds, after);
       });
       return { modIds: args.modIds, enabled: args.enabled, enabledFlagsVerified: true };
     }),
@@ -674,11 +697,10 @@ function createOperations(api, actions, selectors, options = {}) {
       const state = api.getState();
       const enabledFlags = attempt?.operation === 'set_mods_enabled' ? (attempt.parameters.modIds || []).map(modId => {
         const installed = state.persistent?.mods?.[attempt.gameId]?.[modId]?.state === 'installed';
-        const profileMatches = state.persistent?.profiles?.[attempt.profileId]?.gameId === attempt.gameId;
-        const enabled = effectiveEnabled(state, attempt.profileId, modId);
+        const enabled = observedProfileEnabled(state, attempt, modId);
         const requested = attempt.parameters.enabled;
         return { modId, installed, enabled, requested,
-          requestedFlagObserved: installed && profileMatches && enabled === requested };
+          requestedFlagObserved: installed && enabled === requested };
       }) : [];
       const deployment = attempt?.operation === 'deploy_mods' ? {
         needToDeploy: state.persistent?.deployment?.needToDeploy?.[attempt.gameId] ?? null,
@@ -711,7 +733,7 @@ function createOperations(api, actions, selectors, options = {}) {
         const modId = path.basename(attempt.parameters.archivePath, '.zip');
         const mod = state.persistent?.mods?.[attempt.gameId]?.[modId];
         localInstall = { modId, installed: mod?.state === 'installed',
-          enabled: effectiveEnabled(state, attempt.profileId, modId),
+          enabled: observedProfileEnabled(state, attempt, modId),
           downloadId: mod?.archiveId == null ? null : observedDownloadId(mod.archiveId), replayAllowed: false };
         download = observedDownloads(Object.entries(state.persistent?.downloads?.files || {})
           .filter(([, d]) => d.localPath === path.basename(attempt.parameters.archivePath)));
@@ -731,4 +753,4 @@ function createOperations(api, actions, selectors, options = {}) {
     },
   };
 }
-module.exports = { PROTOCOL, RECEIPTS, safe, processNames, stopped, stoppedAsync, context, assertContext, exclusive, createOperations, insist, normalized, identity, durable, commitCompletion, effectiveEnabled };
+module.exports = { PROTOCOL, RECEIPTS, safe, processNames, stopped, stoppedAsync, context, assertContext, exclusive, createOperations, insist, normalized, identity, durable, commitCompletion };

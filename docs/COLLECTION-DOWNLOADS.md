@@ -66,8 +66,9 @@ inventory limit. Each requested file contains:
 Finished candidates take priority over active, then paused, then failed ones.
 The complete candidate list retains every observed matching state; no candidate
 is selected or removed automatically. Each candidate exposes only download ID,
-state, size and optional `installedModId`. That installed-mod association is
-tracking metadata, not proof of current installation, enabling or deployment.
+state, size and optional `installedModId`. This field is Vortex tracking metadata
+for an installed-mod marker that names the requested game. Current installation,
+enabling and deployment require independent evidence.
 
 `not_observed` means no verified pair appeared in the observed inventory. It is
 not proof that the file is absent from disk or safe to download again. Downloads

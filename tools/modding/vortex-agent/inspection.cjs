@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const disk = require('node:fs');
 const path = require('node:path');
 const { insist, normalized, identity } = require('./guard.cjs');
-const { resolveDownload, catalogSnapshot, positiveId } = require('./download-identity.cjs');
+const { resolveDownload, catalogSnapshot, gameDomainSnapshot, positiveId } = require('./download-identity.cjs');
 const { normalizeSession } = require('./collection-wizard-native.cjs');
 function externalChanges(api) {
   const scalar = value => ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined;
@@ -13,18 +13,19 @@ function externalChanges(api) {
 }
 function listDownloads(api, selectors, args, catalog) {
   const state = api.getState(), gameId = args.gameId ?? selectors.activeGameId(state);
-  insist(typeof gameId === 'string' && (selectors.knownGames?.(state) || []).some(g => g.id === gameId), 'UNKNOWN_GAME');
+  const games = gameDomainSnapshot(state, selectors);
+  insist(typeof gameId === 'string' && games.hasGame(gameId), 'UNKNOWN_GAME');
   const states = new Set(args.states || ['finished', 'started', 'paused', 'failed', 'init', 'finalizing']);
   const snapshot = catalogSnapshot(catalog);
   return Object.entries(state.persistent?.downloads?.files || {}).filter(([, item]) => states.has(item?.state))
-    .map(([id, item]) => ({ id, item, identity: resolveDownload(item, state, selectors, snapshot) }))
+    .map(([id, item]) => ({ id, item, identity: resolveDownload(item, state, selectors, snapshot, games) }))
     .filter(({ identity }) => identity.gameId === gameId || identity.games.includes(gameId))
     .sort((a, b) => (Number(b.item.startTime) || 0) - (Number(a.item.startTime) || 0)).slice(0, args.limit || 100)
     .map(({ id, item, identity }) => ({ id, name: typeof item.modInfo?.name === 'string' ? item.modInfo.name : typeof item.localPath === 'string' ? item.localPath : id,
       state: item.state, size: Number.isSafeInteger(item.size) && item.size >= 0 ? item.size : null,
       progress: Number.isFinite(item.received) && item.size > 0 ? Math.round(item.received / item.size * 100) : 0,
       startTime: Number.isFinite(item.startTime) ? item.startTime : null,
-      installedModId: typeof item.installed?.modId === 'string' ? item.installed.modId : undefined,
+      installedModId: item.installed?.gameId === gameId && typeof item.installed.modId === 'string' ? item.installed.modId : undefined,
       gameId: identity.gameId ?? undefined, nexusDomain: identity.domain ?? undefined,
       nexusModId: identity.ambiguous ? null : identity.modId, nexusFileId: identity.ambiguous ? null : identity.fileId,
       identityVerified: identity.complete, identityAmbiguous: identity.ambiguous || !identity.complete }));

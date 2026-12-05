@@ -151,6 +151,15 @@ test('own-local install preserves retained disabled flags in both profiles', asy
   assert.throws(verifyCompletion, /LOCAL_ARCHIVE_EXISTING_STATE_CHANGED/);
 });
 
+test('own-local install refuses malformed retained flags before native effects', async t => {
+  for (const [profileId, flag] of [[P, { enabled: 'false' }], ['other', {}], [P, null], ['other', undefined]]) {
+    const f = fixture(t);
+    f.state.persistent.profiles[profileId].modState[ID] = flag;
+    await assert.rejects(installLocalArchive(f.api, f.args, f.services), /LOCAL_ARCHIVE_TARGET_FLAG_UNVERIFIABLE/);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
 test('own-local install refuses enabled flags for its new owner before native effects', async t => {
   for (const profileId of [P, 'other']) {
     const f = fixture(t);
@@ -513,8 +522,12 @@ test('reconciliation keeps local install evidence and all valid observations whe
 });
 
 for (const [label, change, error] of [
+  ['installed record ID', state => { state.persistent.mods[G][ID].id = 'different-mod'; },
+    /LOCAL_ARCHIVE_INSTALLED_RECORD_UNVERIFIED/],
   ['installed flags', state => { state.persistent.profiles[P].modState[ID] = { enabled: true }; },
     /LOCAL_ARCHIVE_INSTALLED_RECORD_UNVERIFIED/],
+  ['malformed installed flags', state => { state.persistent.profiles[P].modState[ID] = { enabled: 'false' }; },
+    /LOCAL_ARCHIVE_TARGET_FLAG_UNVERIFIABLE/],
   ['imported record', state => { state.persistent.downloads.files.newdownload.state = 'removed'; },
     /LOCAL_ARCHIVE_IMPORTED_IDENTITY_MISMATCH/],
   ['source ZIP', (_, _stagingPath, args) => {
@@ -549,6 +562,21 @@ for (const [label, change, error] of [
     assert.equal(fs.existsSync(path.join(f.dir, f.args.requestId + '.completion.json')), false);
   });
 }
+
+test('local install reconciliation keeps historical completion separate from current enablement', async t => {
+  const {args, operations, state} = guardedFixture(t);
+  await operations.install_local_archive(args);
+  const inspect = () => operations.reconcile_operation({requestId: args.requestId});
+  assert.equal((await inspect()).localInstall.enabled, false);
+  state.persistent.profiles[P].modState[ID] = {enabled: true};
+  assert.equal((await inspect()).localInstall.enabled, true);
+  state.persistent.profiles[P].modState[ID] = {enabled: 'false'};
+  const malformed = await inspect();
+  assert.equal(malformed.terminalOperationVerified, true);
+  assert.equal(malformed.localInstall.enabled, null);
+  delete state.persistent.profiles[P];
+  assert.equal((await inspect()).localInstall.enabled, null);
+});
 
 test('real operation guard retains one durable intent across import and install, then refuses replay', async t => {
   const f = guardedFixture(t), {dir, operations} = f;
