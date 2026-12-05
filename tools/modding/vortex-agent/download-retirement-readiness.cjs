@@ -7,6 +7,8 @@ const {catalogSnapshot, matchingDownloads, resolveDownload, positiveId, TERMINAL
 const {readNativeHostActivity} = require('./native-preflight.cjs');
 
 const MAX_ARCHIVE_BYTES = 16 * 1024 ** 3;
+// Match the fixed Windows backend's path cap, including the retained location.
+const MAX_RETIREMENT_PATH_LENGTH = 248;
 const need = (condition, reason) => { if (!condition) throw Error(`DOWNLOAD_RETIRE_${reason}`); };
 const table = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const stamp = stat => [stat.dev,stat.ino,stat.nlink,stat.size,stat.birthtimeNs,stat.mtimeNs,stat.ctimeNs].join(':');
@@ -14,6 +16,15 @@ const filenameOK = name => typeof name === 'string'
   && /^[^ .<>:"/\\|?*\x00-\x1f][^<>:"/\\|?*\x00-\x1f]{0,192}\.(?:zip|7z|rar)$/i.test(name)
   && !/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$)/i.test(name);
 const samePath = (a,b) => path.relative(a,b) === '';
+
+function downloadRetirementPaths(downloadPath, archivePath, requestId) {
+  const heldDirectory=path.join(downloadPath,`vortex-mcp-retained-${requestId.toLowerCase()}`);
+  return {heldDirectory,heldArchivePath:path.join(heldDirectory,path.basename(archivePath))};
+}
+
+function assertDownloadRetirementPathLength(file) {
+  need(typeof file==='string' && file.length>0 && file.length<=MAX_RETIREMENT_PATH_LENGTH, 'ARCHIVE_PATH_TOO_LONG');
+}
 
 function entries(value, limit) {
   need(table(value), 'STATE_UNAVAILABLE');
@@ -115,6 +126,10 @@ async function prepareDownloadRetirement(api, selectors, util, args, catalog, si
   const expectedMD5=item.fileMD5 || null;
   need(expectedMD5===null || (typeof expectedMD5==='string' && /^[a-f0-9]{32}$/i.test(expectedMD5)), 'ARCHIVE_MD5_INVALID');
   const file=path.join(root,localPath);
+  assertDownloadRetirementPathLength(file);
+  const {heldArchivePath}=downloadRetirementPaths(root,file,'');
+  const maxRequestIdLength=Math.min(80,MAX_RETIREMENT_PATH_LENGTH-heldArchivePath.length);
+  need(maxRequestIdLength>=8, 'ARCHIVE_PATH_TOO_LONG');
   const inspect=()=>{
     const stat=fs.lstatSync(file,{bigint:true});
     const resolved=fs.realpathSync.native(file);
@@ -160,7 +175,7 @@ async function prepareDownloadRetirement(api, selectors, util, args, catalog, si
   const readiness={gameId:args.gameId,profileId:args.profileId,downloadId:args.downloadId,nexusModId:args.nexusModId,
     nexusFileId:args.nexusFileId,file,size,sha256:sha.digest('hex'),trackedMD5Verified:md5!==null,
     archiveGenerationSHA256:createHash('sha256').update(archiveGeneration).digest('hex'),
-    trackedConsumersAbsent:true,downloadNameUnique:true,nativeEffects:false,nativeRemovalSupported:false};
+    maxRequestIdLength,trackedConsumersAbsent:true,downloadNameUnique:true,nativeEffects:false,nativeRemovalSupported:false};
   return {readiness,verifyBefore,verifyRoot,sourceNodeId};
 }
 
@@ -168,4 +183,5 @@ async function readDownloadRetirementReadiness(...args) {
   return (await prepareDownloadRetirement(...args)).readiness;
 }
 
-module.exports = {readDownloadRetirementReadiness,prepareDownloadRetirement,assertQuiet};
+module.exports = {MAX_RETIREMENT_PATH_LENGTH,downloadRetirementPaths,assertDownloadRetirementPathLength,
+  readDownloadRetirementReadiness,prepareDownloadRetirement,assertQuiet};

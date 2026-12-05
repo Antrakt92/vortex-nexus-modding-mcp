@@ -16,7 +16,7 @@ const sessionId = 'private-root_active-profile', startRequestId = 'start_request
 function fixture(t, options = {}) {
   const dir = fixtureDirectory(t, os.tmpdir(), 'vortex-pause-test-');
   const manifest = path.join(dir,'vortex.deployment.json');
-  fs.writeFileSync(manifest, '{"files":[]}');
+  if (!options.noManifest) fs.writeFileSync(manifest, '{"files":[]}');
   const active = { gameId, profileId, collectionId:modId, sessionId, totalRequired:1, totalOptional:0,
     mods:{ requires_reviewed:{ type:'requires', status:'installed', modId:'member' } } };
   const root = { state:'installed', type:'collection', archiveId:downloadId, installationPath:modId, attributes:{ version:'0' } };
@@ -44,7 +44,7 @@ function fixture(t, options = {}) {
     c.lastActiveSessionId=sessionId;
     c.activeSession=undefined;
     visible=false;
-    options.after?.(state,events);
+    options.after?.(state,events,manifest);
   });
   const api = { events, getState:()=>state, translate:()=> 'Revision 0' };
   const selectors={ activeGameId:()=>gameId, activeProfileId:()=>profileId,
@@ -74,6 +74,14 @@ test('stock pause binds one settled private session, proves +1 marker and retain
   const check=await f.ops.reconcile_operation({ requestId });
   assert.equal(check.terminalOperationVerified,true);
   assert.equal(check.completion.startRequestId,startRequestId);
+});
+
+test('pause can preserve a deployment with no manifest', async t => {
+  const f=fixture(t,{noManifest:true});
+  const result=await f.ops.pause_collection_install(f.args);
+  assert.deepEqual(f.calls,[[gameId,modId,'user']]);
+  assert.equal(result.deploymentManifestPreserved,true);
+  assert.equal(fs.existsSync(f.manifest),false);
 });
 
 test('an enabled Done does not authorize pause before postprocess completion', async t => {
@@ -106,6 +114,8 @@ for(const [title, options, expected] of [
   ['missing native pause marker', {noPauseMarker:true}, /SESSION_HISTORY_UNVERIFIED/],
   ['changed history', {corruptHistory:true}, /SESSION_HISTORY_UNVERIFIED/],
   ['protected profile drift', {after:state=>{state.persistent.profiles.spare.modState.keep.enabled=true;}}, /PROTECTED_STATE_CHANGED/],
+  ['appearance of a deployment manifest', {noManifest:true,after:(_state,_events,file)=>fs.writeFileSync(file,'{"files":[]}')}, /DEPLOYMENT_MANIFEST_CHANGED/],
+  ['disappearance of a deployment manifest', {after:(_state,_events,file)=>fs.unlinkSync(file)}, /DEPLOYMENT_MANIFEST_CHANGED/],
   ['native timeout', {noTransition:true}, /TERMINAL_TIMEOUT/],
 ]) {
   test('holds the original request after ' + title, async t => {

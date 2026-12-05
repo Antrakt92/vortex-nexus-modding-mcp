@@ -5,7 +5,8 @@ import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compileInputs, runtimeWorkspace } from './build.mjs';
 const ROOT = paths.build;
@@ -359,6 +360,86 @@ test('known Windows package publication failure restores the exact old directory
   assert.deepEqual([restored.dev, restored.ino], [original.dev, original.ino]);
   await assertPackageFiles(output, previous);
 });
+
+for (const failPublication of [false, true]) {
+  const outcome = failPublication ? 'restores the prior package' : 'publishes the new package';
+  test(`another package process stays out while the lock owner ${outcome}`, {skip: process.platform !== 'win32'}, async t => {
+    const {root, build, output, previous, run} = await packageFixture(t);
+    const held = path.join(root, 'owner-saved-package');
+    const resume = path.join(root, 'resume-owner');
+    const preload = path.join(root, 'pause-owner.mjs');
+    await fs.writeFile(preload, `
+      import fs from 'node:fs/promises';
+      import path from 'node:path';
+      import { setTimeout as wait } from 'node:timers/promises';
+      const rename = fs.rename;
+      fs.rename = async (source, destination) => {
+        if (${failPublication} && path.basename(source) === 'next' && path.basename(destination) === 'vortex-agent')
+          throw Object.assign(Error('Synthetic package rename refusal'), {code: 'EACCES'});
+        await rename(source, destination);
+        if (path.basename(source) !== 'vortex-agent' || path.basename(destination) !== 'previous') return;
+        await fs.writeFile(${JSON.stringify(held + '.pending')}, destination, {flag: 'wx'});
+        await rename(${JSON.stringify(held + '.pending')}, ${JSON.stringify(held)});
+        const deadline = Date.now() + 15000;
+        for (;;) {
+          try { await fs.access(${JSON.stringify(resume)}); return; }
+          catch (error) { if (error.code !== 'ENOENT' || Date.now() >= deadline) throw error; }
+          await wait(25);
+        }
+      };
+    `);
+    const builder = fileURLToPath(new URL('./build.mjs', import.meta.url));
+    const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, builder, '--package'], {
+      env: {...process.env,NEXUS_WORKSPACE:root,NEXUS_RUNTIME_WORKSPACE:root}, windowsHide:true,
+      stdio:['ignore','ignore','pipe'],
+    });
+    let stderr = '', launchError;
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.once('error', error => { launchError = error; });
+    const completed = new Promise(resolve => child.once('close', resolve));
+    let status;
+    try {
+      const deadline=Date.now()+10000;
+      let saved;
+      while (saved===undefined) {
+        try { saved=await fs.readFile(held,'utf8'); }
+        catch (error) {
+          if (error.code!=='ENOENT') throw error;
+          assert(!launchError && child.exitCode === null && Date.now() < deadline,
+            `First package process missed its swap boundary: ${launchError ?? stderr}`);
+          await wait(25);
+        }
+      }
+      await assert.rejects(fs.lstat(output),{code:'ENOENT'});
+      await assertPackageFiles(saved,previous);
+      const lock=path.join(build,'build-phase.lock');
+      const before=await fs.lstat(lock,{bigint:true});
+      const competitor=run('--package');
+      assert.notEqual(competitor.status,0);
+      assert.match(competitor.stderr,/Build phase already active or interrupted/);
+      const after=await fs.lstat(lock,{bigint:true});
+      assert.deepEqual([after.dev,after.ino],[before.dev,before.ino]);
+      await assertPackageFiles(saved,previous);
+      await assert.rejects(fs.lstat(output),{code:'ENOENT'});
+    } finally {
+      try { await fs.writeFile(resume, 'resume', {flag:'wx'}); }
+      finally { status = await completed; }
+    }
+    await assert.rejects(fs.lstat(path.join(build,'build-phase.lock')),{code:'ENOENT'});
+    if (failPublication) {
+      assert.notEqual(status,0);
+      assert.match(stderr,/Synthetic package rename refusal/);
+      await assertPackageFiles(output,previous);
+    } else {
+      assert.equal(status,0,stderr);
+      assert.equal(await fs.readFile(path.join(output,'index.js'),'utf8'),'new fixture bundle');
+    }
+    const retry=run('--package');
+    assert.equal(retry.status,0,retry.stderr);
+    assert.equal(await fs.readFile(path.join(output,'index.js'),'utf8'),'new fixture bundle');
+  });
+}
 
 test('Windows package publication never replaces a competing destination and keeps the old package', {skip: process.platform !== 'win32'}, async t => {
   const {output, previous, runIntercepted} = await packageFixture(t);

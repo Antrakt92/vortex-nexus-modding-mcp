@@ -374,7 +374,7 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
     const {inspectPlan, createToolCaller} = await import('./session.mjs');
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
   }
-  if (method === 'tools/call' && params.name === 'wait_for_collection_activity') return read(method, params);
+  if (method === 'tools/call' && CANCELLABLE_READS.has(params.name)) return read(method, params);
   return transport(method, params);
 }
 

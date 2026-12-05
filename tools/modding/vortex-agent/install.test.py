@@ -1092,12 +1092,9 @@ class UpgradeTests(unittest.TestCase):
         original = receipt.read_bytes()
         source = self.maintained / 'bridge.mjs'
         actual = upgrade.os.fsync
-        calls = 0
         def fsync(descriptor):
-            nonlocal calls
-            calls += 1
             actual(descriptor)
-            if calls == 2:
+            if any((self.plugins.parent / 'temp').glob('vortex-agent-provenance-*.tmp')):
                 source.write_bytes(b'changed during metadata staging')
         with patch.object(upgrade.os, 'fsync', fsync):
             with self.assertRaisesRegex(RuntimeError, 'source provenance'):
@@ -1115,6 +1112,39 @@ class UpgradeTests(unittest.TestCase):
             upgrade.sync_provenance(self.new)
         self.assertEqual(lock.read_bytes(), b'synthetic other owner')
         self.assertEqual(receipt.read_bytes(), original)
+
+    def test_separate_workspaces_cannot_install_to_the_same_destination(self):
+        destination_lock = self.plugins.parent / '.vortex-agent-install.lock'
+        other_workspace = self.root / 'other-workspace'
+        other_upgrades = other_workspace / 'upgrades'
+        other_receipts = other_workspace / 'receipts'
+        other_source = other_workspace / 'source'
+        other_receipts.mkdir(parents=True)
+        other_marker = other_receipts / 'unresolved.json'
+        other_marker.write_bytes(b'{"requestId":"other-pending"}')
+        target = self.plugins / 'vortex-agent'
+        target_generation = upgrade.package_generation(target)
+        with upgrade.install_lock():
+            owner_bytes = destination_lock.read_bytes()
+            with patch.object(upgrade, 'ROOT', other_workspace), \
+                    patch.object(upgrade, 'SOURCE', other_source), \
+                    patch.object(upgrade, 'UPGRADES', other_upgrades), \
+                    patch.object(upgrade, 'RECEIPTS', other_receipts):
+                other_bundle = package(other_source, '1.1.0', b'second workspace bundle',
+                                       maintained=self.maintained)
+                with self.assertRaises(FileExistsError):
+                    upgrade.install(other_bundle, self.old)
+                self.assertEqual(list(other_upgrades.iterdir()), [])
+            self.assertEqual(destination_lock.read_bytes(), owner_bytes)
+            self.assertEqual(upgrade.package_generation(target), target_generation)
+        self.assertFalse(destination_lock.exists())
+        self.assertEqual(other_marker.read_bytes(), b'{"requestId":"other-pending"}')
+        with patch.object(upgrade, 'UPGRADES', other_upgrades), \
+                patch.object(upgrade, 'RECEIPTS', other_receipts):
+            with upgrade.install_lock():
+                self.assertTrue(destination_lock.is_file())
+        self.assertFalse(destination_lock.exists())
+        self.assertEqual(list(other_upgrades.iterdir()), [])
 
     def test_metadata_sync_success_preserves_receipts_bundle_and_unrelated_files(self):
         receipt = self.matching_target()

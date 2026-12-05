@@ -730,22 +730,34 @@ function createOperations(api, actions, selectors, options = {}) {
       let downloadRetirement;
       if (attempt?.operation==='retire_download') {
         const params=attempt.parameters;
-        const heldArchivePath=path.join(params.downloadPath,`vortex-mcp-retained-${params.requestId.toLowerCase()}`,path.basename(params.archivePath));
+        const {downloadRetirementPaths}=require('./download-retirement-readiness.cjs');
+        const {heldArchivePath}=downloadRetirementPaths(params.downloadPath,params.archivePath,params.requestId);
         const observed=async file=>{
           try {await fs.lstat(file);return true;}
           catch (error) {return error.code==='ENOENT' ? false : null;}
         };
-        const [archivePresent,heldArchivePresent,stageIntentPresent,recycleIntentPresent,recycleProof]=await Promise.all([
-          observed(params.archivePath), observed(heldArchivePath),
-          ...['stage-intent','recycle-intent'].map(stage=>observed(path.join(dir,`${params.requestId}.retirement-${stage}.json`))),
-          read(`${params.requestId}.retirement-recycle-result.json`,issues,16384),
-        ]);
-        const recycleProofVerified=!!completion && recycleProof.sha256===completion.recycleProofSHA256;
+        const [archivePresent,heldArchivePresent]=await Promise.all([observed(params.archivePath),observed(heldArchivePath)]);
+        const phases=['stage-intent','stage-result','recycle-intent','recycle-result'];
+        const phaseRows=await Promise.all(phases.map(stage=>
+          read(`${params.requestId}.retirement-${stage}.json`,issues,16384)));
+        let sourceNodeId;
+        let prefixVerified=true;
+        const verified=phaseRows.map((row,index)=>{
+          const stage=phases[index];
+          const valid=prefixVerified && receipts.validDownloadRetirementPhase(row.value,attempt,heldArchivePath,stage)
+            && (index===0 || row.value.sourceNodeId===sourceNodeId);
+          if (index===0 && valid) sourceNodeId=row.value.sourceNodeId;
+          if (!valid && row.observed) issues.push('DOWNLOAD_RETIRE_PHASE_EVIDENCE_INVALID');
+          prefixVerified=valid;
+          return valid;
+        });
+        const recycleProofVerified=verified[3] && (!completion || phaseRows[3].sha256===completion.recycleProofSHA256);
         if (completion && !recycleProofVerified) issues.push('DOWNLOAD_RETIRE_RECYCLE_PROOF_UNVERIFIED');
         const downloadFiles=state.persistent?.downloads?.files;
         downloadRetirement={archivePath:params.archivePath,heldArchivePath,archivePresent,heldArchivePresent,
           recordPresent:downloadFiles && typeof downloadFiles==='object' ? Object.hasOwn(downloadFiles,params.downloadId) : null,
-          stageIntentPresent,recycleIntentPresent,recycleProofPresent:recycleProof.observed,recycleProofVerified,replayAllowed:false};
+          stageIntentPresent:phaseRows[0].observed,stageResultVerified:verified[1],recycleIntentPresent:phaseRows[2].observed,
+          recycleProofPresent:phaseRows[3].observed,recycleProofVerified,replayAllowed:false};
       }
       insist(directoryIdentity() === originalDirectory, 'RECEIPT_DIRECTORY_UNVERIFIABLE');
       return { protocol: PROTOCOL, attempt, completion, failure, interlock, download, enabledFlags, deployment,

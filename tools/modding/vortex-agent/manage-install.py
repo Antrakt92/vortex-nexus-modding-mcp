@@ -441,7 +441,18 @@ def verify_sources(provenance):
 def install_lock():
     no_reparse(UPGRADES)
     UPGRADES.mkdir(parents=True, exist_ok=True)
-    lock = UPGRADES / 'install.lock'
+    # Keep the existing workspace lock so pending installers and receipts in
+    # that workspace remain protected. The destination lock is shared even
+    # when separate workspaces target the same Vortex userdata.
+    with exclusive_install_lock(UPGRADES / 'install.lock'):
+        directory_identity(PLUGINS)
+        with exclusive_install_lock(PLUGINS.parent / '.vortex-agent-install.lock'):
+            yield
+
+
+@contextmanager
+def exclusive_install_lock(lock):
+    no_reparse(lock.parent)
     owner = f'{os.getpid()}:{uuid.uuid4().hex}'
     owner_bytes = owner.encode('utf-8')
     windows_generation = None
@@ -451,7 +462,7 @@ def install_lock():
         try:
             # Publish a complete owner record atomically without replacing another
             # installer. A write or flush failure leaves no active lock.
-            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=UPGRADES,
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=lock.parent,
                                              prefix='.install-lock-', delete=False) as handle:
                 pending = Path(handle.name)
                 handle.write(owner)

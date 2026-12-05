@@ -224,10 +224,14 @@ checkpoints, installed archive owners and profile entries across games, native
 dependency references, and a globally unique download basename. It returns an
 archive SHA-256, size and physical generation digest. If Vortex has no recorded
 MD5, corroborate the archive SHA-256 independently before using it as a write pin.
+Choose a `requestId` within the `maxRequestIdLength` returned by readiness. The
+limit accounts for the full path of the archive in the private folder.
 
 `retire_download` requires those exact identity and archive pins, a fresh active
 context and filesystem IDs, the deployment manifest SHA-256, and a unique
 `requestId`. It is limited to the admitted stock Vortex 2.11.0 Windows host.
+Readiness reports host support. The native backend also requires the archive
+to be on a fixed local NTFS volume and checks that when opening the file.
 Stock `remove-download` can permanently remove the archive and has no
 recycle-only mode. Instead, the adapter flushes the intent and opens the exact
 file generation for a Windows handle-bound, no-replace move to a private folder
@@ -239,9 +243,12 @@ proof, original path and record absence, and unchanged deployment and profiles.
 If the watcher misses the event, the exact archive is retained in the private
 folder. If a call is interrupted or anything is uncertain, use
 `reconcile_operation` with the original ID. It reports observations for the
-original record, source, held archive and proof. It never completes, replays or
-undoes an operation. Retain all phase files and the original interlock. Restoring
-from the Recycle Bin restores the file into the retained folder. Importing the
+original record, source and held archive, and checks the retained stage and
+recycle evidence against the original attempt. It can verify the retained
+recycle proof even if the operation failed during its final state check. It
+never completes, replays or undoes an operation. Retain all phase files and the
+original interlock. Restoring from the Recycle Bin restores the file into the
+retained folder. Importing the
 archive again can create a different Vortex ID and need not recover the original
 Nexus metadata. The operation has no automatic directory refresh or forced
 record-removal fallback.

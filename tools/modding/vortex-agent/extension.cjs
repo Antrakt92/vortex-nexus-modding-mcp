@@ -85,7 +85,7 @@ function collectionControllers(api) {
 }
 const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
-const {readDownloadRetirementReadiness} = require('./download-retirement-readiness.cjs');
+const {readDownloadRetirementReadiness,MAX_RETIREMENT_PATH_LENGTH} = require('./download-retirement-readiness.cjs');
 const {retireDownload} = require('./download-retirement.cjs');
 const retirementWindows = require('./download-retirement-windows.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
@@ -285,8 +285,9 @@ function register(server, api, options = {}) {
       return {...result,nativeRemovalSupported:process.platform==='win32' && process.arch==='x64'
         && admission.hostVersion==='2.11.0' && admission.nativeProfileWitness!==true};
     },false,
-    'Read the exact finished single-game Nexus download, check registered consumers and hash its archive. Results describe this observation only.');
-  add('retire_download',{...write,...retirementTarget,...pins,archivePath:id,
+    'Read the exact finished single-game Nexus download, check registered consumers and hash its archive. Returns the exact archive path, identity pins and the maximum requestId length that fits the Windows retained path. Results describe this observation only.');
+  const retirementPath=z.string().min(1).max(MAX_RETIREMENT_PATH_LENGTH);
+  add('retire_download',{...write,...retirementTarget,...pins,archivePath:retirementPath,downloadPath:retirementPath,
     archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
     'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');
   add('list_mod_rules', { gameId: id.optional(), modId: id }, a => control.listModRules(api, a.modId, a.gameId));

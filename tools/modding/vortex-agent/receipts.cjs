@@ -145,6 +145,22 @@ function validFailure(value, attempt) {
     && value.operationCompleted === false && typeof value.effectsMayHaveOccurred === 'boolean' && value.inspectBeforeRetry === value.effectsMayHaveOccurred
     && typeof value.errorCode === 'string' && /^[A-Z][A-Z0-9_]+$/.test(value.errorCode);
 }
+function validDownloadRetirementPhase(value, attempt, heldArchivePath, phase) {
+  if (attempt?.operation!=='retire_download' || !object(value)) return false;
+  const fields={
+    'stage-intent':[], 'stage-result':['stageVerified'], 'recycle-intent':[],
+    'recycle-result':['downloadRecordRemoved','recycled','recycleEntryVerified'],
+  };
+  if (!Object.hasOwn(fields,phase)) return false;
+  const passed=fields[phase];
+  const a=attempt.parameters;
+  const expected={schema:'vortex-download-retirement-intent/1',requestId:a.requestId,downloadId:a.downloadId,
+    archivePath:path.normalize(a.archivePath),heldArchivePath,archiveGenerationSHA256:a.archiveGenerationSHA256,sha256:a.sha256,size:a.size};
+  return keys(value,[...Object.keys(expected),'sourceNodeId',...passed])
+    && Object.entries(expected).every(([key,pin])=>value[key]===pin)
+    && typeof value.sourceNodeId==='string' && /^\d{1,20}:\d{1,20}$/.test(value.sourceNodeId)
+    && passed.every(key=>value[key]===true);
+}
 function validCompletion(value, attempt) {
   if (!base(value) || !same(value, attempt) || !validAttempt(attempt) || value.operationCompleted !== true || value.diskDeploymentVerified !== false
     || value.verificationRequired !== VERIFICATION || Date.parse(value.at) < Date.parse(attempt.at)) return false;
@@ -236,4 +252,4 @@ function validCompletion(value, attempt) {
     && value.payloadFilesVerified > 0 && value.payloadFilesVerified <= 4096;
   return false; // The legacy general-purpose install_download remains disabled.
 }
-module.exports = { VERSION, VERIFICATION, validAttempt, validParameters, validCompletion, validFailure, validDownloadRetirementParameters, validRebindParameters };
+module.exports = { VERSION, VERIFICATION, validAttempt, validParameters, validCompletion, validFailure, validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters };

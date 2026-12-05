@@ -7,8 +7,8 @@ const path = require('node:path');
 const os = require('node:os');
 const {createHash} = require('node:crypto');
 const {createOperations,identity} = require('./guard.cjs');
-const {readDownloadRetirementReadiness} = require('./download-retirement-readiness.cjs');
-const {retireDownload,heldDirectory} = require('./download-retirement.cjs');
+const {readDownloadRetirementReadiness,downloadRetirementPaths} = require('./download-retirement-readiness.cjs');
+const {retireDownload} = require('./download-retirement.cjs');
 const sha = data => createHash('sha256').update(data).digest('hex');
 
 async function fixture(t, options={}) {
@@ -20,7 +20,7 @@ async function fixture(t, options={}) {
     return dir;
   });
   const gameId='cyberpunk2077',profileId='primary',downloadId='synthetic-target',requestId='retirement-test-1';
-  const file='Synthetic.zip',archivePath=path.join(downloadPath,file),data=Buffer.from('protected fixture content');
+  const file=options.file ?? 'Synthetic.zip',archivePath=path.join(downloadPath,file),data=Buffer.from('protected fixture content');
   fs.writeFileSync(archivePath,data);
   const manifest=path.join(gamePath,'vortex.deployment.json');
   fs.writeFileSync(manifest,'{}');
@@ -61,13 +61,14 @@ async function fixture(t, options={}) {
       assert(fs.existsSync(path.join(receipts,`${requestId}.retirement-recycle-intent.json`)));
       if (options.recycleError) throw Error('WINDOWS_RECYCLE_PROOF_UNAVAILABLE');
       fs.renameSync(file,path.join(bin,path.basename(file)));
+      options.afterRecycle?.(state);
       return {file,sha256,size,recycled:true,recycleEntryVerified:true};
     },
   };
   const ops=createOperations(api,{},selectors,{receipts,stopped:()=>{},
     retireDownload:(args,effect,verify,dir,signal)=>retireDownload(api,selectors,util,args,undefined,admit,native,dir,effect,verify,
       {signal,timeoutMs:0,wait:async()=>{}})});
-  return {args,ops,state,mod,manifest,receipts,bin,called,held:path.join(heldDirectory(args),file)};
+  return {args,ops,state,mod,manifest,receipts,bin,called,held:downloadRetirementPaths(downloadPath,archivePath,requestId).heldArchivePath};
 }
 
 test('guard commits a positively observed recycle and leaves protected data unchanged',async t=>{
@@ -128,3 +129,78 @@ for (const [label,options,reason,calls] of [
     assert.deepEqual(f.called,calls);
   });
 }
+
+
+test('client cancellation after staging preserves the held archive and does not start recycle',async t=>{
+  const controller=new AbortController();
+  const f=await fixture(t,{afterStage:()=>controller.abort()});
+  await assert.rejects(f.ops.retire_download(f.args,controller.signal),/DOWNLOAD_RETIRE_REQUEST_CANCELLED/);
+  const receipt=await f.ops.reconcile_operation(f.args);
+  assert.equal(receipt.failure.effectsMayHaveOccurred,true);
+  assert.equal(receipt.interlock.requestId,f.args.requestId);
+  assert.equal(receipt.downloadRetirement.heldArchivePresent,true);
+  assert.equal(receipt.downloadRetirement.recycleIntentPresent,false);
+  assert.deepEqual(f.called,['stage']);
+});
+
+test('client cancellation during recycle still allows a verified terminal receipt',async t=>{
+  const controller=new AbortController();
+  const f=await fixture(t,{afterRecycle:()=>controller.abort()});
+  const result=await f.ops.retire_download(f.args,controller.signal);
+  assert.equal(result.archiveRecycled,true);
+  const receipt=await f.ops.reconcile_operation(f.args);
+  assert.equal(receipt.terminalOperationVerified,true);
+  assert.equal(receipt.downloadRetirement.recycleProofVerified,true);
+  assert.equal(receipt.failure,null);
+  assert.equal(receipt.interlock,null);
+  assert.deepEqual(f.called,['stage','recycle']);
+});
+
+
+test('client cancellation during recycle still refuses completion when protected state changes',async t=>{
+  const controller=new AbortController();
+  const f=await fixture(t,{afterRecycle:state=>{
+    state.persistent.profiles.primary.modState.unrelated.enabled=false;
+    controller.abort();
+  }});
+  await assert.rejects(f.ops.retire_download(f.args,controller.signal),/DOWNLOAD_RETIRE_PROTECTED_STATE_CHANGED/);
+  const receipt=await f.ops.reconcile_operation(f.args);
+  assert.equal(receipt.terminalOperationVerified,false);
+  assert.equal(receipt.downloadRetirement.recycleProofPresent,true);
+  assert.equal(receipt.failure.effectsMayHaveOccurred,true);
+  assert.equal(receipt.interlock.requestId,f.args.requestId);
+  assert.deepEqual(f.called,['stage','recycle']);
+});
+
+
+test('a requested retained path above the native cap is refused before arming',async t=>{
+  const f=await fixture(t,{file:'p'.repeat(115)+'.zip'});
+  f.args.requestId='r'.repeat(80);
+  await assert.rejects(f.ops.retire_download(f.args),/DOWNLOAD_RETIRE_ARCHIVE_PATH_TOO_LONG/);
+  const result=await f.ops.reconcile_operation(f.args);
+  assert.equal(result.interlock,null);
+  assert.equal(result.downloadRetirement.stageIntentPresent,false);
+  assert.deepEqual(f.called,[]);
+});
+
+test('reconciliation distinguishes valid retained native proof from an operation held in postflight',async t=>{
+  const f=await fixture(t,{afterRecycle:state=>{state.persistent.profiles.primary.modState.unrelated.enabled=false;}});
+  await assert.rejects(f.ops.retire_download(f.args),/DOWNLOAD_RETIRE_PROTECTED_STATE_CHANGED/);
+  const result=await f.ops.reconcile_operation(f.args);
+  assert.equal(result.completion,null);
+  assert.equal(result.interlock.requestId,f.args.requestId);
+  assert.equal(result.downloadRetirement.stageResultVerified,true);
+  assert.equal(result.downloadRetirement.recycleProofVerified,true);
+  assert.equal(result.downloadRetirement.replayAllowed,false);
+});
+
+test('reconciliation refuses a terminal proof with a missing prior phase',async t=>{
+  const f=await fixture(t);
+  await f.ops.retire_download(f.args);
+  const name=path.join(f.receipts,`${f.args.requestId}.retirement-stage-result.json`);
+  fs.renameSync(name,name+'.retained');
+  const result=await f.ops.reconcile_operation(f.args);
+  assert.equal(result.terminalOperationVerified,false);
+  assert.equal(result.downloadRetirement.recycleProofVerified,false);
+  assert(result.receiptIssues.includes('DOWNLOAD_RETIRE_PHASE_EVIDENCE_INVALID'));
+});

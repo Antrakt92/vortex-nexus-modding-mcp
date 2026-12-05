@@ -305,6 +305,25 @@ test('cancelling a composed read drops its response and stops further probes onl
   assert.deepEqual(calls, ['health', 'health', 'health']);
 });
 
+test('cancelling download-retirement readiness settles while the read transport is still pending', {timeout: 2000}, async () => {
+  const entered=deferred(), release=deferred();
+  const handle=handler(async (_method,{name})=>{
+    if(name==='health')return reply({protocol:'vortex-agent/1',...context});
+    assert.equal(name,'read_download_retirement_readiness');
+    entered.resolve();
+    return release.promise;
+  });
+  await handle({jsonrpc:'2.0',id:'init',method:'initialize'});
+  const pending=handle({jsonrpc:'2.0',id:'readiness',method:'tools/call',params:{name:'read_download_retirement_readiness'}});
+  await entered.promise;
+  try {
+    await handle({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:'readiness'}});
+    const sentinel=Symbol('still waiting');
+    const observed=await Promise.race([pending,new Promise(resolve=>setImmediate(resolve,sentinel))]);
+    assert.equal(observed,undefined);
+  } finally {release.resolve(reply({ready:true})); await pending;}
+});
+
 test('cancelled read transport does not dispatch after credential lookup and aborts an active fetch', {timeout: 2000}, async () => {
   const token = deferred(), controller = new AbortController();
   const reading = remote('tools/list', {}, async () => assert.fail('request dispatched after cancellation'),

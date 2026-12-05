@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
-const {readDownloadRetirementReadiness} = require('./download-retirement-readiness.cjs');
+const {readDownloadRetirementReadiness,MAX_RETIREMENT_PATH_LENGTH,downloadRetirementPaths,
+  assertDownloadRetirementPathLength} = require('./download-retirement-readiness.cjs');
 const {safe} = require('./serialization.cjs');
 
 function fixture(t) {
@@ -71,6 +72,35 @@ for (const [label,edit,code] of [
     assert.deepEqual(fs.readFileSync(f.file),f.payload);
   });
 }
+
+test('ordinary long archive paths report the exact request ID budget',async t=>{
+  const f=fixture(t);
+  const overhead=downloadRetirementPaths(f.root,path.join(f.root,'x.zip'),'').heldArchivePath.length-'x.zip'.length;
+  const name='x'.repeat(MAX_RETIREMENT_PATH_LENGTH-overhead-8-'.zip'.length)+'.zip';
+  const file=path.join(f.root,name);
+  assert(file.length>200);
+  fs.renameSync(f.file,file);
+  f.item.localPath=name;
+  const result=await f.read();
+  assert.equal(result.file,file);
+  assert.equal(result.maxRequestIdLength,8);
+  const fits=downloadRetirementPaths(f.root,file,'exact-01');
+  assert.equal(fits.heldArchivePath.length,MAX_RETIREMENT_PATH_LENGTH);
+  assert.doesNotThrow(()=>assertDownloadRetirementPathLength(fits.heldArchivePath));
+  assert.throws(()=>assertDownloadRetirementPathLength(downloadRetirementPaths(f.root,file,'exact-001').heldArchivePath),
+    {message:'DOWNLOAD_RETIRE_ARCHIVE_PATH_TOO_LONG'});
+});
+
+test('readiness refuses an archive path with no room for even the shortest request ID',async t=>{
+  const f=fixture(t);
+  const overhead=downloadRetirementPaths(f.root,path.join(f.root,'x.zip'),'').heldArchivePath.length-'x.zip'.length;
+  const name='x'.repeat(MAX_RETIREMENT_PATH_LENGTH-overhead-7-'.zip'.length)+'.zip';
+  const file=path.join(f.root,name);
+  fs.renameSync(f.file,file);
+  f.item.localPath=name;
+  await assert.rejects(f.read(),{message:'DOWNLOAD_RETIRE_ARCHIVE_PATH_TOO_LONG'});
+  assert.deepEqual(fs.readFileSync(file),f.payload);
+});
 
 test('reads a steady profile without a scheduled next profile',async t=>{
   const f=fixture(t);

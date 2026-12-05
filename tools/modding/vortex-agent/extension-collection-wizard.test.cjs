@@ -44,6 +44,7 @@ function fixture() {
     }},
     './collection-update-prompt.cjs': {getCollectionUpdatePromptController(owner){calls.push(['updateController',owner]);if(!prompts.has(owner))prompts.set(owner,{readiness:async()=>({status:'idle',nativePromptDismissalVerified:false})});return prompts.get(owner);}},
     './download-identity.cjs': {catalogFromDisk:()=>({})},
+    './download-retirement-readiness.cjs': require('./download-retirement-readiness.cjs'),
     './installed-candidate-assessment.cjs': {LIMITS:{comparisons:20}},
     './local-install-binding.cjs': {localInstallAdmission:()=>async()=>({})},
     './http-ingress.cjs': {acquire:()=>()=>{}},
@@ -104,6 +105,15 @@ test('advance keeps full guarded context and fixed wizard identities/actions', a
   assert.equal(f.calls.find(c=>c[0]==='advance')[1],args);
   assert.equal(response.structuredContent.operation,'advance_collection_wizard');
   assert.equal(response.structuredContent.action,'done');
+});
+
+test('download retirement schema accepts ordinary archive paths above the generic ID limit', () => {
+  const f=fixture();
+  f.extension.register(f.server,f.api);
+  const {config}=f.tools.get('retire_download');
+  assert.equal(config.inputSchema.value.archivePath.constraints.max,248);
+  assert.equal(config.inputSchema.value.downloadPath.constraints.max,248);
+  assert.equal(f.tools.get('deploy_mods').config.inputSchema.value.downloadPath.constraints.max,200);
 });
 
 test('completion schema retains old operations and includes exact wizard transition fields', () => {
