@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -583,6 +584,56 @@ test('lost download acknowledgement is reconciled once and never followed by ena
   assert.equal(result.status, 'stopped'); assert.equal(result.requestId, download().requestId);
   assert.equal(result.reconciliation.terminalOperationVerified, true); assert.equal(s.writes.length, 1);
   assert.equal(result.completed.length, 0); assert.ok(!JSON.stringify(result).includes('private lost response detail'));
+});
+
+test('CLI Ctrl+C drains the original write and suppresses all later plan effects', async () => {
+  const entered = deferred(), release = deferred(), p = acquisitionPlan();
+  const interrupts = new EventEmitter(), journal = privateJournal(), outputs = [];
+  const s = server({beforeCall: async name => {if (name === 'download_nexus') {entered.resolve(); await release.promise;}}});
+  const execution = rawMain(['plan', 'reviewed.json', '--apply'], {call: s.call, journal, interrupts,
+    read: async () => p, output: value => outputs.push(value)});
+  await entered.promise;
+  const handled = [interrupts.emit('SIGINT'), interrupts.emit('SIGINT')];
+  const earlyOutput = outputs.length;
+  release.resolve();
+  assert.equal(await execution, 1);
+  assert.deepEqual(handled, [true, true]);
+  assert.equal(earlyOutput, 0);
+  assert.equal(interrupts.listenerCount('SIGINT'), 0);
+  const [result] = outputs;
+  assert.equal(result.code, 'PLAN_CANCELLED');
+  assert.deepEqual(s.writes.map(write => write.name), ['download_nexus']);
+  assert.deepEqual(result.completed.map(step => step.requestId), [download().requestId]);
+  assert.equal(result.completed[0].adapterReceiptVerified, true);
+  assert.deepEqual(journal.read(result.planId).events.map(event => event.kind), ['intent','observed','terminal']);
+});
+
+test('CLI Ctrl+C aborts the preflight transport while leaving mutation transport untouched', async () => {
+  const entered = deferred(), release = deferred(), interrupts = new EventEmitter();
+  let selectedTransport, transportAborted = false;
+  const outputs = [];
+  const execution = main(['plan', 'reviewed.json', '--apply'], {interrupts, read: async () => plan(),
+    call: async () => {
+      selectedTransport = 'mutation';
+      entered.resolve();
+      return release.promise;
+    },
+    makeRead: signal => async () => {
+      selectedTransport = 'preflight';
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => {transportAborted = true; reject(signal.reason);}, {once: true});
+        entered.resolve();
+      });
+    },
+    output: value => outputs.push(value)});
+  await entered.promise;
+  interrupts.emit('SIGINT');
+  release.resolve(unused());
+  assert.equal(await execution, 1);
+  assert.equal(selectedTransport, 'preflight');
+  assert.equal(transportAborted, true);
+  assert.equal(outputs[0].code, 'PLAN_CANCELLED');
+  assert.equal(interrupts.listenerCount('SIGINT'), 0);
 });
 
 test('an unrelated cancellation cannot stop another request', async () => {

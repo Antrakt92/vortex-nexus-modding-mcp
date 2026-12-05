@@ -394,15 +394,17 @@ function createOperations(api, actions, selectors, options = {}) {
     });
   }
   const respondBoundDialog = (name, dialog, args) => {
-    insist(dialog && ['prepare','validate','respond','waitForTransition','verifyTransition'].every(key => typeof dialog[key] === 'function'),
+    insist(dialog && ['prepare','releasePrepared','validate','respond','waitForTransition','verifyTransition'].every(key => typeof dialog[key] === 'function'),
       'COLLECTION_DIALOG_CONTROLLER_UNAVAILABLE');
-    return mutate(name,args,async (effect,beforeCompletion) => {
+    return mutate(name,args,async (effect,beforeCompletion,_diagnostics,_check,_checkContext,onRelease) => {
       const sync = (fn,code) => {
         const value = fn();
         if (value && typeof value.then === 'function') {void Promise.resolve(value).catch(() => {});throw Error(code);}
         insist(value !== false,code);return value;
       };
-      await dialog.prepare(args);check(args);
+      await dialog.prepare(args);
+      onRelease(() => dialog.releasePrepared(args.requestId));
+      check(args);
       await effect(() => sync(() => dialog.respond(args),'COLLECTION_DIALOG_RESPONSE_MUST_BE_SYNCHRONOUS'),
         () => sync(() => dialog.validate(args),'COLLECTION_DIALOG_VALIDATION_MUST_BE_SYNCHRONOUS'));
       const result = await dialog.waitForTransition(args);

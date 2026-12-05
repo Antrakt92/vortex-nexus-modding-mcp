@@ -282,10 +282,11 @@ its ordinary preliminary health check is additional to offline plan validation.
 For long acquisition queues, the session CLI avoids a caller's MCP tool timeout.
 
 MCP `notifications/cancelled` stops the addressed plan before its next write
-and aborts any in-flight preflight read. It also cancels `tools/list`,
-`inspect_session`, `find_collection_downloads`, `preflight_mod_plan`, `inspect_mod_plan` and
-`wait_for_collection_activity`. Those reads stop issuing requests and send no result after
-cancellation. A normal end of bridge input still drains queued read responses.
+and aborts any in-flight preflight read. It also cancels `tools/list` and the
+bridge's allowlisted observations, such as `inspect_session`,
+`read_mod_lifecycle` and `wait_for_collection_activity`. Those reads stop
+issuing requests and send no result after cancellation. A normal end of bridge
+input still drains queued read responses.
 Closing the bridge input/output also cancels pending plans. If a write was
 already invoked, it is allowed to settle and its receipt is checked before the
 executor stops; cancellation neither rolls it back nor abandons its identity.
@@ -294,6 +295,10 @@ resume, clear interlocks or generate replacement request IDs. An unrelated
 cancellation cannot stop another request. A client timeout that sends no
 cancellation and leaves the connection open is not proof of cancellation;
 reconcile the original request IDs before any recovery.
+
+Ctrl+C in `session.mjs plan FILE --apply` requests the same stop before the next
+write. The CLI waits for any already invoked write to settle and records the
+stopped plan under its original ID.
 
 The bridge limits pending requests to 100 by default. Cancellation/control
 notifications remain readable at capacity while handlers are active. An extra

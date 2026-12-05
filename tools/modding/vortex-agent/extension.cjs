@@ -81,7 +81,7 @@ function collectionControllers(api) {
   const updatePrompt = getCollectionUpdatePromptController(api, { selectors, util });
   return { wizard, dialog: dialogControllers.get(api), privateDialog:privateDialogs.get(api), updatePrompt };
 }
-const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
+const { dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
 const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./installed-candidate-assessment.cjs');
@@ -249,15 +249,7 @@ function register(server, api, options = {}) {
     'Read counts of tracked running tools, mod activity and deployment/purge from one active profile snapshot, plus native temp folder identity. Unavailable activity is unknown. This is not a shutdown permit or proof against concurrent work.');
   add('reconcile_operation', { requestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/) }, operations.reconcile_operation);
   add('list_profiles', { gameId: id.optional() }, a => control.listProfiles(api, a.gameId));
-  add('list_mods', { ...read, enabledOnly: z.boolean().optional(), nameFilter: id.optional() }, a => {
-    const state = api.store.getState(), gameId = a.gameId ?? selectors.activeGameId(state);
-    const mods = state.persistent?.mods?.[gameId];
-    // listMods reads the store. Give it the same snapshot used for enrichment.
-    return control.listMods({store: {getState: () => state}}, gameId, a).map(mod => {
-      const stateName = mods?.[mod.id]?.state;
-      return {...mod, installationState: typeof stateName === 'string' ? stateName : 'unknown', installed: stateName === 'installed'};
-    });
-  });
+  add('list_mods', { ...read, enabledOnly: z.boolean().optional(), nameFilter: id.optional() }, a => listMods(api, selectors, util, a));
   add('list_downloads', { ...read, states: z.array(id).max(10).default(['finished', 'started', 'paused', 'failed', 'init', 'finalizing']) }, a => listDownloads(api, selectors, a, catalog));
   add('list_mod_rules', { gameId: id.optional(), modId: id }, a => control.listModRules(api, a.modId, a.gameId));
   add('find_mod_dependents', { gameId: id.optional(), modId: id }, a => control.findModDependents(api, a.modId, a.gameId), false,

@@ -29,6 +29,38 @@ function listDownloads(api, selectors, args, catalog) {
       nexusModId: identity.ambiguous ? null : identity.modId, nexusFileId: identity.ambiguous ? null : identity.fileId,
       identityVerified: identity.complete, identityAmbiguous: identity.ambiguous || !identity.complete }));
 }
+function listMods(api, selectors, util, {gameId: requestedGame, limit = 100, enabledOnly, nameFilter}) {
+  const state = api.getState(), gameId = requestedGame ?? selectors.activeGameId(state);
+  insist(typeof gameId === 'string' && gameId.length > 0
+    && (selectors.knownGames?.(state) || []).some(game => game.id === gameId), 'UNKNOWN_GAME');
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const gameMods = state.persistent?.mods;
+  insist(gameMods === undefined || record(gameMods), 'MOD_LIST_STATE_INVALID');
+  const mods = gameMods !== undefined && Object.hasOwn(gameMods, gameId) ? gameMods[gameId] : {};
+  const profile = selectors.activeProfile(state);
+  const flags = profile?.gameId === gameId ? profile.modState : undefined;
+  insist(record(mods) && (flags === undefined || record(flags)), 'MOD_LIST_STATE_INVALID');
+
+  const needle = nameFilter?.toLowerCase();
+  const results = [];
+  for (const [id, mod] of Object.entries(mods)) {
+    insist(record(mod), 'MOD_LIST_STATE_INVALID');
+    let enabled = false;
+    if (flags !== undefined && Object.hasOwn(flags, id)) {
+      const flag = flags[id];
+      insist(record(flag) && Object.hasOwn(flag, 'enabled') && typeof flag.enabled === 'boolean', 'MOD_LIST_STATE_INVALID');
+      enabled = flag.enabled;
+    }
+    if ((enabledOnly && !enabled) || results.length === limit) continue;
+    const name = util.renderModName(mod.id === id ? mod : {...mod, id});
+    insist(typeof name === 'string', 'MOD_LIST_STATE_INVALID');
+    if (needle !== undefined && !name.toLowerCase().includes(needle)) continue;
+    const installationState = typeof mod.state === 'string' ? mod.state : 'unknown';
+    results.push({id, name, type: mod.type, version: mod.attributes?.version,
+      enabled, installationState, installed: installationState === 'installed'});
+  }
+  return results;
+}
 function scanScope(state, gameId, profileId) {
   const profile = state.persistent?.profiles?.[profileId];
   return JSON.stringify(Object.entries(profile?.modState || {}).filter(([, mod]) => mod.enabled === true).map(([id]) => {
@@ -293,7 +325,7 @@ function waitForCollectionActivity(api, selectors, args, signal, document = glob
 }
 
 const CONFLICT_DETAIL_LIMITS = Object.freeze({
-  groups: 20_000, rows: 20_000, filenames: 50_000, filenameBytes: 4 * 1024 * 1024,
+  groups: 20_000, rows: 20_000, filenames: 50_000, filenameBytes: 4 * 1024 * 1024, ruleVisits: 200_000,
 });
 function unresolvedConflicts(api, selectors, util) {
   const state = api.getState(), gameId = selectors.activeGameId(state), profileId = selectors.activeProfileId(state);
@@ -309,9 +341,19 @@ function unresolvedConflicts(api, selectors, util) {
   const activeInstalled = id => mods[id]?.id === id && mods[id].state === 'installed'
     && profile.modState?.[id]?.enabled === true;
   const ruleTypes = new Set(['before', 'after', 'conflicts']);
+  let ruleVisits = 0;
   const matches = (rules, target) => {
     insist(rules === undefined || Array.isArray(rules), 'NATIVE_CONFLICT_STATE_INVALID');
-    return (rules || []).some(rule => ruleTypes.has(rule?.type) && util.testModReference(target, rule.reference));
+    for (const rule of rules || []) {
+      insist(++ruleVisits <= CONFLICT_DETAIL_LIMITS.ruleVisits, 'NATIVE_CONFLICT_READ_LIMIT');
+      if (!ruleTypes.has(rule?.type)) continue;
+      let matched;
+      try { matched = util.testModReference(target, rule.reference); }
+      catch { throw Error('NATIVE_CONFLICT_MATCHER_FAILED'); }
+      insist(typeof matched === 'boolean', 'NATIVE_CONFLICT_MATCHER_INVALID');
+      if (matched) return true;
+    }
+    return false;
   };
   let groups = 0, rows = 0, filenames = 0, filenameBytes = 0;
   const conflictGroups = state.session.dependencies.conflicts;
@@ -423,4 +465,4 @@ async function conflicts(api, selectors, args) {
   return { conflicts: all.slice(0, args.limit || 100), totalCount: all.length,
     truncated: all.length > (args.limit || 100), entriesScanned: entries, winnerVerified: false };
 }
-module.exports = { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall };
+module.exports = { dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall };

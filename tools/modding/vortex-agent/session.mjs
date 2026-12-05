@@ -386,16 +386,31 @@ async function readPlan(filename) {
   catch { throw new Error('INVALID_PLAN_FILE'); }
 }
 
-export async function main(argv = process.argv.slice(2), {call = createToolCaller(), read = readPlan, journal, output = value => process.stdout.write(JSON.stringify(value) + '\n')} = {}) {
+function makeCancellableRead(signal) {
+  return createToolCaller((method, params) => remote(method, params, undefined, undefined, signal));
+}
+
+export async function main(argv = process.argv.slice(2), {call, read = readPlan, journal, interrupts,
+  makeRead = call === undefined ? makeCancellableRead : undefined,
+  output = value => process.stdout.write(JSON.stringify(value) + '\n')} = {}) {
+  const toolCall = call ?? createToolCaller();
+  const applying = argv.length === 3 && argv[0] === 'plan' && argv[2] === '--apply';
+  const controller = applying && interrupts ? new AbortController() : undefined;
+  const onInterrupt = () => controller.abort();
+  // Keep the handler through settlement. Another Ctrl+C must not drop the
+  // original in-flight response or abandon its reconciliation.
+  if (controller) interrupts.on('SIGINT', onInterrupt);
   let result;
   try {
     if (argv[0] === 'inspect' && (argv.length === 1 || argv.length === 2 && argv[1] === '--diagnostics'))
-      result = await inspectSession({call, diagnostics: argv[1] === '--diagnostics'});
-    else if ((argv.length === 2 || argv.length === 3 && argv[2] === '--apply') && argv[0] === 'plan')
-      result = await runPlan(await read(argv[1]), {apply: argv[2] === '--apply', call, journal});
-    else if (argv.length === 2 && argv[0] === 'plan-status') result = await inspectPlan(argv[1], {call, journal});
+      result = await inspectSession({call: toolCall, diagnostics: argv[1] === '--diagnostics'});
+    else if ((argv.length === 2 || applying) && argv[0] === 'plan')
+      result = await runPlan(await read(argv[1]), {apply: applying, call: toolCall,
+        read: controller && makeRead ? makeRead(controller.signal) : undefined, journal, signal: controller?.signal});
+    else if (argv.length === 2 && argv[0] === 'plan-status') result = await inspectPlan(argv[1], {call: toolCall, journal});
     else throw new Error('USAGE_INSPECT_OR_PLAN_FILE_OPTIONAL_APPLY');
   } catch (error) { result = {status: 'stopped', code: errorCode(error), diskDeploymentVerified: false}; }
+  finally { if (controller) interrupts.off('SIGINT', onInterrupt); }
   output(result);
   return ['ok', 'validated', 'completed'].includes(result.status) ? 0 : 1;
 }
@@ -404,5 +419,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   // The bridge imports this module to validate local-install replies.
   // Let module evaluation finish before waiting for the CLI result.
   process.exitCode = 1;
-  void main().then(code => { process.exitCode = code; });
+  void main(process.argv.slice(2), {interrupts: process}).then(code => { process.exitCode = code; });
 }
