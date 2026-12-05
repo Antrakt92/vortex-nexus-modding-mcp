@@ -78,10 +78,13 @@ async function rebindPrivateCollectionOrdering(api, actions, selectors, util, ar
   const deploymentBaseline = structuredClone(otherDeployment(persistent.deployment));
   const checkCommon = () => {
     const current = api.getState(), observed = readDeploymentAutomation(api,selectors,util,{gameId,profileId});
-    need(observed.idle && observed.enabled===false && current.settings===state.settings
-      && current.persistent.profiles===persistent.profiles && same(current.persistent.profiles,profileBaseline)
-      && current.persistent.downloads===persistent.downloads && same(otherDeployment(current.persistent.deployment),deploymentBaseline)
-      && current.persistent.collections===persistent.collections,'PROTECTED_STATE_CHANGED');
+    need(observed.idle,'HOST_BUSY');
+    need(observed.enabled===false,'AUTO_DEPLOY_ENABLED');
+    need(current.settings===state.settings,'SETTINGS_CHANGED');
+    need(current.persistent.profiles===persistent.profiles && same(current.persistent.profiles,profileBaseline),'PROFILES_CHANGED');
+    need(current.persistent.downloads===persistent.downloads,'DOWNLOADS_CHANGED');
+    need(same(otherDeployment(current.persistent.deployment),deploymentBaseline),'DEPLOYMENT_STATE_CHANGED');
+    need(current.persistent.collections===persistent.collections,'COLLECTIONS_CHANGED');
     verifyManifest();
     return current;
   };

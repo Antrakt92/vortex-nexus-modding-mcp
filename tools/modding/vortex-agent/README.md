@@ -230,6 +230,15 @@ merely because a callback timed out. When release reports
 `MUTATION_LOCK_CLEANUP_PENDING_RECONCILE`, inspect the original request receipt.
 The operation may have completed before the lock release failed.
 
+Ordering rebinds report the first failed protected-state check in the receipt
+using the `COLLECTION_ORDER_REBIND_` prefix. `HOST_BUSY` and
+`AUTO_DEPLOY_ENABLED` identify failed runtime preconditions. `SETTINGS_CHANGED`,
+`PROFILES_CHANGED`, `DOWNLOADS_CHANGED`, `DEPLOYMENT_STATE_CHANGED`, and
+`COLLECTIONS_CHANGED` identify the affected state checks. The ordinary change
+of Cyberpunk's pending-deployment flag is allowed. A failure after dispatch
+still requires reconciliation with the original request ID. The error alone
+cannot establish whether either rule was applied.
+
 Own-local installs also expose optional live/final `installDiagnostics` through
 reconciliation and the final tool response: phase, waiting reason, a shared work
 budget and measured checks. Missing diagnostics never change receipt authority.
@@ -256,6 +265,12 @@ node --test tools/modding/vortex-agent/own-local-install-plan.test.mjs tools/mod
 node --test tools/modding/vortex-agent/catalog-snapshot.test.mjs tools/modding/vortex-agent/collection-downloads.test.mjs
 python -B tools/modding/vortex-agent/install.test.py
 ```
+
+The order-rebind tests optionally exercise the pinned Vortex 2.11.0 ordering
+and dependency listeners in an isolated store fixture. Set
+`VORTEX_ORDER_REBIND_FIXTURE_SOURCE` to the reviewed local upstream Git checkout,
+then run `node --test tools/modding/vortex-agent/private-order-rebind.test.cjs`.
+The fixture reads pinned Git blobs and does not start Vortex.
 
 Wire/package tests additionally require the locally prepared compiled package.
 The isolated native fixture uses a separate user-data directory and synthetic

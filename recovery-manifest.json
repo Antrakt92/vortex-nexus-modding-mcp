@@ -760,7 +760,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/README.md",
-      "sha256_lf": "3d19556d0093ec2004838d81c0bc2e69e9ecaf7fcb6e622aaccbb67580fc7419"
+      "sha256_lf": "598f2d54a2b80d9a7a4b6b6014ed343cae75f1444536bc9499a7aa35a91a23e3"
     },
     {
       "path": "tools/modding/vortex-agent/archive-temp-lease.test.py",
@@ -3344,11 +3344,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/private-order-rebind.cjs",
-      "sha256_lf": "b09ec05b1970bab2dc6f9a3094b26597c7a2c98cd3aa694e1af9a861f055e3c7"
+      "sha256_lf": "8c6d8342e7df103fb076fbe71f3831319745f0e4f46f4f6a3fd089d01b236e45"
     },
     {
       "path": "tools/modding/vortex-agent/private-order-rebind.test.cjs",
-      "sha256_lf": "b449e80e4ead114a0c9df34cf17e79e448ce6ebbc4463140cc450610763e90b9"
+      "sha256_lf": "c807b2f48e8ab8398411f534ecc95b838d90110c99fcdf43da905e4be436930c"
     },
     {
       "path": "tools/modding/vortex-agent/process-guard.test.mjs",
