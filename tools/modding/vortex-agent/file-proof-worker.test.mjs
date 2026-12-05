@@ -241,6 +241,25 @@ test('absolute monotonic deadline covers synchronous parent admission and reply 
   assert.equal(spawned, 0);
 });
 
+test('parent admission stops inspecting files once its deadline expires', async t => {
+  const f = fixture(t);
+  const laterFile = path.join(f.root, 'later.bin');
+  fs.writeFileSync(laterFile, 'later');
+  const rows = [f.row(), f.row('later.bin')];
+  let now = 0, inspectedLater = false;
+  const holder = fake({ ...f.options, timeoutMs: 100 }, undefined, undefined, { now: () => now });
+  t.after(() => holder.client.close());
+  const original = fs.lstatSync;
+  fs.lstatSync = (file, ...args) => {
+    if (file === f.file) now = 100;
+    if (file === laterFile) inspectedLater = true;
+    return original(file, ...args);
+  };
+  try { await assert.rejects(holder.client.prove(rows), /FILE_PROOF_TIMEOUT/); }
+  finally { fs.lstatSync = original; }
+  assert.equal(inspectedLater, false);
+  assert.equal(holder.instance(), undefined);
+});
 test('production deadlines ignore a renderer global performance clock with a different origin', async t => {
   const f = fixture(t), descriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance');
   Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now() { throw Error('WRONG_CHROMIUM_CLOCK'); } } });

@@ -103,6 +103,21 @@ test('extension list change while source is read refuses the operation', async t
   await assert.rejects(f.make({ api })(), /EXTENSIONS_CHANGED/);
 });
 
+test('extension list change during the final source generation check refuses admission', async t => {
+  const f = await fixture(t);
+  let membershipReads = 0;
+  let extensionLoaded = true;
+  const api = { getLoadedExtensions() {
+    membershipReads++;
+    return extensionLoaded ? [{ path: f.plugin, dynamic: true }] : [];
+  } };
+  const fsImpl = { ...fs, async lstat(...args) {
+    if (membershipReads >= 2) extensionLoaded = false;
+    return fs.lstat(...args);
+  } };
+  await assert.rejects(f.make({ api, fsImpl })(), /EXTENSIONS_CHANGED/);
+});
+
 test('a file modified during hashing cannot produce an admitted generation', async t => {
   const f = await fixture(t);
   let changed = false;

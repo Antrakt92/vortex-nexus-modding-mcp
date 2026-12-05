@@ -6,7 +6,7 @@ const { parentPort, workerData, isMainThread } = require('node:worker_threads');
 const { createPhysicalReader } = require('./physical-proof.cjs');
 const PROTOCOL = 'file-proof/1';
 const LIMITS = Object.freeze({ roots: 8, rows: 4096, fileBytes: 8 * 1024 ** 3, totalBytes: 32 * 1024 ** 3,
-  messageBytes: 4 * 1024 ** 2, chunkBytes: 64 * 1024, cacheEntries: 50000 });
+  messageBytes: 4 * 1024 ** 2, chunkBytes: 64 * 1024 });
 const fail = code => { throw Error(code); }, need = (ok, code) => { if (!ok) fail(code); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));

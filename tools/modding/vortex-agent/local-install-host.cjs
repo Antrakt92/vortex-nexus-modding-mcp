@@ -121,6 +121,7 @@ function createLocalInstallHostAdmission({ packagePath, expected, api, fsImpl = 
     need(JSON.stringify(loaded()) === JSON.stringify(roots), 'LOCAL_INSTALL_HOST_EXTENSIONS_CHANGED');
     for (const proof of proofs)
       need(generation(await inspect(proof.path)) === proof.generation, 'LOCAL_INSTALL_HOST_SOURCE_CHANGED');
+    need(JSON.stringify(loaded()) === JSON.stringify(roots), 'LOCAL_INSTALL_HOST_EXTENSIONS_CHANGED');
     return { appAsarSha256: app.sha256, dynamicExtensions: roots.length, sources: proofs };
   };
 }

@@ -109,6 +109,7 @@ function createClient(options, factory, clock = performance) {
         need(!opts.signal?.aborted, 'FILE_PROOF_ABORTED');
         const rows = core.validateRows(value, config.roots); core.assertDirectories(rootPins);
         before = rows.map(row => {
+          timely(deadline, clock);
           const snapshot = core.observeLeaf(roots.get(row.rootId), row);
           need(core.matches(snapshot.stat, row.expected), 'FILE_PROOF_EXPECTATION_CHANGED'); return snapshot;
         });
