@@ -360,6 +360,11 @@ function operational(kind, trail) {
       if (trail[0] === 'download' && trail[2] === 'id') return 'downloadId';
     }
   }
+  if (kind === 'read_download_retirement_readiness' && trail.length === 1) {
+    if (['gameId','profileId','downloadId'].includes(trail[0])) return trail[0];
+    if (['sha256','archiveGenerationSHA256'].includes(trail[0])) return 'sha256';
+    if (trail[0] === 'file') return 'absolutePath';
+  }
   if (['list_profiles', 'list_mods', 'list_downloads'].includes(kind) && trail.length === 2 && /^\d+$/.test(trail[0])) {
     if (trail[1] === 'id') return kind === 'list_profiles' ? 'profileId' : kind === 'list_mods' ? 'modId' : 'downloadId';
     if (['gameId', 'nexusDomain'].includes(trail[1])) return 'gameId';

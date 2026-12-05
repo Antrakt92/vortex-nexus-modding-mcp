@@ -14,6 +14,7 @@
     "deployment-automation.cjs",
     "serialization.cjs",
     "download-identity.cjs",
+    "download-retirement-readiness.cjs",
     "receipts.cjs",
     "http-ingress.cjs",
     "own-zip.cjs",

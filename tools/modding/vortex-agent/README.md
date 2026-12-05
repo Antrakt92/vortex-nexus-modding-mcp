@@ -216,6 +216,31 @@ source proofs with `--source-proof-mode worker`; the default remains
 The worker is not a general-purpose adapter operation, and these component probes
 do not establish native installer acceptance or an installation speedup.
 
+## Inspect a single download before retirement
+
+`read_download_retirement_readiness` accepts the active Cyberpunk profile, one
+exact Vortex download ID, and the Nexus mod/file IDs. It checks finished status,
+checkpoints, installed archive owners and profile entries across games, and
+native dependency references. It verifies basename uniqueness across all games,
+then returns an archive SHA-256 and a physical generation digest. It checks
+Vortex's stored MD5 when present. Run it again if the profile or download changes. External consumers and future state are
+outside the observation.
+
+Stock Vortex 2.11.0 removes finished files with `rm`; its `remove-download`
+event has no recycle-only option. Readiness therefore reports
+`nativeRemovalSupported:false`. The stock download watcher can remove the
+record when an external rename leaves its tracked archive absent. Recoverable
+retirement requires an exact no-replace file-handle move, an independently
+verified Recycle Bin entry, and an exact watcher transition with no unrelated
+state changes. A missed watcher event or ambiguous recycle result requires
+reconciliation. Avoid a directory-wide refresh as a fallback. Restoring bytes
+from the Recycle Bin does not restore the old Nexus metadata or Vortex ID.
+
+The optional watcher regression reads stock source from the local checkout set
+in `VORTEX_DOWNLOAD_WATCHER_FIXTURE_SOURCE`. It runs that handler against a
+Windows directory event and a synthetic store. Run
+`node --test tools/modding/vortex-agent/download-retirement-readiness.test.cjs`.
+
 ## Receipts and uncertainty
 
 Operations serialize through a filesystem lock. Attempts, failures and committed

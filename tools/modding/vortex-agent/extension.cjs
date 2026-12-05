@@ -85,6 +85,7 @@ function collectionControllers(api) {
 }
 const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
+const {readDownloadRetirementReadiness} = require('./download-retirement-readiness.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
 const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./installed-candidate-assessment.cjs');
 const { readNativePreflight, readNativeHostActivity } = require('./native-preflight.cjs');
@@ -266,6 +267,10 @@ function register(server, api, options = {}) {
     });
   });
   add('list_downloads', { ...read, states: z.array(id).max(10).default(['finished', 'started', 'paused', 'failed', 'init', 'finalizing']) }, a => listDownloads(api, selectors, a, catalog));
+  add('read_download_retirement_readiness',{gameId:z.literal('cyberpunk2077'),profileId:id,
+    downloadId:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),nexusModId:z.number().int().positive(),nexusFileId:z.number().int().positive()},
+    (args,signal)=>readDownloadRetirementReadiness(api,selectors,util,args,catalog,signal),false,
+    'Read the exact finished single-game Nexus download, check registered consumers and hash its archive. Results describe this observation only. The stock remove-download route cannot guarantee recycle-only removal.');
   add('list_mod_rules', { gameId: id.optional(), modId: id }, a => control.listModRules(api, a.modId, a.gameId));
   add('find_mod_dependents', { gameId: id.optional(), modId: id }, a => control.findModDependents(api, a.modId, a.gameId), false,
     'Find mod rules that explicitly refer to this mod ID or ID hint. Before changing an installed mod, use read_mod_lifecycle for native requires matches including collection file and tag references, usage in other profiles, and archive references.');
