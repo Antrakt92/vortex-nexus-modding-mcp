@@ -443,6 +443,10 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(typeof options.setDeploymentAutomation === 'function','DEPLOYMENT_AUTOMATION_CONTROLLER_UNAVAILABLE');
       return options.setDeploymentAutomation(args,effect,beforeCompletion);
     }),
+    rebind_private_collection_ordering: args => mutate('rebind_private_collection_ordering',args,(effect,beforeCompletion)=>{
+      insist(typeof options.rebindPrivateCollectionOrdering === 'function','COLLECTION_ORDER_REBIND_CONTROLLER_UNAVAILABLE');
+      return options.rebindPrivateCollectionOrdering(args,effect,beforeCompletion);
+    }),
     clone_active_cyberpunk_profile: args => mutate('clone_active_cyberpunk_profile',args,(effect,beforeCompletion)=>{
       insist(typeof options.cloneActiveProfile === 'function','PROFILE_CLONE_CONTROLLER_UNAVAILABLE');
       return options.cloneActiveProfile(args,effect,beforeCompletion);

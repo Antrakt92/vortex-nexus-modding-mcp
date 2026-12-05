@@ -5,6 +5,7 @@
     "guard.cjs",
     "extension.cjs",
     "native-install-specs.cjs",
+    "private-order-rebind.cjs",
     "credential.cjs",
     "inspection.cjs",
     "lifecycle-inspection.cjs",

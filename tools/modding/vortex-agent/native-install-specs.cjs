@@ -81,7 +81,7 @@ function observedOrdering(recipe, tags, findModByRef) {
   });
 }
 
-async function readNativeInstallSpecs(api, selectors, util, args, admit, reviewRoot = path.join(build, 'collection-review')) {
+async function prepareNativeInstallSpecs(api, selectors, util, args, admit, reviewRoot = path.join(build, 'collection-review')) {
   const admission = await admit();
   const adapter = admission?.sources?.find(row => typeof row?.path === 'string'
     && path.relative(path.join(__dirname,'index.js'), row.path) === '');
@@ -137,17 +137,27 @@ async function readNativeInstallSpecs(api, selectors, util, args, admit, reviewR
   const patchProofs = [];
   for (const [owner, stagedRootFiles] of grouped)
     patchProofs.push(await proveStagedReview(args.stagingPath, owner.installationPath, {stagedRootFiles}));
-  verifyRootInventory(root, review.stagedRootFiles);
-  verifyRoot();
-  patchProofs.forEach(verify => verify());
-  admit.revalidate(admission);
-  verifyContext(api.getState());
+  function verifyProofs() {
+    verifyRootInventory(root, review.stagedRootFiles);
+    verifyRoot();
+    patchProofs.forEach(verify => verify());
+    admit.revalidate(admission);
+  }
+  function revalidate() {
+    verifyProofs();
+    verifyContext(api.getState());
+  }
+  revalidate();
   const result = {...args, candidateArchiveSHA256:review.candidateArchiveSHA256,
     installedRecipe:{path:recipePath, sha256:review.recipeSHA256},
     nativeInstallSpecs:{schemaVersion:1, asarSHA256:admission.appAsarSha256, helperSHA256:adapter.sha256, rows},
     stagedPatchTargets, ordering, nativeEffects:false, diskDeploymentVerified:false};
   need(Buffer.byteLength(JSON.stringify(result)) <= 2 * 1024 * 1024, 'OUTPUT_LIMIT');
-  return result;
+  return {result, revalidate, verifyProofs};
 }
 
-module.exports = {readNativeInstallSpecs};
+async function readNativeInstallSpecs(...args) {
+  return (await prepareNativeInstallSpecs(...args)).result;
+}
+
+module.exports = {readNativeInstallSpecs, prepareNativeInstallSpecs};

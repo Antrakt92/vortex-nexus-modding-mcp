@@ -3,11 +3,20 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
-const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation']);
+const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value);
 const dialogIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
 const requestId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(value);
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const orderId = value => dialogIdentity(value) && !/[\\/<>:]/.test(value);
+function validRebindParameters({ruleOwnerId,expectedRulesSHA256,manifestSHA256,edgeIndexes,oldTargetIds}) {
+  return orderId(ruleOwnerId) && digest(expectedRulesSHA256) && digest(manifestSHA256)
+    && Array.isArray(edgeIndexes) && edgeIndexes.length===2
+    && edgeIndexes.every(index=>Number.isSafeInteger(index)&&index>=0&&index<512)
+    && edgeIndexes[0]<edgeIndexes[1] && Array.isArray(oldTargetIds) && oldTargetIds.length===2
+    && oldTargetIds[0]!==oldTargetIds[1] && oldTargetIds.every(orderId);
+}
 function at(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)) return false;
   const date = new Date(value);
@@ -37,6 +46,9 @@ function validParameters(a, operation) {
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'manifestSHA256']
     : operation === 'set_deployment_automation'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','expectedEnabled','enabled']
+    : operation === 'rebind_private_collection_ordering'
+    ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','modId','downloadId',
+      'trackedReviewSHA256','ruleOwnerId','expectedRulesSHA256','manifestSHA256','edgeIndexes','oldTargetIds']
     : operation === 'clone_active_cyberpunk_profile'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','cloneName']
     : operation === 'retire_reviewed_collection'
@@ -65,6 +77,9 @@ function validParameters(a, operation) {
     && /^[a-f0-9]{64}$/.test(a.manifestSHA256))) return false;
   if (operation === 'set_deployment_automation' && !(a.gameId === 'cyberpunk2077' && typeof a.enabled === 'boolean'
     && typeof a.expectedEnabled === 'boolean' && a.enabled !== a.expectedEnabled)) return false;
+  if (operation === 'rebind_private_collection_ordering' && !(a.gameId==='cyberpunk2077'
+    && typeof a.modId==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId) && validDownloadId(a.downloadId)
+    && digest(a.trackedReviewSHA256) && validRebindParameters(a))) return false;
   if (operation === 'clone_active_cyberpunk_profile' && !(a.gameId === 'cyberpunk2077' && typeof a.cloneName === 'string'
     && /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9])?$/.test(a.cloneName))) return false;
   if (operation === 'retire_reviewed_collection' && !(a.gameId === 'cyberpunk2077' && typeof a.modId === 'string'
@@ -142,6 +157,11 @@ function validCompletion(value, attempt) {
   if (value.operation === 'set_deployment_automation') return keys(value,[...fields,'enabled','previousEnabled','globalSetting','deploymentManifestPreserved'])
     && value.enabled === a.enabled && value.previousEnabled === a.expectedEnabled
     && value.globalSetting === true && value.deploymentManifestPreserved === true;
+  if (value.operation === 'rebind_private_collection_ordering') return keys(value,[...fields,'ruleOwnerId','replacedCount',
+    'previousRulesSHA256','rulesSHA256','manifestSHA256','profilesPreserved'])
+    && value.ruleOwnerId===a.ruleOwnerId && value.replacedCount===2 && value.previousRulesSHA256===a.expectedRulesSHA256
+    && digest(value.rulesSHA256) && value.rulesSHA256!==value.previousRulesSHA256
+    && value.manifestSHA256===a.manifestSHA256 && value.profilesPreserved===true;
   if (value.operation === 'clone_active_cyberpunk_profile') return keys(value,[...fields,'clonedProfileId','cloneName',
     'profileFileCount','profileFilesSHA256','modStateSHA256','profileActivated'])
     && /^mcp-[a-f0-9]{24}$/.test(value.clonedProfileId ?? '') && value.clonedProfileId !== a.profileId
@@ -199,4 +219,4 @@ function validCompletion(value, attempt) {
     && value.payloadFilesVerified > 0 && value.payloadFilesVerified <= 4096;
   return false; // The legacy general-purpose install_download remains disabled.
 }
-module.exports = { VERSION, VERIFICATION, validAttempt, validParameters, validCompletion, validFailure };
+module.exports = { VERSION, VERIFICATION, validAttempt, validParameters, validCompletion, validFailure, validRebindParameters };

@@ -165,6 +165,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints',
       'read_private_collection_install_specs',
+      'rebind_private_collection_ordering',
       'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);

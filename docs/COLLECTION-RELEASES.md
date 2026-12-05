@@ -188,6 +188,18 @@ owner ID. If this selects a historical variant, a shared archive does not
 make that rule apply to the currently selected variant. Preserve the observed
 ordering result for release verification.
 
+For two stale `after` references on the same active-only rule owner,
+`rebind_private_collection_ordering` can apply one native
+`MOD_RULES_REPLACED` action. Use fresh `read_private_collection_install_specs`
+and `read_collection_release_state` evidence. Supply the reviewed collection
+identity, the two ordered recipe indexes and historical target IDs, the rule
+owner, its full ordered rule hash, and the current deployment manifest hash.
+The adapter checks the exact preimage again immediately before dispatch.
+Automatic deployment must be off. Preserve the completion receipt, verify
+matching order and the actual manifest, then recalculate conflicts for the
+verified deployment. If the owner is enabled in another profile, the operation
+refuses because native mod rules are shared across profiles.
+
 The read does not recalculate conflicts. Join the authenticated terminal
 `refresh_private_collection_conflicts` receipt for the same root, review,
 profile and deployment manifest. Retain the independent deployment file proof.
