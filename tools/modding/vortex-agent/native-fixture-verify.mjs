@@ -705,6 +705,14 @@ if (input.wizardProbe) {
         assert.equal(paused.autoDeployEnabled,false);
         assert.equal(paused.targetBefore.sha256,input.sentinelSha256);
         assert.equal(paused.targetAfter.sha256,paused.pendingPayloadDeployed ? input.payloadSha256 : input.sentinelSha256);
+        if (previous.typedEarlyPauseProbe) {
+          const {attempt,completion:proof} = operation(paused.earlyPauseRequestId,'pause_collection_install');
+          assert.deepEqual(attempt.parameters.earlyPause.pendingMemberKeys,['requires_'+privateProbe.lifecycle.tag]);
+          assert.equal(proof.earlyPause,true);
+          assert.equal(proof.nativePostprocessObserved,true);
+          assert.equal(proof.sessionId,held.sessionId);
+          assert.equal(proof.installationCompleted,false);
+        }
       }
     }
     assert.equal(held.oldArchiveId,earlier.downloadId);

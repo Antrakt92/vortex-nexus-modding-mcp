@@ -32,6 +32,12 @@ function at(value) {
   return Number.isFinite(date.valueOf()) && date.toISOString() === value;
 }
 const keys = (value, allowed) => object(value) && Object.keys(value).every(k => allowed.includes(k));
+function validEarlyPause(value) {
+  const pending = value?.pendingMemberKeys;
+  return keys(value,['pendingMemberKeys','acceptNativePostprocess']) && value.acceptNativePostprocess === true
+    && Array.isArray(pending) && pending.length > 0 && pending.length <= 32
+    && new Set(pending).size === pending.length && pending.every(dialogIdentity);
+}
 const common = ['protocol', 'receiptVersion', 'requestId', 'operation', 'gameId', 'profileId', 'at'];
 const privateDialogPins = ['modId','archiveId','startRequestId','trackedReviewSHA256','sessionId',
   'dialogId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint','action'];
@@ -67,7 +73,7 @@ function validParameters(a, operation) {
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'expectedRootSHA256', 'keeperSHA256']
     : ['finish_reviewed_private_collection','pause_collection_install'].includes(operation)
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'startRequestId', 'sessionId',
-      ...(operation === 'finish_reviewed_private_collection' ? ['reuseReviewSHA256'] : [])]
+      ...(operation === 'finish_reviewed_private_collection' ? ['reuseReviewSHA256'] : ['earlyPause'])]
     : ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modIds', 'enabled', 'downloadId', 'size', 'sha256', 'archivePath', 'nexusModId', 'nexusFileId', 'reuseOnly'];
   if (!keys(a, allowed)
     || !id(a.gameId) || !id(a.profileId) || !requestId(a.requestId)) return false;
@@ -100,6 +106,7 @@ function validParameters(a, operation) {
     && [a.expectedRootSHA256, a.keeperSHA256].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)))) return false;
   if (['finish_reviewed_private_collection','pause_collection_install'].includes(operation) && (!requestId(a.startRequestId)
     || a.startRequestId === a.requestId || !dialogIdentity(a.sessionId))) return false;
+  if (operation === 'pause_collection_install' && a.earlyPause !== undefined && !validEarlyPause(a.earlyPause)) return false;
   if (operation === 'finish_reviewed_private_collection' && a.reuseReviewSHA256 !== undefined
     && (typeof a.reuseReviewSHA256 !== 'string' || !/^[a-f0-9]{64}$/.test(a.reuseReviewSHA256)
       || a.reuseReviewSHA256 === a.trackedReviewSHA256)) return false;
@@ -211,10 +218,15 @@ function validCompletion(value, attempt) {
   }
   if (value.operation === 'pause_collection_install') return keys(value, [...fields, 'modId', 'downloadId',
     'trackedReviewSHA256', 'sessionId', 'startRequestId', 'paused', 'nativeSessionRetained', 'installationCompleted',
-    'protectedStatePreserved', 'deploymentManifestPreserved', 'pauseCountBefore', 'pauseCountAfter'])
+    'protectedStatePreserved', 'deploymentManifestPreserved', 'pauseCountBefore', 'pauseCountAfter',
+    ...(a.earlyPause !== undefined ? ['earlyPause','nativePostprocessObserved','nativeToolDiscoveryTimestampRefreshed'] : [])])
     && ['modId','downloadId','trackedReviewSHA256','sessionId','startRequestId'].every(key => value[key] === a[key])
     && value.paused === true && value.nativeSessionRetained === true && value.installationCompleted === false
-    && value.protectedStatePreserved === true && value.deploymentManifestPreserved === true
+    && value.protectedStatePreserved === true
+    && (a.earlyPause === undefined ? value.deploymentManifestPreserved === true
+      : value.earlyPause === true && value.nativePostprocessObserved === true
+        && typeof value.nativeToolDiscoveryTimestampRefreshed === 'boolean'
+        && typeof value.deploymentManifestPreserved === 'boolean')
     && Number.isSafeInteger(value.pauseCountBefore) && value.pauseCountBefore >= 0
     && Number.isSafeInteger(value.pauseCountAfter) && value.pauseCountAfter === value.pauseCountBefore + 1;
   if (value.operation === 'finish_reviewed_private_collection') return keys(value, [...fields, 'modId', 'downloadId',
@@ -253,4 +265,4 @@ function validCompletion(value, attempt) {
     && value.payloadFilesVerified > 0 && value.payloadFilesVerified <= 4096;
   return false; // The legacy general-purpose install_download remains disabled.
 }
-module.exports = { VERSION, VERIFICATION, validAttempt, validParameters, validCompletion, validFailure, validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters };
+module.exports = { VERSION, VERIFICATION, validAttempt, validParameters, validCompletion, validFailure, validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters, validEarlyPause };

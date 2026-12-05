@@ -529,16 +529,38 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
         const manifestBefore = pinManifest();
         let postprocessCompleted = false;
         let deploymentRequests = 0;
+        const settingsBefore = previous.typedEarlyPauseProbe ? structuredClone(state().settings) : undefined;
         const onDeploy = (_callback,_profileId,_progress,options)=>{
           if (options?.isCollectionPostprocessCall === true) deploymentRequests++;
         };
         const onPostprocess = (game,mod)=>{
-          if (game === G && mod === probe.modId) postprocessCompleted = true;
+          if (game !== G || mod !== probe.modId) return;
+          postprocessCompleted = true;
+          if (settingsBefore) {
+            const changed = (before,after,prefix=[],depth=0)=>{
+              if (isDeepStrictEqual(before,after)) return [];
+              if (depth>=6 || !before || !after || typeof before!=='object' || typeof after!=='object'
+                || Array.isArray(before) || Array.isArray(after)) return [prefix.join('.')];
+              return [...new Set([...Object.keys(before),...Object.keys(after)])]
+                .flatMap(key=>changed(before[key],after[key],[...prefix,key],depth+1));
+            };
+            note('typed-early-pause-postprocess-settings',{changed:changed(settingsBefore,state().settings).sort()});
+          }
         };
         api.events.on('deploy-mods',onDeploy);
         api.events.on('collection-postprocess-complete',onPostprocess);
+        const earlyPauseRequestId = previous.typedEarlyPauseProbe ? request('early_pause') : undefined;
         try {
-          must(api.events.emit('pause-collection',G,probe.modId,'user'),'FIXTURE_PRIVATE_CANCEL_PAUSE_HANDLER_MISSING');
+          if (earlyPauseRequestId !== undefined) {
+            const result = await rpc(token,'pause_collection_install',{...context, modId:probe.modId,
+              downloadId:stage.downloadId, trackedReviewSHA256:probe.trackedReviewSHA256, sessionId:start.sessionId,
+              startRequestId:request('start'), requestId:earlyPauseRequestId,
+              earlyPause:{acceptNativePostprocess:true,pendingMemberKeys:['requires_'+source.tag]}});
+            must(result.earlyPause === true && result.paused === true && result.nativePostprocessObserved === true
+              && result.installationCompleted === false,'FIXTURE_TYPED_EARLY_PAUSE_UNVERIFIED');
+          } else {
+            must(api.events.emit('pause-collection',G,probe.modId,'user'),'FIXTURE_PRIVATE_CANCEL_PAUSE_HANDLER_MISSING');
+          }
           await wait(()=>postprocessCompleted && state().session.collections.activeSession === undefined,
             'FIXTURE_PRIVATE_CANCEL_PAUSE_POSTPROCESS_NOT_SETTLED');
         } finally {
@@ -556,6 +578,7 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
         must(autoDeployEnabled===false && [input.sentinelSha256,input.payloadSha256].includes(targetAfter.sha256),
           'FIXTURE_PAUSE_PENDING_DEPLOYMENT_UNEXPECTED_RESULT');
         note('private-release-native-version-cancel-paused',{sessionId:start.sessionId,
+          ...(earlyPauseRequestId !== undefined && {earlyPauseRequestId}),
           memberStatus:pausedMember?.status,paused:true,queueEmpty:true,protectedUnchanged:true,
           onlyRootPauseCountChanged:attrs.collectionPauseCount,activityBefore,activityAfter:afterHost.activity,
           postprocessCompleted,deploymentRequests,manifestBefore,manifestAfter:pinManifest(),

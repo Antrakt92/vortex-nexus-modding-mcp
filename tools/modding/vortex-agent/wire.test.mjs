@@ -172,8 +172,13 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;
     assert.equal(finishSchema.properties.reuseReviewSHA256.type, 'string');
     assert.equal(finishSchema.required.includes('reuseReviewSHA256'), false);
-    const pauseSchema = list.tools.find(tool => tool.name === 'pause_collection_install').inputSchema;
+    const pauseTool = list.tools.find(tool => tool.name === 'pause_collection_install');
+    const pauseSchema = pauseTool.inputSchema;
     assert.equal(Object.hasOwn(pauseSchema.properties, 'reuseReviewSHA256'), false);
+    assert.equal(pauseSchema.required.includes('earlyPause'), false);
+    assert.deepEqual(pauseSchema.properties.earlyPause.required.sort(),['acceptNativePostprocess','pendingMemberKeys']);
+    assert.equal(pauseTool.outputSchema.properties.deploymentManifestPreserved.type,'boolean');
+    assert.equal(pauseTool.outputSchema.properties.nativeToolDiscoveryTimestampRefreshed.type,'boolean');
     const stagedStart = list.tools.find(tool => tool.name === 'read_private_collection_start');
     assert.equal(stagedStart.annotations.readOnlyHint, true);
     assert.equal(stagedStart.inputSchema.required.includes('stageRequestId'), true);
