@@ -166,7 +166,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'read_mod_record_fingerprints',
       'read_private_collection_install_specs',
       'rebind_private_collection_ordering',
-      'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
+      'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
     const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;
@@ -179,6 +179,11 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.deepEqual(pauseSchema.properties.earlyPause.required.sort(),['acceptNativePostprocess','pendingMemberKeys']);
     assert.equal(pauseTool.outputSchema.properties.deploymentManifestPreserved.type,'boolean');
     assert.equal(pauseTool.outputSchema.properties.nativeToolDiscoveryTimestampRefreshed.type,'boolean');
+    const dismissTool = list.tools.find(tool => tool.name === 'dismiss_incomplete_private_collection');
+    assert.equal(dismissTool.annotations.readOnlyHint,false);
+    for (const key of ['startRequestId','sessionId','failedMemberKeys','manifestSHA256'])
+      assert.ok(dismissTool.inputSchema.required.includes(key));
+    assert.deepEqual(dismissTool.outputSchema.properties.installationCompleted.const,false);
     const stagedStart = list.tools.find(tool => tool.name === 'read_private_collection_start');
     assert.equal(stagedStart.annotations.readOnlyHint, true);
     assert.equal(stagedStart.inputSchema.required.includes('stageRequestId'), true);

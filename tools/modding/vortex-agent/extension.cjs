@@ -9,6 +9,7 @@ const control = require('./vortexControl');
 const { context, createOperations, safe } = require('./guard.cjs');
 const { getCollectionWizardController } = require('./collection-wizard-controller.cjs');
 const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
+const { dismissIncompletePrivateCollection } = require('./private-collection-incomplete.cjs');
 const { pauseCollectionInstall } = require('./private-collection-pause.cjs');
 const {readDeploymentAutomation,setDeploymentAutomation} = require('./deployment-automation.cjs');
 const {cloneActiveCyberpunkProfile,readProfileCloneReadiness,cloneName} = require('./profile-clone.cjs');
@@ -157,7 +158,9 @@ function register(server, api, options = {}) {
     privateCollectionFinishCommitted: () => {privateBindings.delete(api);privateDialogEpochs.delete(api);},
     privateCollectionPause: (args, effect, beforeCompletion, onRelease) =>
       pauseCollectionInstall(api, selectors, util, args, privateBindings.get(api), effect, beforeCompletion, onRelease),
-    privateCollectionPauseCommitted: args => {
+    privateCollectionDismissIncomplete: (args, effect, beforeCompletion, onRelease) =>
+      dismissIncompletePrivateCollection(api, selectors, util, args, privateBindings.get(api), effect, beforeCompletion, onRelease),
+    privateCollectionEndCommitted: args => {
       if (privateBindings.get(api)?.requestId === args.startRequestId) {
         privateBindings.delete(api);privateDialogEpochs.delete(api);
       }
@@ -181,7 +184,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const statusFields = { protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'retire_download']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'retire_download']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
@@ -232,10 +235,13 @@ function register(server, api, options = {}) {
   const pauseStatus = z.strictObject({ ...statusFields, deploymentManifestPreserved:z.boolean(),
     earlyPause:z.literal(true).optional(), nativePostprocessObserved:z.literal(true).optional(),
     nativeToolDiscoveryTimestampRefreshed:z.boolean().optional() });
+  const incompleteStatus = z.strictObject({ ...statusFields, dismissedIncomplete:z.literal(true),
+    followupDismissed:z.boolean(), failedCount:z.number().int().positive().max(32) });
   const add = (name, fields, fn, writes = false, description) => server.registerTool(name, {
     description: description ?? (writes ? 'Guarded active-context mutation; unique requestId and live path pins required. Result is NOT disk deployment proof.' : 'Curated read-only Vortex inspection.'),
     inputSchema: z.strictObject(fields), annotations: { readOnlyHint: !writes, destructiveHint: writes },
-    ...(writes ? { outputSchema: name === 'pause_collection_install' ? pauseStatus : status } : {}),
+    ...(writes ? { outputSchema: name === 'pause_collection_install' ? pauseStatus
+      : name === 'dismiss_incomplete_private_collection' ? incompleteStatus : status } : {}),
   }, async (args, extra) => {
     const release = ingress.acquire('tool');
     if (!release) return { isError: true, content: [{ type: 'text', text: '{"error":"TOOL_CONCURRENCY_LIMIT"}' }] };
@@ -405,6 +411,12 @@ function register(server, api, options = {}) {
     }).optional() },
     operations.pause_collection_install, true,
     'Pause a private collection from its exact original Start. By default requires settled Done and preserves the manifest. With earlyPause, pin the exact pending members and explicitly admit native postprocessing, including a possible deployment. Independently verify deployed files after an early pause.');
+  add('dismiss_incomplete_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, manifestSHA256: pins.sha256,
+    startRequestId: write.requestId, sessionId: z.string().min(1).max(512),
+    failedMemberKeys: z.array(z.string().min(1).max(512)).min(1).max(32) },
+    operations.dismiss_incomplete_private_collection, true,
+    'Dismiss the exact terminal-incomplete review from a committed private Start. Requires all failed member keys and the unchanged deployment manifest. A successful dismissal records installationCompleted:false.');
   add('finish_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256,
     startRequestId: write.requestId, sessionId: z.string().min(1).max(512), reuseReviewSHA256: pins.sha256.optional() },

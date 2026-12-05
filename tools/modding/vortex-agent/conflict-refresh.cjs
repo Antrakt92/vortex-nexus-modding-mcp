@@ -13,12 +13,12 @@ const { readTrackedReview, reviewedTrackedPins, proveStagedReview } = require('.
 const EVENT = 'update-conflicts-and-rules';
 const need = (value, code) => { if (!value) throw Error('CONFLICT_REFRESH_' + code); };
 
-function pinManifest(args) {
+function pinManifest(args, assert = need) {
   const file = path.join(args.gamePath, 'vortex.deployment.json');
   const stamp = info => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
   function observe() {
     const info = fs.lstatSync(file, { bigint: true });
-    need(info.isFile() && info.ino > 0n && info.size > 0n && info.size <= 16777216n
+    assert(info.isFile() && info.ino > 0n && info.size > 0n && info.size <= 16777216n
       && path.relative(file, fs.realpathSync(file)) === '', 'MANIFEST_UNVERIFIABLE');
     return stamp(info);
   }
@@ -26,21 +26,21 @@ function pinManifest(args) {
   const fd = fs.openSync(file, 'r');
   try {
     const info = fs.fstatSync(fd, { bigint: true });
-    need(stamp(info) === before, 'MANIFEST_CHANGED');
+    assert(stamp(info) === before, 'MANIFEST_CHANGED');
     const data = Buffer.alloc(Number(info.size));
     for (let offset = 0; offset < data.length;) {
       const count = fs.readSync(fd, data, offset, data.length - offset, offset);
-      need(count > 0, 'MANIFEST_CHANGED');
+      assert(count > 0, 'MANIFEST_CHANGED');
       offset += count;
     }
-    need(createHash('sha256').update(data).digest('hex') === args.manifestSHA256, 'MANIFEST_CHANGED');
+    assert(createHash('sha256').update(data).digest('hex') === args.manifestSHA256, 'MANIFEST_CHANGED');
     const manifest = JSON.parse(data);
-    need(manifest.gameId === args.gameId && typeof manifest.targetPath === 'string'
+    assert(manifest.gameId === args.gameId && typeof manifest.targetPath === 'string'
       && typeof manifest.stagingPath === 'string' && path.relative(args.gamePath, manifest.targetPath) === ''
       && path.relative(args.stagingPath, manifest.stagingPath) === '', 'MANIFEST_CONTEXT_UNVERIFIABLE');
-    need(stamp(fs.fstatSync(fd, { bigint: true })) === before && observe() === before, 'MANIFEST_CHANGED');
+    assert(stamp(fs.fstatSync(fd, { bigint: true })) === before && observe() === before, 'MANIFEST_CHANGED');
   } finally { fs.closeSync(fd); }
-  return () => need(observe() === before, 'MANIFEST_CHANGED');
+  return () => assert(observe() === before, 'MANIFEST_CHANGED');
 }
 
 async function refreshPrivateCollectionConflicts(api, selectors, args, admit, witness,
@@ -123,4 +123,4 @@ async function refreshPrivateCollectionConflicts(api, selectors, args, admit, wi
     manifestSHA256: args.manifestSHA256, ...proof };
 }
 
-module.exports = { refreshPrivateCollectionConflicts };
+module.exports = { refreshPrivateCollectionConflicts, pinManifest };
