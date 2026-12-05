@@ -305,6 +305,74 @@ test('cancelling a composed read drops its response and stops further probes onl
   assert.deepEqual(calls, ['health', 'health', 'health']);
 });
 
+test('cancellation settles a direct Vortex read before the transport responds', async t => {
+  const entered = deferred(), release = deferred(), finished = deferred();
+  const handle = handler(async (_method, {name}) => {
+    if (name === 'health') return reply({protocol: 'vortex-agent/1'});
+    assert.equal(name, 'read_mod_lifecycle');
+    entered.resolve();
+    return release.promise;
+  });
+  t.after(() => release.resolve(reply({mods: []})));
+  await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});
+  const pending = handle({jsonrpc: '2.0', id: 'lifecycle', method: 'tools/call',
+    params: {name: 'read_mod_lifecycle', arguments: {modIds: ['fixture']}}});
+  pending.then(finished.resolve);
+  await entered.promise;
+  await handle({jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: 'lifecycle'}});
+  const stillPending = Symbol('still pending');
+  assert.equal(await Promise.race([finished.promise, new Promise(resolve =>
+    setImmediate(() => resolve(stillPending)))]), undefined);
+});
+
+test('broken output stops pending direct reads without waiting for Vortex', async t => {
+  const entered = deferred(), release = deferred(), input = new PassThrough(), output = new PassThrough();
+  const handle = handler(async (_method, {name}) => {
+    if (name === 'health') return reply({protocol: 'vortex-agent/1'});
+    assert.equal(name, 'read_local_install_readiness');
+    entered.resolve();
+    return release.promise;
+  });
+  t.after(() => release.resolve(reply({localArchiveInstallSupported: true})));
+  await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});
+  let outcome;
+  const work = runStdio(input, output, handle).catch(error => {outcome = error;});
+  input.write(JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: {name: 'read_local_install_readiness'}}) + '\n');
+  await entered.promise;
+  output.destroy();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(outcome?.message ?? '', /MCP output closed/);
+  } finally {
+    release.resolve(reply({localArchiveInstallSupported: true}));
+    await work;
+  }
+});
+
+test('cancellation keeps the original response of an invoked direct mutation', async t => {
+  const entered = deferred(), release = deferred(), finished = deferred();
+  const handle = handler(async (_method, {name}) => {
+    if (name === 'health') return reply({protocol: 'vortex-agent/1'});
+    assert.equal(name, 'deploy_mods');
+    entered.resolve();
+    return release.promise;
+  });
+  const expected = reply({operation: 'deploy_mods', operationCompleted: true});
+  t.after(() => release.resolve(expected));
+  await handle({jsonrpc: '2.0', id: 'init', method: 'initialize'});
+  const pending = handle({jsonrpc: '2.0', id: 'deploy', method: 'tools/call',
+    params: {name: 'deploy_mods'}});
+  pending.then(finished.resolve);
+  await entered.promise;
+  await handle({jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: 'deploy'}});
+  const stillPending = Symbol('still pending');
+  assert.equal(await Promise.race([finished.promise, new Promise(resolve =>
+    setImmediate(() => resolve(stillPending)))]), stillPending);
+  release.resolve(expected);
+  assert.deepEqual((await pending).result, expected);
+});
+
 test('cancelled read transport does not dispatch after credential lookup and aborts an active fetch', {timeout: 2000}, async () => {
   const token = deferred(), controller = new AbortController();
   const reading = remote('tools/list', {}, async () => assert.fail('request dispatched after cancellation'),

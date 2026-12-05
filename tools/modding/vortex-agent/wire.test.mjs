@@ -521,7 +521,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
   }
 });
 
-async function registerSourceTools(api, {fakeOperations, control, selectors = {}}) {
+async function registerSourceTools(api, {fakeOperations, selectors = {}, util = {}}) {
   const sourceFile=fileURLToPath(new URL('./extension.cjs',import.meta.url));
   const sourceRequire=createRequire(sourceFile);
   const vendor=process.env.VORTEX_ADAPTER_TEST_VENDOR
@@ -532,10 +532,10 @@ async function registerSourceTools(api, {fakeOperations, control, selectors = {}
   const inert=()=>({});
   const mockedRequire=id=>{
     if(id==='zod')return{z};
-    if(id==='./vortexControl')return control ?? new Proxy({}, {get:()=>inert});
+    if(id==='./vortexControl')return new Proxy({}, {get:()=>inert});
     if(id==='@modelcontextprotocol/server')return{McpServer:class{}};
     if(id==='@modelcontextprotocol/node')return{};
-    if(id==='@nexusmods/vortex-api')return{actions:{},selectors,util:{},log(){}};
+    if(id==='@nexusmods/vortex-api')return{actions:{},selectors,util,log(){}};
     if(id==='./guard.cjs')return{createOperations:()=>fakeOperations ?? {},safe:value=>value};
     if(id==='./collection-wizard-controller.cjs')return{getCollectionWizardController:inert};
     if(id==='./collection-dialog-controller.cjs')return{createCollectionDialogController:inert};
@@ -553,18 +553,16 @@ async function registerSourceTools(api, {fakeOperations, control, selectors = {}
 
 test('list_mods joins summaries and installation state from the same resident snapshot', async () => {
   const gameId = 'cyberpunk2077';
-  const snapshot = (state, enabled) => ({gameId, enabled, persistent: {mods: {[gameId]: {modA: {state}}}}});
+  const snapshot = (state, enabled) => ({gameId, profile: {gameId, modState: {modA: {enabled}}},
+    persistent: {mods: {[gameId]: {modA: {id: 'modA', state, attributes: {name: 'Mod A'}}}}}});
   for (const explicitGame of [true, false]) {
     const initial = snapshot('installed', true), changed = snapshot('installing', false);
     let reads = 0;
     const getState = () => ++reads === 1 ? initial : changed;
     const api = {getState, store: {getState}};
     const {registered} = await registerSourceTools(api, {
-      selectors: {activeGameId: current => current.gameId},
-      control: {listMods(view, requestedGameId) {
-        assert.equal(requestedGameId, gameId);
-        return [{id: 'modA', name: 'Mod A', enabled: view.store.getState().enabled}];
-      }},
+      selectors: {activeGameId: current => current.gameId, activeProfile: current => current.profile, knownGames: () => [{id: gameId}]},
+      util: {renderModName: mod => mod.attributes.name},
     });
     const reply = await registered.get('list_mods').handler(explicitGame ? {gameId} : {});
     assert.deepEqual(JSON.parse(reply.content[0].text), [
@@ -572,6 +570,48 @@ test('list_mods joins summaries and installation state from the same resident sn
     ]);
     assert.equal(reads, 1);
   }
+});
+
+test('list_mods projects canonical keys and fails closed on malformed active flags', async () => {
+  const gameId = 'cyberpunk2077';
+  const secondGameId = 'other-game';
+  const rows = {
+    m: {id: 'm', state: 'installed', type: '', attributes: {name: 'Mod A', version: '1.0'}},
+    alias: {id: 'm', state: 'installing', type: '', attributes: {name: 'Mod B'}},
+    z: {id: 'z', state: 'downloaded', type: '', attributes: {name: 'Unrelated'}},
+  };
+  const modState = {m: {enabled: true}, alias: {enabled: false}};
+  const state = {profile: {gameId, modState}, persistent: {mods: {[gameId]: rows, [secondGameId]: {m: rows.m}}}};
+  const renderModName = mod => mod.attributes.name;
+  const {registered} = await registerSourceTools({getState: () => state, store: {getState: () => state}}, {
+    selectors: {activeGameId: () => gameId, activeProfile: current => current.profile,
+      knownGames: () => [{id: gameId}, {id: secondGameId}]},
+    util: {renderModName},
+  });
+  const read = args => registered.get('list_mods').handler({gameId, ...args});
+  const data = reply => JSON.parse(reply.content[0].text);
+  assert.deepEqual(data(await read({nameFilter: 'moD', limit: 2})), [
+    {id: 'm', name: 'Mod A', type: '', version: '1.0', enabled: true, installationState: 'installed', installed: true},
+    {id: 'alias', name: 'Mod B', type: '', enabled: false, installationState: 'installing', installed: false},
+  ]);
+  assert.deepEqual(data(await read({nameFilter: 'b', limit: 1})).map(row => row.id), ['alias']);
+  assert.deepEqual(data(await read({enabledOnly: true})).map(row => row.id), ['m']);
+  assert.equal(data(await read({nameFilter: 'Unrelated'}))[0].enabled, false);
+  assert.deepEqual(data(await read({gameId: secondGameId, enabledOnly: true})), []);
+  const malformed = ['false', 1, null, undefined];
+  for (const enabled of malformed) {
+    modState.m.enabled = enabled;
+    for (const enabledOnly of [false, true]) {
+      const reply = await read({enabledOnly, limit: 1});
+      assert.equal(reply.isError, true);
+      assert.equal(data(reply).error, 'MOD_LIST_STATE_INVALID');
+    }
+  }
+  delete state.persistent.mods;
+  assert.deepEqual(data(await read({})), []);
+  state.persistent.mods = [];
+  assert.equal(data(await read({})).error, 'MOD_LIST_STATE_INVALID');
+  assert.equal(data(await read({gameId: 'unknown-game'})).error, 'UNKNOWN_GAME');
 });
 
 test('source registration accepts complete native-dialog success after modeled callback', async () => {

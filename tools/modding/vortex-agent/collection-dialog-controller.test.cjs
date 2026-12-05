@@ -279,6 +279,25 @@ test('source lifecycle uncertainty is never cleared as a no-effect preparation f
   await assert.rejects(f.c.prepare({...f.args,requestId:'new_id_cannot_clear_lifecycle'}),/ACTION_ALREADY_PENDING/);
   assert.equal((await f.c.readiness()).status,'held');assert.equal(f.calls.length,0);
 });
+test('guard cleanup retires only its exact uninvoked preparation',async()=>{
+  for(const privateSession of [false,true]){
+    const f=fixture({privateSession});await f.observe();
+    const args=privateSession?{...f.args,...privatePins(await f.c.readiness())}:f.args;
+    await f.c.prepare(args);
+    f.c.releasePrepared('unrelated_request');
+    assert.equal((await f.c.readiness()).reason,'COLLECTION_DIALOG_ACTION_ALREADY_PENDING');
+    f.c.releasePrepared(args.requestId);
+    assert.equal((await f.c.readiness()).status,'ready');
+    await assert.rejects(f.c.prepare(args),/REQUEST_ALREADY_USED/);
+    const fresh={...args,requestId:'fresh_dialog_after_cleanup'};
+    await f.c.prepare(fresh);f.close=()=>{};f.c.respond(fresh);
+    f.c.releasePrepared(fresh.requestId);
+    await assert.rejects(f.c.waitForTransition(fresh),/TRANSITION_TIMEOUT/);
+    f.c.releasePrepared(fresh.requestId);
+    await assert.rejects(f.c.prepare({...fresh,requestId:'unsafe_dialog_retry'}),/ACTION_ALREADY_PENDING/);
+    assert.equal(f.calls.length,1);
+  }
+});
 test('duplicate respond never closes the next dialog',async()=>{
   const f=fixture();await f.observe();await f.c.prepare(f.args);f.c.respond(f.args);assert.throws(()=>f.c.respond(f.args));assert.equal(f.calls.length,1);
 });
