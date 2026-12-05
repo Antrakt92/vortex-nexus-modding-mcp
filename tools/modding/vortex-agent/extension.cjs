@@ -86,6 +86,8 @@ function collectionControllers(api) {
 const { dialogs, conflicts, externalChanges, listDownloads, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
 const {readDownloadRetirementReadiness} = require('./download-retirement-readiness.cjs');
+const {retireDownload} = require('./download-retirement.cjs');
+const retirementWindows = require('./download-retirement-windows.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
 const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./installed-candidate-assessment.cjs');
 const { readNativePreflight, readNativeHostActivity } = require('./native-preflight.cjs');
@@ -101,6 +103,7 @@ function register(server, api, options = {}) {
   const credentials = options.credentials || [];
   const catalog = catalogFromDisk(util);
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
+  const retirementAdmission=()=>createWizardHostAdmission(api,util,{requiredBundledWizard:true});
   const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, privateDialog, updatePrompt,
     setDeploymentAutomation:(args,effect,verify)=>setDeploymentAutomation(api,actions,selectors,util,args,
       createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
@@ -108,6 +111,8 @@ function register(server, api, options = {}) {
       createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
     cloneActiveProfile: (args,effect,verify) => cloneActiveCyberpunkProfile(api,actions,selectors,util,args,
       createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
+    retireDownload:(args,effect,verify,receiptDir,signal)=>retireDownload(api,selectors,util,args,catalog,
+      retirementAdmission(),retirementWindows,receiptDir,effect,verify,{signal}),
     privateCollectionRetire: (...args) => createPrivateCollectionRetirement(api, selectors, util,
       createWizardHostAdmission(api, util, { requiredBundledWizard: true }))(...args),
     privateCollectionStage: (...args) => createPrivateCollectionStage(api,
@@ -176,7 +181,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const status = z.strictObject({ protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'retire_download']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
@@ -196,6 +201,8 @@ function register(server, api, options = {}) {
     memberModsPreserved: z.literal(true).optional(), memberDownloadsPreserved: z.literal(true).optional(),
     profilesPreserved: z.literal(true).optional(), settingsPreserved: z.literal(true).optional(),
     deploymentManifestPreserved: z.literal(true).optional(),
+    archiveRecycled:z.literal(true).optional(),downloadRecordRemoved:z.literal(true).optional(),
+    recycleProofSHA256:pins.sha256.optional(),
     previousEnabled:z.boolean().optional(),globalSetting:z.literal(true).optional(),
     clonedProfileId:z.string().regex(/^mcp-[a-f0-9]{24}$/).optional(),cloneName:z.string().regex(cloneName).optional(),
     profileFileCount:z.number().int().min(0).max(2048).optional(),profileFilesSHA256:pins.sha256.optional(),
@@ -267,10 +274,21 @@ function register(server, api, options = {}) {
     });
   });
   add('list_downloads', { ...read, states: z.array(id).max(10).default(['finished', 'started', 'paused', 'failed', 'init', 'finalizing']) }, a => listDownloads(api, selectors, a, catalog));
-  add('read_download_retirement_readiness',{gameId:z.literal('cyberpunk2077'),profileId:id,
-    downloadId:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),nexusModId:z.number().int().positive(),nexusFileId:z.number().int().positive()},
-    (args,signal)=>readDownloadRetirementReadiness(api,selectors,util,args,catalog,signal),false,
-    'Read the exact finished single-game Nexus download, check registered consumers and hash its archive. Results describe this observation only. The stock remove-download route cannot guarantee recycle-only removal.');
+  const retirementTarget={gameId:z.literal('cyberpunk2077'),downloadId:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+    nexusModId:z.number().int().positive(),nexusFileId:z.number().int().positive()};
+  add('read_download_retirement_readiness',{...retirementTarget,profileId:id},
+    async (args,signal)=>{
+      const admitRetirementHost=retirementAdmission();
+      const admission=await admitRetirementHost();
+      const result=await readDownloadRetirementReadiness(api,selectors,util,args,catalog,signal);
+      admitRetirementHost.revalidate(admission);
+      return {...result,nativeRemovalSupported:process.platform==='win32' && process.arch==='x64'
+        && admission.hostVersion==='2.11.0' && admission.nativeProfileWitness!==true};
+    },false,
+    'Read the exact finished single-game Nexus download, check registered consumers and hash its archive. Results describe this observation only.');
+  add('retire_download',{...write,...retirementTarget,...pins,archivePath:id,
+    archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
+    'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');
   add('list_mod_rules', { gameId: id.optional(), modId: id }, a => control.listModRules(api, a.modId, a.gameId));
   add('find_mod_dependents', { gameId: id.optional(), modId: id }, a => control.findModDependents(api, a.modId, a.gameId), false,
     'Find mod rules that explicitly refer to this mod ID or ID hint. Before changing an installed mod, use read_mod_lifecycle for native requires matches including collection file and tag references, usage in other profiles, and archive references.');

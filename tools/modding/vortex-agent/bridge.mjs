@@ -290,7 +290,7 @@ function localToolResult(result) {
   return {content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(['partial', 'stopped'].includes(result.status) ? {isError: true} : {})};
 }
 
-const CANCELLABLE_READS = new Set([INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, PREFLIGHT_PLAN_TOOL.name, INSPECT_PLAN_TOOL.name, 'wait_for_collection_activity']);
+const CANCELLABLE_READS = new Set([INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, PREFLIGHT_PLAN_TOOL.name, INSPECT_PLAN_TOOL.name, 'wait_for_collection_activity','read_download_retirement_readiness']);
 async function cancellableRead(transport, method, params, signal) {
   signal.throwIfAborted();
   let abort;

@@ -1061,11 +1061,132 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       finished, boundary, contained, diskProof, bounded, wait, verifyDeployment, note });
   }
 }
+async function downloadRetirementProbe(api, token, health, boundary, note) {
+  const [targetSource, siblingSource] = input.downloadRetirementProbe;
+  must(stock211 && input.installRoute === 'mcp-local-archive' && targetSource.role === 'target'
+    && siblingSource.role === 'sibling' && targetSource.name !== siblingSource.name, 'FIXTURE_DOWNLOAD_RETIREMENT_SCOPE');
+  const pins = Object.fromEntries(['gameId', 'profileId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds']
+    .map(key => [key, health[key]]));
+  const manifest = contained(path.join(input.game, 'vortex.deployment.json'));
+  const context = { gameId: G, profileId: P };
+  const state = () => api.getState().persistent;
+  async function seed(source) {
+    boundary();
+    const archive = contained(source.archive);
+    must(sha(archive) === source.sha256, 'FIXTURE_RETIREMENT_SOURCE_CHANGED');
+    const [downloadId] = await native(api, 'import-downloads', cb => [[archive], values => cb(null, values), true]);
+    await wait(() => state().downloads.files[downloadId]?.state === 'finished', 'FIXTURE_RETIREMENT_IMPORT_TIMEOUT');
+    const identity = { modId: source.nexusModId, fileId: source.nexusFileId };
+    for (const [key, value] of Object.entries({ ...identity, source: 'nexus', ids: identity,
+      'nexus.ids': { ...identity, gameId: G }, meta: { domainName: G, details: identity } })) {
+      api.store.dispatch(actions.setDownloadModInfo(downloadId, key, value));
+    }
+    const archiveFile = contained(path.join(input.downloads, source.name));
+    must(state().downloads.files[downloadId]?.localPath === path.basename(archiveFile)
+      && sha(archiveFile) === source.sha256, 'FIXTURE_RETIREMENT_IMPORTED_ARCHIVE_UNVERIFIED');
+    return { ...context, downloadId, nexusModId: identity.modId, nexusFileId: identity.fileId };
+  }
+  async function ready(identity) {
+    const deadline = Date.now() + 20000;
+    for (;;) {
+      const result = await rpc(token, 'read_download_retirement_readiness', identity, ['DOWNLOAD_RETIRE_HOST_BUSY']);
+      if (!result.refused) return result;
+      must(Date.now() < deadline, 'FIXTURE_RETIREMENT_HOST_NOT_IDLE');
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
+  const siblingIdentity = await seed(siblingSource);
+  const siblingBeforeInstall = await ready(siblingIdentity);
+  const targetIdentity = await seed(targetSource);
+  const owned = await native(api, 'start-install-download', cb => [
+    siblingIdentity.downloadId, { allowAutoEnable: false, profileId: P }, cb,
+  ]);
+  must(state().mods[G]?.[owned]?.archiveId === siblingIdentity.downloadId
+    && state().profiles[P]?.modState?.[owned]?.enabled !== true, 'FIXTURE_RETIREMENT_INSTALLED_CONSUMER_UNVERIFIED');
+  const targetReady = await ready(targetIdentity);
+  function args(identity, proof, requestId) {
+    const file = contained(proof.file);
+    must(norm(path.dirname(file)) === norm(input.downloads) && proof.downloadId === identity.downloadId
+      && proof.trackedConsumersAbsent === true && proof.downloadNameUnique === true,
+    'FIXTURE_RETIREMENT_READINESS_UNVERIFIED');
+    return { ...pins, ...identity, requestId, archivePath: file,
+      size: proof.size, sha256: proof.sha256, archiveGenerationSHA256: proof.archiveGenerationSHA256,
+      manifestSHA256: sha(manifest) };
+  }
+  const target = args(targetIdentity, targetReady, targetSource.requestId);
+  const sibling = args(siblingIdentity, siblingBeforeInstall, siblingSource.requestId);
+  const stale = { ...target, requestId: target.requestId.replace(/_target$/, '_stale'), archiveGenerationSHA256: '0'.repeat(64) };
+  const manifestBefore = diskProof(manifest);
+  const siblingBefore = diskProof(sibling.archivePath);
+  const originalBefore = diskProof(target.archivePath);
+  const protectedBefore = snapshot(true);
+  function snapshot(withoutTarget) {
+    const persistent = state();
+    const files = { ...persistent.downloads.files };
+    if (withoutTarget) delete files[target.downloadId];
+    return structuredClone({ files, checkpoints: persistent.downloads.checkpoints, mods: persistent.mods,
+      profiles: persistent.profiles, settings: api.getState().settings,
+      deployment: persistent.deployment, collections: persistent.collections });
+  }
+  async function rejectBeforeEffects(request, accepted) {
+    boundary();
+    const before = snapshot(false);
+    const refusal = await rpc(token, 'retire_download', request, accepted);
+    const reconciled = await rpc(token, 'reconcile_operation', { requestId: request.requestId });
+    must(accepted.includes(refusal.refused) && reconciled.failure?.effectsMayHaveOccurred === false
+      && reconciled.completion === null && reconciled.interlock === null && reconciled.receiptIssues.length === 0
+      && isDeepStrictEqual(snapshot(false), before) && isDeepStrictEqual(diskProof(sibling.archivePath), siblingBefore)
+      && isDeepStrictEqual(diskProof(target.archivePath), originalBefore) && isDeepStrictEqual(diskProof(manifest), manifestBefore),
+    'FIXTURE_RETIREMENT_REFUSAL_CHANGED_STATE');
+    return { requestId: request.requestId, error: refusal.refused };
+  }
+  const refused = [
+    await rejectBeforeEffects(sibling, ['DOWNLOAD_RETIRE_INSTALLED_LINK_PRESENT', 'DOWNLOAD_RETIRE_TARGET_IN_USE']),
+    await rejectBeforeEffects(stale, ['DOWNLOAD_RETIRE_ARCHIVE_PIN_CHANGED']),
+  ];
+  const dispatch = api.store.dispatch;
+  const removals = [];
+  let completed;
+  try {
+    api.store.dispatch = function(action, ...rest) {
+      if (action?.type === 'REMOVE_DOWNLOAD') {
+        const stack = String(new Error().stack).split('\n').slice(2);
+        removals.push({ id: action.payload?.id, stockRendererFrame: stack.some(line => /[\\/]app\.asar[\\/]/i.test(line)) });
+      }
+      return dispatch.call(this, action, ...rest);
+    };
+    boundary();
+    completed = await rpc(token, 'retire_download', target, [], true);
+  } finally { api.store.dispatch = dispatch; }
+  const reconciliation = await rpc(token, 'reconcile_operation', { requestId: target.requestId });
+  const downloads = await rpc(token, 'list_downloads', { gameId: G, states: ['finished'], limit: 500 });
+  const manifestAfter = diskProof(manifest), siblingAfter = diskProof(sibling.archivePath);
+  boundary();
+  must(completed.downloadId === target.downloadId && completed.archiveRecycled === true && completed.downloadRecordRemoved === true
+    && completed.protectedStatePreserved === true && completed.deploymentManifestPreserved === true
+    && /^[a-f0-9]{64}$/.test(completed.recycleProofSHA256 ?? '')
+    && reconciliation.terminalOperationVerified === true && reconciliation.interlock === null
+    && reconciliation.receiptIssues.length === 0 && reconciliation.completion?.requestId === target.requestId,
+  'FIXTURE_RETIREMENT_COMPLETION_UNVERIFIED');
+  must(isDeepStrictEqual(removals, [{ id:target.downloadId, stockRendererFrame:true }])
+    && !Object.hasOwn(state().downloads.files, target.downloadId) && !fs.existsSync(target.archivePath)
+    && !downloads.some(row => row.id === target.downloadId) && downloads.some(row => row.id === sibling.downloadId)
+    && isDeepStrictEqual(snapshot(true), protectedBefore) && isDeepStrictEqual(manifestAfter, manifestBefore)
+    && isDeepStrictEqual(siblingAfter, siblingBefore), 'FIXTURE_RETIREMENT_NATIVE_TRANSITION_UNVERIFIED');
+  const manifestSnapshot = contained(path.join(root, 'retirement-manifest.json'));
+  fs.copyFileSync(manifest, manifestSnapshot, fs.constants.COPYFILE_EXCL);
+  must(sha(manifestSnapshot) === manifestBefore.sha256, 'FIXTURE_RETIREMENT_MANIFEST_SNAPSHOT_CHANGED');
+  note('native-download-retirement', { requestId:target.requestId, downloadId:target.downloadId,siblingId:sibling.downloadId,
+    completed, refused, removals, originalBefore, manifestBefore, manifestAfter, siblingBefore, siblingAfter,
+    protectedNativeStatePreserved:true, siblingInstalledOwner:owned, authenticatedTargetAbsent:true });
+}
 async function run(api) {
   const restartSHA256 = process.env.VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256;
   const receiptPath = contained(path.join(root, restartSHA256 ? 'restart-native-receipt.json' : 'native-receipt.json'));
   must(!fs.existsSync(receiptPath), 'FIXTURE_ALREADY_ATTEMPTED');
-  const nexusReuse = input.wizardProbe?.privateStage?.lifecycle
+  const nexusReuse = input.downloadRetirementProbe
+    ? {status:'fixture-only',reason:'Synthetic tracked Nexus metadata on locally imported archives; no Nexus acquisition or reuse.'}
+    : input.wizardProbe?.privateStage?.lifecycle
     ? {status:'fixture-only',reason:'Synthetic identity and metadata provider in the isolated host; no authenticated Nexus reuse.'}
     : {status:'skipped',reason:'Local import has no legitimate Nexus IDs; no synthetic IDs fabricated.'};
   const receipt = {status:'running',rendererPid:process.pid,started:new Date().toISOString(),events:[],nexusReuse};
@@ -1118,7 +1239,7 @@ async function run(api) {
     if (!restartSHA256) {
       must(Object.keys(api.getState().persistent.profiles || {}).length === 0, 'NONEMPTY_FIXTURE_PROFILES');
       must(Object.keys(api.getState().persistent.mods?.[G] || {}).length === 0, 'NONEMPTY_FIXTURE_MODS');
-      if (input.nativeDialogProbe || input.wizardProbe) {
+      if (input.nativeDialogProbe || input.wizardProbe || input.downloadRetirementProbe) {
         // Stock Vortex checks both tags during activation, before the dialog probe.
         // Initialize markers only in fresh synthetic fixture directories.
         const instance = api.getState().app.instanceId;
@@ -1139,8 +1260,10 @@ async function run(api) {
     await wait(() => selectors.activeProfileId(api.getState()) === P, 'PROFILE_ACTIVATION_TIMEOUT');
     boundary();
     const adapter = path.join(input.userData, 'plugins/vortex-agent');
-    const supportFolder = input.wizardProbe?.supportFolder || path.join(input.userData, 'plugins/fixture-cyberpunk-support');
-    const bundle = require(input.wizardProbe ? contained(path.join(adapter, 'index.js')) : './runtime.cjs');
+    const residentAdapter = input.wizardProbe || input.downloadRetirementProbe;
+    const supportFolder = input.wizardProbe?.supportFolder ?? (input.downloadRetirementProbe
+      ? contained(input.downloadRetirementSupportFolder) : path.join(input.userData, 'plugins/fixture-cyberpunk-support'));
+    const bundle = require(residentAdapter ? contained(path.join(adapter, 'index.js')) : './runtime.cjs');
     const token = crypto.randomBytes(32).toString('hex');
     note('native-source-inventory', { loaded: api.getLoadedExtensions().map(e => ({ name: e.name, path: e.path, dynamic: e.dynamic })) });
     const sourceBinding = { packagePath: path.join(path.dirname(process.execPath), 'resources/app.asar'), expected: {
@@ -1148,10 +1271,10 @@ async function run(api) {
       appAsarSha256: input.appAsarSha256 || 'ec3a29d58ea65a1ca84e456742c894a19efe96920a6710063d221d451a26d59a',
       dynamic: [
         ...(input.dynamicSources || []).filter(e => ![__dirname, supportFolder].includes(e.path)),
-        { path: __dirname, files: [{ path: 'index.js', sha256: sha(__filename) }, ...(input.wizardProbe
+        { path: __dirname, files: [{ path: 'index.js', sha256: sha(__filename) }, ...(residentAdapter
           ? [{ path: 'input.json', sha256: sha(path.join(__dirname, 'input.json')) }]
           : [{ path: 'runtime.cjs', sha256: input.runtimeSourceSha256 }])] },
-        ...(input.wizardProbe ? [{ path: adapter, files: [{ path: 'index.js', sha256: sha(path.join(adapter, 'index.js')) }] }] : []),
+        ...(residentAdapter ? [{ path: adapter, files: [{ path: 'index.js', sha256: sha(path.join(adapter, 'index.js')) }] }] : []),
         { path: supportFolder, files: input.supportSources || [{ path: 'index.js', sha256: '59d7d12179f30b2e77cab28bb5d417479e5f39269e9ce71e49ea5fac5782269a' }] },
       ],
     } };
@@ -1747,6 +1870,11 @@ async function run(api) {
     must(a.sha256 === input.payloadSha256 && b.sha256 === a.sha256 && a.filesystemId === b.filesystemId && a.links >= 2, 'HARDLINK_DEPLOYMENT_UNPROVEN');
     must(backup.sha256 === input.sentinelSha256, 'ORIGINAL_BACKUP_MISMATCH');
     note('independent-disk-deployment-proof', { manifest, manifestSha256: sha(manifestPath), game: a, staging: b, backup });
+    if (input.downloadRetirementProbe) {
+      await downloadRetirementProbe(api, token, health, boundary, note);
+      must(isDeepStrictEqual(diskProof(target),a) && isDeepStrictEqual(diskProof(staged),b)
+        && isDeepStrictEqual(diskProof(target + '.vortex_backup'),backup), 'FIXTURE_RETIREMENT_DEPLOYED_BYTES_CHANGED');
+    }
     await operation('set_mods_enabled', 'disable', { modIds: [modId], enabled: false });
     await operation('deploy_mods', 'restore');
     must(sha(target) === input.sentinelSha256 && !fs.existsSync(target + '.vortex_backup'), 'ORIGINAL_NOT_RESTORED');
@@ -1754,8 +1882,9 @@ async function run(api) {
     const restored = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : { files: [], manifestAbsent: true };
     must(restored.files.length === 0 && sha(staged) === input.payloadSha256, 'RESTORED_MANIFEST_MISMATCH');
     const trackedDownloads = Object.keys(api.getState().persistent.downloads.files).length;
-    const installedMods = input.withExistingMod ? 2 : 1;
-    must(trackedDownloads === (direct ? 0 : 1) && Object.keys(api.getState().persistent.mods[G]).length === installedMods, 'DUPLICATE_RECORDS');
+    const probeSibling = input.downloadRetirementProbe ? 1 : 0;
+    const installedMods = (input.withExistingMod ? 2 : 1) + probeSibling;
+    must(trackedDownloads === (direct ? 0 : 1) + probeSibling && Object.keys(api.getState().persistent.mods[G]).length === installedMods, 'DUPLICATE_RECORDS');
     note('independent-rollback-proof', { original: diskProof(target), staging: diskProof(staged), manifest: restored, enabled: api.getState().persistent.profiles[P].modState[modId].enabled, trackedDownloads, installedMods });
     if (existingBaseline) note('existing-mod-preserved-after-rollback', verifyExisting(modId));
     if (input.ownLocalPlan) {

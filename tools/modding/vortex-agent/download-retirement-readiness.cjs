@@ -97,7 +97,7 @@ function assertQuiet(api,selectors,util,args,state) {
     && state.session.notifications.dialogs.length === 0, 'HOST_BUSY');
 }
 
-async function readDownloadRetirementReadiness(api, selectors, util, args, catalog, signal) {
+async function prepareDownloadRetirement(api, selectors, util, args, catalog, signal) {
   need(!signal?.aborted, 'READ_CANCELLED');
   const initial=api.getState();
   const item=select(initial,selectors,util,args,catalog);
@@ -121,9 +121,11 @@ async function readDownloadRetirementReadiness(api, selectors, util, args, catal
     need(stat.isFile() && !stat.isSymbolicLink() && stat.nlink===1n && stat.ino>0n
       && stat.size===BigInt(size) && samePath(file,resolved)
       && path.basename(resolved)===localPath, 'ARCHIVE_CHANGED');
-    return stamp(stat);
+    return stat;
   };
-  const archiveGeneration=inspect();
+  const observed=inspect();
+  const archiveGeneration=stamp(observed);
+  const sourceNodeId=`${observed.dev}:${observed.ino}`;
   const sha=createHash('sha256');
   const md5=expectedMD5===null ? null : createHash('md5');
   const handle=await fs.promises.open(file,'r');
@@ -144,15 +146,26 @@ async function readDownloadRetirementReadiness(api, selectors, util, args, catal
   } finally { await handle.close(); }
   need(!signal?.aborted, 'READ_CANCELLED');
   need(md5===null || md5.digest('hex')===expectedMD5.toLowerCase(), 'ARCHIVE_TRACKED_HASH_MISMATCH');
-  const current=api.getState();
-  assertQuiet(api,selectors,util,args,current);
-  need(select(current,selectors,util,args,catalog)===item && selectors.downloadPathForGame(current,args.gameId)===root
-    && item.localPath===localPath && item.size===size && (item.fileMD5||null)===expectedMD5
-    && rootIdentity()===rootGeneration && inspect()===archiveGeneration, 'TARGET_CHANGED');
-  return {gameId:args.gameId,profileId:args.profileId,downloadId:args.downloadId,nexusModId:args.nexusModId,
+  const verifyRoot=state=>need(selectors.downloadPathForGame(state,args.gameId)===root
+    && rootIdentity()===rootGeneration, 'DOWNLOAD_ROOT_CHANGED');
+  const verifyBefore=()=>{
+    const current=api.getState();
+    assertQuiet(api,selectors,util,args,current);
+    verifyRoot(current);
+    need(select(current,selectors,util,args,catalog)===item
+      && item.localPath===localPath && item.size===size && (item.fileMD5||null)===expectedMD5
+      && stamp(inspect())===archiveGeneration, 'TARGET_CHANGED');
+  };
+  verifyBefore();
+  const readiness={gameId:args.gameId,profileId:args.profileId,downloadId:args.downloadId,nexusModId:args.nexusModId,
     nexusFileId:args.nexusFileId,file,size,sha256:sha.digest('hex'),trackedMD5Verified:md5!==null,
     archiveGenerationSHA256:createHash('sha256').update(archiveGeneration).digest('hex'),
     trackedConsumersAbsent:true,downloadNameUnique:true,nativeEffects:false,nativeRemovalSupported:false};
+  return {readiness,verifyBefore,verifyRoot,sourceNodeId};
 }
 
-module.exports = {readDownloadRetirementReadiness};
+async function readDownloadRetirementReadiness(...args) {
+  return (await prepareDownloadRetirement(...args)).readiness;
+}
+
+module.exports = {readDownloadRetirementReadiness,prepareDownloadRetirement,assertQuiet};

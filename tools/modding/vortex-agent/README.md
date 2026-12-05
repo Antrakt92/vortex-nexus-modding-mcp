@@ -216,30 +216,42 @@ source proofs with `--source-proof-mode worker`; the default remains
 The worker is not a general-purpose adapter operation, and these component probes
 do not establish native installer acceptance or an installation speedup.
 
-## Inspect a single download before retirement
+## Retire a single finished Nexus download
 
-`read_download_retirement_readiness` accepts the active Cyberpunk profile, one
-exact Vortex download ID, and the Nexus mod/file IDs. It checks finished status,
-checkpoints, installed archive owners and profile entries across games, and
-native dependency references. It verifies basename uniqueness across all games,
-then returns an archive SHA-256 and a physical generation digest. It checks
-Vortex's stored MD5 when present. Run it again if the profile or download changes. External consumers and future state are
-outside the observation.
+Run `read_download_retirement_readiness` for the active Cyberpunk profile, exact
+Vortex download ID, and Nexus mod/file IDs. It checks finished status,
+checkpoints, installed archive owners and profile entries across games, native
+dependency references, and a globally unique download basename. It returns an
+archive SHA-256, size and physical generation digest. If Vortex has no recorded
+MD5, corroborate the archive SHA-256 independently before using it as a write pin.
 
-Stock Vortex 2.11.0 removes finished files with `rm`; its `remove-download`
-event has no recycle-only option. Readiness therefore reports
-`nativeRemovalSupported:false`. The stock download watcher can remove the
-record when an external rename leaves its tracked archive absent. Recoverable
-retirement requires an exact no-replace file-handle move, an independently
-verified Recycle Bin entry, and an exact watcher transition with no unrelated
-state changes. A missed watcher event or ambiguous recycle result requires
-reconciliation. Avoid a directory-wide refresh as a fallback. Restoring bytes
-from the Recycle Bin does not restore the old Nexus metadata or Vortex ID.
+`retire_download` requires those exact identity and archive pins, a fresh active
+context and filesystem IDs, the deployment manifest SHA-256, and a unique
+`requestId`. It is limited to the admitted stock Vortex 2.11.0 Windows host.
+Stock `remove-download` can permanently remove the archive and has no
+recycle-only mode. Instead, the adapter flushes the intent and opens the exact
+file generation for a Windows handle-bound, no-replace move to a private folder
+in the same directory. It waits for the stock download watcher to retire the
+exact record, verifies the protected state, flushes a second intent and sends
+only the held archive to the Recycle Bin. Success requires positive native Bin
+proof, original path and record absence, and unchanged deployment and profiles.
+
+If the watcher misses the event, the exact archive is retained in the private
+folder. If a call is interrupted or anything is uncertain, use
+`reconcile_operation` with the original ID. It reports observations for the
+original record, source, held archive and proof. It never completes, replays or
+undoes an operation. Retain all phase files and the original interlock. Restoring
+from the Recycle Bin restores the file into the retained folder. Importing the
+archive again can create a different Vortex ID and need not recover the original
+Nexus metadata. The operation has no automatic directory refresh or forced
+record-removal fallback.
 
 The optional watcher regression reads stock source from the local checkout set
 in `VORTEX_DOWNLOAD_WATCHER_FIXTURE_SOURCE`. It runs that handler against a
 Windows directory event and a synthetic store. Run
 `node --test tools/modding/vortex-agent/download-retirement-readiness.test.cjs`.
+The official-host fixture `--download-retirement-probe` exercises the adapter on
+synthetic downloads and checks the physical Windows Bin entry independently.
 
 ## Receipts and uncertainty
 

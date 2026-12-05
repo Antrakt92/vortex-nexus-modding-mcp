@@ -451,6 +451,10 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(typeof options.cloneActiveProfile === 'function','PROFILE_CLONE_CONTROLLER_UNAVAILABLE');
       return options.cloneActiveProfile(args,effect,beforeCompletion);
     }),
+    retire_download: (args, signal) => mutate('retire_download',args,(effect,beforeCompletion)=>{
+      insist(typeof options.retireDownload === 'function','DOWNLOAD_RETIRE_CONTROLLER_UNAVAILABLE');
+      return options.retireDownload(args,effect,beforeCompletion,dir,signal);
+    }),
     retire_reviewed_collection: args => mutate('retire_reviewed_collection', args, (effect, beforeCompletion) => {
       insist(typeof options.privateCollectionRetire === 'function', 'COLLECTION_RETIRE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionRetire(args, effect, beforeCompletion);
@@ -636,7 +640,8 @@ function createOperations(api, actions, selectors, options = {}) {
           }
           insist(generation(await handle.stat({ bigint: true })) === pin
             && generation(await fs.lstat(file, { bigint: true })) === pin, 'INVALID_RECEIPT');
-          return { observed: true, value: JSON.parse(receiptDecoder.decode(bytes)), pendingPin: linkedCompletion ? pin : null };
+          return { observed:true,value:JSON.parse(receiptDecoder.decode(bytes)),sha256:crypto.createHash('sha256').update(bytes).digest('hex'),
+            pendingPin:linkedCompletion ? pin : null };
         } catch (error) {
           if (!before && error.code === 'ENOENT') return { observed: false, value: null };
           readIssues.push('INVALID_RECEIPT'); return { observed: true, value: null };
@@ -722,10 +727,31 @@ function createOperations(api, actions, selectors, options = {}) {
         try { download = observedDownloads(downloads.matchingDownloads(state.persistent?.downloads?.files || {}, attempt.parameters, state, selectors, catalog)); }
         catch { issues.push('DOWNLOAD_IDENTITY_UNVERIFIABLE'); }
       }
+      let downloadRetirement;
+      if (attempt?.operation==='retire_download') {
+        const params=attempt.parameters;
+        const heldArchivePath=path.join(params.downloadPath,`vortex-mcp-retained-${params.requestId.toLowerCase()}`,path.basename(params.archivePath));
+        const observed=async file=>{
+          try {await fs.lstat(file);return true;}
+          catch (error) {return error.code==='ENOENT' ? false : null;}
+        };
+        const [archivePresent,heldArchivePresent,stageIntentPresent,recycleIntentPresent,recycleProof]=await Promise.all([
+          observed(params.archivePath), observed(heldArchivePath),
+          ...['stage-intent','recycle-intent'].map(stage=>observed(path.join(dir,`${params.requestId}.retirement-${stage}.json`))),
+          read(`${params.requestId}.retirement-recycle-result.json`,issues,16384),
+        ]);
+        const recycleProofVerified=!!completion && recycleProof.sha256===completion.recycleProofSHA256;
+        if (completion && !recycleProofVerified) issues.push('DOWNLOAD_RETIRE_RECYCLE_PROOF_UNVERIFIED');
+        const downloadFiles=state.persistent?.downloads?.files;
+        downloadRetirement={archivePath:params.archivePath,heldArchivePath,archivePresent,heldArchivePresent,
+          recordPresent:downloadFiles && typeof downloadFiles==='object' ? Object.hasOwn(downloadFiles,params.downloadId) : null,
+          stageIntentPresent,recycleIntentPresent,recycleProofPresent:recycleProof.observed,recycleProofVerified,replayAllowed:false};
+      }
       insist(directoryIdentity() === originalDirectory, 'RECEIPT_DIRECTORY_UNVERIFIABLE');
       return { protocol: PROTOCOL, attempt, completion, failure, interlock, download, enabledFlags, deployment,
         ...(localInstall ? {localInstall,installDiagnostics,installDiagnosticsSource,
           diagnosticsIssues: diagnosticsIssues.length ? ['INVALID_INSTALL_DIAGNOSTICS'] : []} : {}),
+        ...(downloadRetirement ? {downloadRetirement} : {}),
         receiptIssues: [...new Set(issues)], incompleteCompletionObserved: incomplete,
         adapterTerminalReceiptObserved: c.observed || f.observed,
         terminalOperationVerified: !!completion && issues.length === 0 && !f.observed, interlockCleared: false,
