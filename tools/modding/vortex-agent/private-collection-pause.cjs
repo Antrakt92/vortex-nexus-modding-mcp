@@ -17,7 +17,8 @@ const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs
 function pinManifest(gamePath) {
   const file = path.join(gamePath, 'vortex.deployment.json');
   function fileStamp() {
-    const stat = fs.lstatSync(file, { bigint:true });
+    const stat = fs.lstatSync(file, { bigint:true, throwIfNoEntry:false });
+    if (stat === undefined) return null;
     need(stat.isFile() && stat.ino > 0n && path.relative(file, fs.realpathSync.native(file)) === '',
       'MANIFEST_UNVERIFIABLE');
     return stamp(stat);

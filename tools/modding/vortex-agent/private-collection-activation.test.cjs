@@ -262,6 +262,7 @@ async function finishFixture({ scheduleFinish = run => run() } = {}) {
       });
     } } } };
   const binding = { ...f.args, sessionId: start.sessionId, prepared: f.prepared,
+    matchesActiveSession: active => f.controller.matchesActiveSession(f.args.requestId, start.sessionId, active),
     plan: { bindings, rules, augmentedRules: rules, patches: [], revalidate() {} } };
   return { ...f, active, binding, view, get clicks() { return clicks; }, validate: () => completion(),
     releaseFinish: () => releaseFinish?.(),
@@ -339,6 +340,26 @@ test('private Done requires the exact completed start session and observes nativ
   assert.doesNotThrow(f.validate);
   f.state.persistent.profiles.dev.modState.keeper.enabled = false;
   assert.throws(f.validate, /FINISH_CONTEXT_CHANGED/);
+});
+
+test('private Done refuses a superseded Start even when the session and member identities match', async () => {
+  const f = await finishFixture();
+  assert.equal(f.binding.matchesActiveSession(f.active), true);
+  f.events.emit('will-install-collection', f.args.gameId, f.args.modId);
+  assert.equal(f.binding.matchesActiveSession(f.active), false);
+  await assert.rejects(f.finish(), /FINISH_START_GENERATION_CHANGED/);
+  assert.equal(f.clicks, 0);
+});
+
+test('private Done rechecks the Start generation after asynchronous preparation', async () => {
+  const f = await finishFixture();
+  const prove = f.prepared.proveReused;
+  f.prepared.proveReused = async () => {
+    f.events.emit('will-install-collection', f.args.gameId, f.args.modId);
+    return prove();
+  };
+  await assert.rejects(f.finish(), /FINISH_START_GENERATION_CHANGED/);
+  assert.equal(f.clicks, 0);
 });
 
 test('private Done verifies variant effects before clicking and again when committing the result', async () => {

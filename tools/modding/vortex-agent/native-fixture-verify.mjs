@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import paths from './paths.cjs';
 import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
@@ -142,8 +143,9 @@ let crc = 0xffffffff;
 for (const b of bytes) { crc ^= b; for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0); }
 assert.equal((crc ^ 0xffffffff) >>> 0, zip.readUInt32LE(14), 'ZIP CRC');
 assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), input.payloadSha256);
-assert.equal(rollback.trackedDownloads, input.installRoute === 'local-archive' ? 0 : 1);
-assert.equal(rollback.installedMods, input.withExistingMod ? 2 : 1);
+const retirementSibling = input.downloadRetirementProbe ? 1 : 0;
+assert.equal(rollback.trackedDownloads, (input.installRoute === 'local-archive' ? 0 : 1) + retirementSibling);
+assert.equal(rollback.installedMods, (input.withExistingMod ? 2 : 1) + retirementSibling);
 if (input.withExistingMod) {
   assert.equal(input.installRoute, 'mcp-local-archive');
   const project = value => Object.fromEntries(['modId', 'mod', 'profileFlags', 'staged'].map(key => [key, value[key]]));
@@ -1361,6 +1363,129 @@ if (input.inputLoaderProbe) {
     assert.equal(fs.existsSync(path.join(input.game, relative)), false);
   }
 }
+function verifyRetirementRecycleEntry({ heldArchivePath, sha256, size }, after) {
+  const volume = path.parse(heldArchivePath).root;
+  assert.match(volume, /^[A-Za-z]:[\\/]$/);
+  const whoami = path.join(process.env.SystemRoot, 'System32', 'whoami.exe');
+  const identity = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], {encoding:'utf8', windowsHide:true});
+  const sid = identity.trim().match(/,"(S-[0-9]+(?:-[0-9]+)+)"$/)?.[1];
+  assert.ok(sid, 'Current Windows bin identity unavailable');
+  const bin = path.join(volume, '$Recycle.Bin', sid);
+  assert.equal(path.relative(bin, fs.realpathSync.native(bin)), '');
+  const matched = [];
+  let visited = 0;
+  const directory = fs.opendirSync(bin);
+  try {
+    for (let entry; (entry = directory.readSync()) !== null;) {
+      assert.ok(++visited <= 100000, 'Recycle Bin entry census did not settle');
+      if (!entry.isFile() || !/^\$I[A-Z0-9]+\.zip$/i.test(entry.name)) continue;
+      const metadata = path.join(bin, entry.name);
+      let stat, bytes;
+      try {
+        stat = fs.lstatSync(metadata);
+        if (stat.size < 30 || stat.size > 65536 || stat.mtimeMs < after - 2000) continue;
+        bytes = fs.readFileSync(metadata);
+      } catch (error) {
+        if (['ENOENT', 'EPERM', 'EACCES', 'EBUSY'].includes(error.code)) continue;
+        throw error;
+      }
+      if (bytes.length !== stat.size || bytes.readBigUInt64LE(0) !== 2n || bytes.readBigUInt64LE(8) !== BigInt(size)) continue;
+      const length = bytes.readUInt32LE(24);
+      if (length < 2 || bytes.length !== 28 + 2 * length || bytes.readUInt16LE(bytes.length - 2) !== 0) continue;
+      if (bytes.toString('utf16le', 28, bytes.length - 2) !== heldArchivePath) continue;
+      matched.push(entry.name);
+    }
+  } finally { directory.closeSync(); }
+  assert.equal(matched.length, 1, 'Expected exactly one recycle metadata entry for the archived fixture path');
+  const recycled = path.join(bin, '$R' + matched[0].slice(2));
+  const stat = fs.lstatSync(recycled);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size === size, 'Recycled bytes are not a regular unique file');
+  assert.equal(hash(recycled), sha256, 'Recycled synthetic archive differs from the original');
+}
+if (input.downloadRetirementProbe) {
+  assert.equal(stock211, true);
+  assert.equal(input.installRoute, 'mcp-local-archive');
+  assert.equal(input.downloads, path.join(root, 'downloads', 'cyberpunk2077'));
+  const original = fs.readFileSync(path.join(paths.build, 'plugin/vortex-agent/index.js'), 'utf8');
+  const startup = 'context.once(() => start(context.api));';
+  assert.equal(original.split(startup).length, 2);
+  const modified = original.replace(startup, '/* Paired fixture calls the same exported start on port 3702. */');
+  const adapter = path.join(input.userData, 'plugins', 'vortex-agent');
+  assert.equal(hash(path.join(adapter, 'index.js')), input.fixtureRuntimeSha256);
+  assert.equal(crypto.createHash('sha256').update(modified).digest('hex'), input.fixtureRuntimeSha256);
+  assert.equal(read('userdata/plugins/vortex-agent/provenance.json').pluginSha256, input.fixtureRuntimeSha256);
+
+  const [target, sibling] = input.downloadRetirementProbe, observed = event('native-download-retirement');
+  const stamp = input.runId.slice('native_'.length);
+  const requestId = `dr_${stamp}_target`;
+  const archivePath = path.join(input.downloads, target.name);
+  const heldArchivePath = path.join(input.downloads, 'vortex-mcp-retained-' + requestId.toLowerCase(), target.name);
+  const siblingPath = path.join(input.downloads, sibling.name);
+  for (const [source, role] of [[target, 'target'], [sibling, 'sibling']]) {
+    assert.equal(source.role, role);
+    assert.equal(source.name, `dr-${stamp}-${role[0]}.zip`);
+    assert.equal(source.requestId, `dr_${stamp}_${role === 'target' ? 'target' : 'consumer'}`);
+    assert.equal(source.archive, path.join(root, 'inbox', source.name));
+    assert.equal(fs.statSync(source.archive).size, source.size);
+    assert.equal(hash(source.archive), source.sha256);
+  }
+  assert.equal(observed.requestId, requestId);
+  assert.notEqual(observed.downloadId, observed.siblingId);
+  assert.equal(observed.originalBefore.path, archivePath);
+  assert.equal(observed.originalBefore.sha256, target.sha256);
+  assert.deepEqual(observed.removals, [{id:observed.downloadId,stockRendererFrame:true}]);
+  assert.equal(observed.protectedNativeStatePreserved, true);
+  assert.equal(observed.authenticatedTargetAbsent, true);
+  assert.deepEqual(observed.manifestBefore, observed.manifestAfter);
+  assert.equal(observed.manifestBefore.path, path.join(input.game,'vortex.deployment.json'));
+  assert.ok(receipt.events.indexOf(deploy) < receipt.events.indexOf(observed));
+  assert.ok(receipt.events.indexOf(observed) < receipt.events.indexOf(rollback));
+  assert.equal(observed.manifestBefore.sha256, deploy.manifestSha256);
+  assert.equal(hash(path.join(root,'retirement-manifest.json')), deploy.manifestSha256);
+  assert.deepEqual(read('retirement-manifest.json'), deploy.manifest);
+
+  assert.deepEqual(observed.siblingBefore, observed.siblingAfter);
+  assert.equal(observed.siblingAfter.path, siblingPath);
+  assert.equal(fs.statSync(siblingPath).size, sibling.size);
+  assert.equal(hash(siblingPath), sibling.sha256);
+  assert.equal(fs.existsSync(archivePath), false);
+  assert.equal(fs.existsSync(heldArchivePath), false);
+  const dir = 'local-state/vortex-agent-build/receipts/';
+  const stem = dir + requestId;
+  const attempt = read(stem + '.attempt.json'), completion = read(stem + '.completion.json');
+  assert.ok(receipts.validAttempt(attempt) && receipts.validCompletion(completion, attempt));
+  assert.equal(attempt.operation, 'retire_download');
+  assert.equal(attempt.parameters.downloadId, observed.downloadId);
+  assert.equal(attempt.parameters.archivePath, archivePath);
+  assert.equal(attempt.parameters.manifestSHA256, observed.manifestBefore.sha256);
+  const { receiptVersion, at, gameId, profileId, ...acknowledgement } = completion;
+  assert.equal(gameId, attempt.gameId);
+  assert.equal(profileId, attempt.profileId);
+  assert.deepEqual(acknowledgement, observed.completed);
+  const stageIntent = read(stem + '.retirement-stage-intent.json');
+  assert.deepEqual(stageIntent, { schema:'vortex-download-retirement-intent/1', requestId,
+    downloadId:observed.downloadId, archivePath, heldArchivePath, archiveGenerationSHA256:attempt.parameters.archiveGenerationSHA256,
+    sha256:target.sha256, size:target.size, sourceNodeId:observed.originalBefore.filesystemId });
+  assert.deepEqual(read(stem + '.retirement-stage-result.json'), { ...stageIntent, stageVerified:true });
+  assert.deepEqual(read(stem + '.retirement-recycle-intent.json'), stageIntent);
+  assert.deepEqual(read(stem + '.retirement-recycle-result.json'), { ...stageIntent,
+    downloadRecordRemoved:true,recycled:true,recycleEntryVerified:true });
+  assert.equal(hash(path.join(root, stem + '.retirement-recycle-result.json')), completion.recycleProofSHA256);
+  verifyRetirementRecycleEntry(stageIntent, Date.parse(attempt.at));
+  const [consumer, stale] = observed.refused;
+  assert.equal(observed.refused.length, 2);
+  assert.equal(consumer.requestId, sibling.requestId);
+  assert.ok(['DOWNLOAD_RETIRE_TARGET_IN_USE', 'DOWNLOAD_RETIRE_INSTALLED_LINK_PRESENT'].includes(consumer.error));
+  assert.deepEqual(stale, { requestId: `dr_${stamp}_stale`, error:'DOWNLOAD_RETIRE_ARCHIVE_PIN_CHANGED' });
+  for (const {requestId: refusedId,error} of observed.refused) {
+    const attempted = read(dir + refusedId + '.attempt.json'), failed = read(dir + refusedId + '.failed.json');
+    assert.ok(receipts.validAttempt(attempted) && receipts.validFailure(failed, attempted));
+    assert.equal(failed.errorCode, error);
+    assert.equal(failed.effectsMayHaveOccurred, false);
+    assert.equal(fs.existsSync(path.join(root, dir + refusedId + '.completion.json')), false);
+    assert.equal(fs.existsSync(path.join(root, dir + refusedId + '.retirement-stage-intent.json')), false);
+  }
+}
 const proof = { passed: true, root, checks: ['native import/install', 'authenticated compiled agent enable/deploy/disable/restore', 'manifest ownership', 'deployed hardlink identity', 'original hash and filesystem identity restored', 'post-shutdown game/staging hashes', 'ZIP size/SHA-256/CRC',
   input.ownLocalPlan ? 'eleven durable completions without unresolved marker' : completionSuffixes.length === 5 ? 'five durable completions without unresolved marker' : 'four durable completions without unresolved marker',
   ...(input.withExistingMod ? ['existing mod/flags/staged identity preserved', 'same-archive collision refused before effects'] : []),
@@ -1403,6 +1528,7 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(input.nativeDialogProbe ? ['authenticated Cancel reached the stock renderer callback with remember=false'] : []),
   ...(allNativeDialogActions ? ['authenticated Ignore and Update current profile reached synthetic stock renderer callbacks with remember=false, exact control and ordinary receipts, and unchanged fixture profiles/mods'] : []),
   ...(input.inputLoaderProbe ? ['exact Input Loader archive imported and installed disabled with staged-byte verification'] : []),
+  ...(input.downloadRetirementProbe ? ['stock download watcher removed the exact archive record; post-exit Recycle Bin bytes and metadata, sibling, profile and manifest verified; installed consumer and stale pins refused before effects'] : []),
   'clean native shutdown'], nexusReuse: receipt.nexusReuse, ...(patchEvidence ? { patchEvidence } : {}), at: new Date().toISOString() };
 if (mode !== '--check-only') fs.writeFileSync(path.join(root, 'independent-verification.json'), JSON.stringify(proof, null, 2), { flag: 'wx' });
 console.log(JSON.stringify(proof));

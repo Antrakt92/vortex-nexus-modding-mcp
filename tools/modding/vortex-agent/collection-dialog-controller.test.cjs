@@ -6,7 +6,7 @@ const {QUESTION_TEXT,ACTIONS}=require('./collection-dialog-policy.cjs');
 // Whole maintained controller and policy. Only host source admission, SDK
 // selectors/display, genuine-wizard binding and stock event callbacks are modeled.
 // No filesystem, Electron, install engine, UIA, dispatch or live API is executed.
-function fixture({privateSession=false,authorizePrivateTarget,nativeProfileWitness=false}={}){
+function fixture({privateSession=false,authorizePrivateTarget,nativeProfileWitness=false,transitionTimeoutMs=1000}={}){
   const identity={gameId:'cyberpunk2077',profileId:'p',modId:'collection',archiveId:'collection-dl',
     ...(privateSession ? {startRequestId:'private_start_1',trackedReviewSHA256:'a'.repeat(64)}
       : {collectionId:10,revisionId:20,revisionNumber:13})};
@@ -25,7 +25,7 @@ function fixture({privateSession=false,authorizePrivateTarget,nativeProfileWitne
   const admitRead=async()=>{assert.equal(source,true);readProof={hostVersion:'2.11.0',nativeProfileWitness};return readProof;};admitRead.revalidate=p=>{assert.equal(source,true);assert.equal(p,readProof);};
   const options={selectors:{activeGameId:()=>identity.gameId,activeProfileId:()=>identity.profileId,lastActiveProfileForGame:()=>identity.profileId},
     util:{renderModName:mod=>mod.attributes.name+(mod.attributes.version?' '+mod.attributes.version:'')},
-    getBinding:()=>b,admit,admitRead,pollMs:1,transitionTimeoutMs:5,
+    getBinding:()=>b,admit,admitRead,pollMs:1,transitionTimeoutMs,
     ...(privateSession && {authorizePrivateTarget:authorizePrivateTarget??(()=>{})})};
   const c=createCollectionDialogController(api,options),args={...identity,dialogId:'d1',action:'update_current_profile',requestId:'dialog_request_1'};
   async function observe(archive='dl',mod='new',game='cyberpunk2077',{existingDialog=false,profileId='p',omitProfile=false,fileId=456}={}){
@@ -79,7 +79,7 @@ test('an unadmitted host cannot supply a native preview even when its reader ret
 });
 
 test('a delayed poll cannot certify a collection dialog dismissal at the deadline',async t=>{
-  const f=fixture();await f.observe();await f.c.prepare(f.args);
+  const f=fixture({transitionTimeoutMs:5});await f.observe();await f.c.prepare(f.args);
   f.close=()=>{};f.c.respond(f.args);
   let elapsed=1000,wall=1000;const timers=[];
   t.mock.method(require('node:perf_hooks').performance,'now',()=>elapsed);
@@ -95,7 +95,7 @@ test('a delayed poll cannot certify a collection dialog dismissal at the deadlin
 });
 
 test('a backwards wall-clock correction cannot extend a pending collection dialog wait',async t=>{
-  const f=fixture();await f.observe();await f.c.prepare(f.args);
+  const f=fixture({transitionTimeoutMs:5});await f.observe();await f.c.prepare(f.args);
   f.close=()=>{};f.c.respond(f.args);
   let elapsed=1000,wall=1000;const timers=[];
   t.mock.method(require('node:perf_hooks').performance,'now',()=>elapsed);
@@ -313,7 +313,7 @@ test('source reads while prepared use a separate issuer and cannot revoke writer
   f.c.respond(f.args);assert.equal(f.calls.length,1);
 });
 test('no-effect response that leaves original dialog cannot claim completed installation or retry',async()=>{
-  const f=fixture();await f.observe();await f.c.prepare(f.args);f.close=()=>{};f.c.respond(f.args);
+  const f=fixture({transitionTimeoutMs:5});await f.observe();await f.c.prepare(f.args);f.close=()=>{};f.c.respond(f.args);
   await assert.rejects(f.c.waitForTransition(f.args),/TRANSITION_TIMEOUT/);assert.equal(f.calls.length,1);
   await assert.rejects(f.c.prepare(f.args),/ACTION_ALREADY_PENDING/);
 });

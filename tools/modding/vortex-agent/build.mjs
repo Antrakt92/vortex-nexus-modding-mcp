@@ -366,6 +366,8 @@ export async function main(argv = process.argv.slice(2)) {
     throw Error('Usage: build.mjs ' + phases.join(' | '));
   await noReparsePaths(BUILD);
   await fs.mkdir(BUILD, { recursive: true });
+  // The package pathname belongs to this BUILD. Hold the same lock from its
+  // first inspection through publication, readback and any rollback.
   const lock = path.join(BUILD, 'build-phase.lock');
   try { await fs.mkdir(lock); }
   catch (error) {

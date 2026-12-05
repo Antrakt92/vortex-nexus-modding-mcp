@@ -158,12 +158,14 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.ok(init.result, JSON.stringify(init));
     const list = await call('tools/list', {});
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
-      'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads',
+      'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'read_download_retirement_readiness', 'retire_download',
       'list_mod_rules', 'find_mod_dependents', 'read_mod_lifecycle', 'assess_installed_candidates', 'list_file_conflicts', 'list_known_mod_conflicts',
       'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_private_collection_dialog', 'respond_private_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints',
+      'read_private_collection_install_specs',
+      'rebind_private_collection_ordering',
       'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);

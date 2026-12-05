@@ -582,6 +582,11 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   const { prepared, plan } = binding;
   const state = () => api.getState();
   const collections = () => state().session.collections;
+  const activeFromStart = () => {
+    const active = collections().activeSession;
+    need(binding.matchesActiveSession?.(active) === true, 'FINISH_START_GENERATION_CHANGED');
+    return active;
+  };
   const installed = () => state().persistent.mods[args.gameId];
   const t = (...values) => api.translate(...values);
   const dom = () => inspectDOM(getDocument(), { t });
@@ -598,6 +603,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     prepared.variantMigration?.verifyAfter?.();
   }
   verifyContext();
+  const initialActive = activeFromStart();
   const reuseDigest = args.reuseReviewSHA256;
   const requirePostprocess = () => {
     if (reuseDigest !== undefined) need(binding.postprocessVerified?.() === true, 'FINISH_REUSE_POSTPROCESS_REQUIRED');
@@ -605,7 +611,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   };
   requirePostprocess();
   const reuseReview = reuseDigest === undefined ? undefined
-    : finishReuseReview(prepared, reuseDigest, collections().activeSession, plan, installed());
+    : finishReuseReview(prepared, reuseDigest, initialActive, plan, installed());
   const reused = await prepared.proveReused(reuseReview);
   // Stock postprocessing may drop the previous game's hardlink. Hash the old
   // staged tree again after that controlled transition and bind its new stamps.
@@ -620,7 +626,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   };
   const matchesSession = raw => sessionMismatch(raw) === null;
   verifyContext();
-  const active = collections().activeSession;
+  const active = activeFromStart();
   const mismatch = sessionMismatch(active);
   need(mismatch === null, 'FINISH_SESSION_UNVERIFIED_' + mismatch);
   const snapshot = completedSessionProof(active);
@@ -628,7 +634,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   const control = () => privateFinishControl(api, util, args, {getDocument,inspectDOM});
   const { button } = await waitForObservation(() => {
     verifyContext();
-    const current = collections().activeSession;
+    const current = activeFromStart();
     need(matchesSession(current) && completedSessionProof(current) === snapshot, 'FINISH_CONTROL_CHANGED');
     const observed = control();
     return observed.pending ? undefined : observed;
@@ -642,7 +648,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     verifyContext();
     requirePostprocess();
     revalidateFiles();
-    const raw = collections().activeSession;
+    const raw = activeFromStart();
     need(matchesSession(raw) && completedSessionProof(raw) === snapshot && control().button === button,
       'FINISH_CONTROL_CHANGED');
   }
@@ -658,8 +664,8 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     verifyContext();
     const current = collections();
     if (current.activeSession !== undefined) {
-      need(matchesSession(current.activeSession)
-        && completedSessionProof(current.activeSession) === snapshot, 'FINISH_SESSION_CHANGED');
+      const active = activeFromStart();
+      need(matchesSession(active) && completedSessionProof(active) === snapshot, 'FINISH_SESSION_CHANGED');
       return false;
     }
     const history = current.sessionHistory?.[args.sessionId];

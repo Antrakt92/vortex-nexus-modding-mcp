@@ -277,6 +277,10 @@ async function main() {
       && pin.sha256 === option('--fixture-version-dll-sha256'), 'FIXTURE_VERSION_RESOURCE_PIN_REQUIRED');
     wizardVersion = { source, sha256: pin.sha256 };
   }
+  const downloadRetirementProbe = process.argv.includes('--download-retirement-probe');
+  must(!downloadRetirementProbe || (hostVersion === '2.11.0' && curated && !stopped && !wizardProbe
+    && !inputLoaderProbe && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
+      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'DOWNLOAD_RETIREMENT_REQUIRES_PAIRED_STOCK_211');
   const nativeDialogProbeAll = process.argv.includes('--native-dialog-probe-all');
   const nativeDialogProbe = nativeDialogProbeAll || process.argv.includes('--native-dialog-probe');
   must(!nativeDialogProbe || (hostVersion === '2.11.0' && curated), 'NATIVE_DIALOG_PROBE_REQUIRES_STOCK_211');
@@ -350,6 +354,21 @@ async function main() {
   input.installRoute = process.argv.includes('--mcp-local-archive') ? 'mcp-local-archive'
     : process.argv.includes('--local-archive') ? 'local-archive' : 'tracked-download';
   input.withExistingMod = process.argv.includes('--with-existing-mod');
+  if (downloadRetirementProbe) {
+    const stamp = runId.slice('native_'.length);
+    input.downloadRetirementProbe = ['target', 'sibling'].map((role, index) => {
+      const name = `dr-${stamp}-${role[0]}.zip`;
+      const requestId = `dr_${stamp}_${role === 'target' ? 'target' : 'consumer'}`;
+      must(path.join(input.downloads, 'vortex-mcp-retained-' + requestId, name).length <= 248,
+        'FIXTURE_DOWNLOAD_RETIREMENT_REQUIRES_SHORT_WORKSPACE');
+      const archive = path.join(path.dirname(input.archive), name);
+      const payload = Buffer.from(`OWN SYNTHETIC TRACKED DOWNLOAD ${role} ${runId}\n`);
+      const bytes = zip(`archive/pc/mod/native_agent_download_retirement_${role}.archive`, payload);
+      fs.writeFileSync(archive, bytes, { flag: 'wx' });
+      return { role, name, archive, requestId, size: bytes.length, sha256: sha(bytes),
+        nexusModId: 2000000100 + index, nexusFileId: 2000000200 + index };
+    });
+  }
   input.nativeDialogProbe = nativeDialogProbe;
   if (nativeDialogProbeAll) input.nativeDialogProbeMode = 'all-actions/1';
   input.candidateAssessment = process.argv.includes('--candidate-assessment');
@@ -548,7 +567,8 @@ async function main() {
   input.runtimeVersion = provenance.version; input.runtimeSourceSha256 = provenance.pluginSha256;
   must(provenance.sources?.['paths.cjs'] && original.includes('module.exports.start = start;'), 'UNEXPECTED_RUNTIME_BUNDLE');
   let runtime = original;
-  if (wizardProbe) {
+  const residentAdapter = wizardProbe || downloadRetirementProbe;
+  if (residentAdapter) {
     // Load the candidate in the stock extension layout. The paired worker owns
     // its loopback listener and token so the ordinary port is never contested.
     const startup = 'context.once(() => start(context.api));';
@@ -588,10 +608,11 @@ async function main() {
       && input.candidateAssessmentSourceSha256 === sha(fs.readFileSync(path.join(here, 'installed-candidate-assessment.cjs'))),
     'ASSESSMENT_SOURCE_PROVENANCE_MISMATCH');
   }
-  if (!wizardProbe) write(path.join(driver, 'input.json'), input);
+  if (!residentAdapter) write(path.join(driver, 'input.json'), input);
   write(path.join(driver, 'info.json'), { name: 'Private Native Agent Fixture', author: 'Local fixture', version: '1.0.0', description: 'Synthetic native lifecycle; never load in ordinary Vortex.' });
-  const supportDest = path.join(plugins, wizardProbe ? path.basename(support) : 'fixture-cyberpunk-support');
+  const supportDest = path.join(plugins, residentAdapter ? path.basename(support) : 'fixture-cyberpunk-support');
   if (wizardProbe) input.wizardProbe.supportFolder = supportDest;
+  if (downloadRetirementProbe) input.downloadRetirementSupportFolder = supportDest;
   fs.mkdirSync(supportDest);
   const supportHashes = {};
   for (const name of ['index.js', 'info.json', 'LICENSE', 'gameart.png', 'gameicon.jpg', 'REDdeploy.png', 'REDLauncher.png', 'SaveEditor.jpg']) { const src = path.join(support, name); must(!fs.lstatSync(src).isSymbolicLink(), 'SUPPORT_REPARSE_POINT'); fs.copyFileSync(src, path.join(supportDest, name), fs.constants.COPYFILE_EXCL); supportHashes[name] = sha(fs.readFileSync(src)); must(sha(fs.readFileSync(path.join(supportDest, name))) === supportHashes[name], 'SUPPORT_COPY_CHANGED'); }
@@ -601,7 +622,7 @@ async function main() {
   const sourcePin = stockReview?.admission.provenance?.vortexSourceCommit
     || '41be6d4556568a605d6131b8c5ca90ff26dec6ac';
   must(/^[a-f0-9]{40}$/.test(sourcePin), 'FIXTURE_SOURCE_COMMIT_INVALID');
-  if (wizardProbe) {
+  if (residentAdapter) {
     const buildRoot = path.dirname(input.adapterReceipts);
     fs.mkdirSync(buildRoot, { recursive: true });
     // input.json is itself in the reviewed executable closure.
@@ -613,7 +634,7 @@ async function main() {
     });
   }
   write(path.join(root, 'prepared.json'), { ...input, runtimeSourceSha256: sha(Buffer.from(original)), fixtureRuntimeSha256: sha(Buffer.from(runtime)),
-    runtimeModification: wizardProbe ? 'Stock loaded index.js with automatic listener disabled; worker calls the same exported start on 3702.'
+    runtimeModification: residentAdapter ? 'Stock loaded index.js with automatic listener disabled; worker calls the same exported start on 3702.'
       : 'None; fixture-only NEXUS_WORKSPACE isolates receipts; public start(api,3702).', supportHashes, sourcePin });
   const env = { ...process.env, NEXUS_WORKSPACE: root, VORTEX_E2E: '1', VORTEX_E2E_HEADLESS: '1', VORTEX_ENABLE_LOGGING: '1', ELECTRON_USERDATA: input.earlyData, ELECTRON_APPDATA: path.join(root, 'appdata'), APPDATA: path.join(root, 'appdata'), LOCALAPPDATA: path.join(root, 'localappdata'), TEMP: path.join(root, 'temp'), TMP: path.join(root, 'temp'), ProgramData: path.join(root, 'programdata'), VORTEX_AGENT_NATIVE_FIXTURE: root };
   delete env.ELECTRON_RUN_AS_NODE;

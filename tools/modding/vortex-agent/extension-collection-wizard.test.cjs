@@ -44,6 +44,7 @@ function fixture() {
     }},
     './collection-update-prompt.cjs': {getCollectionUpdatePromptController(owner){calls.push(['updateController',owner]);if(!prompts.has(owner))prompts.set(owner,{readiness:async()=>({status:'idle',nativePromptDismissalVerified:false})});return prompts.get(owner);}},
     './download-identity.cjs': {catalogFromDisk:()=>({})},
+    './download-retirement-readiness.cjs': require('./download-retirement-readiness.cjs'),
     './installed-candidate-assessment.cjs': {LIMITS:{comparisons:20}},
     './local-install-binding.cjs': {localInstallAdmission:()=>async()=>({})},
     './http-ingress.cjs': {acquire:()=>()=>{}},
@@ -106,11 +107,20 @@ test('advance keeps full guarded context and fixed wizard identities/actions', a
   assert.equal(response.structuredContent.action,'done');
 });
 
+test('download retirement schema accepts ordinary archive paths above the generic ID limit', () => {
+  const f=fixture();
+  f.extension.register(f.server,f.api);
+  const {config}=f.tools.get('retire_download');
+  assert.equal(config.inputSchema.value.archivePath.constraints.max,248);
+  assert.equal(config.inputSchema.value.downloadPath.constraints.max,248);
+  assert.equal(f.tools.get('deploy_mods').config.inputSchema.value.downloadPath.constraints.max,200);
+});
+
 test('completion schema retains old operations and includes exact wizard transition fields', () => {
   const f=fixture(); f.extension.register(f.server,f.api);
   const status=f.tools.get('advance_collection_wizard').config.outputSchema;
   assert.equal(status.kind,'strictObject');
-  assert.deepEqual(Array.from(status.value.operation.value),['install_download','install_local_archive','set_mods_enabled','deploy_mods','download_nexus','advance_collection_wizard','respond_collection_dialog','respond_private_collection_dialog','advance_collection_update_prompt','respond_native_dialog','stage_reviewed_collection','start_reviewed_private_collection','finish_reviewed_private_collection','refresh_private_collection_conflicts','retire_reviewed_collection','pause_collection_install','clone_active_cyberpunk_profile','set_deployment_automation']);
+  assert.deepEqual(Array.from(status.value.operation.value),['install_download','install_local_archive','set_mods_enabled','deploy_mods','download_nexus','advance_collection_wizard','respond_collection_dialog','respond_private_collection_dialog','advance_collection_update_prompt','respond_native_dialog','stage_reviewed_collection','start_reviewed_private_collection','finish_reviewed_private_collection','refresh_private_collection_conflicts','retire_reviewed_collection','pause_collection_install','clone_active_cyberpunk_profile','set_deployment_automation','rebind_private_collection_ordering','retire_download']);
   for(const key of ['archiveId','collectionId','revisionId','revisionNumber','action','transition','nativeTransitionVerified']) {
     assert.equal(status.value[key].constraints.optional,true,key);
   }
@@ -125,6 +135,12 @@ test('completion schema retains old operations and includes exact wizard transit
     assert.equal(status.value[key].value,true,key);
   assert.equal(status.value.diskDeploymentVerified.value,false);
   assert.equal(f.tools.get('deploy_mods').config.outputSchema,status);
+  const rebind=f.tools.get('rebind_private_collection_ordering').config;
+  assert.equal(rebind.outputSchema,status);
+  assert.equal(rebind.annotations.readOnlyHint,false);
+  assert.equal(status.value.replacedCount.value,2);
+  for(const key of ['ruleOwnerId','previousRulesSHA256','rulesSHA256','manifestSHA256'])
+    assert.equal(status.value[key].constraints.optional,true,key);
 });
 
 

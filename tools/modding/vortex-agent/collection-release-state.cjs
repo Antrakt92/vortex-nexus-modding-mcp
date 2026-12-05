@@ -21,6 +21,7 @@ function canonical(item) {
     return Object.fromEntries(Object.keys(item).sort().map(key => [key, canonical(item[key])]));
   return item;
 }
+const releaseRulesSHA256 = rules => sha(canonical(rules));
 
 function entries(value) {
   requireData(value && typeof value === 'object' && !Array.isArray(value));
@@ -76,7 +77,7 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId}) {
     return {id, state:item.state, type:item.type ?? '', archiveId:item.archiveId ?? null,
       installationPath:item.installationPath ?? id, enabled:activeFlags[id]?.enabled === true,
       attributes:Object.fromEntries(selected.map(key => [key, attributes[key]])),
-      recordSHA256:sha(canonical(item)), rules:projectedRules(rules), ruleHash:sha(canonical(rules)),
+      recordSHA256:sha(canonical(item)), rules:projectedRules(rules), ruleHash:releaseRulesSHA256(rules),
       fileOverrides:[...fileOverrides], fileOverridesSHA256:sha(canonical(fileOverrides))};
   });
   const downloads = entries(native.downloads?.files);
@@ -103,4 +104,4 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId}) {
   return result;
 }
 
-module.exports = {readCollectionReleaseState};
+module.exports = {readCollectionReleaseState, releaseRulesSHA256};

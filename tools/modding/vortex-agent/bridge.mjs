@@ -302,6 +302,7 @@ const CANCELLABLE_READS = new Set([
   'read_collection_wizard', 'read_profile_clone_readiness', 'read_deployment_automation',
   'read_private_collection_patch_readiness', 'read_private_collection_start',
   'read_collection_update_prompt', 'read_collection_dialog', 'read_private_collection_dialog',
+  'read_download_retirement_readiness', 'read_private_collection_install_specs',
   'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
 ]);
 async function cancellableRead(transport, method, params, signal) {

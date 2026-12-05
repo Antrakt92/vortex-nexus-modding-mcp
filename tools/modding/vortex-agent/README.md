@@ -217,6 +217,50 @@ source proofs with `--source-proof-mode worker`; the default remains
 The worker is not a general-purpose adapter operation, and these component probes
 do not establish native installer acceptance or an installation speedup.
 
+## Retire a single finished Nexus download
+
+Run `read_download_retirement_readiness` for the active Cyberpunk profile, exact
+Vortex download ID, and Nexus mod/file IDs. It checks finished status,
+checkpoints, installed archive owners and profile entries across games, native
+dependency references, and a globally unique download basename. It returns an
+archive SHA-256, size and physical generation digest. If Vortex has no recorded
+MD5, corroborate the archive SHA-256 independently before using it as a write pin.
+Choose a `requestId` within the `maxRequestIdLength` returned by readiness. The
+limit accounts for the full path of the archive in the private folder.
+
+`retire_download` requires those exact identity and archive pins, a fresh active
+context and filesystem IDs, the deployment manifest SHA-256, and a unique
+`requestId`. It is limited to the admitted stock Vortex 2.11.0 Windows host.
+Readiness reports host support. The native backend also requires the archive
+to be on a fixed local NTFS volume and checks that when opening the file.
+Stock `remove-download` can permanently remove the archive and has no
+recycle-only mode. Instead, the adapter flushes the intent and opens the exact
+file generation for a Windows handle-bound, no-replace move to a private folder
+in the same directory. It waits for the stock download watcher to retire the
+exact record, verifies the protected state, flushes a second intent and sends
+only the held archive to the Recycle Bin. Success requires positive native Bin
+proof, original path and record absence, and unchanged deployment and profiles.
+
+If the watcher misses the event, the exact archive is retained in the private
+folder. If a call is interrupted or anything is uncertain, use
+`reconcile_operation` with the original ID. It reports observations for the
+original record, source and held archive, and checks the retained stage and
+recycle evidence against the original attempt. It can verify the retained
+recycle proof even if the operation failed during its final state check. It
+never completes, replays or undoes an operation. Retain all phase files and the
+original interlock. Restoring from the Recycle Bin restores the file into the
+retained folder. Importing the
+archive again can create a different Vortex ID and need not recover the original
+Nexus metadata. The operation has no automatic directory refresh or forced
+record-removal fallback.
+
+The optional watcher regression reads stock source from the local checkout set
+in `VORTEX_DOWNLOAD_WATCHER_FIXTURE_SOURCE`. It runs that handler against a
+Windows directory event and a synthetic store. Run
+`node --test tools/modding/vortex-agent/download-retirement-readiness.test.cjs`.
+The official-host fixture `--download-retirement-probe` exercises the adapter on
+synthetic downloads and checks the physical Windows Bin entry independently.
+
 ## Receipts and uncertainty
 
 Operations serialize through a filesystem lock. Attempts, failures and committed
@@ -230,6 +274,15 @@ Inspect an uncertain operation before any manual recovery; do not remove a lock
 merely because a callback timed out. When release reports
 `MUTATION_LOCK_CLEANUP_PENDING_RECONCILE`, inspect the original request receipt.
 The operation may have completed before the lock release failed.
+
+Ordering rebinds report the first failed protected-state check in the receipt
+using the `COLLECTION_ORDER_REBIND_` prefix. `HOST_BUSY` and
+`AUTO_DEPLOY_ENABLED` identify failed runtime preconditions. `SETTINGS_CHANGED`,
+`PROFILES_CHANGED`, `DOWNLOADS_CHANGED`, `DEPLOYMENT_STATE_CHANGED`, and
+`COLLECTIONS_CHANGED` identify the affected state checks. The ordinary change
+of Cyberpunk's pending-deployment flag is allowed. A failure after dispatch
+still requires reconciliation with the original request ID. The error alone
+cannot establish whether either rule was applied.
 
 Own-local installs also expose optional live/final `installDiagnostics` through
 reconciliation and the final tool response: phase, waiting reason, a shared work
@@ -257,6 +310,12 @@ node --test tools/modding/vortex-agent/own-local-install-plan.test.mjs tools/mod
 node --test tools/modding/vortex-agent/catalog-snapshot.test.mjs tools/modding/vortex-agent/collection-downloads.test.mjs
 python -B tools/modding/vortex-agent/install.test.py
 ```
+
+The order-rebind tests optionally exercise the pinned Vortex 2.11.0 ordering
+and dependency listeners in an isolated store fixture. Set
+`VORTEX_ORDER_REBIND_FIXTURE_SOURCE` to the reviewed local upstream Git checkout,
+then run `node --test tools/modding/vortex-agent/private-order-rebind.test.cjs`.
+The fixture reads pinned Git blobs and does not start Vortex.
 
 Wire/package tests additionally require the locally prepared compiled package.
 The isolated native fixture uses a separate user-data directory and synthetic

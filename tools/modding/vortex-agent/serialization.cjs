@@ -4,7 +4,7 @@ const { validDownloadId } = require('./download-identity.cjs');
 const { PHASES, STATES, REASONS, WAITS } = require('./install-diagnostics.cjs');
 const { SCHEMA: ASSESSMENT_SCHEMA, STATUSES: ASSESSMENT_STATUSES, REASONS: ASSESSMENT_REASONS } = require('./installed-candidate-assessment.cjs');
 const { VERIFICATION } = require('./receipts.cjs');
-const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation']);
+const OPERATIONS = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'retire_download']);
 const URI = /\b(?:[a-z][a-z0-9+.-]*:\/\/|[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/]))[^\s"'<>]+/gi;
 const PATH_FIELD = /^(?:game|staging|download)Path$/;
 const COLLECTION_MEMBER_STATES = ['installed', 'failed', 'ignored', 'pending', 'downloading', 'downloaded', 'installing', 'optional'];
@@ -205,6 +205,32 @@ function operational(kind, trail) {
       if (['targetSHA256','canonicalArchiveSHA256'].includes(trail[2])) return 'sha256';
     }
   }
+  if (kind === 'read_private_collection_install_specs') {
+    const [section,index,field] = trail;
+    if (trail.length === 1) {
+      if (['gameId','profileId','modId','downloadId'].includes(section)) return section;
+      if (['candidateArchiveSHA256','trackedReviewSHA256'].includes(section)) return 'sha256';
+      if (section === 'stagingPath') return 'absolutePath';
+    }
+    if (trail.length === 2) {
+      if (section === 'installedRecipe' && index === 'path') return 'absolutePath';
+      if ((section === 'installedRecipe' && index === 'sha256')
+        || (section === 'nativeInstallSpecs' && ['asarSHA256','helperSHA256'].includes(index))) return 'sha256';
+    }
+    if (trail.length === 4 && section === 'nativeInstallSpecs' && index === 'rows' && /^\d+$/.test(field)) {
+      if (['nativeId','sourceTag'].includes(trail[3])) return 'collectionDiagnosisId';
+      if (trail[3] === 'recipeSpecSHA256') return 'sha256';
+    }
+    if (trail.length === 3 && /^\d+$/.test(index)) {
+      if (section === 'stagedPatchTargets') {
+        if (field === 'nativeId') return 'collectionDiagnosisId';
+        if (field === 'path') return 'absolutePath';
+        if (field === 'sha256') return 'sha256';
+        if (field === 'assetPath') return 'privatePatchDestination';
+      }
+      if (section === 'ordering' && ['sourceId','targetId'].includes(field)) return 'collectionDiagnosisId';
+    }
+  }
   if (kind === 'diagnose_collection_install') {
     if (trail.length === 1) {
       if (['gameId', 'profileId'].includes(trail[0])) return trail[0];
@@ -280,10 +306,13 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
   }
   if (kind === 'parameters') {
+    if (trail.length===1 && trail[0]==='ruleOwnerId') return 'collectionDiagnosisId';
+    if (trail.length===1 && trail[0]==='expectedRulesSHA256') return 'sha256';
+    if (trail.length===2 && trail[0]==='oldTargetIds' && /^\d+$/.test(trail[1])) return 'collectionDiagnosisId';
     if (trail.length === 1 && trail[0] === 'cloneName') return 'cloneName';
     if (trail.length === 2 && trail[0] === 'releaseBaseline'
         && ['candidateSHA256','manifestSHA256','stateSHA256'].includes(trail[1])) return 'sha256';
-    if (trail.length === 1 && ['trackedReviewSHA256','reuseReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256','fingerprint'].includes(trail[0])) return 'sha256';
+    if (trail.length === 1 && ['trackedReviewSHA256','reuseReviewSHA256','manifestSHA256','expectedRootSHA256','keeperSHA256','fingerprint','archiveGenerationSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && ['startRequestId','stageRequestId'].includes(trail[0])) return 'requestId';
     if (trail.length === 1 && ['sessionId','memberKey'].includes(trail[0])) return 'dialogIdentity';
     if (trail.length === 1 && trail[0] === 'archivePath') return 'absolutePath';
@@ -298,6 +327,8 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
   }
   if (kind === 'receipt' || kind === 'operation_status' || OPERATIONS.has(kind)) {
+    if (trail.length===1 && trail[0]==='ruleOwnerId') return 'collectionDiagnosisId';
+    if (trail.length===1 && ['previousRulesSHA256','rulesSHA256','recycleProofSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'cloneName') return 'cloneName';
     if (trail.length === 1 && trail[0] === 'clonedProfileId') return 'profileId';
     if (trail.length === 1 && ['profileFilesSHA256','modStateSHA256'].includes(trail[0])) return 'sha256';
@@ -321,6 +352,7 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'modIds' && /^\d+$/.test(trail[1])) return 'modId';
   }
   if (kind === 'reconcile_operation') {
+    if (trail.length===2 && trail[0]==='downloadRetirement' && ['archivePath','heldArchivePath'].includes(trail[1])) return 'absolutePath';
     if (trail.length === 2 && trail[0] === 'localInstall' && ['modId', 'downloadId'].includes(trail[1])) return trail[1];
     if (trail.length === 1 && trail[0] === 'protocol') return 'protocol';
     if (['attempt', 'completion', 'failure', 'interlock'].includes(trail[0])) return operational('receipt', trail.slice(1));
@@ -328,6 +360,11 @@ function operational(kind, trail) {
       if (trail[0] === 'enabledFlags' && trail[2] === 'modId') return 'modId';
       if (trail[0] === 'download' && trail[2] === 'id') return 'downloadId';
     }
+  }
+  if (kind === 'read_download_retirement_readiness' && trail.length === 1) {
+    if (['gameId','profileId','downloadId'].includes(trail[0])) return trail[0];
+    if (['sha256','archiveGenerationSHA256'].includes(trail[0])) return 'sha256';
+    if (trail[0] === 'file') return 'absolutePath';
   }
   if (['list_profiles', 'list_mods', 'list_downloads'].includes(kind) && trail.length === 2 && /^\d+$/.test(trail[0])) {
     if (trail[1] === 'id') return kind === 'list_profiles' ? 'profileId' : kind === 'list_mods' ? 'modId' : 'downloadId';
