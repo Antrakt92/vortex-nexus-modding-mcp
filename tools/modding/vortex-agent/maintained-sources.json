@@ -4,6 +4,7 @@
     "paths-core.cjs",
     "guard.cjs",
     "extension.cjs",
+    "native-install-specs.cjs",
     "credential.cjs",
     "inspection.cjs",
     "lifecycle-inspection.cjs",

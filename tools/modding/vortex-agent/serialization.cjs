@@ -205,6 +205,32 @@ function operational(kind, trail) {
       if (['targetSHA256','canonicalArchiveSHA256'].includes(trail[2])) return 'sha256';
     }
   }
+  if (kind === 'read_private_collection_install_specs') {
+    const [section,index,field] = trail;
+    if (trail.length === 1) {
+      if (['gameId','profileId','modId','downloadId'].includes(section)) return section;
+      if (['candidateArchiveSHA256','trackedReviewSHA256'].includes(section)) return 'sha256';
+      if (section === 'stagingPath') return 'absolutePath';
+    }
+    if (trail.length === 2) {
+      if (section === 'installedRecipe' && index === 'path') return 'absolutePath';
+      if ((section === 'installedRecipe' && index === 'sha256')
+        || (section === 'nativeInstallSpecs' && ['asarSHA256','helperSHA256'].includes(index))) return 'sha256';
+    }
+    if (trail.length === 4 && section === 'nativeInstallSpecs' && index === 'rows' && /^\d+$/.test(field)) {
+      if (['nativeId','sourceTag'].includes(trail[3])) return 'collectionDiagnosisId';
+      if (trail[3] === 'recipeSpecSHA256') return 'sha256';
+    }
+    if (trail.length === 3 && /^\d+$/.test(index)) {
+      if (section === 'stagedPatchTargets') {
+        if (field === 'nativeId') return 'collectionDiagnosisId';
+        if (field === 'path') return 'absolutePath';
+        if (field === 'sha256') return 'sha256';
+        if (field === 'assetPath') return 'privatePatchDestination';
+      }
+      if (section === 'ordering' && ['sourceId','targetId'].includes(field)) return 'collectionDiagnosisId';
+    }
+  }
   if (kind === 'diagnose_collection_install') {
     if (trail.length === 1) {
       if (['gameId', 'profileId'].includes(trail[0])) return trail[0];

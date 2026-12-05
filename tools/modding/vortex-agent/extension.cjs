@@ -20,6 +20,7 @@ const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
 const {readCollectionReleaseState} = require('./collection-release-state.cjs');
+const {readNativeInstallSpecs} = require('./native-install-specs.cjs');
 const { proveTrackedDownloads } = require('./collection-wizard-tracked.cjs');
 const { createCollectionDialogController } = require('./collection-dialog-controller.cjs');
 const { getCollectionUpdatePromptController } = require('./collection-update-prompt.cjs');
@@ -224,7 +225,8 @@ function register(server, api, options = {}) {
     try {
       const response = await fn(args, options.requestSignal ?? extra?.signal);
       const result = safe(response, api, name, credentials);
-      if (name === 'read_collection_release_state' && JSON.stringify(result) !== JSON.stringify(response))
+      if (['read_collection_release_state','read_private_collection_install_specs'].includes(name)
+        && JSON.stringify(result) !== JSON.stringify(response))
         throw Error('COLLECTION_RELEASE_STATE_NOT_CURATED');
       return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(writes ? { structuredContent: result } : {}) };
     }
@@ -284,6 +286,17 @@ function register(server, api, options = {}) {
   add('read_collection_release_state', {gameId:z.literal('cyberpunk2077'), profileId:id},
     args => readCollectionReleaseState(api, selectors, args), false,
     'Read the active Cyberpunk profile, enabled flags, record digests and allowlisted stored ordering metadata in a single Vortex state read. No game files, conflict rescan or native effects. Pair with independent disk evidence.');
+  add('read_private_collection_install_specs', {gameId:z.literal('cyberpunk2077'),profileId:id,
+    modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),downloadId:z.string().min(1).max(512),trackedReviewSHA256:pins.sha256},
+  async args => {
+    const active = context(api,selectors);
+    if (active.gameId !== args.gameId || active.profileId !== args.profileId || !active.stagingPath
+      || !active.filesystemIds.stagingPath) throw Error('COLLECTION_INSTALL_SPECS_CONTEXT_CHANGED_OR_BUSY');
+    const admit = createWizardHostAdmission(api,util,{requiredBundledWizard:true});
+    const result = await readNativeInstallSpecs(api,selectors,util,{...args,stagingPath:active.stagingPath},admit);
+    if (!isDeepStrictEqual(active,context(api,selectors))) throw Error('COLLECTION_INSTALL_SPECS_CONTEXT_CHANGED_OR_BUSY');
+    return result;
+  },false,'Read complete native install-spec matches and verified staged patch outputs for one installed reviewed private Cyberpunk collection on admitted Vortex 2.11.0. Requires an enabled root and an idle collection session. No deployment, conflict refresh or native effects.');
   add('diagnose_collection_install', {gameId: id, profileId: id, collectionModId: z.string().min(1).max(512).optional(),
     limit: z.number().int().min(1).max(100).default(50)},
     args => diagnoseCollectionInstall(api, selectors, args, undefined, privateBindings.get(api)), false,

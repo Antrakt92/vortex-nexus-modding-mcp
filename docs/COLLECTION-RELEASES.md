@@ -172,6 +172,26 @@ Keep its original ID in `requests.start`, add
 After restart, pass `--after-restart` with that plan. The runner retains the
 refusal and uses the new ID only after verification. A source admission failure
 reports `start_source_unavailable` and calls for checking the loaded bundle.
+After Done, `read_private_collection_install_specs` reads one enabled,
+reviewed private root on the admitted Vortex 2.11.0 renderer. Supply
+`gameId`, `profileId`, `modId`, `downloadId` and `trackedReviewSHA256`.
+It verifies the installed recipe and returns its file pin, one native
+install-spec result per recipe member in recipe order, and the staged patch
+output hashes of those same enabled providers. The proof's helper hash
+identifies the loaded MCP bundle admitted for the read.
+
+The `ordering` rows test each recipe edge against the selected providers using
+Vortex's reference matcher. `matched: false` identifies a missing, repeated
+or reversed edge. On 2.11.0, collection postprocessing resolves ordering
+references without an install specification, then stores an exact target
+owner ID. If this selects a historical variant, a shared archive does not
+make that rule apply to the currently selected variant. Preserve the observed
+ordering result for release verification.
+
+The read does not recalculate conflicts. Join the authenticated terminal
+`refresh_private_collection_conflicts` receipt for the same root, review,
+profile and deployment manifest. Retain the independent deployment file proof.
+
 If the active session reused an archive outside the review, the runner reports
 `reuse_review_required` without creating a Done intent. Keep the existing IDs,
 build the [supplemental reuse review](BACKGROUND-COLLECTION-WIZARD.md#complete-the-same-session-when-vortex-reuses-a-different-archive),

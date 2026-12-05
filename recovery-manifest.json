@@ -228,7 +228,7 @@
     },
     {
       "path": "docs/COLLECTION-RELEASES.md",
-      "sha256_lf": "3e4c0537b68260cdb3834419fc6b5bf38ce7c74929d44182157c42e3a6f0c96c"
+      "sha256_lf": "2be87c9cbfef5d43fcf79d99b4cce024f2eef8530ffe41936d3c3a43039d835b"
     },
     {
       "path": "docs/CONFIGURATION.md",
@@ -1024,7 +1024,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/extension.cjs",
-      "sha256_lf": "e606cadf2cd535eadf7b5c47791166296de758660690d896cf9a6658bb5ab48b"
+      "sha256_lf": "ee23ea1d0e328ce6ad197900666b05494560cea16884f289cf069711e685aea2"
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-backend.cjs",
@@ -1244,7 +1244,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/maintained-sources.json",
-      "sha256_lf": "52b0d7a445aed339d57b27dc8e95c944e35259a05c14deaee258d4ad308abfe0"
+      "sha256_lf": "645f9fcec3ab4102342682d6ac031f8feb48c8157cffb3ce49782b80eda852e3"
     },
     {
       "path": "tools/modding/vortex-agent/manage-install.py",
@@ -1561,6 +1561,14 @@
     {
       "path": "tools/modding/vortex-agent/native-host-activity.test.cjs",
       "sha256_lf": "67dd29708a42e280d2dbbebc640c56a29a26e9252c1cadb5484d315ada574d92"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-install-specs.cjs",
+      "sha256_lf": "11cefe95349228e19151ffc6a277ad43dcb4e44a21fa50e9aafcd0d1fdb17c0e"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-install-specs.test.cjs",
+      "sha256_lf": "d76eb34930b3a81111c61564bb737729c14525a8f3fb7f04a16c8d26fe2ccba2"
     },
     {
       "path": "tools/modding/vortex-agent/native-install-wait.cjs",
@@ -3404,7 +3412,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/serialization.cjs",
-      "sha256_lf": "d0ca0f29c19aa9a844a19a7fc897b5cd79880fee60eae7d0564506d78f02e0ff"
+      "sha256_lf": "59430eb6616cdd14e5b5581e477d59df26fae1c52adc6d50ca6a6a1bcdef64ed"
     },
     {
       "path": "tools/modding/vortex-agent/session.mjs",
@@ -3496,7 +3504,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/wire.test.mjs",
-      "sha256_lf": "b7721bccab7b969567fda1046e0361da254a4935de0dc50104593d89b236988d"
+      "sha256_lf": "efcecf795995609d5a8dd0492b5e8a914840c4b54f3a46c7c2c71dd4008c3da0"
     },
     {
       "path": "tools/modding/workspace_paths.py",
