@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.19.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.19.0) | 2026-12-05 | Recycle finished downloads, verify collection install specifications, and repair exact ordering rules |
 | [0.18.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.18.0) | 2026-12-04 | Profile cloning, reviewed variant migration, and clearer collection recovery |
 | [0.17.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.17.0) | 2026-12-04 | Resumable private collection installs, early patch checks, and native pause and retirement |
 | [0.16.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.16.0) | 2026-12-04 | Read-only host activity, stronger Vortex receipts, and safer recovery |
@@ -31,6 +32,28 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.19.0 — 2026-12-05
+
+### Added
+
+- Check whether a finished Nexus download is unused, then retire the exact
+  archive through the Windows Recycle Bin on supported Vortex 2.11.0 hosts.
+  Reconcile interrupted requests using the original receipt and archive identity.
+- Read Vortex's native install-spec matches for a reviewed private collection.
+- Rebind stale collection ordering references to the verified enabled variants,
+  with exact before/after checks and a specific reason when a guard fails.
+
+### Fixed
+
+- Propagate cancellation for observational MCP requests and preserve the
+  outcome of recycle operations that already took effect.
+- Bind Done to the original Start generation and allow Pause before a profile
+  has created its first deployment manifest.
+- Improve install result and download identity readback, dialog settlement,
+  and reconciliation when current state differs from the original request.
+- Serialize adapter upgrades across workspaces that target the same Vortex
+  installation.
 
 ## 0.18.0 — 2026-12-04
 
