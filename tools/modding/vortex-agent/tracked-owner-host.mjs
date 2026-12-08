@@ -62,14 +62,14 @@ export function assertTrackedOwnerHostQuiet(state, profileId, expectedPending = 
   'TRACKED_HOST_BUSY_OR_PROFILE_CHANGED');
 }
 
-/** Source-owned lifecycle hook. The fixed launcher supplies a one-use, digest-pinned plan. */
-export async function runTrackedOwnerHost({launchFile,launchSHA256,actual,getState,register,readback}) {
+async function runHost({launchFile,launchSHA256,actual,getState,register,readback},schema,bind) {
   require(hash(launchSHA256)&&assertNativePath(launchFile,false).size<=2n*1024n*1024n,'TRACKED_HOST_LAUNCH_PLAN');
   const bytes=fs.readFileSync(launchFile);
   require(digest(bytes)===launchSHA256,'TRACKED_HOST_LAUNCH_PLAN_CHANGED');
   const plan=JSON.parse(bytes);
-  require(plan.schema==='tracked-owner-launch/1' && plan.approved === true && plan.gameId==='cyberpunk2077'
-    && plan.appVersion==='2.11.0' && plan.rows.length>0 && plan.rows.length<=8 && hash(plan.deploymentManifestSHA256),
+  require(plan?.schema===schema && plan.approved === true && plan.gameId==='cyberpunk2077'
+    && plan.appVersion==='2.11.0' && Array.isArray(plan.rows) && plan.rows.length>0 && plan.rows.length<=8
+    && hash(plan.deploymentManifestSHA256),
   'TRACKED_HOST_LAUNCH_PLAN');
   const root=path.dirname(launchFile);
   assertNativePath(root,true);
@@ -85,10 +85,25 @@ export async function runTrackedOwnerHost({launchFile,launchSHA256,actual,getSta
     require(manifestDigest(path.join(plan.game,'vortex.deployment.json'))===plan.deploymentManifestSHA256,
       'TRACKED_HOST_MANIFEST_CHANGED');
   };
-  require(plan.rows.every(row=>row.selection.profileId===plan.profileId),
+  require(plan.rows.every(row=>row?.selection?.profileId===plan.profileId),
     'TRACKED_HOST_LAUNCH_TARGET');
   verifyHost();
+  const handlers=bind ? await bind({plan,launchFile,register,readback}) : {register,readback};
+  require(typeof handlers?.register==='function' && typeof handlers.readback==='function','TRACKED_HOST_HANDLERS');
+  if(bind) verifyHost();
   return runTrackedOwnerMailbox({root,stage:plan.stage,downloads:plan.downloads,rows:plan.rows,
     deadline:plan.deadline,sessionId:plan.sessionId,verifyHost,
-    verifyArchive: (file,row)=>assertTrackedArchiveGeneration(file,row.archiveGenerationSHA256),register,readback});
+    verifyArchive: (file,row)=>assertTrackedArchiveGeneration(file,row.archiveGenerationSHA256),
+    register:handlers.register,readback:handlers.readback});
+}
+
+/** Source-owned lifecycle hook. The fixed launcher supplies a one-use, digest-pinned plan. */
+export function runTrackedOwnerHost(options) {
+  return runHost(options,'tracked-owner-launch/1');
+}
+
+/** Fixed patched scope used by the renderer's dedicated patched entry. */
+export function runTrackedPatchedOwnerHostWindow(options,bind) {
+  require(typeof bind==='function','TRACKED_HOST_PATCHED_BINDER_REQUIRED');
+  return runHost(options,'tracked-owner-patched-launch/1',bind);
 }

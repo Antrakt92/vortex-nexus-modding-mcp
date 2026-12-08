@@ -158,6 +158,15 @@ test('reads exact staged tree and both Windows serial domains without writes',
     assert.deepEqual(result.owners[0].destinationIdentity,heldReceipts[0].destination.directoryIdentity);
   });
 
+test('reads staged bytes and NTFS identities after a patched-owner restart',
+  {skip:process.platform!=='win32'},async t=>{
+    const {plan,heldReceipts} = await stagingFixture(t);
+    plan.schema='tracked-owner-patched-launch/1';
+    const result = await verifyTrackedOwnerPersistedStaging({plan,heldReceipts});
+    assert.equal(result.stagedPayloadsVerified,true);
+    assert.equal(result.owners[0].files,2);
+  });
+
 test('rejects a same-byte replacement while the original file is still present',
   {skip:process.platform!=='win32'},async t=>{
     const {plan,heldReceipts,bytes,target,previous} = await stagingFixture(t);

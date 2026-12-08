@@ -470,6 +470,19 @@ readback separately on an isolated stock host. Collection Start remains a
 separate check because Vortex can reinstall a patched member on its download
 path even when native install-spec metadata matches.
 
+The patched runtime entry uses `tracked-owner-patched-launch/1` and binds
+`patchedPayloadFile`, `patchedPayloadSHA256` and each row's
+`collectionInstallSpec`. After a verified close, start the source-pinned
+patched renderer using the same guarded starter. Dispatch with
+`tracked-owner-window.mjs --apply-patched`. The ordinary archive route keeps
+its existing `tracked-owner-launch/1` and `--apply` entry.
+
+Before stopping the patched renderer, capture the complete record fingerprint
+of each new owner after native spec readback. Require the exact fingerprints
+again after starting ordinary Vortex. The curated attributes expose archive
+identity and independent disk checks expose final file bytes. The fingerprint
+comparison also binds the persisted native patch map and ordered file list.
+
 ### Publication and settlement
 
 The renderer must reserve a fresh owner while the game/profile context is

@@ -14,6 +14,9 @@ test('ordinary restore does not inherit alternate renderer or Electron test over
   const candidate=trackedOwnerHostEnv(inherited,'runtime',{launchFile:'reviewed',launchSHA256:hash('b')});
   assert.deepEqual(candidate,{...ordinary,NEXUS_VORTEX_TRACKED_OWNER_PLAN:'reviewed',
     NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256:hash('b')});
+  const patched=trackedOwnerHostEnv(inherited,'runtime',{launchFile:'reviewed-patched',launchSHA256:hash('a'),patched:true});
+  assert.deepEqual(patched,{...ordinary,NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN:'reviewed-patched',
+    NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN_SHA256:hash('a')});
 });
 
 function witnessedClose(role) {

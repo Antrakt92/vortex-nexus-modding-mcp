@@ -56,7 +56,8 @@ function unchanged(before,after,expectedChanges,message) {
  * It does not open a database, acquire files, authorize a retry or advance an interlock.
  */
 export function compareTrackedOwnerPersistedState({plan,before,after,downloadMarkers}) {
-  need(plan?.schema === 'tracked-owner-launch/1' && plan.gameId === gameId && name(plan.profileId)
+  need(['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan?.schema)
+    && plan.gameId === gameId && name(plan.profileId)
     && sha(plan.deploymentManifestSHA256) && Array.isArray(plan.rows) && plan.rows.length >= 1
     && plan.rows.length <= 8,'TRACKED_READBACK_PLAN');
   const rows = plan.rows.map(row=>row?.selection);
@@ -120,7 +121,9 @@ export function compareTrackedOwnerPersistedState({plan,before,after,downloadMar
       && marker?.availability === 'finished' && marker.duplicateCandidates === false
       && same(marker.candidates,[{downloadId,state:'finished',size,installedModId:ownerId}]),
     'TRACKED_READBACK_ARCHIVE_MARKER_MISMATCH');
-    installed.push({ownerId,downloadId,nexusModId,nexusFileId,enabled:false});
+    const installedOwner={ownerId,downloadId,nexusModId,nexusFileId,enabled:false};
+    if(plan.schema==='tracked-owner-patched-launch/1') installedOwner.recordSHA256=owner.recordSHA256;
+    installed.push(installedOwner);
   }
   return {schema:'tracked-owner-persisted-readback/1', gameId, profileId:plan.profileId,
     beforeStateSHA256:before.stateSHA256, afterStateSHA256:after.stateSHA256,
@@ -296,7 +299,8 @@ async function observeStageTree({stage,python,pythonStamp,tree}) {
 export async function verifyTrackedOwnerPersistedStaging({plan,heldReceipts}) {
   const {stage,python,pythonSHA256} = plan ?? {};
   const absolute = value=>typeof value === 'string' && /^[a-z]:\\/i.test(value) && path.resolve(value) === value;
-  need(process.platform === 'win32' && plan?.schema === 'tracked-owner-launch/1' && plan.gameId === gameId
+  need(process.platform === 'win32' && ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan?.schema)
+    && plan.gameId === gameId
     && plan.approved === true && plan.exclusiveWindow === true && absolute(stage) && absolute(python)
     && sha(pythonSHA256) && Array.isArray(plan.rows) && plan.rows.length >= 1 && plan.rows.length <= 8
     && Array.isArray(heldReceipts) && heldReceipts.length === plan.rows.length,

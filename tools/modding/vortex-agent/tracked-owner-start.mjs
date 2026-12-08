@@ -198,7 +198,8 @@ async function readLaunch(launchFile,launchSHA256,closeBindingSHA256) {
   require(process.platform==='win32' && typeof launchFile==='string' && path.resolve(launchFile)===launchFile
     && sha(launchSHA256) && sha(closeBindingSHA256),'TRACKED_START_INPUT');
   const plan=await boundJSON(launchFile,launchSHA256,2*1024*1024);
-  require(plan.approved===true && plan.exclusiveWindow===true && plan.schema==='tracked-owner-launch/1'
+  require(plan.approved===true && plan.exclusiveWindow===true
+    && ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
     && plan.appVersion==='2.11.0' && plan.gameId==='cyberpunk2077'
     && typeof plan.profileId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(plan.profileId)
     && typeof plan.sessionId==='string' && /^[a-f0-9]{32}$/.test(plan.sessionId)
@@ -227,8 +228,9 @@ export function trackedOwnerHostEnv(inherited,runtimeWorkspace,candidate) {
   env.NEXUS_WORKSPACE=runtimeWorkspace;
   env.VORTEX_ENABLE_LOGGING='1';
   if(candidate){
-    env.NEXUS_VORTEX_TRACKED_OWNER_PLAN=candidate.launchFile;
-    env.NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256=candidate.launchSHA256;
+    const key=candidate.patched?'NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN':'NEXUS_VORTEX_TRACKED_OWNER_PLAN';
+    env[key]=candidate.launchFile;
+    env[key+'_SHA256']=candidate.launchSHA256;
   }
   return env;
 }
@@ -304,7 +306,8 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
   require(readTrackedStartupProcesses().length===0,'TRACKED_START_COMPETING_PROCESS');
   await writeOnce(path.join(root,'start-intent.json'),{launchSHA256,closeBindingSHA256,sessionId:plan.sessionId,
     previousMainPid:close.priorMainPid,previousMainGeneration:close.priorMainCreationTime});
-  const env=trackedOwnerHostEnv(process.env,plan.runtimeWorkspace,{launchFile,launchSHA256});
+  const env=trackedOwnerHostEnv(process.env,plan.runtimeWorkspace,{launchFile,launchSHA256,
+    patched:plan.schema==='tracked-owner-patched-launch/1'});
   const observeHost=await launchObservedHost(plan.exe,path.join(root,'host-start.log'),plan.deadline,env,async()=>{
     await assertAdapter(plan,close.retainedBundleSHA256);
     await assertReceiptPathsAbsent(receipts,lockNames);

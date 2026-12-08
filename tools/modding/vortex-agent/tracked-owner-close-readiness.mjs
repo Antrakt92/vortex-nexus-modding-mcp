@@ -123,7 +123,8 @@ export async function inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,re
     && review.nativeCloseApproved===true && review.restartOnly===true && review.exclusiveWindowConfirmed===true
     && review.updaterUpgradeAuthorized===false && review.trackedOwnerRole==='candidate-to-stock'
     && samePath(review.trackedOwnerLedger,root) && samePath(review.runtimeWorkspace,plan.runtimeWorkspace)
-    && plan.schema==='tracked-owner-launch/1' && plan.approved===true && plan.exclusiveWindow===true
+    && ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
+    && plan.approved===true && plan.exclusiveWindow===true
     && plan.appVersion==='2.11.0' && plan.gameId==='cyberpunk2077'
     && canonical(plan.runtimeWorkspace) && canonical(plan.stage)
     && typeof plan.sessionId==='string' && /^[a-f0-9]{32}$/.test(plan.sessionId) && plan.sessionId===review.trackedOwnerSessionId
