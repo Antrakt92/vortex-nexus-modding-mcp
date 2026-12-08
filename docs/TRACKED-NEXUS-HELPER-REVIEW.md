@@ -337,12 +337,16 @@ CRC, encryption and installer behavior require separate verification.
    successfully created that path. Use a short isolated directory with its own
    user data, dedicated stage and task-only downloads.
 
-Current tests cover the identity, decoder and selection layers. The Windows
-fixture also passes a decoded RAR through the existing handle-based transfer
-and verifies that a second transfer refuses an occupied destination and
-preserves its contents. This test uses private scratch as the destination.
-The dedicated operation, storage reconciliation and complete isolated Vortex
-installation remain required before exposing an installation tool.
+Current tests cover identity, decoding and selection. In the isolated stock
+2.11 fixture, both ZIP and RAR5 go through the handle-based transfer into an
+empty fixture staging directory. A second transfer refuses the occupied
+destination. The isolated renderer registers the transferred owner and archive
+marker together, then verifies them against the same staged bytes and
+protected records after a normal restart. The fixture uses synthetic Nexus
+records, an owned staging directory and a fixture-specific launcher.
+
+An agent-facing installation tool still needs a source-admitted executor
+that couples the operation receipt, destination lease and renderer dispatch.
 
 ### Publication and settlement
 
