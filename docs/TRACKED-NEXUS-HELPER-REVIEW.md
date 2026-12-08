@@ -288,3 +288,47 @@ After separately authorized execution, require exact callback/native identity,
 complete staged byte proof and preservation of protected state. Reconcile a
 timeout before retrying anything. Deployment, independent owner/byte/hardlink
 proof, helper retirement and gameplay acceptance remain separate boundaries.
+
+## Resident tracked-original proof
+
+`read_tracked_nexus_original` takes the active Cyberpunk game/profile and
+filesystem pins, one finished download ID, exact Nexus mod/file IDs, archive
+size, and an independently known SHA-256. It requires the canonical Nexus
+source marker and IDs, verifies the physical file under the tracked download
+root, and compares SHA-256 and any stored Vortex MD5 against the opened file.
+The result preserves exact operational pins for the next review.
+
+The `format` field identifies the header of a ZIP, 7z, RAR4 or RAR5 archive.
+The reported MD5 is computed from the same file stream. The
+`trackedMD5Verified` flag confirms a match against the native record when it
+has an MD5. Header recognition is archive identity evidence. Payload contents,
+CRC, encryption and installer behavior require separate verification.
+`archivePayloadVerified`, `installSupported` and `nativeEffects` are false.
+
+## Side-by-side qualification plan for Vortex 2.11.0
+
+1. Bind each exact original with the resident proof. Independently validate the
+   supported archive structure, declared paths, bounded extraction and resulting
+   payload hashes using the pinned native decoder. The stock RAR fixture
+   exercises RAR4 listing, CRC and sample member bytes.
+2. Run the internal selection model over detached native inventory projections.
+   The target owner starts absent, the old owner and every existing collection
+   rule stay pinned, and the target must remain disabled in all profiles. The
+   model's prepared snapshot and checks carry no permission to install.
+3. Connect those checks to a dedicated native operation with a fresh target
+   reservation, durable intent and the stock installer/extractor integration.
+   The native selector must choose a new owner before entering replacement or
+   dependency-ignore logic. Reserve and validate the target and temporary path
+   across native awaits. Keep failure cleanup bound to owned paths and preserve
+   the original download record on archive failure. Qualify terminal outcomes
+   against native receipts and independent staging hashes.
+4. Verify the isolated 2.11.0 run with an old disabled owner depended on by an
+   older collection and an old enabled owner in another profile. Include one
+   ordinary ZIP, a real RAR, stale context, collision, original-record drift,
+   extractor failure and lost-response settlement. Verify releases of native
+   ownership, the complete previous owners and rules, all profile flags, and a
+   staged-disabled new owner. Activation and deployment are separate operations.
+
+Current scope covers steps 1 and 2 at the identity, decoder and model layers.
+The native operation and complete isolated installation remain qualification
+requirements before exposing any installation tool.
