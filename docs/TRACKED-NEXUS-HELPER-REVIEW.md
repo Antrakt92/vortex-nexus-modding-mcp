@@ -447,6 +447,29 @@ It binds the canonical downloads and reviewed patch results to the collection's
 install specification. Run the patch-readiness check on the staged root before
 Start. Collection Start can enable dependencies in its target profile.
 
+### Replay a patched package offline
+
+The patched payload compiler takes a digest-pinned evidence document and a
+digest-pinned private collection ZIP. It reopens the original archives through
+the stock decoder and checks the full input tree. It then replays each approved
+delta with the pinned stock WASM and checks the complete output tree. A native
+file list is accepted when it is empty or covers the entire original tree.
+Every supplied file-list MD5 must match the original member bytes, including
+members that will be patched.
+
+```powershell
+node tools/modding/vortex-agent/tracked-owner-patched-payload.mjs --compile-offline ABSOLUTE_EVIDENCE EVIDENCE_SHA256 ABSOLUTE_PATCH_ZIP PATCH_ZIP_SHA256 ABSOLUTE_NEW_LOCAL_STATE_CHILD
+```
+
+Keep the reviewed document named by `reviewSHA256` next to the evidence file.
+Retain the prior codec receipts, the fresh replay receipt, and
+`PATCHED-PAYLOAD.json` with its exact output paths. Treat the outputs as private
+task inputs. The compiler does not open a Vortex transport or approve a managed
+installation. Qualify native metadata, disabled registration and post-restart
+readback separately on an isolated stock host. Collection Start remains a
+separate check because Vortex can reinstall a patched member on its download
+path even when native install-spec metadata matches.
+
 ### Publication and settlement
 
 The renderer must reserve a fresh owner while the game/profile context is

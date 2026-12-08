@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "cae085e615637bd5448bacbf342389b70b3ac9ee03b2cc3e8adb69a08090d1cc"
+      "sha256_lf": "1c0996424dacd0a787179aa867ab30f35a415c562c90290274c364fc6a4916d3"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -1761,6 +1761,14 @@
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-owner-host-entry.patch",
       "sha256_lf": "3108d808672dd80b44d5e0f87da761bbf83fd6c85aae2747c2160ffda2312871"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-patched-side-by-side-registration.json",
+      "sha256_lf": "ccf614f3d11a8f3170a7072036f2d97bae197b6a1e4bb3e2c1de8ac2ffc5b7e9"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-patched-side-by-side-registration.patch",
+      "sha256_lf": "6229c6a8ed49ec3eb83c2875fa2610bf8f3fda43017f01d7a154e5530f61ec37"
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-side-by-side-registration.json",
@@ -3107,6 +3115,10 @@
       "sha256_lf": "0a1d855dbcbee202a75ff648d703b33cf843b9852c8fd3dfca25b84a5261c03d"
     },
     {
+      "path": "tools/modding/vortex-agent/native-tracked-patched-side-by-side-registration.test.mjs",
+      "sha256_lf": "c2e836ce9800ce4e5c4fedc867db77f4d38e9866ff5b05bc73678f568a6974cc"
+    },
+    {
       "path": "tools/modding/vortex-agent/native-tracked-rar-fixture.test.mjs",
       "sha256_lf": "9bc4ff00ff6db5b3606f9f41632457d5351854b6d3677de494dc7702c9a02726"
     },
@@ -3605,6 +3617,14 @@
     {
       "path": "tools/modding/vortex-agent/tracked-owner-mailbox.test.mjs",
       "sha256_lf": "9cbfa10f03f5bc785c718570cf7805efbe1830a0300b152865ed5950b0babac6"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-owner-patched-payload.mjs",
+      "sha256_lf": "8fc8411d621f7d67c79a620ccd73c92662df3ace7d73eb6ffeca69454bae354a"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-owner-patched-payload.test.mjs",
+      "sha256_lf": "44d0b5c574e0ce9dc2ee66309fbba362d7fdaeceb41a096528af80bd4bf5092b"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-persisted-readback.mjs",
