@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.20.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.20.0) | 2026-12-08 | Verify exact tracked Nexus originals and qualify disabled side-by-side installation in isolation |
 | [0.19.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.19.0) | 2026-12-05 | Recycle finished downloads, verify collection install specifications, and repair exact ordering rules |
 | [0.18.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.18.0) | 2026-12-04 | Profile cloning, reviewed variant migration, and clearer collection recovery |
 | [0.17.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.17.0) | 2026-12-04 | Resumable private collection installs, early patch checks, and native pause and retirement |
@@ -32,6 +33,28 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.20.0 — 2026-12-08
+
+### Added
+
+- Read the exact identity and bytes of a finished Nexus download with
+  `read_tracked_nexus_original`. Check the expected Nexus mod and file IDs,
+  archive size and SHA-256, native MD5 when present, and archive format.
+- Add offline payload verification for ZIP, 7z, RAR4 and RAR5. The isolated
+  Vortex 2.11 fixture verified eight exact Nexus originals and all 158 staged
+  files, including disabled registration and readback after a normal restart.
+
+### Fixed
+
+- Refuse mixed mod and collection metadata, conflicting file IDs and changed
+  archive identities during tracked-original verification.
+- Preserve existing dependency selections in the prepared renderer patch,
+  including when Vortex prioritizes an ID, MD5 or collection tag.
+
+The resident adapter exposes the read-only original check. Side-by-side
+installation is qualified in the isolated fixture and requires a separate
+executor before it can be called through MCP.
 
 ## 0.19.0 — 2026-12-05
 
