@@ -288,3 +288,94 @@ After separately authorized execution, require exact callback/native identity,
 complete staged byte proof and preservation of protected state. Reconcile a
 timeout before retrying anything. Deployment, independent owner/byte/hardlink
 proof, helper retirement and gameplay acceptance remain separate boundaries.
+
+## Resident tracked-original proof
+
+`read_tracked_nexus_original` takes the active Cyberpunk game/profile and
+filesystem pins, one finished download ID, exact Nexus mod/file IDs, archive
+size, and an independently known SHA-256. It requires the canonical Nexus
+source marker and IDs, verifies the physical file under the tracked download
+root, and compares SHA-256 and any stored Vortex MD5 against the opened file.
+The result preserves exact operational pins for the next review.
+
+The `format` field identifies the header of a ZIP, 7z, RAR4 or RAR5 archive.
+The reported MD5 is computed from the same file stream. The
+`trackedMD5Verified` flag confirms a match against the native record when it
+has an MD5. Header recognition is archive identity evidence. Payload contents,
+CRC, encryption and installer behavior require separate verification.
+`archivePayloadVerified`, `installSupported` and `nativeEffects` are false.
+
+## Side-by-side qualification plan for Vortex 2.11.0
+
+1. Bind each exact original with the resident proof. Independently validate the
+   supported archive structure, declared paths, bounded extraction and resulting
+   payload hashes using the pinned native decoder. The decoder tests cover ZIP,
+   7z, RAR4 and RAR5, including RAR5 with BLAKE2sp and no CRC. The independent
+   manifest supplies a SHA-256 for each file.
+2. Run the internal selection model over detached native inventory projections.
+   The target owner starts absent, the old owner and every existing collection
+   rule stay pinned, and the target must remain disabled in all profiles. The
+   model's prepared snapshot and checks carry no permission to install.
+3. Connect those checks to a dedicated native operation with a fresh target
+   reservation and durable intent. Stream the stock decoder's output to
+   numbered private files and pass the reviewed destination names to the
+   handle-based transfer. The decoder can normalize names when listing an
+   archive, so this route uses filenames from the independent reviewed manifest.
+   Reserve and validate the target and temporary path across native awaits.
+   Keep failure cleanup bound to owned paths and preserve the original
+   download record on archive failure. Qualify terminal outcomes against native
+   receipts and independent staging hashes.
+4. Verify the isolated 2.11.0 run with an old disabled owner depended on by an
+   older collection and an old enabled owner in another profile. Include one
+   ordinary ZIP, a real RAR, stale context, collision, original-record drift,
+   extractor failure and lost-response settlement. Verify releases of native
+   ownership, the complete previous owners and rules, all profile flags, and a
+   staged-disabled new owner. Activation and deployment are separate operations.
+   Budget the literal Windows path for the copied application before building
+   the fixture. Vortex's bundled DuckDB loader can reject its own
+   `level_pivot.duckdb_extension` path at startup even when the file copier
+   successfully created that path. Use a short isolated directory with its own
+   user data, dedicated stage and task-only downloads.
+
+Current tests cover identity, decoding and selection. In the isolated stock
+2.11 fixture, both ZIP and RAR5 go through the handle-based transfer into an
+empty fixture staging directory. A second transfer refuses the occupied
+destination. The isolated renderer registers the transferred owner and archive
+marker together, then verifies them against the same staged bytes and
+protected records after a normal restart. A separate batch uses exact Nexus
+originals with pinned member manifests, copied into isolated downloads, and
+verifies each corresponding registration and staged tree after hydration.
+The fixture uses isolated Nexus tracking records, an owned staging directory
+and a fixture-specific launcher. Its custody handles close before renderer
+registration. Subsequent readback verifies the archived and staged bytes.
+
+An agent-facing installation tool still needs a source-admitted executor
+that couples the operation receipt, destination lease and renderer dispatch.
+
+### Publication and settlement
+
+The renderer must reserve a fresh owner while the game/profile context is
+settled. Use the same context to check the selected download, every owner
+claim on that archive and the existing dependency matches. Prepare the durable
+attempt before the first destination-directory creation. Record the reviewed
+payload, the pre-existing active and inactive profile flags, the original
+archive identity and the expected empty destination.
+
+Keep the destination lease through the file readback and renderer dispatch.
+The registration patch takes the exact current Redux root, then adds the owner
+and the archive's installed marker in a single transition. Call it from the
+admitted renderer, after file verification, with no asynchronous gap between
+capturing the root and dispatching. Compare the resulting state and stock
+dependency lookups, including matches for older collections. Registration
+checks the stock matcher both with and without the install spec for existing
+requires and recommends. It also checks collection membership when the
+collection's exact-hash index could take precedence over a prior match.
+An existing match must stay bound to the same owner.
+
+If publication starts and settlement is interrupted, keep the same attempt
+and report three observations for reconciliation: the destination's identity
+and file hashes, the owner record and the installed marker. A duplicate target
+or an indeterminate response never authorizes another copy or an automatic
+directory removal. Qualification needs independent observation after a
+normal restart to verify that both records survive persistence. A successful
+transition does not by itself prove persistence.

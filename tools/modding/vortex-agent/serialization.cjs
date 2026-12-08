@@ -361,6 +361,13 @@ function operational(kind, trail) {
       if (trail[0] === 'download' && trail[2] === 'id') return 'downloadId';
     }
   }
+  if (kind === 'read_tracked_nexus_original' && trail.length === 1) {
+    if (['gameId','profileId','downloadId','sha256'].includes(trail[0])) return trail[0];
+    if (trail[0] === 'format') return 'trackedOriginalFormat';
+    if (trail[0] === 'md5') return 'trackedOriginalMD5';
+    if (trail[0] === 'archiveFilesystemId') return 'filesystemId';
+    if (trail[0] === 'archiveGenerationSHA256') return 'sha256';
+  }
   if (kind === 'read_download_retirement_readiness' && trail.length === 1) {
     if (['gameId','profileId','downloadId'].includes(trail[0])) return trail[0];
     if (['sha256','archiveGenerationSHA256'].includes(trail[0])) return 'sha256';
@@ -478,6 +485,8 @@ function validOperational(type, value) {
   if (type === 'nativeExtensionUndefined') return value === 'undefined';
   if (type === 'nativeExtensionEnabled') return value === 'failed';
   if (type === 'downloadId') return validDownloadId(value);
+  if (type === 'trackedOriginalMD5') return /^[a-f0-9]{32}$/.test(value);
+  if (type === 'trackedOriginalFormat') return ['zip','7z','rar4','rar5'].includes(value);
   if (type === 'dialogIdentity') return value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
   if (type === 'protocol') return value === 'vortex-agent/1';
   if (type === 'verificationRequired') return value === VERIFICATION;

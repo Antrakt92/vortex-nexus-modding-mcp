@@ -145,27 +145,61 @@ function assertContext(api, selectors, args, stop = stopped) {
   stop(state, args.gameId);
   return live;
 }
-async function digest(handle, size) {
+async function digest(handle, size, original) {
   const hash = crypto.createHash('sha256');
   let bytes = 0;
   for await (const chunk of handle.createReadStream({ autoClose: false, start: 0, end: size - 1 })) {
+    insist(!original?.signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
     bytes += chunk.length;
     hash.update(chunk);
+    original?.md5Hasher.update(chunk);
   }
   insist(bytes === size, 'DOWNLOAD_ARCHIVE_CHANGED');
   return hash.digest('hex');
 }
 function fileStamp(stat) { return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`; }
-async function archive(api, args, id, selectors = {}, catalog, privateRoot = false) {
+async function archive(api, args, id, selectors = {}, catalog, privateRoot = false, original) {
   const projection = () => {
     const state = api.getState(), record = state.persistent?.downloads?.files?.[id];
     if (privateRoot) return privateRootDownloadProjection(state, args);
     const resolved = downloads.resolveDownload(record, state, selectors, downloads.catalogSnapshot(catalog));
-    return { state: record?.state, localPath: record?.localPath, ...resolved };
+    const projected = { state: record?.state, localPath: record?.localPath, ...resolved };
+    if (original) {
+      const info = record?.modInfo, nexusIds = info?.nexus?.ids;
+      const collectionFields = ['collectionId', 'collectionSlug', 'revisionId', 'revisionNumber'];
+      insist(info?.source === 'nexus' && nexusIds?.gameId === 'cyberpunk2077'
+        && (nexusIds.type === undefined || nexusIds.type === 0)
+        && collectionFields.every(field => info[field] === undefined && nexusIds[field] === undefined)
+        && downloads.positiveId(nexusIds.modId) === original.nexusModId
+        && downloads.positiveId(nexusIds.fileId) === original.nexusFileId
+        && projected.complete && !projected.ambiguous && projected.games.length === 1
+        && projected.gameId === 'cyberpunk2077' && projected.domain === 'cyberpunk2077'
+        && projected.modId === original.nexusModId && projected.fileId === original.nexusFileId
+        && record.size === args.size, 'TRACKED_ORIGINAL_IDENTITY_MISMATCH');
+      const md5 = record.fileMD5;
+      insist(md5 == null || typeof md5 === 'string' && /^[a-f0-9]{32}$/i.test(md5),
+        'TRACKED_ORIGINAL_MD5_UNVERIFIED');
+      projected.fileMD5 = md5?.toLowerCase() ?? null;
+      // These additional IDs are consumed by the native installer. Contradictions
+      // must not be hidden by the simpler download lookup projection.
+      const modIds = [info.modId, info.ids?.modId, info.meta?.details?.modId];
+      const fileIds = [info.fileId, info.ids?.fileId, info.meta?.details?.fileId, info.nexus?.fileInfo?.file_id];
+      const idsMatch = (values, expected) => values.every(value =>
+        value === undefined || downloads.positiveId(value) === expected);
+      insist(idsMatch(modIds, original.nexusModId) && idsMatch(fileIds, original.nexusFileId),
+        'TRACKED_ORIGINAL_IDENTITY_MISMATCH');
+    }
+    return projected;
   };
   const pinned = projection();
   insist(pinned.state === 'finished' && !pinned.ambiguous && pinned.gameId === args.gameId, 'DOWNLOAD_NOT_SINGLE_GAME');
   insist(typeof pinned.localPath === 'string', 'DOWNLOAD_PATH_MISSING');
+  if (original) {
+    insist(!/[\x00-\x1f\x7f]/.test(pinned.localPath)
+      && /^[^ .<>:"/\\|?*\x00-\x1f][^<>:"/\\|?*\x00-\x1f]{0,192}\.(?:zip|7z|rar)$/i.test(pinned.localPath)
+      && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$)/i.test(pinned.localPath),
+    'TRACKED_ORIGINAL_ARCHIVE_NAME_UNSUPPORTED');
+  }
   const recordPin = JSON.stringify(pinned);
   const verifyRecord = () => insist(JSON.stringify(projection()) === recordPin, 'DOWNLOAD_RECORD_CHANGED');
   const file = path.resolve(args.downloadPath, pinned.localPath);
@@ -178,18 +212,38 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
     const before = await handle.stat({ bigint: true });
     insist(before.isFile() && before.size === BigInt(args.size), 'PACKAGE_PIN_MISMATCH');
     const stamp = fileStamp(before);
+    if (original) {
+      insist(before.nlink === 1n && before.ino > 0n, 'TRACKED_ORIGINAL_ARCHIVE_ALIAS');
+      original.filesystemId = before.dev + ':' + before.ino;
+      original.generationSHA256 = crypto.createHash('sha256').update(stamp).digest('hex');
+      const header = Buffer.alloc(8);
+      const {bytesRead} = await handle.read(header, 0, header.length, 0);
+      const starts = hex => header.subarray(0,bytesRead).indexOf(Buffer.from(hex,'hex')) === 0;
+      const extension = path.extname(pinned.localPath).toLowerCase();
+      if (extension === '.zip' && starts('504b0304')) original.format = 'zip';
+      if (extension === '.7z' && starts('377abcaf271c')) original.format = '7z';
+      if (extension === '.rar' && starts('526172211a0700')) original.format = 'rar4';
+      if (extension === '.rar' && starts('526172211a070100')) original.format = 'rar5';
+      insist(original.format, 'TRACKED_ORIGINAL_ARCHIVE_FORMAT_MISMATCH');
+    }
     // Pin the descriptor, not a name reopened after stat. Mutation of the tracked
     // record or of the path/file while hashing invalidates this proof.
-    const sha256 = await digest(handle, args.size);
+    const sha256 = await digest(handle, args.size, original);
+    if (original) {
+      original.md5 = original.md5Hasher.digest('hex');
+      insist(pinned.fileMD5 === null || pinned.fileMD5 === original.md5, 'TRACKED_ORIGINAL_MD5_MISMATCH');
+      original.trackedMD5Verified = pinned.fileMD5 !== null;
+    }
     verifyRecord();
     insist(fileStamp(await handle.stat({ bigint: true })) === stamp, 'DOWNLOAD_ARCHIVE_CHANGED');
     const verify = () => {
       verifyRecord();
       try {
+        const current = disk.lstatSync(file, { bigint: true });
         insist(normalized(disk.realpathSync(file)) === normalized(real)
           && normalized(disk.realpathSync(args.downloadPath)) === normalized(root)
-          && !disk.lstatSync(file).isSymbolicLink()
-          && fileStamp(disk.statSync(file, { bigint: true })) === stamp, 'DOWNLOAD_ARCHIVE_CHANGED');
+          && current.isFile() && fileStamp(current) === stamp
+          && (!original || current.nlink === 1n), 'DOWNLOAD_ARCHIVE_CHANGED');
       } catch { throw Error('DOWNLOAD_ARCHIVE_CHANGED'); }
     };
     verify();
@@ -583,6 +637,28 @@ function createOperations(api, actions, selectors, options = {}) {
       });
       return { deploymentPromiseResolved: true };
     }),
+    read_tracked_nexus_original: async (args, signal) => {
+      insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
+      insist(args.gameId === 'cyberpunk2077'
+        && /^[A-Za-z0-9_-]{1,128}$/.test(args.downloadId || '')
+        && [args.nexusModId,args.nexusFileId,args.size].every(value => Number.isSafeInteger(value) && value > 0)
+        && args.size <= 16 * 1024 ** 3 && /^[a-f0-9]{64}$/.test(args.sha256 || ''),
+      'TRACKED_ORIGINAL_INVALID_TARGET');
+      const checkReadContext = () => assertContext(api, selectors, args, () => {});
+      checkReadContext();
+      const original = {nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,signal,
+        md5Hasher:crypto.createHash('md5')};
+      const verify = await archive(api,args,args.downloadId,selectors,catalog,false,original);
+      checkReadContext();
+      verify();
+      insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
+      return {gameId:args.gameId,profileId:args.profileId,downloadId:args.downloadId,
+        nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,size:args.size,sha256:args.sha256,
+        format:original.format,md5:original.md5,trackedMD5Verified:original.trackedMD5Verified,
+        archiveFilesystemId:original.filesystemId,archiveGenerationSHA256:original.generationSHA256,
+        archiveSha256Verified:true,archivePayloadVerified:false,nativeEffects:false,
+        installSupported:false};
+    },
     download_nexus: args => mutate('download_nexus', args, async (effect, beforeCompletion) => {
       const before = flags(args);
       const installedRecords = () => JSON.stringify(Object.entries(api.getState().persistent?.mods?.[args.gameId] || {})

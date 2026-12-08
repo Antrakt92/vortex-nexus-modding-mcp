@@ -169,9 +169,9 @@ function register(server, api, options = {}) {
     admitLocalInstallHost: admitLocalInstallHost });
   const id = z.string().min(1).max(200);
   const read = { gameId: id.optional(), limit: z.number().int().min(1).max(500).default(100) };
-  const write = { gameId: id, profileId: id, requestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/),
-    gamePath: id, stagingPath: id, downloadPath: id,
+  const contextPins = { gameId: id, profileId: id, gamePath: id, stagingPath: id, downloadPath: id,
     filesystemIds: z.strictObject({ gamePath: id, stagingPath: id, downloadPath: id }) };
+  const write = { ...contextPins, requestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/) };
   const pins = { size: z.number().int().positive(), sha256: z.string().regex(/^[a-f0-9]{64}$/) };
   const milliseconds = z.number().int().nonnegative();
   const diagnosticsSchema = z.strictObject({ schema:z.literal('install-diagnostics/1'),
@@ -279,6 +279,9 @@ function register(server, api, options = {}) {
     },false,
     'Read the exact finished single-game Nexus download, check registered consumers and hash its archive. Returns the exact archive path, identity pins and the maximum requestId length that fits the Windows retained path. Results describe this observation only.');
   const retirementPath=z.string().min(1).max(MAX_RETIREMENT_PATH_LENGTH);
+  add('read_tracked_nexus_original',{...contextPins,...retirementTarget,...pins,
+    size:pins.size.max(16 * 1024 ** 3)},operations.read_tracked_nexus_original,false,
+    'Verify the exact finished Cyberpunk Nexus download against caller-supplied size and SHA-256. Checks ZIP, 7z or RAR header and tracked identity without extraction, payload proof or installation permission.');
   add('retire_download',{...write,...retirementTarget,...pins,archivePath:retirementPath,downloadPath:retirementPath,
     archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
     'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');
