@@ -1108,7 +1108,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/guard.cjs",
-      "sha256_lf": "a73a1ad856716a3f160a9b0919f560bf546ff67b212a441240520e41a1039238"
+      "sha256_lf": "13a6bfc6c8ee84a053cd07f6d152a0a9f8bae62c8d777be44de2c9317d74bdf5"
     },
     {
       "path": "tools/modding/vortex-agent/helper-source-proof.cjs",
@@ -3560,7 +3560,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-original-read.test.cjs",
-      "sha256_lf": "4966b187a2a1cd4cedf4a226d1cd968f5fec3cb5b7271330ccb76a7dbd7fb170"
+      "sha256_lf": "6137cd375c7aa19bbaa116f7779a85fdfde617d3ef72ca2d30256000de7bd5f5"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-preferences.cjs",

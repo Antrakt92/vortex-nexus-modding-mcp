@@ -166,7 +166,10 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
     const projected = { state: record?.state, localPath: record?.localPath, ...resolved };
     if (original) {
       const info = record?.modInfo, nexusIds = info?.nexus?.ids;
+      const collectionFields = ['collectionId', 'collectionSlug', 'revisionId', 'revisionNumber'];
       insist(info?.source === 'nexus' && nexusIds?.gameId === 'cyberpunk2077'
+        && (nexusIds.type === undefined || nexusIds.type === 0)
+        && collectionFields.every(field => info[field] === undefined && nexusIds[field] === undefined)
         && downloads.positiveId(nexusIds.modId) === original.nexusModId
         && downloads.positiveId(nexusIds.fileId) === original.nexusFileId
         && projected.complete && !projected.ambiguous && projected.games.length === 1
@@ -179,10 +182,12 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
       projected.fileMD5 = md5?.toLowerCase() ?? null;
       // These additional IDs are consumed by the native installer. Contradictions
       // must not be hidden by the simpler download lookup projection.
-      for (const [key, expected] of [['modId', original.nexusModId], ['fileId', original.nexusFileId]]) {
-        insist([info?.ids?.[key], info?.meta?.details?.[key]].every(value =>
-          value == null || downloads.positiveId(value) === expected), 'TRACKED_ORIGINAL_IDENTITY_MISMATCH');
-      }
+      const modIds = [info.modId, info.ids?.modId, info.meta?.details?.modId];
+      const fileIds = [info.fileId, info.ids?.fileId, info.meta?.details?.fileId, info.nexus?.fileInfo?.file_id];
+      const idsMatch = (values, expected) => values.every(value =>
+        value === undefined || downloads.positiveId(value) === expected);
+      insist(idsMatch(modIds, original.nexusModId) && idsMatch(fileIds, original.nexusFileId),
+        'TRACKED_ORIGINAL_IDENTITY_MISMATCH');
     }
     return projected;
   };
