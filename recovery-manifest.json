@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "416baf248fa2c2aef3cfbdca3cc1883464108ec2bde0b18a0890019159901b64"
+      "sha256_lf": "26cc6b381beb7f2db45229d986c2b3832bfa41fa701a7099583390786ca2ed9f"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -1756,11 +1756,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-side-by-side-registration.json",
-      "sha256_lf": "27094ebf315403969e2b9ae38f4340e2eab589f96572ba540c97c474d0a1a906"
+      "sha256_lf": "a07239c468f0321023102f631bb8e78e323420787fe61b4016e2f1dcc81912c5"
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-side-by-side-registration.patch",
-      "sha256_lf": "d9c4580098a968b486912d9a50eeab1af16d8a8ed492dbc36e9430b7e64c2590"
+      "sha256_lf": "486668b2a7652ebcea27f143ea08e186128ccd247492de467ababc27ddf47763"
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.9.1/activation-join.json",
@@ -3108,7 +3108,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-side-by-side-registration.test.mjs",
-      "sha256_lf": "e78253b74baedaace5e3105e6721bf627269a80c0bd4994af2ace929098856a9"
+      "sha256_lf": "6aa2c570652143b0eb2aea3744764529534ad71762c29771eccdf5776a361eb7"
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-side-by-side-selection.cjs",

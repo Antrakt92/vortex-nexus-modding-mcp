@@ -356,11 +356,25 @@ reconciliation. EOF closes the handles and does not create a release receipt
 or remove the destination. Retrying the same operation ID cannot acquire
 another destination.
 
-An agent-facing installation tool still needs a source-admitted production
-renderer entrypoint and a witness tied to that host's actual persistence.
-The fixture controller supplies the registration witness only after an exact
-native observation. That private controller's ability to supply a witness is
-not authorization to attach it to the ordinary Vortex instance.
+The internal renderer command dispatches one registration and returns a receipt
+only after reading both records and verifying that existing records, profiles and
+other state are preserved. The receipt binds the request and retained custody
+receipt, and records that persistence still needs verification. The companion
+readback distinguishes an absent pair, an exact disabled registration and a
+conflict, including a partial pair. The isolated fixture runs that readback
+again after normal restart and hydration.
+
+An agent-facing installation tool still needs a source-admitted transport to
+that internal command on the ordinary host, a durable persistence witness and
+a freshly checked deployment guard. The isolated fixture supplies and verifies
+these inputs within its sealed scope.
+
+The direct registration route verifies the files from the original archive.
+For collection members with local deltas, the maintained route is the
+[reviewed private collection workflow](STOCK-LOCAL-INSTALL.md#preserve-an-installed-owner-while-testing-a-new-patch-variant).
+It binds the canonical downloads and reviewed patch results to the collection's
+install specification. Run the patch-readiness check on the staged root before
+Start. Collection Start can enable dependencies in its target profile.
 
 ### Publication and settlement
 

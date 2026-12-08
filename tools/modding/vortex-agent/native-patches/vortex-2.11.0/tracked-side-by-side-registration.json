@@ -1,14 +1,14 @@
 {
   "schema": "native-source-patch/1",
   "upstreamCommit": "9c785f8ae3741def2421d6a1ed66cf52b1035414",
-  "patchSHA256": "d9c4580098a968b486912d9a50eeab1af16d8a8ed492dbc36e9430b7e64c2590",
+  "patchSHA256": "486668b2a7652ebcea27f143ea08e186128ccd247492de467ababc27ddf47763",
   "preparedOnly": true,
   "nativeAcceptanceVerified": false,
   "files": [
     {
       "upstreamPath": "src/renderer/src/reducers/index.ts",
       "inputSHA256": "04b9cc92bb2848371a788d8e5dcaa292097ca7e758641d553aae225c38486e59",
-      "outputSHA256": "69a3fd05a0e9a4f849531f465e8ac8daee600bae7aca23785dcc3599fe2db714"
+      "outputSHA256": "f46f1199eec8e60dc5dfe3370dae411babdfdcc3188d5c0d75705a5153283ca4"
     }
   ]
 }

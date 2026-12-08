@@ -83,6 +83,7 @@ function implementation() {
     ${between(collectionResolver, 'export interface ResolvedMods', 'export type CollectionModsResolver').replaceAll(/^export /gm, '')}
     ${nativeFinder.slice(nativeFinder.indexOf('export function findModByRef')).replace('export ', '')}
     return {reduce: reducers([], () => {}), prepare: prepareTrackedNexusOwnerRegistrationAction,
+      register: registerTrackedNexusOwnerForCustody, readback: readTrackedNexusOwnerForCustody,
       findModByRef, resolveCollectionMods};
   })`;
   compiled = runInThisContext(stripTypeScriptTypes(program, {mode: 'transform'}), {timeout: 1000})(types);
@@ -116,6 +117,50 @@ function initial() {
     },
   };
 }
+
+sourceTest('renderer command binds one registration receipt and refuses partial or changed state', () => {
+  const {reduce,register}=implementation();
+  const binding={operationId:'op_'+'b'.repeat(32),requestSHA256:'c'.repeat(64),heldReceiptSHA256:'d'.repeat(64)};
+  const makeStore=alter=>{
+    let state=initial();
+    return {getState:()=>state,dispatch:action=>{state=alter(reduce(state,action));}};
+  };
+  const store=makeStore(state=>state);
+  assert.throws(()=>register(store,selection,{...binding,heldReceiptSHA256:'missing'}),/CUSTODY_BINDING/);
+  const receipt=register(store,selection,binding);
+  assert.deepEqual(receipt,{
+    schema:'tracked-owner-renderer-registration/1',...binding,ownerId,downloadId,
+    nexusModId:50,nexusFileId:72,profileId,disabled:true,archiveMarkerMatched:true,
+    protectedStateUnchanged:true,persistenceVerified:false,
+  });
+  assert.throws(()=>register(store,selection,binding),/REGISTRATION_REFUSED/);
+  const partial=makeStore(state=>({
+    ...state,persistent:{...state.persistent,downloads:initial().persistent.downloads},
+  }));
+  assert.throws(()=>register(partial,selection,binding),/REGISTRATION_UNCERTAIN/);
+  const oldOwnerChanged=makeStore(state=>{
+    const mods=state.persistent.mods[gameId];
+    return {...state,persistent:{...state.persistent,mods:{
+      ...state.persistent.mods,[gameId]:{...mods,'Audio Old':{...mods['Audio Old'],state:'installing'}},
+    }}};
+  });
+  assert.throws(()=>register(oldOwnerChanged,selection,binding),/REGISTRATION_UNCERTAIN/);
+});
+
+sourceTest('restart reconciliation distinguishes absent, exact disabled and incomplete tracked records', () => {
+  const {reduce,prepare,readback}=implementation();
+  const before=initial();
+  assert.equal(readback(before,selection).status,'absent');
+  const after=reduce(before,prepare(before,selection));
+  assert.equal(readback(after,selection).status,'registered-disabled');
+  const restored=structuredClone(after);
+  assert.equal(readback(restored,selection).status,'registered-disabled');
+  delete restored.persistent.downloads.files[downloadId].installed;
+  assert.equal(readback(restored,selection).status,'conflict');
+  restored.persistent.downloads.files[downloadId].installed={gameId,modId:ownerId};
+  restored.persistent.profiles[profileId].modState[ownerId]={enabled:true};
+  assert.equal(readback(restored,selection).status,'conflict');
+});
 
 test('registration patch is pinned as source-only', () => {
   assert.equal(hash(patch), manifest.patchSHA256);
