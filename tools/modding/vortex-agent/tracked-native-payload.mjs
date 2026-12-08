@@ -89,8 +89,9 @@ export function parseTrackedPayloadListing(text, format, size, reviewed) {
     const attr = /^([ADHRS_]*)?(?: ([d-][rwxstST-]{9}))?$/.exec(attributes);
     // The pinned ZIP decoder reports these exact labels for ordinary FAT records
     // with permission bits in their external attributes. Require its matching kind.
-    const fatZipEntry = format === 'zip' && row.get('Host OS') === 'FAT'
-      && (attributes === 'XU 81A40000' && folder === '-' || attributes === 'DvXPUM 41A40000' && folder === '+');
+    const fatZipFile = folder === '-' && (attributes === 'XU 81A40000' || attributes === ' 01800000');
+    const fatZipDirectory = folder === '+' && attributes === 'DvXPUM 41A40000';
+    const fatZipEntry = format === 'zip' && row.get('Host OS') === 'FAT' && (fatZipFile || fatZipDirectory);
     require((attr || fatZipEntry) && [undefined, '+', '-'].includes(folder), 'TRACKED_PAYLOAD_ENTRY_REFUSED');
     const directory = attr?.[1]?.includes('D') === true || attr?.[2]?.startsWith('d') === true || folder === '+';
     require(folder !== '-' || !directory, 'TRACKED_PAYLOAD_ENTRY_REFUSED');

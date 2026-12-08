@@ -294,6 +294,9 @@ with ZipFile(argv[1], 'x') as output:
     member.create_system = 0
     member.external_attr = 0x81b60000
     output.writestr(member, b'owned FAT fixture')
+    permission_only = ZipInfo('r6/permissions.reds')
+    permission_only.create_system = 0
+    output.writestr(permission_only, b'owned FAT fixture')
 `;
   execFileSync(process.env.VORTEX_TRACKED_TRANSFER_PYTHON ?? 'python',
     ['-c',generate,archive],{windowsHide:true,timeout:10000});
@@ -301,18 +304,20 @@ with ZipFile(argv[1], 'x') as output:
   const bytes=await fs.readFile(archive);
   const expected={format:'zip',bytes:bytes.length,sha256:sha(bytes)};
   const data=Buffer.from('owned FAT fixture');
-  const members=[{path:'r6/fat.reds',bytes:data.length,sha256:sha(data)}];
+  const members=['r6/fat.reds','r6/permissions.reds'].map(path=>({path,bytes:data.length,sha256:sha(data)}));
   const listing=execFileSync(path.join(decoderDirectory,'7z.exe'),
     ['l','-slt','-bd','--',archive],{cwd,windowsHide:true,timeout:5000}).toString().replaceAll('\r\n','\n');
   assert.match(listing,/^Attributes = XU 81A40000$/m);
   assert.match(listing,/^Attributes = DvXPUM 41A40000$/m);
+  assert.match(listing,/^Attributes =  01800000$/m);
   const proof=await proveTrackedNativePayload(archive,expected,members);
-  assert.deepEqual(proof.files,[{...members[0],crc32:crc32(data).toString(16).padStart(8,'0')}]);
+  assert.deepEqual(proof.files,members.map(member=>({...member,crc32:crc32(data).toString(16).padStart(8,'0')})));
   const {parseTrackedPayloadListing}=await import('./tracked-native-payload.mjs');
   const approved=new Map(members.map(member=>[member.path,member]));
   for (const [before,after] of [
     ['XU 81A40000','vXPUMB 81A40000'],
     ['XU 81A40000','XU A1FF0000'],
+    [' 01800000',' 01800400'],
     ['Host OS = FAT','Host OS = Unix'],
     ['Path = r6\\fat.reds\nFolder = -','Path = r6\\fat.reds\nFolder = +'],
     ['Attributes = XU 81A40000\nEncrypted = -','Attributes = XU 81A40000\nEncrypted = +'],
