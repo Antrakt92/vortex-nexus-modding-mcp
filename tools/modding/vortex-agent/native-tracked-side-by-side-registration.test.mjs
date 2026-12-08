@@ -38,6 +38,7 @@ function implementation() {
   const output = applyExact(input, patch, upstreamPath);
   assert.equal(hash(output), outputSHA256);
   const helper = source('src/renderer/src/util/storeHelper.ts');
+  const collectionResolver = source('src/renderer/src/extensions/collections/util/resolveCollectionMods/resolveCollectionMods.ts');
   assert.equal(hash(helper), 'f54ab78f17df20db0e53f071fc727364d5a66c3380af271933d7203be3d31a28');
   const mods = source('src/renderer/src/extensions/mod_management/reducers/mods.ts');
   assert.equal(hash(mods), '04be7a9dfe39b9ebbc98cbfc35e76d0b6cdec6bb27a1b49f368c719643aa8ee1');
@@ -69,9 +70,20 @@ function implementation() {
       return (state,event) => event.type === 'BATCHING' ? event.payload.reduce(reduce,state) : reduce(state,event);
     }
     function isFuzzyVersion() { return false; }
-    function testModReference(mod, reference) { return mod.attributes?.modId === reference.testModId; }
+    function testModReference(mod, reference) {
+      return reference.testModId !== undefined
+        ? mod.attributes?.modId === reference.testModId
+        : mod.id === reference.id && mod.attributes?.fileMD5 === reference.fileMD5;
+    }
+    function modMatchesInstallSpec(mod, spec) { return !spec.fileList || mod.attributes?.fileList === spec.fileList; }
+    function ruleInstallSpec(rule) { return {fileList: rule.fileList}; }
+    function isDependencyRule(rule) { return rule.type === 'requires' || rule.type === 'recommends'; }
+    function modRuleId(rule) { return JSON.stringify(rule.reference); }
+    function modReferenceTags(mod) { return mod.attributes?.referenceTags ?? []; }
+    ${between(collectionResolver, 'export interface ResolvedMods', 'export type CollectionModsResolver').replaceAll(/^export /gm, '')}
     ${nativeFinder.slice(nativeFinder.indexOf('export function findModByRef')).replace('export ', '')}
-    return {reduce: reducers([], () => {}), prepare: prepareTrackedNexusOwnerRegistrationAction, findModByRef};
+    return {reduce: reducers([], () => {}), prepare: prepareTrackedNexusOwnerRegistrationAction,
+      findModByRef, resolveCollectionMods};
   })`;
   compiled = runInThisContext(stripTypeScriptTypes(program, {mode: 'transform'}), {timeout: 1000})(types);
   return compiled;
@@ -174,6 +186,55 @@ sourceTest('keeps prior candidate order for Vortex references that match several
     assert.equal(findModByRef(loose, after.persistent.mods[gameId]), original['Audio Old']);
     assert.equal(after.persistent.mods[gameId][id].id, id);
   }
+});
+
+sourceTest('refuses to take over an already resolved requires through native id or MD5 hints', () => {
+  const {reduce, prepare, findModByRef} = implementation();
+  for (const hint of [{idHint: ownerId}, {md5Hint: md5}]) {
+    const before = initial();
+    const mods = before.persistent.mods[gameId];
+    const reference = {testModId: 50, ...hint};
+    mods.Collection.rules[0].reference = reference;
+    assert.equal(findModByRef(reference, mods).id, 'Audio Old');
+    assert.equal(findModByRef(reference, {...mods, [ownerId]: {
+      id: ownerId, attributes: {modId: 50, fileMD5: md5},
+    }}).id, ownerId);
+    assert.equal(reduce(before, prepare(before, selection)), before);
+    // An unresolved rule can still be satisfied by the first matching owner.
+    delete mods['Audio Old'].attributes.modId;
+    assert.equal(findModByRef(reference, mods), undefined);
+    assert.equal(reduce(before, prepare(before, selection)).persistent.mods[gameId][ownerId].id, ownerId);
+  }
+});
+
+sourceTest('protects native identity-only consumers of patched and recommended dependencies', () => {
+  const {reduce, prepare, findModByRef} = implementation();
+  for (const type of ['requires','recommends']) {
+    const before = initial();
+    const mods = before.persistent.mods[gameId];
+    const fileList = ['own-patch-source'];
+    const reference = {testModId: 50, md5Hint: md5};
+    mods['Audio Old'].attributes.fileList = fileList;
+    mods.Collection.rules = [{type, reference, fileList}];
+    const withCandidate = {...mods, [ownerId]: {id: ownerId, attributes: {modId: 50, fileMD5: md5}}};
+    assert.equal(findModByRef(reference, withCandidate, undefined, {fileList}).id, 'Audio Old');
+    assert.equal(findModByRef(reference, withCandidate).id, ownerId);
+    assert.equal(reduce(before, prepare(before, selection)), before);
+  }
+});
+
+sourceTest('preserves resolved collection membership when its exact hash would outrank a loose match', () => {
+  const {reduce, prepare, findModByRef, resolveCollectionMods} = implementation();
+  const before = initial();
+  const mods = before.persistent.mods[gameId];
+  const rule = {type: 'requires', reference: {testModId: 50, fileMD5: md5, tag: 'old-tag'}};
+  mods.Collection.rules = [rule];
+  const withCandidate = {...mods, [ownerId]: {id: ownerId, attributes: {modId: 50, fileMD5: md5}}};
+  assert.equal(findModByRef(rule.reference, withCandidate).id, 'Audio Old');
+  assert.equal([...resolveCollectionMods([rule], withCandidate).byRule.values()][0].id, ownerId);
+  assert.equal(reduce(before, prepare(before, selection)), before);
+  mods['Audio Old'].attributes.referenceTags = ['old-tag'];
+  assert.equal(reduce(before, prepare(before, selection)).persistent.mods[gameId][ownerId].id, ownerId);
 });
 
 sourceTest('refuses current renderer profile, target, original and cross-game archive collisions before any partial update', () => {

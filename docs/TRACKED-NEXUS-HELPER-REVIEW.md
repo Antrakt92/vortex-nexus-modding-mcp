@@ -338,3 +338,31 @@ and verifies that a second transfer refuses an occupied destination and
 preserves its contents. This test uses private scratch as the destination.
 The dedicated operation, storage reconciliation and complete isolated Vortex
 installation remain required before exposing an installation tool.
+
+### Publication and settlement
+
+The renderer must reserve a fresh owner while the game/profile context is
+settled. Use the same context to check the selected download, every owner
+claim on that archive and the existing dependency matches. Prepare the durable
+attempt before the first destination-directory creation. Record the reviewed
+payload, the pre-existing active and inactive profile flags, the original
+archive identity and the expected empty destination.
+
+Keep the destination lease through the file readback and renderer dispatch.
+The registration patch takes the exact current Redux root, then adds the owner
+and the archive's installed marker in a single transition. Call it from the
+admitted renderer, after file verification, with no asynchronous gap between
+capturing the root and dispatching. Compare the resulting state and stock
+dependency lookups, including matches for older collections. Registration
+checks the stock matcher both with and without the install spec for existing
+requires and recommends. It also checks collection membership when the
+collection's exact-hash index could take precedence over a prior match.
+An existing match must stay bound to the same owner.
+
+If publication starts and settlement is interrupted, keep the same attempt
+and report three observations for reconciliation: the destination's identity
+and file hashes, the owner record and the installed marker. A duplicate target
+or an indeterminate response never authorizes another copy or an automatic
+directory removal. Qualification needs independent observation after a
+normal restart to verify that both records survive persistence. A successful
+transition does not by itself prove persistence.

@@ -1,14 +1,17 @@
 --- a/src/renderer/src/reducers/index.ts
 +++ b/src/renderer/src/reducers/index.ts
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,10 @@
   * top level reducer. This combines all reducers into one
   */
  
 +import { types as nodeTypes } from "node:util";
++import { resolveCollectionMods } from "../extensions/collections/util/resolveCollectionMods/resolveCollectionMods";
++import { findModByRef } from "../extensions/mod_management/util/findModByRef";
++import { isDependencyRule, ruleInstallSpec } from "../extensions/mod_management/util/testModReference";
  import * as path from "path";
  
  import { unknownToError } from "@vortex/shared";
-@@ -394,11 +395,195 @@
+@@ -394,11 +398,243 @@
    return silentlyRepaired;
  }
  
@@ -178,6 +181,54 @@
 +      modId: nexusModId, fileId: nexusFileId, version, installTime,
 +    },
 +  };
++  const previous = mods[gameId] ?? {};
++  const candidateOnly = { [ownerId]: newOwner };
++  const withCandidate = { ...previous, ...candidateOnly };
++  const ownersInGame = Object.keys(previous).length;
++  let rulesChecked = 0;
++  let matchBudget = 2_000_000;
++  try {
++    for (const owner of Object.values(previous)) {
++      if (owner.rules !== undefined && !Array.isArray(owner.rules)) return state;
++      for (const rule of owner.rules ?? []) {
++        if (++rulesChecked > 10000 || !rule || typeof rule !== "object") return state;
++        if (!isDependencyRule(rule)) continue;
++        if (!rule.reference || typeof rule.reference !== "object") return state;
++        // The collection renderer checks tags and exact hashes ahead of its
++        // fallback finder. A new owner has no tags and can only enter those
++        // indexes through the archive hash.
++        if (owner.type === "collection" && rule.reference.fileMD5 === md5) {
++          matchBudget -= 2 * ownersInGame + 1;
++          if (matchBudget < 0) return state;
++          const ruleOnly = [rule];
++          const oldResolved = resolveCollectionMods(ruleOnly, previous);
++          const newResolved = resolveCollectionMods(ruleOnly, withCandidate);
++          for (const [id, oldMatch] of oldResolved.byRule) {
++            if (newResolved.byRule.get(id) !== oldMatch) return state;
++          }
++        }
++        const spec = ruleInstallSpec(rule);
++        // Collection consumers use both forms. Only repeat the lookup with a
++        // meaningful spec, because empty choices, file lists and patches have
++        // no impact on the stock matcher.
++        const hasSpec = spec.fileList?.length > 0
++          || Object.keys(spec.installerChoices ?? {}).length > 0
++          || Object.keys(spec.patches ?? {}).length > 0;
++        for (const installSpec of hasSpec ? [undefined, spec] : [undefined]) {
++          if (!findModByRef(rule.reference, candidateOnly, undefined, installSpec)) continue;
++          matchBudget -= 2 * ownersInGame + 1;
++          if (matchBudget < 0) return state;
++          const oldMatch = findModByRef(rule.reference, previous, undefined, installSpec);
++          if (oldMatch
++              && findModByRef(rule.reference, withCandidate, undefined, installSpec) !== oldMatch) return state;
++        }
++      }
++    }
++  } catch {
++    // Invalid native reference metadata must leave both records untouched.
++    return state;
++  }
++
 +  // Match the stock mod and download record paths and installed marker. Only the
 +  // final root reaches the store. No profile flag or prior record is modified.
 +  const registered = setSafe(state, ["persistent", "mods", gameId, ownerId], newOwner);

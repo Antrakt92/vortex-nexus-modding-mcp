@@ -271,6 +271,59 @@ test('payload proof invokes the pinned decoder for ZIP, 7z, RAR4 and RAR5 with i
   }
 });
 
+test('pinned ZIP decoder proves FAT entries with external permission bits', {
+  skip: process.platform !== 'win32' || !decoderDirectory,
+}, async t=>{
+  const {proveTrackedNativePayload}=await import('./tracked-native-payload.mjs');
+  const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'vortex-tracked-zip-fat-'));
+  const archive=path.join(cwd,'fat.zip');
+  t.after(async()=>{
+    await fs.unlink(archive).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    await fs.rmdir(cwd);
+  });
+  const generate = `
+from sys import argv
+from zipfile import ZipFile, ZipInfo
+
+with ZipFile(argv[1], 'x') as output:
+    directory = ZipInfo('r6/')
+    directory.create_system = 0
+    directory.external_attr = 0x41ff0010
+    output.writestr(directory, b'')
+    member = ZipInfo('r6/fat.reds')
+    member.create_system = 0
+    member.external_attr = 0x81b60000
+    output.writestr(member, b'owned FAT fixture')
+`;
+  execFileSync(process.env.VORTEX_TRACKED_TRANSFER_PYTHON ?? 'python',
+    ['-c',generate,archive],{windowsHide:true,timeout:10000});
+  const sha=data=>createHash('sha256').update(data).digest('hex');
+  const bytes=await fs.readFile(archive);
+  const expected={format:'zip',bytes:bytes.length,sha256:sha(bytes)};
+  const data=Buffer.from('owned FAT fixture');
+  const members=[{path:'r6/fat.reds',bytes:data.length,sha256:sha(data)}];
+  const listing=execFileSync(path.join(decoderDirectory,'7z.exe'),
+    ['l','-slt','-bd','--',archive],{cwd,windowsHide:true,timeout:5000}).toString().replaceAll('\r\n','\n');
+  assert.match(listing,/^Attributes = XU 81A40000$/m);
+  assert.match(listing,/^Attributes = DvXPUM 41A40000$/m);
+  const proof=await proveTrackedNativePayload(archive,expected,members);
+  assert.deepEqual(proof.files,[{...members[0],crc32:crc32(data).toString(16).padStart(8,'0')}]);
+  const {parseTrackedPayloadListing}=await import('./tracked-native-payload.mjs');
+  const approved=new Map(members.map(member=>[member.path,member]));
+  for (const [before,after] of [
+    ['XU 81A40000','vXPUMB 81A40000'],
+    ['XU 81A40000','XU A1FF0000'],
+    ['Host OS = FAT','Host OS = Unix'],
+    ['Path = r6\\fat.reds\nFolder = -','Path = r6\\fat.reds\nFolder = +'],
+    ['Attributes = XU 81A40000\nEncrypted = -','Attributes = XU 81A40000\nEncrypted = +'],
+  ]) {
+    assert.ok(listing.includes(before),before);
+    const modified=listing.replace(before,after);
+    assert.throws(()=>parseTrackedPayloadListing(modified,'zip',expected.bytes,approved),
+      /TRACKED_PAYLOAD_ENTRY_REFUSED/);
+  }
+});
+
 test('listing proof refuses extra members, aliases, split/encrypted entries and installer scripts',async()=>{
   const {parseTrackedPayloadListing}=await import('./tracked-native-payload.mjs');
   const approved=new Map([['a.txt',{bytes:1,sha256:'b'.repeat(64)}]]);

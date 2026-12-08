@@ -84,10 +84,16 @@ export function parseTrackedPayloadListing(text, format, size, reviewed) {
       && ['Symbolic Link','Hard Link','Copy Link','NT Security'].every(key => (row.get(key) ?? '') === ''),
     'TRACKED_PAYLOAD_ENTRY_REFUSED');
     const name = relative(row.get('Path'));
-    const attr = /^([ADHRS_]*)?(?: ([d-][rwxstST-]{9}))?$/.exec(row.get('Attributes') ?? '');
-    require(attr && [undefined, '+', '-'].includes(row.get('Folder')), 'TRACKED_PAYLOAD_ENTRY_REFUSED');
-    const directory = attr[1]?.includes('D') === true || attr[2]?.startsWith('d') === true || row.get('Folder') === '+';
-    require(row.get('Folder') !== '-' || !directory, 'TRACKED_PAYLOAD_ENTRY_REFUSED');
+    const folder = row.get('Folder');
+    const attributes = row.get('Attributes') ?? '';
+    const attr = /^([ADHRS_]*)?(?: ([d-][rwxstST-]{9}))?$/.exec(attributes);
+    // The pinned ZIP decoder reports these exact labels for ordinary FAT records
+    // with permission bits in their external attributes. Require its matching kind.
+    const fatZipEntry = format === 'zip' && row.get('Host OS') === 'FAT'
+      && (attributes === 'XU 81A40000' && folder === '-' || attributes === 'DvXPUM 41A40000' && folder === '+');
+    require((attr || fatZipEntry) && [undefined, '+', '-'].includes(folder), 'TRACKED_PAYLOAD_ENTRY_REFUSED');
+    const directory = attr?.[1]?.includes('D') === true || attr?.[2]?.startsWith('d') === true || folder === '+';
+    require(folder !== '-' || !directory, 'TRACKED_PAYLOAD_ENTRY_REFUSED');
     const key = name.toLowerCase();
     require(!seen.has(key), 'TRACKED_PAYLOAD_PATH_COLLISION');
     seen.set(key, directory);

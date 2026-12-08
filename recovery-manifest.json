@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "389223c8d940b31181944198cf5cab7f3eb420ea133964f1015892bde7f9d5ce"
+      "sha256_lf": "ed6aa50f39979c729ef3745c69641bcff75b2014ca2d29f537a35bc944358821"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -1756,11 +1756,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-side-by-side-registration.json",
-      "sha256_lf": "b3819ebae8187336e109e0dc023d577bff768d2aa37d4d99b5dd02c667a49e7e"
+      "sha256_lf": "27094ebf315403969e2b9ae38f4340e2eab589f96572ba540c97c474d0a1a906"
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-side-by-side-registration.patch",
-      "sha256_lf": "c9b35aa75e6930e8e1cb9772ee3bab53376afd9285d7323690f0fc51eb215219"
+      "sha256_lf": "d9c4580098a968b486912d9a50eeab1af16d8a8ed492dbc36e9430b7e64c2590"
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.9.1/activation-join.json",
@@ -3100,7 +3100,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-rar-fixture.test.mjs",
-      "sha256_lf": "bd34a75eef2ece6548a93ebde6e1d3734122bee9877caa66724ef0bd82e233e6"
+      "sha256_lf": "1e319cbafe14b8395794dd956106a7ff2a55a7a2741b4622b353b19ffb30ea43"
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-request-mapping.test.mjs",
@@ -3108,7 +3108,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-side-by-side-registration.test.mjs",
-      "sha256_lf": "4c12ed7d3d5d109dba89436d33025e714b912f779a96c011540f7771454c2035"
+      "sha256_lf": "e78253b74baedaace5e3105e6721bf627269a80c0bd4994af2ace929098856a9"
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-side-by-side-selection.cjs",
@@ -3540,7 +3540,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-native-payload.mjs",
-      "sha256_lf": "a58eb9575f9d649c60f3a14fa3964de39faacd2112791a067c0e4bebc585e40a"
+      "sha256_lf": "9f6dde435c15121ea7a0a69baa6b7e4afd52c94dbe8cb62162ebcabe8b78dbaf"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-nexus-policy.cjs",
