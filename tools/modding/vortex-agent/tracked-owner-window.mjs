@@ -5,12 +5,13 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { withTrackedNativePayload } from './tracked-native-payload.mjs';
+import { assertTrackedOwnerRoots, assertTrackedArchiveGeneration } from './tracked-owner-host.mjs';
 import { withTrackedOwnerCustody } from './tracked-owner-custody.mjs';
+import { readTrackedStartupProcesses } from './tracked-owner-start.mjs';
 
 const require=(condition,code)=>{if(!condition)throw Error(code);};
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
-const powershellPath=()=>path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
 const stockPath=()=>path.join(process.env.ProgramFiles,'Vortex','Vortex.exe');
 
 async function writeOnce(file,data) {
@@ -20,44 +21,56 @@ async function writeOnce(file,data) {
 }
 
 async function plain(file, maxBytes) {
-  const stat=await fs.lstat(file,{bigint:true});
-  require(stat.isFile() && !stat.isSymbolicLink() && stat.nlink===1n
-    && path.relative(await fs.realpath(file),file)==='' && stat.size<=BigInt(maxBytes),'TRACKED_WINDOW_FILE');
-  return fs.readFile(file);
+  const inspect=async()=>{
+    const stat=await fs.lstat(file,{bigint:true});
+    require(stat.isFile() && !stat.isSymbolicLink() && stat.nlink===1n
+      && path.relative(await fs.realpath(file),file)==='' && stat.size<=BigInt(maxBytes),'TRACKED_WINDOW_FILE');
+    return stat;
+  };
+  const stamp=stat=>[stat.dev,stat.ino,stat.nlink,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
+  const before=await inspect();
+  const handle=await fs.open(file,'r');
+  try {
+    const pin=stamp(before);
+    require(stamp(await handle.stat({bigint:true}))===pin,'TRACKED_WINDOW_FILE_CHANGED');
+    const bytes=Buffer.alloc(Number(before.size));
+    for(let offset=0;offset<bytes.length;){
+      const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset,offset);
+      require(bytesRead>0,'TRACKED_WINDOW_FILE_CHANGED');
+      offset+=bytesRead;
+    }
+    require(stamp(await handle.stat({bigint:true}))===pin && stamp(await inspect())===pin,'TRACKED_WINDOW_FILE_CHANGED');
+    return bytes;
+  } finally { await handle.close(); }
 }
 
-async function waitJSON(file, deadline) {
+async function waitJSON(file, deadline, signal) {
   for (;;) {
     require(Date.now()<deadline,'TRACKED_WINDOW_TIMEOUT');
     try {
       require((await plain(file+'.ready',0)).length===0,'TRACKED_WINDOW_UNSEALED');
-      return JSON.parse(await plain(file,8192));
+      const bytes=await plain(file,8192);
+      signal?.throwIfAborted();
+      return {value:JSON.parse(bytes),sha256:digest(bytes)};
     }
     catch(error) { if(error.code!=='ENOENT')throw error; }
-    await delay(50);
+    await delay(50,undefined,{signal});
   }
 }
 
 const nativePinsScript='import json,sys; from pathlib import Path; print(json.dumps([{"schema":"win-file-id128/1","volumeSerialNumber":str(s.st_dev),"fileId":str(s.st_ino)} for s in (Path(x).stat() for x in sys.argv[1:])]))';
-const processScript=String.raw`
-$ErrorActionPreference='Stop'
-$rows=@(Get-CimInstance Win32_Process -Filter "Name='Vortex.exe' OR Name='Cyberpunk2077.exe' OR Name='REDprelauncher.exe' OR Name='REDlauncher.exe'")
-ConvertTo-Json -Compress -InputObject @($rows | ForEach-Object {
-  [pscustomobject]@{name=$_.Name;pid=$_.ProcessId;parent=$_.ParentProcessId;file=$_.ExecutablePath;
-    generation=(Get-Process -Id $_.ProcessId).StartTime.ToUniversalTime().ToFileTimeUtc().ToString();
-    helper=[bool]($_.CommandLine -match '(?:^|\s)--type=')}
-})
-`;
-
-function assertProcess(plan,start,pid) {
-  const cohort=JSON.parse(execFileSync(powershellPath(),['-NoProfile','-NonInteractive','-Command',processScript],
-    {encoding:'utf8',timeout:8000,windowsHide:true}));
-  require(cohort.length>=2 && cohort.every(row=>row.name==='Vortex.exe' && row.file
-    && row.file.toLowerCase()===plan.exe.toLowerCase()),'TRACKED_WINDOW_COMPETING_PROCESS');
-  const mains=cohort.filter(row=>!row.helper);
+function assertProcess(plan,start,pid,rendererGeneration) {
+  const cohort=readTrackedStartupProcesses();
+  require(cohort.length>=2 && cohort.every(row=>row.name.toLowerCase()==='vortex.exe'
+    && path.relative(plan.exe,row.exe)===''),
+    'TRACKED_WINDOW_COMPETING_PROCESS');
+  const mains=cohort.filter(row=>row.role==='main');
   const renderer=cohort.find(row=>row.pid===pid);
-  require(mains.length===1 && mains[0].pid===start.mainPid && mains[0].generation===start.mainGeneration && renderer?.helper===true
-    && renderer.parent===mains[0].pid,'TRACKED_WINDOW_HOST_CHANGED');
+  require(mains.length===1 && mains[0].pid===start.mainPid && mains[0].generation===start.mainGeneration
+    && mains[0].creationCim===start.mainCreationCim
+    && renderer?.role==='renderer' && renderer.parent===mains[0].pid
+    && (rendererGeneration===undefined || renderer.generation===rendererGeneration),'TRACKED_WINDOW_HOST_CHANGED');
+  return renderer.generation;
 }
 
 /** Approved-launch driver. It always leaves the live lock for independent persisted-state reconciliation. */
@@ -71,6 +84,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
   require(plan.approved===true && plan.exclusiveWindow===true && plan.schema==='tracked-owner-launch/1'
     && plan.appVersion==='2.11.0' && plan.gameId==='cyberpunk2077'
     && typeof plan.profileId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(plan.profileId)
+    && typeof plan.deploymentPending==='boolean'
     && plan.rows.length>0 && plan.rows.length<=8 && plan.rows.every(row=>row.selection.profileId===plan.profileId)
     && new Set(plan.rows.map(row=>row.selection.nexusFileId)).size===plan.rows.length
     && Number.isSafeInteger(plan.deadline) && plan.deadline>Date.now() && plan.deadline-Date.now()<=120000
@@ -88,7 +102,8 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
       && !value.startsWith('.') && !value.endsWith('.');
     require(ordinaryName(fileName) && ordinaryName(ownerId) && !/\.installing$/i.test(ownerId)
       && !targets.has(ownerId.toLowerCase()) && typeof downloadId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(downloadId)
-      && sha(row.requestSHA256) && sha(row.archiveSHA256) && Array.isArray(row.files) && row.files.length>0,
+      && sha(row.requestSHA256) && sha(row.archiveSHA256) && sha(row.archiveGenerationSHA256)
+      && Array.isArray(row.files) && row.files.length>0,
     'TRACKED_WINDOW_PACKAGE');
     targets.add(ownerId.toLowerCase());
   }
@@ -111,50 +126,88 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
   require(start.launchSHA256===launchSHA256 && start.sessionId===plan.sessionId
     && Number.isSafeInteger(start.mainPid) && start.mainPid>0 && /^\d{17,20}$/.test(start.mainGeneration),
   'TRACKED_WINDOW_START_SCOPE');
-  const ready=await waitJSON(path.join(root,'renderer-ready.json'),plan.deadline);
+  const {value:ready}=await waitJSON(path.join(root,'renderer-ready.json'),plan.deadline);
   require(ready.sessionId===plan.sessionId && ready.count===plan.rows.length,'TRACKED_WINDOW_READY_SCOPE');
-  assertProcess(plan,start,ready.pid);
+  const rendererGeneration=assertProcess(plan,start,ready.pid);
+  assertTrackedOwnerRoots(plan);
+  const dialogRoot=path.join(receiptsPath,'native-dialog-control');
+  await fs.mkdir(dialogRoot,{recursive:true});
+  require((await fs.lstat(dialogRoot)).isDirectory() && path.relative(await fs.realpath(dialogRoot),dialogRoot)==='',
+    'TRACKED_WINDOW_RECEIPTS_PATH');
+  const dialogLock=path.join(dialogRoot,'mutation.lock');
   const lock=path.join(receiptsPath,'mutation.lock');
-  await writeOnce(lock,{schema:'tracked-owner-window-lock/1',launchSHA256,sessionId:plan.sessionId,ledger:root});
+  const lockPin={schema:'tracked-owner-window-lock/1',launchSHA256,sessionId:plan.sessionId,ledger:root};
+  await writeOnce(path.join(root,'window-intent.json'),{
+    schema:'tracked-owner-window-intent/1',launchSHA256,sessionId:plan.sessionId,startSHA256,
+    rendererPid:ready.pid,rendererGeneration,ordinaryLock:lock,dialogLock,atUTC:new Date().toISOString(),
+  });
+  // Dialog cancellation takes the control mutex before any ordinary mutation.
+  // Retain both ledgers until the same window is independently reconciled.
+  await writeOnce(dialogLock,{...lockPin,lane:'native-dialog'});
+  try {
+    await writeOnce(lock,{...lockPin,lane:'ordinary'});
+  } catch (error) {
+    await writeOnce(path.join(root,'window-lock-held.json'),{
+      schema:'tracked-owner-window-lock-held/1',launchSHA256,sessionId:plan.sessionId,
+      dialogLock,ordinaryLock:lock,ordinaryLane:error.code==='EEXIST'?'busy':'uncertain',
+      dispatchAttempted:false,inspectBeforeRetry:true,
+    });
+    throw error;
+  }
+  for(const name of ['unresolved.json','native-dialog-control/unresolved.json']){
+    require(!await fs.lstat(path.join(receiptsPath,name)).then(()=>true,error=>{
+      if(error.code==='ENOENT')return false;
+      throw error;
+    }),'TRACKED_WINDOW_UNRESOLVED');
+  }
   const results=[];
   for(const [index,row] of plan.rows.entries()){
-    assertProcess(plan,start,ready.pid);
+    assertProcess(plan,start,ready.pid,rendererGeneration);
+    assertTrackedOwnerRoots(plan);
     require(Date.now()<plan.deadline,'TRACKED_WINDOW_TIMEOUT');
     const archive=path.join(plan.downloads,row.selection.fileName);
+    assertTrackedArchiveGeneration(archive,row.archiveGenerationSHA256);
     const operationId='op_'+randomBytes(16).toString('hex');
     const result=await withTrackedNativePayload(archive,{
       bytes:row.selection.size,sha256:row.archiveSHA256,format:row.format,
     },row.files,async ({sourceRoot,files})=>{
       const [sourceIdentity,parentIdentity]=JSON.parse(execFileSync(plan.python,
-        ['-B','-c',nativePinsScript,sourceRoot,plan.stage],{windowsHide:true,timeout:8000}));
+        ['-I','-S','-B','-c',nativePinsScript,sourceRoot,plan.stage],
+        {windowsHide:true,timeout:8000,env:{SystemRoot:process.env.SystemRoot}}));
+      assertTrackedOwnerRoots(plan);
+      assertTrackedArchiveGeneration(archive,row.archiveGenerationSHA256);
       const requestSHA256=row.requestSHA256;
       return withTrackedOwnerCustody(plan.python,root,{
         schema:'tracked-owner-custody/1',operationId,requestSHA256,
         sourceRoot,sourceIdentity,destinationParent:plan.stage,parentIdentity,ownerId:row.selection.ownerId,
         files:files.map(({sourceRelative,path,bytes,sha256})=>({sourceRelative,path,bytes,sha256})),
-      },async held=>{
-        assertProcess(plan,start,ready.pid);
-        const heldReceiptSHA256=digest(await plain(path.join(root,operationId+'.held.json'),2*1024*1024));
+      },async (held,signal)=>{
+        assertProcess(plan,start,ready.pid,rendererGeneration);
+        const heldBytes=await plain(path.join(root,operationId+'.held.json'),2*1024*1024);
+        const heldReceiptSHA256=digest(heldBytes);
+        require(JSON.stringify(JSON.parse(heldBytes))===JSON.stringify(held),'TRACKED_WINDOW_HELD_CHANGED');
         require(held.destination.leaf===row.selection.ownerId,'TRACKED_WINDOW_HELD_SCOPE');
         const command=path.join(root,'command-'+index+'.json');
+        signal.throwIfAborted();
         await writeOnce(command,{sessionId:plan.sessionId,index,operationId,requestSHA256,heldReceiptSHA256});
+        signal.throwIfAborted();
         const seal=await fs.open(command+'.ready','wx');
         try { await seal.sync(); }
         finally { await seal.close(); }
         const witnessPath=path.join(root,operationId+'.renderer.json');
-        const witness=await waitJSON(witnessPath,plan.deadline);
+        const {value:witness,sha256:nativeReceiptSHA256}=await waitJSON(witnessPath,plan.deadline,signal);
         require(witness.schema==='tracked-owner-renderer-registration/1' && witness.operationId===operationId
           && witness.requestSHA256===requestSHA256 && witness.heldReceiptSHA256===heldReceiptSHA256
           && witness.downloadId===row.selection.downloadId && witness.nexusFileId===row.selection.nexusFileId
           && witness.ownerId===row.selection.ownerId && witness.protectedStateUnchanged===true
           && witness.disabled===true && witness.archiveMarkerMatched===true,'TRACKED_WINDOW_RENDERER_WITNESS');
-        return {...witness,nativeReceiptSHA256:digest(await plain(witnessPath,8192))};
-      });
+        return {...witness,nativeReceiptSHA256};
+      },{deadline:plan.deadline});
     });
     results.push({fileId:row.selection.nexusFileId,operationId,terminal:result.terminal});
   }
   const receipt={schema:'tracked-owner-window-dispatched/1',sessionId:plan.sessionId,launchSHA256,results,
-    persistenceVerified:false,retainedMutationLock:lock};
+    persistenceVerified:false,retainedMutationLock:lock,retainedDialogLock:dialogLock};
   await writeOnce(path.join(root,'window-dispatched.json'),receipt);
   return receipt;
 }

@@ -17,6 +17,20 @@ function assertNativePath(value, directory) {
   return stat;
 }
 
+export function assertTrackedOwnerRoots(plan) {
+  for (const [field, key] of [['game','gamePath'],['stage','stagingPath'],['downloads','downloadPath']]) {
+    const stat=assertNativePath(plan[field],true);
+    require(stat.ino>0n && `${stat.dev}:${stat.ino}`===plan.filesystemIds?.[key],
+      'TRACKED_HOST_ROOT_GENERATION_CHANGED');
+  }
+}
+
+export function assertTrackedArchiveGeneration(file,expected) {
+  const stat=assertNativePath(file,false);
+  const stamp=[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
+  require(stat.ino>0n && digest(stamp)===expected,'TRACKED_HOST_ARCHIVE_GENERATION_CHANGED');
+}
+
 function manifestDigest(file) {
   const before=assertNativePath(file,false);
   require(before.size>0n && before.size<=16n*1024n*1024n,'TRACKED_HOST_MANIFEST');
@@ -27,18 +41,22 @@ function manifestDigest(file) {
   return digest(bytes);
 }
 
-export function assertTrackedOwnerHostQuiet(state, profileId) {
+export function assertTrackedOwnerHostQuiet(state, profileId, expectedPending = false) {
   const gameId='cyberpunk2077',profiles=state.settings?.profiles,session=state.session;
   const activities=session?.base?.activity;
   const tools=session?.base?.toolsRunning;
   const pending=state.persistent?.deployment?.needToDeploy;
+  const downloads=state.persistent?.downloads?.files;
   require(profiles?.activeProfileId===profileId && profiles.nextProfileId===profileId
     && state.persistent?.profiles?.[profileId]?.gameId===gameId
     && state.settings?.automation?.deploy===false
-    && pending && pending[gameId]!==true
+    && pending && typeof expectedPending==='boolean'
+    && [true,false,undefined].includes(pending[gameId]) && (pending[gameId]===true)===expectedPending
     && tools && !Array.isArray(tools) && Object.keys(tools).length===0
     && activities && !Array.isArray(activities)
     && Object.values(activities).every(row=>Array.isArray(row)&&row.length===0)
+    && downloads && !Array.isArray(downloads)
+    && Object.values(downloads).every(row=>row && ['finished','failed','paused','redirect'].includes(row.state))
     && session?.collections && session.collections.activeSession===undefined
     && Array.isArray(session?.notifications?.dialogs) && session.notifications.dialogs.length===0,
   'TRACKED_HOST_BUSY_OR_PROFILE_CHANGED');
@@ -61,7 +79,9 @@ export async function runTrackedOwnerHost({launchFile,launchSHA256,actual,getSta
       && same(plan.userData,identity.userData) && same(plan.game,identity.game)
       && same(plan.stage,identity.stage) && same(plan.downloads,identity.downloads),
     'TRACKED_HOST_WRONG_INSTANCE');
-    assertTrackedOwnerHostQuiet(getState(),plan.profileId);
+    require(typeof plan.deploymentPending==='boolean','TRACKED_HOST_LAUNCH_PLAN');
+    assertTrackedOwnerHostQuiet(getState(),plan.profileId,plan.deploymentPending);
+    assertTrackedOwnerRoots(plan);
     require(manifestDigest(path.join(plan.game,'vortex.deployment.json'))===plan.deploymentManifestSHA256,
       'TRACKED_HOST_MANIFEST_CHANGED');
   };
@@ -69,5 +89,6 @@ export async function runTrackedOwnerHost({launchFile,launchSHA256,actual,getSta
     'TRACKED_HOST_LAUNCH_TARGET');
   verifyHost();
   return runTrackedOwnerMailbox({root,stage:plan.stage,downloads:plan.downloads,rows:plan.rows,
-    deadline:plan.deadline,sessionId:plan.sessionId,verifyHost,register,readback});
+    deadline:plan.deadline,sessionId:plan.sessionId,verifyHost,
+    verifyArchive: (file,row)=>assertTrackedArchiveGeneration(file,row.archiveGenerationSHA256),register,readback});
 }

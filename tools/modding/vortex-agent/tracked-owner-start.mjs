@@ -8,16 +8,85 @@ import { setTimeout as delay } from 'node:timers/promises';
 const require=(condition,code)=>{if(!condition)throw Error(code);};
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
-const processes="@(Get-CimInstance Win32_Process -Filter \"Name='Vortex.exe' OR Name='Cyberpunk2077.exe' OR Name='REDprelauncher.exe' OR Name='REDlauncher.exe'\").Count";
+const pid=value=>Number.isSafeInteger(value) && value>0 && value<=0xffffffff;
+const generation=value=>typeof value==='string' && /^[1-9][0-9]{16,18}$/.test(value)
+  && BigInt(value)<=0x7fffffffffffffffn;
+const same=(left,right)=>typeof left==='string' && typeof right==='string' && path.relative(left,right)==='';
+const exact=(value,fields)=>value && !Array.isArray(value) && typeof value==='object'
+  && Object.keys(value).sort().join(',')===fields.slice().sort().join(',');
+function utc(value) {
+  if(typeof value!=='string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,7}Z$/.test(value)) return false;
+  const timestamp=Date.parse(value);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0,23)===value.slice(0,23);
+}
+const processes=String.raw`
+$ErrorActionPreference='Stop'
+$filter="Name='Vortex.exe' OR Name='Cyberpunk2077.exe' OR Name='REDprelauncher.exe' OR Name='REDlauncher.exe' OR Name='7z.exe'"
+$checked=@(Get-CimInstance Win32_Process -ErrorAction Stop -Filter $filter)
+$held=@{}
+try {
+  $rows=@($checked | ForEach-Object {
+    if($_.Name -ieq 'Vortex.exe'){
+      if(-not $_.ExecutablePath -or -not $_.CommandLine){throw 'Incomplete Vortex census'}
+      $item=Get-Process -Id $_.ProcessId -ErrorAction Stop
+      $held[$_.ProcessId]=$item
+      $null=$item.Handle
+      if($item.HasExited -or $item.Path -ine $_.ExecutablePath){throw 'Vortex census identity changed'}
+      $command=$_.CommandLine
+      $role=if($command -match '(?:^|\s)(?:"--type=renderer"|--type=renderer)(?=\s|$)'){'renderer'}
+            elseif($command -match '(?:^|\s)"?--type='){'helper'} else {'main'}
+      [ordered]@{name=$_.Name;pid=[long]$_.ProcessId;parent=[long]$_.ParentProcessId;exe=$item.Path;
+        generation=$item.StartTime.ToUniversalTime().ToFileTimeUtc().ToString();
+        creationCim=$_.CreationDate.ToUniversalTime().ToString('o');role=$role}
+    } else {
+      [ordered]@{name=$_.Name;pid=[long]$_.ProcessId}
+    }
+  })
+  $final=@{}
+  @(Get-CimInstance Win32_Process -ErrorAction Stop -Filter $filter) | ForEach-Object {$final[$_.ProcessId]=$_}
+  if($final.Count -ne $checked.Count){throw 'Process census changed'}
+  foreach($before in $checked){
+    $current=$final[$before.ProcessId]
+    if(-not $current -or $current.Name -ine $before.Name -or $current.CreationDate -ne $before.CreationDate -or
+       $current.ParentProcessId -ne $before.ParentProcessId -or $current.ExecutablePath -ine $before.ExecutablePath -or
+       $current.CommandLine -cne $before.CommandLine -or ($held.ContainsKey($before.ProcessId) -and $held[$before.ProcessId].HasExited)){
+      throw 'Process census identity changed'
+    }
+  }
+  ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{schema='tracked-owner-process-census/1';rows=@($rows)})
+} finally {
+  foreach($item in $held.Values){$item.Dispose()}
+}
+`;
 const powershell=command=>execFileSync(path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
   ['-NoProfile','-NonInteractive','-Command',command],
   {encoding:'utf8',timeout:8000,windowsHide:true}).trim();
 
-async function observe(file, maxBytes) {
+async function observe(file, maxBytes, pinnedGeneration) {
   const stat=await fs.lstat(file,{bigint:true});
   require(stat.isFile() && !stat.isSymbolicLink() && stat.nlink===1n
-    && path.relative(await fs.realpath(file),file)==='' && stat.size<=BigInt(maxBytes),'TRACKED_START_FILE');
-  return fs.readFile(file);
+    && same(await fs.realpath(file),file) && stat.size>0n && stat.size<=BigInt(maxBytes),'TRACKED_START_FILE');
+  const expected=s=>[s.dev,s.ino,s.size,s.nlink,s.mtimeNs,s.birthtimeNs].join(':');
+  if(pinnedGeneration!==undefined) require([stat.dev,stat.ino,stat.birthtimeNs,stat.ctimeNs].join(':')===pinnedGeneration,
+    'TRACKED_START_LOCK_GENERATION_CHANGED');
+  const fd=await fs.open(file,'r');
+  try {
+    const opened=await fd.stat({bigint:true});
+    require(expected(opened)===expected(stat),'TRACKED_START_FILE_CHANGED');
+    const bytes=Buffer.alloc(Number(stat.size));
+    let offset=0;
+    while (offset<bytes.length) {
+      const {bytesRead}=await fd.read(bytes,offset,bytes.length-offset,offset);
+      require(bytesRead>0,'TRACKED_START_FILE_CHANGED');
+      offset+=bytesRead;
+    }
+    const finished=await fd.stat({bigint:true});
+    const after=await fs.lstat(file,{bigint:true});
+    require(expected(finished)===expected(opened) && finished.ctimeNs===opened.ctimeNs
+      && expected(after)===expected(stat) && after.ctimeNs===stat.ctimeNs && !after.isSymbolicLink()
+      && same(await fs.realpath(file),file),'TRACKED_START_FILE_CHANGED');
+    return bytes;
+  } finally { await fd.close(); }
 }
 
 async function writeOnce(file,data) {
@@ -26,80 +95,317 @@ async function writeOnce(file,data) {
   finally { await out.close(); }
 }
 
-async function start(launchFile,launchSHA256,closeSHA256) {
+export function parseTrackedStartupCensus(output) {
+  const census=JSON.parse(output);
+  require(exact(census,['schema','rows']) && census.schema==='tracked-owner-process-census/1'
+    && Array.isArray(census.rows) && census.rows.length<=512,'TRACKED_START_CENSUS');
+  const seen=new Set();
+  for(const row of census.rows){
+    require(row && typeof row.name==='string' && pid(row.pid) && !seen.has(row.pid),'TRACKED_START_CENSUS');
+    seen.add(row.pid);
+    if(row.name.toLowerCase()==='vortex.exe'){
+      require(exact(row,['name','pid','parent','exe','generation','creationCim','role'])
+        && pid(row.parent) && path.win32.isAbsolute(row.exe) && generation(row.generation)
+        && utc(row.creationCim) && ['main','renderer','helper'].includes(row.role),'TRACKED_START_CENSUS');
+    } else {
+      require(exact(row,['name','pid']) && ['cyberpunk2077.exe','redprelauncher.exe','redlauncher.exe','7z.exe']
+        .includes(row.name.toLowerCase()),'TRACKED_START_CENSUS');
+    }
+  }
+  return census.rows;
+}
+
+export function readTrackedStartupProcesses() {
+  return parseTrackedStartupCensus(powershell(processes));
+}
+
+const closeFields=['beforeNativeSHA256','retainedBundleSHA256','rootReviewSHA256','hostSHA256',
+  'mode','priorMainPid','priorMainCreationTime'];
+const intentFields=['schema',...closeFields,'atUTC','logOffset','logPrefixTailSHA256','windows',
+  'queueReaderSHA256','hostExeSHA256','hostAsarSHA256'];
+const resultFields=['schema',...closeFields,'observedAtUTC','allVortexProcessesExited','forceUsed'];
+const bindingFields=['schema','role','sessionId','launchSHA256','closeIntentSHA256','closeDispatchSHA256','closeResultSHA256'];
+const lifecyclePlan=(plan,launchSHA256,role,ledger)=>({
+  sessionId:plan.sessionId,launchSHA256,role,ledger,runtimeWorkspace:plan.runtimeWorkspace,
+});
+
+export function validateTrackedOwnerClose({binding,intent,dispatch,result,review,expected,now=Date.now()}) {
+  const restore=expected.role==='candidate-to-stock';
+  require((restore||expected.role==='stock-to-candidate')
+    && exact(binding,restore?[...bindingFields,'startSHA256','windowSHA256','lockSHA256','dialogLockSHA256']:bindingFields)
+    && binding.schema==='tracked-owner-close-binding/1' && binding.role===expected.role
+    && binding.sessionId===expected.sessionId && /^[a-f0-9]{32}$/.test(binding.sessionId)
+    && binding.launchSHA256===expected.launchSHA256
+    && [binding.launchSHA256,binding.closeIntentSHA256,binding.closeDispatchSHA256,binding.closeResultSHA256].every(sha)
+    && (!restore || [binding.startSHA256,binding.windowSHA256,binding.lockSHA256,binding.dialogLockSHA256].every(sha)
+      && binding.startSHA256===expected.startSHA256),
+  'TRACKED_START_CLOSE_BINDING');
+  require(exact(intent,intentFields) && intent.schema==='vortex-private-driver-restart-close-intent/1'
+    && exact(dispatch,['posted','atUTC','forceUsed'])
+    && exact(result,resultFields) && result.schema==='vortex-private-driver-restart-close-result/1'
+    && closeFields.every(key=>intent[key]===result[key])
+    && closeFields.filter(key=>key.endsWith('SHA256')).every(key=>sha(result[key]))
+    && [intent.queueReaderSHA256,intent.hostExeSHA256,intent.hostAsarSHA256].every(sha)
+    && intent.mode==='reviewed-native-normal-close' && pid(intent.priorMainPid)
+    && generation(intent.priorMainCreationTime)
+    && (!restore || intent.priorMainPid===expected.priorMainPid && intent.priorMainCreationTime===expected.priorMainGeneration)
+    && intent.hostExeSHA256===expected.priorExeSHA256 && intent.hostAsarSHA256===expected.priorAppAsarSHA256
+    && Number.isSafeInteger(intent.logOffset) && intent.logOffset>0
+    && typeof intent.logPrefixTailSHA256==='string' && /^[a-fA-F0-9]{64}$/.test(intent.logPrefixTailSHA256)
+    && Array.isArray(intent.windows) && intent.windows.length>0 && intent.windows.length<=128
+    && intent.windows.every(value=>Number.isSafeInteger(value)&&value>0)
+    && new Set(intent.windows).size===intent.windows.length
+    && Number.isSafeInteger(dispatch.posted) && dispatch.posted>0 && dispatch.posted<=intent.windows.length
+    && result.allVortexProcessesExited===true && result.forceUsed===false && dispatch.forceUsed===false
+    && [intent.atUTC,dispatch.atUTC,result.observedAtUTC].every(utc)
+    && Date.parse(intent.atUTC)<=Date.parse(dispatch.atUTC) && Date.parse(dispatch.atUTC)<=Date.parse(result.observedAtUTC)
+    && Date.parse(result.observedAtUTC)<=now && Date.parse(intent.atUTC)>now-600000,
+  'TRACKED_START_CLOSE_UNVERIFIED');
+  require(review?.schema==='vortex-private-driver-restart-close-review/1'
+    && review.nativeCloseApproved===true && review.restartOnly===true && review.exclusiveWindowConfirmed===true
+    && review.updaterUpgradeAuthorized===false && same(review.runtimeWorkspace,expected.runtimeWorkspace)
+    && review.trackedOwnerSessionId===expected.sessionId && same(review.trackedOwnerLedger,expected.ledger)
+    && review.trackedOwnerLaunchSHA256===expected.launchSHA256 && review.trackedOwnerRole===expected.role
+    && ['beforeNativeSHA256','retainedBundleSHA256','hostSHA256','queueReaderSHA256'].every(key=>review[key]===intent[key])
+    && exact(review.close,['mode','priorMainPid','priorMainCreationTime'])
+    && Object.keys(review.close).every(key=>review.close[key]===intent[key])
+    && utc(review.issuedAtUTC) && utc(review.expiresAtUTC)
+    && Date.parse(review.issuedAtUTC)<=Date.parse(intent.atUTC)
+    && Date.parse(review.expiresAtUTC)>Date.parse(result.observedAtUTC)
+    && Date.parse(review.expiresAtUTC)-Date.parse(review.issuedAtUTC)<=1800000,
+  'TRACKED_START_CLOSE_REVIEW');
+  return result;
+}
+
+async function boundJSON(file,sha256,maxBytes=16384,pinnedGeneration) {
+  const bytes=await observe(file,maxBytes,pinnedGeneration);
+  require(sha(sha256)&&digest(bytes)===sha256,'TRACKED_START_PROOF_CHANGED');
+  return JSON.parse(bytes);
+}
+
+async function readClose(root,binding,baseExpected) {
+  const [intent,dispatch,result]=await Promise.all([
+    boundJSON(path.join(root,'RESTART-CLOSE-INTENT.json'),binding.closeIntentSHA256),
+    boundJSON(path.join(root,'RESTART-CLOSE-DISPATCH.json'),binding.closeDispatchSHA256),
+    boundJSON(path.join(root,'RESTART-CLOSE-RESULT.json'),binding.closeResultSHA256),
+  ]);
+  const review=await boundJSON(path.join(root,'ROOT-RESTART-REVIEW.json'),result.rootReviewSHA256);
+  validateTrackedOwnerClose({binding,intent,dispatch,result,review,expected:baseExpected});
+  return {result,review};
+}
+
+async function readLaunch(launchFile,launchSHA256,closeBindingSHA256) {
   require(process.platform==='win32' && typeof launchFile==='string' && path.resolve(launchFile)===launchFile
-    && sha(launchSHA256) && sha(closeSHA256),'TRACKED_START_INPUT');
-  const bytes=await observe(launchFile,2*1024*1024);
-  require(digest(bytes)===launchSHA256,'TRACKED_START_PLAN_CHANGED');
-  const plan=JSON.parse(bytes);
+    && sha(launchSHA256) && sha(closeBindingSHA256),'TRACKED_START_INPUT');
+  const plan=await boundJSON(launchFile,launchSHA256,2*1024*1024);
   require(plan.approved===true && plan.exclusiveWindow===true && plan.schema==='tracked-owner-launch/1'
     && plan.appVersion==='2.11.0' && plan.gameId==='cyberpunk2077'
     && typeof plan.profileId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(plan.profileId)
     && typeof plan.sessionId==='string' && /^[a-f0-9]{32}$/.test(plan.sessionId)
-    && Number.isSafeInteger(plan.deadline) && plan.deadline>Date.now() && plan.deadline-Date.now()<=120000,
+    && typeof plan.deploymentPending==='boolean'
+    && Number.isSafeInteger(plan.deadline) && Array.isArray(plan.rows) && plan.rows.length>0 && plan.rows.length<=8,
   'TRACKED_START_NOT_APPROVED');
   const root=path.dirname(launchFile);
-  const close=await observe(path.join(root,'close-result.json'),16384);
-  require(digest(close)===closeSHA256,'TRACKED_START_CLOSE_CHANGED');
-  const closed=JSON.parse(close);
-  require(closed.allVortexProcessesExited===true && closed.forceUsed===false
-    && closed.mode==='reviewed-native-normal-close' && Number.isSafeInteger(closed.priorMainPid)
-    && Date.parse(closed.observedAtUTC)<=Date.now() && Date.parse(closed.observedAtUTC)>=Date.now()-600000,
-  'TRACKED_START_CLOSE_UNVERIFIED');
   const ordinaryData=path.join(process.env.APPDATA,'Vortex');
-  require(typeof plan.exe==='string' && plan.exe.toLowerCase()!==path.join(process.env.ProgramFiles,'Vortex','Vortex.exe').toLowerCase()
-    && path.relative(plan.resources,path.join(path.dirname(plan.exe),'resources'))===''
-    && path.relative(plan.userData,ordinaryData)==='' && path.relative(await fs.realpath(ordinaryData),ordinaryData)==='',
+  const stock=path.join(process.env.ProgramFiles,'Vortex');
+  require(typeof plan.exe==='string' && path.resolve(plan.exe)===plan.exe
+    && !same(plan.exe,path.join(stock,'Vortex.exe')) && same(plan.resources,path.join(path.dirname(plan.exe),'resources'))
+    && same(plan.userData,ordinaryData) && same(await fs.realpath(ordinaryData),ordinaryData),
   'TRACKED_START_SCOPE');
   require(typeof plan.runtimeWorkspace==='string' && path.resolve(plan.runtimeWorkspace)===plan.runtimeWorkspace,
     'TRACKED_START_WORKSPACE');
+  require(typeof plan.game==='string' && path.resolve(plan.game)===plan.game
+    && [plan.exeSHA256,plan.appAsarSHA256,plan.deploymentManifestSHA256].every(sha),'TRACKED_START_SCOPE');
   const receipts=path.join(plan.runtimeWorkspace,'local-state','vortex-agent-build','receipts');
-  require(path.relative(await fs.realpath(receipts),receipts)==='','TRACKED_START_RECEIPTS_PATH');
-  for(const name of ['unresolved.json','mutation.lock','native-dialog-control/unresolved.json','native-dialog-control/mutation.lock']){
-    require(!await fs.lstat(path.join(receipts,name)).then(()=>true,error=>{
-      if(error.code==='ENOENT')return false;
-      throw error;
-    }),'TRACKED_START_UNRECONCILED');
+  require(same(await fs.realpath(receipts),receipts),'TRACKED_START_RECEIPTS_PATH');
+  return {plan,root,stock,receipts};
+}
+
+export function trackedOwnerHostEnv(inherited,runtimeWorkspace,candidate) {
+  const env=Object.fromEntries(Object.entries(inherited).filter(([key]) =>
+    !/^(?:ELECTRON_|VORTEX_|NEXUS_VORTEX_|NEXUS_WORKSPACE$)/i.test(key)));
+  env.NEXUS_WORKSPACE=runtimeWorkspace;
+  env.VORTEX_ENABLE_LOGGING='1';
+  if(candidate){
+    env.NEXUS_VORTEX_TRACKED_OWNER_PLAN=candidate.launchFile;
+    env.NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256=candidate.launchSHA256;
   }
+  return env;
+}
+
+async function assertAdapter(plan,expected) {
+  const installed=path.join(plan.userData,'plugins','vortex-agent','index.js');
+  require(sha(expected) && digest(await observe(installed,16*1024*1024))===expected,'TRACKED_START_ADAPTER_CHANGED');
+}
+
+async function assertReceiptPathsAbsent(receipts,names) {
+  for(const name of names){
+    try { await fs.lstat(path.join(receipts,name)); }
+    catch(error) { if(error.code==='ENOENT')continue; throw error; }
+    throw Error('TRACKED_START_UNRECONCILED');
+  }
+}
+
+async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterlocks) {
+  const log=await fs.open(logFile,'wx');
+  let child;
+  try {
+    await recheck();
+    require(readTrackedStartupProcesses().length===0,'TRACKED_START_COMPETING_PROCESS');
+    await checkInterlocks();
+    require(Date.now()<deadline,'TRACKED_START_PROOF_EXPIRED');
+    // Stock takes a separate custom-persistence branch for --user-data, even
+    // for the ordinary path. Preserve the existing default behavior.
+    child=spawn(exe,['--start-minimized'],{env,detached:true,windowsHide:true,stdio:['ignore',log.fd,log.fd]});
+    await new Promise((resolve,reject)=>{
+      child.once('spawn',resolve);
+      child.once('error',reject);
+    });
+  } finally {
+    child?.unref();
+    await log.close();
+  }
+  let observed;
+  while(!observed && Date.now()<deadline && child.exitCode===null && child.signalCode===null){
+    let cohort;
+    try { cohort=readTrackedStartupProcesses(); }
+    catch { await delay(50); continue; }
+    require(cohort.every(row=>same(row.exe,exe)),'TRACKED_START_COMPETING_PROCESS');
+    const mains=cohort.filter(row=>row.role==='main');
+    require(mains.length<=1 && (!mains[0] || mains[0].pid===child.pid),'TRACKED_START_COMPETING_PROCESS');
+    observed=mains[0];
+    if(!observed) await delay(50);
+  }
+  require(observed && Date.now()<deadline && child.exitCode===null && child.signalCode===null,
+    'TRACKED_START_IDENTITY_UNPROVEN');
+  return {mainPid:child.pid,mainGeneration:observed.generation,mainCreationCim:observed.creationCim};
+}
+
+async function start(launchFile,launchSHA256,closeBindingSHA256) {
+  const {plan,root,stock,receipts}=await readLaunch(launchFile,launchSHA256,closeBindingSHA256);
+  const now=Date.now();
+  require(now<plan.deadline && plan.deadline-now<=120000,'TRACKED_START_NOT_APPROVED');
+  const [exe,asar]=await Promise.all([observe(path.join(stock,'Vortex.exe'),512*1024*1024),
+    observe(path.join(stock,'resources','app.asar'),512*1024*1024)]);
+  const closeBinding=await boundJSON(path.join(root,'close-binding.json'),closeBindingSHA256);
+  const stockExeSHA256=digest(exe);
+  const stockAppAsarSHA256=digest(asar);
+  const {result:close}=await readClose(root,closeBinding,{
+    ...lifecyclePlan(plan,launchSHA256,'stock-to-candidate',root),
+    priorExeSHA256:stockExeSHA256,priorAppAsarSHA256:stockAppAsarSHA256,
+  });
+  const lockNames=['unresolved.json','mutation.lock','native-dialog-control/unresolved.json','native-dialog-control/mutation.lock'];
+  await assertReceiptPathsAbsent(receipts,lockNames);
   require(digest(await observe(plan.exe,512*1024*1024))===plan.exeSHA256
     && digest(await observe(path.join(plan.resources,'app.asar'),512*1024*1024))===plan.appAsarSHA256
     && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
   'TRACKED_START_PINS_CHANGED');
-  require(powershell(processes)==='0','TRACKED_START_COMPETING_PROCESS');
-  await writeOnce(path.join(root,'start-intent.json'),{launchSHA256,closeSHA256,sessionId:plan.sessionId});
-  const env={...process.env,NEXUS_WORKSPACE:plan.runtimeWorkspace,NEXUS_VORTEX_TRACKED_OWNER_PLAN:launchFile,
-    NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256:launchSHA256,VORTEX_ENABLE_LOGGING:'1'};
-  for(const key of ['VORTEX_E2E','VORTEX_E2E_HEADLESS','VORTEX_AGENT_NATIVE_FIXTURE','ELECTRON_RUN_AS_NODE',
-    'ELECTRON_USERDATA','ELECTRON_APPDATA','NEXUS_VORTEX_REGISTRATION_PERSISTENCE']) delete env[key];
-  require(powershell(processes)==='0'&&Date.now()<plan.deadline,'TRACKED_START_COMPETING_PROCESS');
-  const log=await fs.open(path.join(root,'host-start.log'),'wx');
-  const child=spawn(plan.exe,['--start-minimized'],{env,detached:true,windowsHide:true,stdio:['ignore',log.fd,log.fd]});
-  const started=new Promise((resolve,reject)=>{
-    child.once('spawn',resolve);
-    child.once('error',reject);
+  await assertAdapter(plan,close.retainedBundleSHA256);
+  require(readTrackedStartupProcesses().length===0,'TRACKED_START_COMPETING_PROCESS');
+  await writeOnce(path.join(root,'start-intent.json'),{launchSHA256,closeBindingSHA256,sessionId:plan.sessionId,
+    previousMainPid:close.priorMainPid,previousMainGeneration:close.priorMainCreationTime});
+  const env=trackedOwnerHostEnv(process.env,plan.runtimeWorkspace,{launchFile,launchSHA256});
+  const observeHost=await launchObservedHost(plan.exe,path.join(root,'host-start.log'),plan.deadline,env,async()=>{
+    await assertAdapter(plan,close.retainedBundleSHA256);
+    await assertReceiptPathsAbsent(receipts,lockNames);
+    require(digest(await observe(plan.exe,512*1024*1024))===plan.exeSHA256
+      && digest(await observe(path.join(plan.resources,'app.asar'),512*1024*1024))===plan.appAsarSHA256
+      && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
+    'TRACKED_START_PINS_CHANGED');
+  },()=>assertReceiptPathsAbsent(receipts,lockNames));
+  const result={launchSHA256,sessionId:plan.sessionId,...observeHost,closeBindingSHA256,stockExeSHA256,stockAppAsarSHA256,
+    retainedBundleSHA256:close.retainedBundleSHA256};
+  await writeOnce(path.join(root,'start-observed.json'),result);
+  return result;
+}
+
+async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchStock=false}={}) {
+  const {plan,root,stock,receipts}=await readLaunch(launchFile,launchSHA256,closeBindingSHA256);
+  const restore=path.join(root,'restore');
+  const binding=await boundJSON(path.join(restore,'close-binding.json'),closeBindingSHA256);
+  const lock=path.join(receipts,'mutation.lock');
+  const dialogLock=path.join(receipts,'native-dialog-control','mutation.lock');
+  const [started,window,ownedLock,ownedDialogLock]=await Promise.all([
+    boundJSON(path.join(root,'start-observed.json'),binding.startSHA256),
+    boundJSON(path.join(root,'window-dispatched.json'),binding.windowSHA256),
+    boundJSON(lock,binding.lockSHA256),
+    boundJSON(dialogLock,binding.dialogLockSHA256),
+  ]);
+  const isOwnLock=(entry,lane)=>exact(entry,['schema','launchSHA256','sessionId','ledger','lane'])
+    && entry.schema==='tracked-owner-window-lock/1' && entry.lane===lane
+    && entry.launchSHA256===launchSHA256 && entry.sessionId===plan.sessionId && same(entry.ledger,root);
+  require(started.launchSHA256===launchSHA256 && started.sessionId===plan.sessionId
+    && pid(started.mainPid) && generation(started.mainGeneration)
+    && sha(started.stockExeSHA256) && sha(started.stockAppAsarSHA256)
+    && window.schema==='tracked-owner-window-dispatched/1' && window.persistenceVerified===false
+    && window.launchSHA256===launchSHA256 && window.sessionId===plan.sessionId
+    && same(window.retainedMutationLock,lock) && same(window.retainedDialogLock,dialogLock)
+    && Array.isArray(window.results) && window.results.length===plan.rows.length
+    && window.results.every((row,index)=>row.fileId===plan.rows[index].selection.nexusFileId
+      && typeof row.operationId==='string' && /^op_[a-f0-9]{32}$/.test(row.operationId)
+      && row.terminal?.phase==='released'
+      && row.terminal.operationId===row.operationId && sha(row.terminal.registrationReceiptSHA256))
+    && new Set(window.results.map(row=>row.operationId)).size===window.results.length
+    && isOwnLock(ownedLock,'ordinary') && isOwnLock(ownedDialogLock,'native-dialog'),
+  'TRACKED_START_RESTORE_SCOPE');
+  const {result:close,review}=await readClose(restore,binding,{
+    ...lifecyclePlan(plan,launchSHA256,'candidate-to-stock',root),
+    startSHA256:binding.startSHA256,priorMainPid:started.mainPid,priorMainGeneration:started.mainGeneration,
+    priorExeSHA256:plan.exeSHA256,priorAppAsarSHA256:plan.appAsarSHA256,
   });
-  started.catch(()=>{});
-  await log.close();
-  await started;
-  const check=`$p=Get-Process -Id ${child.pid} -ErrorAction Stop; ConvertTo-Json -Compress -InputObject @{generation=$p.StartTime.ToUniversalTime().ToFileTimeUtc().ToString();path=$p.Path}`;
-  let observed;
-  try {
-    while(!observed && Date.now()<plan.deadline){
-      try { observed=JSON.parse(powershell(check)); }
-      catch { await delay(50); }
-    }
-    require(observed && path.relative(observed.path,plan.exe)==='' && /^\d{17,20}$/.test(observed.generation),
-      'TRACKED_START_IDENTITY_UNPROVEN');
-    const result={launchSHA256,sessionId:plan.sessionId,mainPid:child.pid,mainGeneration:observed.generation};
-    await writeOnce(path.join(root,'start-observed.json'),result);
-    return result;
-  } finally { child.unref(); }
+  require(review.trackedOwnerStartSHA256===binding.startSHA256
+    && review.trackedOwnerWindowDispatchedSHA256===binding.windowSHA256,'TRACKED_START_RESTORE_SCOPE');
+  const intent=await boundJSON(path.join(root,'window-intent.json'),review.trackedOwnerWindowIntentSHA256);
+  require(intent.schema==='tracked-owner-window-intent/1' && intent.sessionId===plan.sessionId
+    && intent.launchSHA256===launchSHA256 && intent.startSHA256===binding.startSHA256
+    && same(intent.ordinaryLock,lock) && same(intent.dialogLock,dialogLock),'TRACKED_START_RESTORE_SCOPE');
+  require(close.retainedBundleSHA256===started.retainedBundleSHA256,'TRACKED_START_ADAPTER_CHANGED');
+  await assertAdapter(plan,close.retainedBundleSHA256);
+  require(digest(await observe(path.join(stock,'Vortex.exe'),512*1024*1024))===started.stockExeSHA256
+    && digest(await observe(path.join(stock,'resources','app.asar'),512*1024*1024))===started.stockAppAsarSHA256
+    && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
+  'TRACKED_START_RESTORE_PINS_CHANGED');
+  require(review.trackedOwnerOrdinaryLockSHA256===binding.lockSHA256
+    && review.trackedOwnerDialogLockSHA256===binding.dialogLockSHA256
+    && [review.trackedOwnerOrdinaryLockGeneration,review.trackedOwnerDialogLockGeneration]
+      .every(value=>typeof value==='string' && /^\d+:\d+:\d+:\d+$/.test(value)),
+  'TRACKED_START_RESTORE_SCOPE');
+  require(readTrackedStartupProcesses().length===0,'TRACKED_START_COMPETING_PROCESS');
+  const assertRestoreLocks=async()=>{
+    await assertReceiptPathsAbsent(receipts,['unresolved.json','native-dialog-control/unresolved.json']);
+    await Promise.all([boundJSON(lock,binding.lockSHA256,16384,review.trackedOwnerOrdinaryLockGeneration),
+      boundJSON(dialogLock,binding.dialogLockSHA256,16384,review.trackedOwnerDialogLockGeneration)]);
+  };
+  await assertRestoreLocks();
+  const result={schema:'tracked-owner-restore-observation/1',launchSHA256,sessionId:plan.sessionId,
+    previousMainPid:close.priorMainPid,previousMainGeneration:close.priorMainCreationTime,
+    observedAtUTC:new Date().toISOString(),heldLockSHA256:binding.lockSHA256,
+    heldDialogLockSHA256:binding.dialogLockSHA256,stockExecutable:path.join(stock,'Vortex.exe'),
+    persistenceVerified:false,approved:false};
+  if(!launchStock)return result;
+  const deadline=Math.min(Date.now()+30000,Date.parse(close.observedAtUTC)+120000,Date.parse(review.expiresAtUTC));
+  require(Date.now()<deadline,'TRACKED_START_STOCK_PROOF_EXPIRED');
+  await writeOnce(path.join(restore,'stock-start-intent.json'),{...result,closeBindingSHA256,deadline});
+  const env=trackedOwnerHostEnv(process.env,plan.runtimeWorkspace);
+  const observeHost=await launchObservedHost(result.stockExecutable,path.join(restore,'stock-start.log'),deadline,env,async()=>{
+    await assertRestoreLocks();
+    await assertAdapter(plan,close.retainedBundleSHA256);
+    require(digest(await observe(result.stockExecutable,512*1024*1024))===started.stockExeSHA256
+      && digest(await observe(path.join(stock,'resources','app.asar'),512*1024*1024))===started.stockAppAsarSHA256
+      && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
+    'TRACKED_START_RESTORE_PINS_CHANGED');
+  },assertRestoreLocks);
+  const startedStock={...result,schema:'tracked-owner-stock-start-observed/1',closeBindingSHA256,...observeHost};
+  await writeOnce(path.join(restore,'stock-start-observed.json'),startedStock);
+  return startedStock;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [mode,file,launchSHA,closeSHA,...extra]=process.argv.slice(2);
-    require(mode==='--apply' && !extra.length,'Usage: tracked-owner-start.mjs --apply ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_SHA256');
-    console.log(JSON.stringify(await start(file,launchSHA,closeSHA)));
+    require(['--apply','--verify-restore','--restore-stock'].includes(mode) && !extra.length,
+      'Usage: tracked-owner-start.mjs --apply|--verify-restore|--restore-stock ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_BINDING_SHA256');
+    console.log(JSON.stringify(await (mode==='--apply'?start(file,launchSHA,closeSHA)
+      :verifyRestore(file,launchSHA,closeSHA,{launchStock:mode==='--restore-stock'}))));
   } catch(error) { console.error(error.message); process.exitCode=1; }
 }

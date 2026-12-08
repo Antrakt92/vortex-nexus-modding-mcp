@@ -1,11 +1,11 @@
 """Internal fixed stdin/stdout worker for side-by-side file custody on NTFS."""
-import importlib.util
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import types
 
 MAX_PACKET = 2 * 1024 * 1024
 SHA = re.compile(r'[a-f0-9]{64}')
@@ -28,13 +28,11 @@ def keys(row, expected):
 
 
 def load_transfer():
-    source = Path(__file__).absolute().with_name('owned-file-transfer.py')
-    for ancestor in (source, *source.parents):
-        if ancestor.lstat().st_file_attributes & 0x400:
-            raise ValueError('ancestry')
-    spec = importlib.util.spec_from_file_location('tracked_owned_transfer', source)
-    base = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(base)
+    # Supplied as digest-witnessed bytes by the isolated launcher. Do not reopen
+    # the module by pathname after the launcher's read.
+    base = types.ModuleType('tracked_owned_transfer')
+    base.__file__ = TRANSFER_PATH
+    exec(compile(TRANSFER_SOURCE, TRANSFER_PATH, 'exec'), vars(base))
     return base
 
 
@@ -89,7 +87,9 @@ def serve():
     close_attempted = False
     try:
         lease.acquire()
-        output = [lease.transfer(row['sourceRelative'], row['path'], row['bytes'], row['sha256']) for row in files]
+        output = [{'path': row['path'],
+                   **lease.transfer(row['sourceRelative'], row['path'], row['bytes'], row['sha256'])}
+                  for row in files]
         held = {'phase': 'held', 'operationId': request['operationId'], 'requestSHA256': request['requestSHA256'],
                 'destination': lease.destination_observation(), 'files': output}
         journal_once(root / (request['operationId'] + '.held.json'), held)

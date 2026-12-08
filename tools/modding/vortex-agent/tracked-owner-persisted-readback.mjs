@@ -1,0 +1,316 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { isDeepStrictEqual as same } from 'node:util';
+import { validateContext } from './plan-contract.mjs';
+
+const gameId = 'cyberpunk2077';
+const stateSchema = 'sorted-object-keys-arrays-ordered-Date-ISO-v1';
+const emptyRulesSHA256 = createHash('sha256').update('[]').digest('hex');
+const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const positive = value => Number.isSafeInteger(value) && value > 0;
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const name = value => typeof value === 'string' && value.length > 0 && value.length <= 204;
+const hashState = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const need = (condition, code) => { if (!condition) throw Error(code); };
+
+function inventory(rows, key, valid) {
+  need(Array.isArray(rows) && rows.length <= 12000 && rows.every(valid),
+    'TRACKED_READBACK_PROJECTION');
+  const index = new Map(rows.map(row => [key(row),row]));
+  need(index.size === rows.length, 'TRACKED_READBACK_DUPLICATE');
+  return index;
+}
+
+function inspectObservation(value, profileId) {
+  const context = validateContext(value?.context);
+  const state = value.state, raw = state?.raw;
+  need(context.gameId === gameId && context.profileId === profileId
+    && state?.gameId === gameId && state.profileId === profileId
+    && state.nativeEffects === false && state.diskDeploymentVerified === false
+    && raw?.serializationSchema === stateSchema && state.automation?.deploy === false
+    && record(state.otherGames) && Object.values(state.otherGames).every(sha)
+    && Number.isSafeInteger(raw.gameDownloads) && raw.gameDownloads >= 0
+    && sha(value.deploymentManifestSHA256) && sha(value.stateSHA256)
+    && hashState(state) === value.stateSHA256, 'TRACKED_READBACK_OBSERVATION');
+  const mods = inventory(raw.mods,row=>row.id,row=>name(row?.id) && sha(row.ruleHash) && sha(row.recordSHA256));
+  const profiles = inventory(raw.profiles,row=>row.id,row=>name(row?.id) && sha(row.recordSHA256)
+    && record(row.modState));
+  const downloads = inventory(raw.downloads,row=>row.id,row=>name(row?.id) && sha(row.recordSHA256)
+    && Array.isArray(row.recordKeys) && row.recordKeys.every(key=>typeof key === 'string')
+    && new Set(row.recordKeys).size === row.recordKeys.length);
+  const tags = inventory(state.tags,row=>row.id,row=>name(row?.id) && Array.isArray(row.referenceTags));
+  need(profiles.get(profileId)?.gameId === gameId && mods.size === tags.size
+    && [...mods.keys()].every(id=>tags.has(id)), 'TRACKED_READBACK_PROJECTION');
+  return {context,state,mods,profiles,downloads,tags};
+}
+
+function unchanged(before,after,expectedChanges,message) {
+  need([...before.entries()].every(([id,row])=>expectedChanges.has(id) || same(row,after.get(id))),message);
+}
+
+/**
+ * Compare the curated stock readback to a pinned, independently captured baseline.
+ * The caller supplies the observed stock generation and disk proof outside this comparison.
+ * It does not open a database, acquire files, authorize a retry or advance an interlock.
+ */
+export function compareTrackedOwnerPersistedState({plan,before,after,downloadMarkers}) {
+  need(plan?.schema === 'tracked-owner-launch/1' && plan.gameId === gameId && name(plan.profileId)
+    && sha(plan.deploymentManifestSHA256) && Array.isArray(plan.rows) && plan.rows.length >= 1
+    && plan.rows.length <= 8,'TRACKED_READBACK_PLAN');
+  const rows = plan.rows.map(row=>row?.selection);
+  need(rows.every(row=>row?.profileId === plan.profileId && name(row.ownerId) && name(row.downloadId)
+    && positive(row.nexusModId) && positive(row.nexusFileId) && positive(row.size)
+    && typeof row.md5 === 'string' && /^[a-f0-9]{32}$/.test(row.md5)
+    && typeof row.version === 'string' && row.version.length > 0),'TRACKED_READBACK_PLAN');
+  const targetOwners = new Set(rows.map(row=>row.ownerId));
+  const targetDownloads = new Set(rows.map(row=>row.downloadId));
+  const targetPairs = new Set(rows.map(row=>row.nexusModId+':'+row.nexusFileId));
+  need([targetOwners,targetDownloads,targetPairs].every(set=>set.size === rows.length)
+    && new Set(rows.map(row=>row.ownerId.toLowerCase())).size === rows.length,'TRACKED_READBACK_PLAN');
+
+  const initial = inspectObservation(before,plan.profileId);
+  const persisted = inspectObservation(after,plan.profileId);
+  need(same(initial.context,persisted.context) && same(plan.game,initial.context.gamePath)
+    && same(plan.stage,initial.context.stagingPath) && same(plan.downloads,initial.context.downloadPath),
+    'TRACKED_READBACK_CONTEXT_CHANGED');
+  need(before.deploymentManifestSHA256 === plan.deploymentManifestSHA256
+    && after.deploymentManifestSHA256 === plan.deploymentManifestSHA256,'TRACKED_READBACK_DEPLOYMENT_CHANGED');
+  need(same(initial.state.raw.profiles,persisted.state.raw.profiles),'TRACKED_READBACK_PROFILES_CHANGED');
+  need(same(initial.state.otherGames,persisted.state.otherGames)
+    && same(initial.state.automation,persisted.state.automation),'TRACKED_READBACK_PROTECTED_STATE_CHANGED');
+  need(persisted.mods.size === initial.mods.size+rows.length && persisted.tags.size === initial.tags.size+rows.length
+    && persisted.downloads.size === initial.downloads.size
+    && persisted.state.raw.gameDownloads === initial.state.raw.gameDownloads,'TRACKED_READBACK_INVENTORY_CHANGED');
+  unchanged(initial.mods,persisted.mods,targetOwners,'TRACKED_READBACK_OLD_MOD_CHANGED');
+  unchanged(initial.tags,persisted.tags,targetOwners,'TRACKED_READBACK_OLD_TAG_CHANGED');
+  unchanged(initial.downloads,persisted.downloads,targetDownloads,'TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED');
+
+  need(downloadMarkers?.status === 'ok' && downloadMarkers.observationComplete === true
+    && same(downloadMarkers.errors,[]) && downloadMarkers.gameId === gameId
+    && downloadMarkers.context?.profileId === plan.profileId
+    && Object.keys(initial.context).every(key=>same(downloadMarkers.context[key],persisted.context[key])),
+    'TRACKED_READBACK_DOWNLOAD_OBSERVATION');
+  const markers = inventory(downloadMarkers.files,row=>row.nexusModId+':'+row.nexusFileId,
+    row=>positive(row?.nexusModId) && positive(row.nexusFileId));
+  need(markers.size === rows.length,'TRACKED_READBACK_DOWNLOAD_OBSERVATION');
+  const installed = [];
+  for (const row of rows) {
+    const {ownerId,downloadId,nexusModId,nexusFileId,size,md5,version} = row;
+    const owner = persisted.mods.get(ownerId), tag = persisted.tags.get(ownerId);
+    need(!initial.mods.has(ownerId) && !initial.tags.has(ownerId)
+      && ![...initial.mods.values()].some(mod=>mod.id.toLowerCase() === ownerId.toLowerCase()
+        || mod.archiveId === downloadId || Number(mod.attributes?.modId) === nexusModId
+          && Number(mod.attributes?.fileId) === nexusFileId)
+      && owner?.archiveId === downloadId && owner.state === 'installed' && owner.type === ''
+      && owner.installationPath === ownerId && owner.enabled === false
+      && same(owner.attributes,{modId:nexusModId,fileId:nexusFileId,fileMD5:md5,version,source:'nexus',downloadGame:gameId})
+      && same(owner.rules,[]) && owner.ruleHash === emptyRulesSHA256
+      && same(owner.fileOverrides,[]) && owner.fileOverridesSHA256 === emptyRulesSHA256
+      && ![...persisted.profiles.values()].some(profile=>Object.keys(profile.modState)
+        .some(id=>id.toLowerCase() === ownerId.toLowerCase()))
+      && same(tag,{id:ownerId,referenceTag:null,referenceTags:[]}),
+    'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
+    const original = initial.downloads.get(downloadId), settled = persisted.downloads.get(downloadId);
+    const marker = markers.get(nexusModId+':'+nexusFileId);
+    need(original?.state === 'finished' && !original.recordKeys.includes('installed')
+      && settled?.state === 'finished' && settled.recordSHA256 !== original.recordSHA256
+      && same(settled.recordKeys,[...original.recordKeys,'installed'].sort())
+      && marker?.availability === 'finished' && marker.duplicateCandidates === false
+      && same(marker.candidates,[{downloadId,state:'finished',size,installedModId:ownerId}]),
+    'TRACKED_READBACK_ARCHIVE_MARKER_MISMATCH');
+    installed.push({ownerId,downloadId,nexusModId,nexusFileId,enabled:false});
+  }
+  return {schema:'tracked-owner-persisted-readback/1', gameId, profileId:plan.profileId,
+    beforeStateSHA256:before.stateSHA256, afterStateSHA256:after.stateSHA256,
+    deploymentManifestSHA256:after.deploymentManifestSHA256, installed, profilesUnchanged:true,
+    existingModsAndRulesUnchanged:true, otherDownloadsUnchanged:true,
+    selectedDownloadOpaqueFieldsVerified:false, deployedFilesVerified:false, nativeEffects:false};
+}
+
+const MAX_TREE_BYTES = 256 * 1024 ** 2;
+const MAX_TREE_FILES = 4096;
+const MAX_TREE_ENTRIES = 16384;
+const safeComponent = value => /^[\x20-\x7e]{1,255}$/.test(value) && value === value.trim()
+  && !/[~<>:"/\\|?*]/.test(value) && !value.endsWith('.')
+  && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])\s*(?:\.|$)/i.test(value);
+const identitySchema = 'win-file-id128/1';
+const validIdentity = value => record(value) && Object.keys(value).length === 3 && value.schema === identitySchema
+  && typeof value.volumeSerialNumber === 'string' && /^[1-9]\d{0,19}$/.test(value.volumeSerialNumber)
+  && BigInt(value.volumeSerialNumber) < 2n ** 64n && typeof value.fileId === 'string'
+  && /^[1-9]\d{0,38}$/.test(value.fileId) && BigInt(value.fileId) < 2n ** 128n;
+// Node's Windows stat uses the legacy volume DWORD. Compare it only inside
+// the NTFS path scope that the full-width Python observations independently pin.
+const sameNodeIdentity = (stat, pin) => stat.dev === (BigInt(pin.volumeSerialNumber) & 0xffffffffn)
+  && stat.ino === BigInt(pin.fileId);
+const stamp = stat => [stat.dev,stat.ino,stat.nlink,stat.size,stat.birthtimeNs,stat.mtimeNs,stat.ctimeNs].join(':');
+
+async function ordinary(target, directory) {
+  const stat = await fs.lstat(target,{bigint:true});
+  need((directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1n)
+    && !stat.isSymbolicLink() && stat.ino > 0n
+    && path.relative(target,await fs.realpath(target)) === '', 'TRACKED_READBACK_STAGE_PATH');
+  return stat;
+}
+
+async function hashOrdinaryFile(target, stat, maxBytes) {
+  need(stat.size <= BigInt(maxBytes), 'TRACKED_READBACK_STAGE_FILE_LIMIT');
+  const file = await fs.open(target,'r');
+  try {
+    const generation = stamp(stat);
+    need(stamp(await file.stat({bigint:true})) === generation,'TRACKED_READBACK_STAGE_GENERATION');
+    const hash = createHash('sha256');
+    let length = 0;
+    for await (const chunk of file.createReadStream({autoClose:false})) {
+      length += chunk.length;
+      need(BigInt(length) <= stat.size,'TRACKED_READBACK_STAGE_BYTES_CHANGED');
+      hash.update(chunk);
+    }
+    need(BigInt(length) === stat.size && stamp(await file.stat({bigint:true})) === generation
+      && stamp(await ordinary(target,false)) === generation,'TRACKED_READBACK_STAGE_GENERATION');
+    return hash.digest('hex');
+  } finally { await file.close(); }
+}
+
+// Python 3.12+ exposes full-width FILE_ID_INFO on Windows. The pinned
+// executable observes every admitted path and refuses reparse ancestry.
+const nativePinScript = `
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+if os.name != 'nt' or sys.version_info < (3, 12):
+    raise ValueError('Windows file IDs unavailable')
+paths = json.load(sys.stdin)
+cache = {}
+for entry in paths:
+    target = Path(entry)
+    for item in reversed((target, *target.parents)):
+        if item not in cache:
+            observed = item.lstat()
+            if observed.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError('reparse path')
+            cache[item] = observed
+print(json.dumps([{'schema': 'win-file-id128/1', 'volumeSerialNumber': str(cache[Path(target)].st_dev),
+                   'fileId': str(cache[Path(target)].st_ino)} for target in paths]))
+`;
+
+async function nativePins(python, pythonStamp, paths) {
+  need(stamp(await ordinary(python,false)) === pythonStamp,'TRACKED_READBACK_PYTHON_CHANGED');
+  let observed;
+  try {
+    const data = execFileSync(python,['-I','-S','-B','-c',nativePinScript],{
+      input:JSON.stringify(paths),encoding:'utf8',env:{SystemRoot:process.env.SystemRoot},
+      timeout:15000,maxBuffer:4 * 1024 ** 2,windowsHide:true,stdio:['pipe','pipe','pipe'],
+    });
+    observed = JSON.parse(data);
+  } catch { throw Error('TRACKED_READBACK_STAGE_NATIVE_PINS'); }
+  need(stamp(await ordinary(python,false)) === pythonStamp,'TRACKED_READBACK_PYTHON_CHANGED');
+  need(Array.isArray(observed) && observed.length === paths.length && observed.every(validIdentity),
+    'TRACKED_READBACK_STAGE_NATIVE_PINS');
+  return observed;
+}
+
+function prepareStageTree(stage, row, held) {
+  const ownerId = row?.selection?.ownerId, destination = held?.destination;
+  need(name(ownerId) && safeComponent(ownerId) && !ownerId.startsWith('.') && !/\.installing$/i.test(ownerId)
+    && sha(row.requestSHA256) && held?.phase === 'held' && /^op_[a-f0-9]{32}$/.test(held.operationId)
+    && held.requestSHA256 === row.requestSHA256 && destination?.leaf === ownerId
+    && destination.parent === stage && validIdentity(destination.parentIdentity)
+    && validIdentity(destination.directoryIdentity) && Array.isArray(row.files)
+    && row.files.length > 0 && row.files.length <= MAX_TREE_FILES && held.files?.length === row.files.length,
+  'TRACKED_READBACK_STAGE_BINDING');
+  const receipts = inventory(held.files,file=>file.path,file=>typeof file?.path === 'string'
+    && validIdentity(file.destinationIdentity));
+  const nodes = new Map([
+    ['',{path:path.join(stage,ownerId),directory:true,id:destination.directoryIdentity}],
+  ]);
+  const folded = new Map();
+  let bytes = 0;
+  for (const file of row.files) {
+    const parts = typeof file?.path === 'string' && file.path.length <= 512 ? file.path.split('/') : [];
+    need(parts.length > 0 && parts.length <= 32 && parts.every(safeComponent)
+      && Number.isSafeInteger(file.bytes) && file.bytes >= 0 && sha(file.sha256)
+      && (bytes += file.bytes) <= MAX_TREE_BYTES,'TRACKED_READBACK_STAGE_PAYLOAD');
+    const receipt = receipts.get(file.path);
+    need(receipt?.bytes === file.bytes && receipt.sha256 === file.sha256,'TRACKED_READBACK_STAGE_BINDING');
+    for (let count = 1; count <= parts.length; count++) {
+      const local = parts.slice(0,count).join('/'), key = local.toLowerCase(), isFile = count === parts.length;
+      const present = nodes.get(local);
+      need((!folded.has(key) || folded.get(key) === local) && (!present || present.directory && !isFile),
+        'TRACKED_READBACK_STAGE_ALIAS');
+      folded.set(key,local);
+      if (!present) nodes.set(local,{path:path.join(stage,ownerId,...parts.slice(0,count)),directory:!isFile,
+        ...(isFile ? {id:receipt.destinationIdentity,bytes:file.bytes,sha256:file.sha256} : {})});
+      need(nodes.size <= MAX_TREE_ENTRIES,'TRACKED_READBACK_STAGE_LIMIT');
+    }
+  }
+  return {ownerId,nodes,bytes,parentId:destination.parentIdentity};
+}
+
+async function observeStageTree({stage,python,pythonStamp,tree}) {
+  const {ownerId,nodes,parentId} = tree;
+  const entries = [{path:stage,directory:true,id:parentId},...nodes.values()];
+  const paths = entries.map(node=>node.path);
+  const before = await nativePins(python,pythonStamp,paths);
+  for (const [index,node] of entries.entries()) {
+    const stat = await ordinary(node.path,node.directory);
+    need((!node.id || same(before[index],node.id)) && sameNodeIdentity(stat,before[index]),
+      'TRACKED_READBACK_STAGE_GENERATION');
+    node.generation = stamp(stat);
+    if (!node.directory) {
+      need(stat.size === BigInt(node.bytes) && await hashOrdinaryFile(node.path,stat,node.bytes) === node.sha256,
+        'TRACKED_READBACK_STAGE_BYTES_CHANGED');
+    }
+  }
+  let observed = 0;
+  for (const [relative,node] of nodes) {
+    if (!node.directory) continue;
+    const directory = await fs.opendir(node.path);
+    for await (const entry of directory) {
+      const child = nodes.get(relative ? relative+'/'+entry.name : entry.name);
+      need(child && (child.directory ? entry.isDirectory() : entry.isFile()) && ++observed < nodes.size,
+        'TRACKED_READBACK_STAGE_UNEXPECTED_ENTRY');
+    }
+  }
+  need(observed === nodes.size-1,'TRACKED_READBACK_STAGE_UNEXPECTED_ENTRY');
+  const after = await nativePins(python,pythonStamp,paths);
+  for (const [index,node] of entries.entries()) {
+    const stat = await ordinary(node.path,node.directory);
+    need(same(before[index],after[index]) && sameNodeIdentity(stat,after[index]) && stamp(stat) === node.generation,
+      'TRACKED_READBACK_STAGE_GENERATION');
+  }
+  return {ownerId,files:[...nodes.values()].filter(node=>!node.directory).length,bytes:tree.bytes,
+    destinationIdentity:before[1]};
+}
+
+/**
+ * Independently observe the exact disabled payload folders after stock restart.
+ * The caller must bind each held record to the retained ledger bytes and the
+ * corresponding renderer receipt before passing it here. No handles survive
+ * the read and this does not prove that the restarted renderer hydrated.
+ */
+export async function verifyTrackedOwnerPersistedStaging({plan,heldReceipts}) {
+  const {stage,python,pythonSHA256} = plan ?? {};
+  const absolute = value=>typeof value === 'string' && /^[a-z]:\\/i.test(value) && path.resolve(value) === value;
+  need(process.platform === 'win32' && plan?.schema === 'tracked-owner-launch/1' && plan.gameId === gameId
+    && plan.approved === true && plan.exclusiveWindow === true && absolute(stage) && absolute(python)
+    && sha(pythonSHA256) && Array.isArray(plan.rows) && plan.rows.length >= 1 && plan.rows.length <= 8
+    && Array.isArray(heldReceipts) && heldReceipts.length === plan.rows.length,
+  'TRACKED_READBACK_STAGE_PLAN');
+  const byRequest = inventory(heldReceipts,row=>row.requestSHA256,row=>sha(row?.requestSHA256));
+  const trees = plan.rows.map(row=>prepareStageTree(stage,row,byRequest.get(row?.requestSHA256)));
+  need(new Set(trees.map(tree=>tree.ownerId.toLowerCase())).size === trees.length
+    && new Set(heldReceipts.map(row=>row.operationId)).size === trees.length
+    && new Set(plan.rows.map(row=>row.requestSHA256)).size === trees.length,'TRACKED_READBACK_STAGE_BINDING');
+  const stat = await ordinary(python,false);
+  need(await hashOrdinaryFile(python,stat,64 * 1024 ** 2) === pythonSHA256,'TRACKED_READBACK_PYTHON_CHANGED');
+  const pythonStamp = stamp(stat);
+  const owners = [];
+  for (const tree of trees) owners.push(await observeStageTree({stage,python,pythonStamp,tree}));
+  return {schema:'tracked-owner-staging-readback/1',nativeIdentityDomain:identitySchema,
+    nodeVolumeDomain:'win32-volume-dword',owners,stagedPayloadsVerified:true,nativeEffects:false};
+}

@@ -376,7 +376,7 @@ The isolated fixture exercises the host and channel with synthetic user data.
 Run the read-only preflight against the fixed input packet:
 
 ```powershell
-node tools/modding/vortex-agent/tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID
+node tools/modding/vortex-agent/tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID --include-baseline
 ```
 
 Reconcile any shared unresolved operation before scheduling effects. Take a new
@@ -384,7 +384,15 @@ preflight after reconciliation, reserve the lifecycle window, and verify that
 the game and collection queues are idle. Use the existing guarded automation
 command to set automatic deployment to false if the reviewed operation
 requires it. Bind only the checked archives, their identities, explicit
-disabled owner IDs and a fresh deadline in the launch plan.
+disabled owner IDs and a fresh deadline in the launch plan. Copy the observed
+`context.filesystemIds` to `plan.filesystemIds` and each archive's
+`archiveGenerationSHA256` to its row alongside the reviewed byte digest. The
+optional baseline contains the curated state and digest needed for comparison
+after an ordinary restart. Keep it in the private task ledger.
+Bind the observed `deploymentPending` value as well. A pre-existing pending
+flag may be retained with automatic deployment off. Restore auto-deployment
+only once the flag is clear, since stock schedules a deploy when enabling it
+with pending work.
 
 After an independently verified normal close, start the source-pinned alternate
 Vortex application with the same ordinary user data and the exact launch plan
@@ -392,23 +400,45 @@ path and SHA-256 in `NEXUS_VORTEX_TRACKED_OWNER_PLAN` and
 `NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256`. Record the newly observed main PID
 and native generation in its separate start receipt. The host writes an
 exclusive readiness receipt only after checking the actual renderer context.
-The guarded launcher takes the SHA-256 of `close-result.json` in the same
-task directory. It requires the exact stopped host, an empty operation
+The guarded launcher takes the SHA-256 of `close-binding.json` in the same task
+directory. The binding points to `RESTART-CLOSE-INTENT.json`,
+`RESTART-CLOSE-DISPATCH.json` and `RESTART-CLOSE-RESULT.json` from the reviewed
+normal-close helper. Its original `ROOT-RESTART-REVIEW.json` must bind the
+tracked owner session, launch SHA, launch directory and role before shutdown.
+The launcher requires the exact stopped host, an empty operation
 interlock and a verified deployment manifest before launching the alternate
 renderer against ordinary Vortex user data. It does not copy or launch the game.
 
 ```powershell
-node tools/modding/vortex-agent/tracked-owner-start.mjs --apply ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_SHA256
+node tools/modding/vortex-agent/tracked-owner-start.mjs --apply ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_BINDING_SHA256
 node tools/modding/vortex-agent/tracked-owner-window.mjs --apply ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 START_SHA256
 ```
 
-The driver accepts only the files in the exact approved plan and keeps the ordinary
-mutation lock through reconciliation. After any sent command, reconcile the
-original attempt using the rendered owner, download marker and staged bytes.
-An independent normal-close and persistence readback still has to qualify the
-exact ordinary-host workflow, including recognition of this operation's own
-completed lock. The driver deliberately does not clear the lock, toggle
-deployment, start Vortex or issue any activation request.
+The driver accepts only the files in the exact approved plan. It retains both
+the ordinary and native dialog locks through reconciliation. A partial lock
+acquisition has its own receipt. Keep the original attempt if command
+publication, registration or custody release is uncertain.
+
+After a verified normal close of the candidate, place the close binding and
+original helper receipts in the task's `restore` directory. The binding must
+pin the original candidate start, completed window and both owned locks.
+Check the stopped candidate and unchanged stock executable with:
+
+```powershell
+node tools/modding/vortex-agent/tracked-owner-start.mjs --verify-restore ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 RESTORE_BINDING_SHA256
+```
+
+In the authorized restore window, use `--restore-stock` with those same inputs
+to start the pinned ordinary Vortex. It writes one start intent, checks both
+locks again and leaves them in place. The start receipt identifies the process.
+
+After starting the ordinary host, compare the preflight baseline with fresh
+stock readback using `compareTrackedOwnerPersistedState`. Separately verify
+the staged files and the deployed disk state before releasing the two locks.
+The read-only comparison checks the new disabled owners and download markers,
+existing mods and rules, all profiles, unrelated downloads and the pinned
+deployment manifest. A complete run against ordinary user data is still an
+acceptance gate.
 
 The direct registration route verifies the files from the original archive.
 For collection members with local deltas, the maintained route is the

@@ -8,17 +8,19 @@ const require = (condition, code) => { if (!condition) throw Error(code); };
 const digest = value => createHash('sha256').update(value).digest('hex');
 const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
+const maximumMailboxArchiveBytes = 256 * 1024 ** 2;
 const downloadId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const contextKeys = ['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'];
 
 /** Read-only observation. This never approves a renderer or starts file custody. */
-export async function inspectTrackedOwnerWindow(packages, profileId, call = createToolCaller()) {
+export async function inspectTrackedOwnerWindow(packages, profileId, call = createToolCaller(), {includeBaseline=false}={}) {
   require(downloadId(profileId) && Array.isArray(packages) && packages.length >= 1 && packages.length <= 8,
     'TRACKED_WINDOW_SCOPE');
   require(new Set(packages.map(row=>row.downloadId)).size === packages.length
     && new Set(packages.map(row=>row.fileId)).size === packages.length,
     'TRACKED_WINDOW_DUPLICATE');
   for (const row of packages) require(downloadId(row.downloadId) && [row.modId,row.fileId,row.bytes].every(positive)
+    && row.bytes<=maximumMailboxArchiveBytes
     && sha(row.sha256) && sha(row.manifestSHA256) && ['zip','7z','rar4','rar5'].includes(row.format)
     && typeof row.archiveFilename === 'string' && /^[^ .<>:"/\\|?*~\x00-\x1f][^<>:"/\\|?*~\x00-\x1f]{0,192}\.(zip|7z|rar)$/i.test(row.archiveFilename),
   'TRACKED_WINDOW_ORIGINAL');
@@ -30,9 +32,10 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
   const readState=()=>call('read_collection_release_state',scope);
   const manifestPath=path.join(context.gamePath,'vortex.deployment.json');
   const readManifest=async()=>digest(await fs.readFile(manifestPath));
-  const [before,manifest,activity,collection,native]=await Promise.all([
+  const readAutomation=()=>call('read_deployment_automation',scope);
+  const [before,manifest,activity,collection,native,automation]=await Promise.all([
     readState(),readManifest(),call('read_native_host_activity',scope),
-    call('read_collection_health',{}),call('read_native_preflight',{}),
+    call('read_collection_health',{}),call('read_native_preflight',{}),readAutomation(),
   ]);
   const planned=await Promise.all(packages.map(async row=>{
     const proof=await call('read_tracked_nexus_original',{...context,downloadId:row.downloadId,
@@ -51,26 +54,33 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
       manifestSHA256:row.manifestSHA256,expectedEnabled:false,occupied:occupied||present.some(Boolean),
       oldOwners:oldOwners.map(owner=>({modId:owner.id,ruleHash:owner.ruleHash,recordSHA256:owner.recordSHA256}))};
   }));
-  const [after,newManifest,afterHealth]=await Promise.all([readState(),readManifest(),call('health',{})]);
+  const [after,newManifest,afterHealth,afterAutomation]=await Promise.all([readState(),readManifest(),call('health',{}),readAutomation()]);
   const protectedStateSHA256=digest(JSON.stringify(before));
   require(protectedStateSHA256===digest(JSON.stringify(after)) && manifest===newManifest
+    && typeof automation.pendingDeployment==='boolean' && automation.enabled===before.automation.deploy
+    && JSON.stringify(automation)===JSON.stringify(afterAutomation)
     && JSON.stringify(context)===JSON.stringify(Object.fromEntries(contextKeys.map(key=>[key,afterHealth[key]]))),
   'TRACKED_WINDOW_DRIFT');
-  return {schema:'tracked-side-by-side-window-observation/1',observedAtUTC:new Date().toISOString(),
+  const observation={schema:'tracked-side-by-side-window-observation/1',observedAtUTC:new Date().toISOString(),
     context,planned,deploymentManifestSHA256:manifest,protectedStateSHA256,
     activity:activity.activity,activeCollection:collection.collectionSession?.present,
-    autoDeploy:before.automation.deploy,updater:native.updater,appVersion:native.appVersion,
+    autoDeploy:before.automation.deploy,deploymentPending:automation.pendingDeployment,updater:native.updater,appVersion:native.appVersion,
     liveTransportVerified:false,approved:false};
+  if(includeBaseline) observation.baseline={context,state:before,stateSHA256:protectedStateSHA256,
+    deploymentManifestSHA256:manifest};
+  return observation;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const [input,profileId,...extra]=process.argv.slice(2);
-    require(path.isAbsolute(input ?? '') && !extra.length,'Usage: tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID');
+    const [input,profileId,option,...extra]=process.argv.slice(2);
+    require(path.isAbsolute(input ?? '') && !extra.length && (option===undefined || option==='--include-baseline'),
+      'Usage: tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID [--include-baseline]');
     const stat=await fs.lstat(input);
     require(stat.isFile() && !stat.isSymbolicLink() && stat.size<=2*1024*1024,'TRACKED_WINDOW_INPUT');
     const document=JSON.parse(await fs.readFile(input,'utf8'));
-    console.log(JSON.stringify(await inspectTrackedOwnerWindow(document.packages,profileId),null,2));
+    console.log(JSON.stringify(await inspectTrackedOwnerWindow(document.packages,profileId,undefined,
+      {includeBaseline:option==='--include-baseline'}),null,2));
   } catch (error) {
     console.error(error.message);
     process.exitCode=1;

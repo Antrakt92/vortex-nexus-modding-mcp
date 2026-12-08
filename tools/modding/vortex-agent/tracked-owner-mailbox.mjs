@@ -17,7 +17,7 @@ function disk(file, directory = false) {
 
 function read(file, maxBytes) {
   const stat = disk(file);
-  require(stat.size > 0n && stat.size <= BigInt(maxBytes), 'TRACKED_MAILBOX_FILE_LIMIT');
+  require(stat.size <= BigInt(maxBytes), 'TRACKED_MAILBOX_FILE_LIMIT');
   const fd = fs.openSync(file, 'r');
   try {
     const current = fs.fstatSync(fd,{bigint:true});
@@ -25,7 +25,9 @@ function read(file, maxBytes) {
       'TRACKED_MAILBOX_FILE_CHANGED');
     const bytes=fs.readFileSync(fd);
     const finished=fs.fstatSync(fd,{bigint:true});
-    require(BigInt(bytes.length) === current.size && finished.mtimeNs === stat.mtimeNs && finished.ctimeNs === stat.ctimeNs,
+    const sameGeneration=other=>other.dev===stat.dev && other.ino===stat.ino
+      && other.size===stat.size && other.nlink===stat.nlink && other.mtimeNs===stat.mtimeNs && other.ctimeNs===stat.ctimeNs;
+    require(BigInt(bytes.length) === current.size && sameGeneration(finished) && sameGeneration(disk(file)),
       'TRACKED_MAILBOX_FILE_CHANGED');
     return bytes;
   } finally { fs.closeSync(fd); }
@@ -47,20 +49,35 @@ function fileDigest(file, size) {
   require(Number.isSafeInteger(size) && size >= 0 && size <= 256 * 1024 ** 2, 'TRACKED_MAILBOX_FILE_LIMIT');
   const stat=disk(file);
   require(stat.size === BigInt(size), 'TRACKED_MAILBOX_SIZE_CHANGED');
-  return digest(size === 0 ? Buffer.alloc(0) : read(file,size));
+  return digest(read(file,size));
 }
 
-function verifyPayload(stage, selection, files) {
+// Windows Node reports the 32-bit volume serial; FILE_ID_INFO keeps its full
+// 64-bit value in the worker's durable proof. The file index must match exactly.
+const matchesIdentity=(stat,pin)=>pin?.schema==='win-file-id128/1'
+  && typeof pin.volumeSerialNumber==='string' && /^[1-9]\d{0,19}$/.test(pin.volumeSerialNumber)
+  && BigInt(pin.volumeSerialNumber)<=0xffffffffffffffffn
+  && stat.dev===(BigInt(pin.volumeSerialNumber)&0xffffffffn) && String(stat.ino)===pin.fileId;
+
+function verifyPayload(stage, selection, files, held) {
   const root=path.join(stage,selection.ownerId);
   require(path.dirname(root) === stage, 'TRACKED_MAILBOX_DESTINATION');
   const rootIdentity = disk(root,true);
+  require(matchesIdentity(disk(stage,true),held.destination.parentIdentity)
+    && matchesIdentity(rootIdentity,held.destination.directoryIdentity),'TRACKED_MAILBOX_CUSTODY_GENERATION');
   const expected = new Map(files.map(row=>[row.path,row]));
+  const identities=new Map();
+  const receiptsByPath=new Map(held.files.map(receipt=>[receipt.path,receipt]));
   require(expected.size === files.length, 'TRACKED_MAILBOX_PAYLOAD');
+  require(receiptsByPath.size===expected.size,'TRACKED_MAILBOX_HELD_SCOPE');
   const directories=new Set();
   for (const row of files) {
     const parts=row.path.split('/');
     require(sha256(row.sha256) && parts.every(part=>part && part!=='.' && part!=='..' && !/[\\:]/.test(part)),
       'TRACKED_MAILBOX_PAYLOAD');
+    const receipt=receiptsByPath.get(row.path);
+    require(receipt?.bytes===row.bytes && receipt.sha256===row.sha256,'TRACKED_MAILBOX_HELD_SCOPE');
+    identities.set(row.path,receipt.destinationIdentity);
     for (let count=1;count<parts.length;count++) directories.add(parts.slice(0,count).join('/'));
   }
   const first = files[0];
@@ -77,7 +94,9 @@ function verifyPayload(stage, selection, files) {
         visit(location,rel);
       } else {
         const row=expected.get(rel);
-        require(row && fileDigest(location,row.bytes) === row.sha256, 'TRACKED_MAILBOX_BYTES_CHANGED');
+        require(row && matchesIdentity(stat,identities.get(rel)),'TRACKED_MAILBOX_CUSTODY_GENERATION');
+        require(fileDigest(location,row.bytes) === row.sha256
+          && matchesIdentity(disk(location),identities.get(rel)),'TRACKED_MAILBOX_BYTES_CHANGED');
         observed++;
       }
     }
@@ -86,8 +105,8 @@ function verifyPayload(stage, selection, files) {
   const current=disk(root,true);
   require(observed === files.length && current.dev === rootIdentity.dev && current.ino === rootIdentity.ino,
     'TRACKED_MAILBOX_PAYLOAD_CHANGED');
-  // The trusted controller is still awaiting the receipt. An unexpected writable
-  // open means the expected NTFS denial is no longer visible in this renderer.
+  // This is a supplemental denial check. The admitted worker receipt also pins
+  // the exact generations of the parent, destination and every file.
   try {
     const fd=fs.openSync(path.join(root,first.path),'r+');
     fs.closeSync(fd);
@@ -111,7 +130,7 @@ async function commandAt(file, deadline) {
 }
 
 /** Internal renderer route. Its trusted host supplies the exact already-admitted plan. */
-export async function runTrackedOwnerMailbox({root,stage,downloads,rows,deadline,sessionId,verifyHost,register,readback}) {
+export async function runTrackedOwnerMailbox({root,stage,downloads,rows,deadline,sessionId,verifyHost,verifyArchive,register,readback}) {
   require(process.platform === 'win32' && typeof sessionId === 'string' && /^[a-f0-9]{32}$/.test(sessionId)
     && Number.isSafeInteger(deadline) && deadline > Date.now() && deadline - Date.now() <= 120000
     && rows.length > 0 && rows.length <= 8 && new Set(rows.map(row=>row.selection.ownerId)).size === rows.length,
@@ -138,10 +157,12 @@ export async function runTrackedOwnerMailbox({root,stage,downloads,rows,deadline
       && held.destination?.leaf === row.selection.ownerId && path.relative(held.destination.parent,stage) === ''
       && held.files.length === row.files.length,'TRACKED_MAILBOX_HELD_SCOPE');
     const archive=path.join(downloads,row.selection.fileName);
+    verifyArchive(archive,row);
     require(path.dirname(archive) === downloads && fileDigest(archive,row.selection.size) === row.archiveSHA256,
       'TRACKED_MAILBOX_ARCHIVE_CHANGED');
-    verifyPayload(stage,row.selection,row.files);
     verifyHost();
+    verifyPayload(stage,row.selection,row.files,held);
+    verifyArchive(archive,row);
     require(Date.now() < deadline && readback(row.selection).status === 'absent','TRACKED_MAILBOX_NOT_FRESH');
     publish(path.join(root,operationId+'.dispatch-intent.json'),command);
     const receipt=register(row.selection,{operationId,requestSHA256,heldReceiptSHA256});

@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import release from './collection-release-state.cjs';
+import { compareTrackedOwnerPersistedState, verifyTrackedOwnerPersistedStaging } from './tracked-owner-persisted-readback.mjs';
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const gameId = 'cyberpunk2077', profileId = 'live';
+const context = {gameId,profileId,gamePath:'F:\\Game',stagingPath:'F:\\Stage',downloadPath:'D:\\Downloads',
+  filesystemIds:{gamePath:'123:456',stagingPath:'123:457',downloadPath:'234:567'}};
+const scope = {gameId,profileId};
+const deploymentManifestSHA256 = digest({not:'changed'});
+const rows = Array.from({length:5}, (_, i)=>({selection:{
+  profileId,ownerId:'Fixture Mod '+i,downloadId:'fixture-download-'+i,nexusModId:100+i,nexusFileId:200+i,
+  size:1000+i,md5:digest(i).slice(0,32),version:'2.0.0',fileName:'fixture-'+i+'.zip',
+}}));
+const plan = {schema:'tracked-owner-launch/1',gameId,profileId,rows,deploymentManifestSHA256,
+  game:context.gamePath,stage:context.stagingPath,downloads:context.downloadPath};
+const profiles = [profileId,'dev','rollback'];
+
+function fixture() {
+  const mod = {id:'Old Mod',state:'installed',type:'',installationPath:'Old Mod',
+    attributes:{modId:100,fileId:150,fileMD5:'a'.repeat(32),version:'1.0.0',source:'nexus',downloadGame:gameId}};
+  const collection = {id:'Collection',type:'collection',state:'installed',
+    rules:[{type:'requires',reference:{id:'Old Mod',fileMD5:'a'.repeat(32)}}]};
+  const native = {settings:{profiles:{nextProfileId:profileId},
+    automation:{deploy:false,install:false,enable:true,start:false,minimized:true}},
+  persistent:{mods:{[gameId]:{'Old Mod':mod,Collection:collection},skyrim:{Other:{id:'Other'}}},
+    profiles:{...Object.fromEntries(profiles.map(id=>[id,{id,gameId,settings:{value:id},modState:{'Old Mod':{enabled:true,enabledTime:17}}}])),
+      skyrim:{id:'skyrim',gameId:'skyrim',modState:{Other:{enabled:true}}}},
+    downloads:{files:{unrelated:{state:'finished',game:['skyrim'],size:7},...Object.fromEntries(rows.map(({selection})=>
+      [selection.downloadId,{state:'finished',game:[gameId],size:selection.size,localPath:selection.fileName}]))}}}};
+  const selectors = {activeGameId:()=>gameId,activeProfileId:()=>profileId};
+  function observation(current) {
+    const state = release.readCollectionReleaseState({getState:()=>current},selectors,scope);
+    return {context:structuredClone(context),state,stateSHA256:digest(state),deploymentManifestSHA256};
+  }
+  const before = observation(native);
+  const files = rows.map(({selection:s})=>{
+    native.persistent.mods[gameId][s.ownerId] = {id:s.ownerId,state:'installed',archiveId:s.downloadId,type:'',
+      installationPath:s.ownerId,attributes:{modId:s.nexusModId,fileId:s.nexusFileId,fileMD5:s.md5,
+        version:s.version,source:'nexus',downloadGame:gameId}};
+    native.persistent.downloads.files[s.downloadId].installed = {gameId,modId:s.ownerId};
+    return {nexusModId:s.nexusModId,nexusFileId:s.nexusFileId,availability:'finished',duplicateCandidates:false,
+      candidates:[{downloadId:s.downloadId,state:'finished',size:s.size,installedModId:s.ownerId}]};
+  });
+  return {native,observation,input:{plan:structuredClone(plan),before,after:observation(native),downloadMarkers:{
+    status:'ok',observationComplete:true,context:structuredClone(context),gameId,files,errors:[],
+  }}};
+}
+
+test('joins five exact stock owner and marker pairs with unchanged protected state', () => {
+  const {input} = fixture();
+  const original = JSON.stringify(input);
+  const result = compareTrackedOwnerPersistedState(input);
+  assert.equal(result.installed.length,5);
+  assert.ok(result.installed.every(row=>row.enabled === false));
+  assert.equal(result.profilesUnchanged,true);
+  assert.equal(result.existingModsAndRulesUnchanged,true);
+  assert.equal(result.otherDownloadsUnchanged,true);
+  assert.equal(result.deploymentManifestSHA256,deploymentManifestSHA256);
+  assert.equal(result.selectedDownloadOpaqueFieldsVerified,false);
+  assert.equal(result.deployedFilesVerified,false);
+  assert.equal(result.nativeEffects,false);
+  assert.equal(JSON.stringify(input),original);
+});
+
+test('refuses a pre-existing case-alias profile entry for a proposed owner', () => {
+  const {input} = fixture();
+  for (const observation of [input.before,input.after]) {
+    const profile = observation.state.raw.profiles.find(row=>row.id === 'rollback');
+    profile.modState[rows[0].selection.ownerId.toLowerCase()] = {enabled:false};
+    observation.stateSHA256 = digest(observation.state);
+  }
+  assert.throws(()=>compareTrackedOwnerPersistedState(input),
+    {message:'TRACKED_READBACK_DISABLED_OWNER_MISMATCH'});
+});
+
+for (const [label,code,change] of [
+  ['native requires', 'OLD_MOD_CHANGED', s=>{s.persistent.mods[gameId].Collection.rules[0].ignored=true;}],
+  ['DEV flag', 'PROFILES_CHANGED', s=>{s.persistent.profiles.dev.modState['Old Mod'].enabled=false;}],
+  ['foreign profile setting','PROFILES_CHANGED',s=>{s.persistent.profiles.skyrim.lastActivated=15;}],
+  ['old owner attributes','OLD_MOD_CHANGED',s=>{s.persistent.mods[gameId]['Old Mod'].attributes.version='drift';}],
+  ['foreign game','PROTECTED_STATE_CHANGED', s=>{s.persistent.mods.skyrim.Other.state='changed';}],
+  ['unrelated download','OTHER_DOWNLOAD_CHANGED',s=>{s.persistent.downloads.files.unrelated.size+=1;}],
+  ['newly enabled owner','PROFILES_CHANGED',s=>{s.persistent.profiles.live.modState[rows[0].selection.ownerId]={enabled:true};}],
+  ['missing owner','INVENTORY_CHANGED',s=>{delete s.persistent.mods[gameId][rows[0].selection.ownerId];}],
+  ['wrong Nexus identity','DISABLED_OWNER_MISMATCH',s=>{s.persistent.mods[gameId][rows[0].selection.ownerId].attributes.fileId+=42;}],
+  ['unexpected selected download key','ARCHIVE_MARKER_MISMATCH',s=>{s.persistent.downloads.files[rows[0].selection.downloadId].other=true;}],
+]) test('refuses '+label+' drift', () => {
+  const {input,native,observation} = fixture();
+  change(native);
+  input.after = observation(native);
+  assert.throws(()=>compareTrackedOwnerPersistedState(input),{message:'TRACKED_READBACK_'+code});
+});
+
+for (const [label,code,change] of [
+  ['changed manifest hash','DEPLOYMENT_CHANGED',input=>{input.after.deploymentManifestSHA256=digest('other');}],
+  ['changed filesystem identity','CONTEXT_CHANGED',input=>{input.after.context.filesystemIds.stagingPath='123:900';}],
+  ['unsealed baseline','OBSERVATION',input=>{input.before.state.automation.minimized=false;}],
+  ['missing marker','ARCHIVE_MARKER_MISMATCH',input=>{delete input.downloadMarkers.files[0].candidates[0].installedModId;}],
+  ['wrong marker owner','ARCHIVE_MARKER_MISMATCH',input=>{input.downloadMarkers.files[0].candidates[0].installedModId='wrong';}],
+  ['partial download read','DOWNLOAD_OBSERVATION',input=>{input.downloadMarkers.observationComplete=false;}],
+  ['duplicate candidate','ARCHIVE_MARKER_MISMATCH',input=>{input.downloadMarkers.files[0].duplicateCandidates=true;}],
+]) test('refuses '+label, () => {
+  const {input} = fixture();
+  change(input);
+  assert.throws(()=>compareTrackedOwnerPersistedState(input),{message:'TRACKED_READBACK_'+code});
+});
+
+const hashBytes = value=>createHash('sha256').update(value).digest('hex');
+const pythonPins = 'import json,sys; from pathlib import Path; print(json.dumps('
+  +'[{"schema":"win-file-id128/1","volumeSerialNumber":str(s.st_dev),"fileId":str(s.st_ino)}'
+  +' for s in (Path(x).stat() for x in sys.argv[1:])]))';
+
+async function stagingFixture(t) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'tracked-owner-readback-')));
+  const stage = path.join(root,'stage'), ownerId = 'Fixture Owner', owner = path.join(stage,ownerId);
+  const nested = path.join(owner,'nested'), target = path.join(nested,'module.bin'), empty = path.join(owner,'empty.bin');
+  const extra = path.join(owner,'unexpected.bin'), previous = path.join(root,'previous.bin');
+  t.after(async()=>{
+    for (const file of [target,empty,extra,previous])
+      await fs.unlink(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    for (const directory of [nested,owner,stage,root]) await fs.rmdir(directory);
+  });
+  for (const directory of [stage,owner,nested]) await fs.mkdir(directory);
+  const bytes = Buffer.from('staged exact bytes\n');
+  await fs.writeFile(target,bytes,{flag:'wx'});
+  await fs.writeFile(empty,Buffer.alloc(0),{flag:'wx'});
+  const python = execFileSync('python',['-I','-S','-B','-c','import sys; print(sys.executable)'],
+    {encoding:'utf8'}).trim();
+  const [parentIdentity,directoryIdentity,targetIdentity,emptyIdentity] = JSON.parse(execFileSync(python,
+    ['-I','-S','-B','-c',pythonPins,stage,owner,target,empty],{encoding:'utf8'}));
+  const files = [{path:'nested/module.bin',bytes:bytes.length,sha256:hashBytes(bytes)},
+    {path:'empty.bin',bytes:0,sha256:hashBytes('')}];
+  const requestSHA256 = digest('fixture staging request');
+  const heldReceipts = [{phase:'held',operationId:'op_'+'1'.repeat(32),requestSHA256,
+    destination:{parent:stage,leaf:ownerId,parentIdentity,directoryIdentity},
+    files:files.map((file,i)=>({...file,destinationIdentity:[targetIdentity,emptyIdentity][i]}))}];
+  return {bytes,target,previous,extra,heldReceipts,plan:{schema:'tracked-owner-launch/1', gameId,
+    stage,python,pythonSHA256:hashBytes(await fs.readFile(python)),approved:true,exclusiveWindow:true,
+    rows:[{selection:{ownerId},requestSHA256,files}]}};
+}
+
+test('reads exact staged tree and both Windows serial domains without writes',
+  {skip:process.platform!=='win32'},async t=>{
+    const {plan,heldReceipts} = await stagingFixture(t);
+    const result = await verifyTrackedOwnerPersistedStaging({plan,heldReceipts});
+    assert.equal(result.nativeIdentityDomain,'win-file-id128/1');
+    assert.equal(result.nodeVolumeDomain,'win32-volume-dword');
+    assert.equal(result.stagedPayloadsVerified,true);
+    assert.equal(result.nativeEffects,false);
+    assert.equal(result.owners[0].files,2);
+    assert.deepEqual(result.owners[0].destinationIdentity,heldReceipts[0].destination.directoryIdentity);
+  });
+
+test('rejects a same-byte replacement while the original file is still present',
+  {skip:process.platform!=='win32'},async t=>{
+    const {plan,heldReceipts,bytes,target,previous} = await stagingFixture(t);
+    await fs.rename(target,previous);
+    await fs.writeFile(target,bytes,{flag:'wx'});
+    assert.deepEqual(await fs.readFile(target),await fs.readFile(previous));
+    await assert.rejects(verifyTrackedOwnerPersistedStaging({plan,heldReceipts}),
+      {message:'TRACKED_READBACK_STAGE_GENERATION'});
+  });
+
+test('rejects a full-volume mismatch even when the Node DWORD still matches',
+  {skip:process.platform!=='win32'},async t=>{
+    const {plan,heldReceipts,target} = await stagingFixture(t);
+    const identity = heldReceipts[0].files[0].destinationIdentity;
+    identity.volumeSerialNumber = String(BigInt(identity.volumeSerialNumber) ^ (1n << 32n));
+    assert.equal(BigInt(identity.volumeSerialNumber) & 0xffffffffn,(await fs.stat(target,{bigint:true})).dev);
+    await assert.rejects(verifyTrackedOwnerPersistedStaging({plan,heldReceipts}),
+      {message:'TRACKED_READBACK_STAGE_GENERATION'});
+  });
+
+test('refuses to traverse a substituted staged junction with the original file bytes',
+  {skip:process.platform!=='win32'},async t=>{
+    const {plan,heldReceipts,target} = await stagingFixture(t);
+    const nested = path.dirname(target);
+    const substituted = path.join(path.dirname(plan.stage),'substitute');
+    await fs.rename(nested,substituted);
+    try {
+      await fs.symlink(substituted,nested,'junction');
+      await assert.rejects(verifyTrackedOwnerPersistedStaging({plan,heldReceipts}),
+        {message:'TRACKED_READBACK_STAGE_NATIVE_PINS'});
+    } finally {
+      await fs.unlink(nested).catch(error=>{if(error.code!=='ENOENT')throw error;});
+      await fs.rename(substituted,nested);
+    }
+  });
+
+for (const [label,code,change] of [
+  ['bytes','STAGE_BYTES_CHANGED',f=>fs.writeFile(f.target,Buffer.alloc(f.bytes.length,0x2a))],
+  ['extra file','STAGE_UNEXPECTED_ENTRY',f=>fs.writeFile(f.extra,'unexpected',{flag:'wx'})],
+  ['hard link','STAGE_PATH',f=>fs.link(f.target,f.previous)],
+  ['held request','STAGE_BINDING',f=>{f.heldReceipts[0].requestSHA256=digest('other request');}],
+  ['unapproved plan','STAGE_PLAN',f=>{f.plan.approved=false;}],
+]) test('refuses changed staging '+label,{skip:process.platform!=='win32'},async t=>{
+  const fixture = await stagingFixture(t);
+  await change(fixture);
+  await assert.rejects(verifyTrackedOwnerPersistedStaging(fixture),{message:'TRACKED_READBACK_'+code});
+});

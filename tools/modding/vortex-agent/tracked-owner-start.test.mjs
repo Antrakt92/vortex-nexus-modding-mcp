@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseTrackedStartupCensus,trackedOwnerHostEnv,validateTrackedOwnerClose } from './tracked-owner-start.mjs';
+
+const hash=value=>value.repeat(64);
+const now=Date.parse('2026-12-08T14:00:20.000Z');
+const priorMainGeneration='134410234567890123';
+
+test('ordinary restore does not inherit alternate renderer or Electron test overrides',()=>{
+  const inherited={APPDATA:'ordinary',Path:'normal',eLeCtRoN_UserData:'fixture',vortex_e2e:'1',
+    NEXUS_VORTEX_TRACKED_OWNER_PLAN:'stale',NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256:hash('c'),Nexus_Workspace:'other'};
+  const ordinary=trackedOwnerHostEnv(inherited,'runtime');
+  assert.deepEqual(ordinary,{APPDATA:'ordinary',Path:'normal',NEXUS_WORKSPACE:'runtime',VORTEX_ENABLE_LOGGING:'1'});
+  const candidate=trackedOwnerHostEnv(inherited,'runtime',{launchFile:'reviewed',launchSHA256:hash('b')});
+  assert.deepEqual(candidate,{...ordinary,NEXUS_VORTEX_TRACKED_OWNER_PLAN:'reviewed',
+    NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256:hash('b')});
+});
+
+function witnessedClose(role) {
+  const expected={role,sessionId:'1'.repeat(32),launchSHA256:hash('2'),
+    priorExeSHA256:hash('8'),priorAppAsarSHA256:hash('9'),runtimeWorkspace:'D:/Example',ledger:'F:/Local/ledger'};
+  const binding={schema:'tracked-owner-close-binding/1',role,
+    sessionId:expected.sessionId,launchSHA256:expected.launchSHA256,
+    closeIntentSHA256:hash('3'),closeDispatchSHA256:hash('4'),closeResultSHA256:hash('5')};
+  const common={
+    beforeNativeSHA256:hash('a'),retainedBundleSHA256:hash('b'),
+    rootReviewSHA256:hash('c'),hostSHA256:hash('d'),mode:'reviewed-native-normal-close',
+    priorMainPid:4321,priorMainCreationTime:priorMainGeneration,
+  };
+  if(role==='candidate-to-stock'){
+    Object.assign(expected,{priorMainPid:common.priorMainPid,priorMainGeneration,startSHA256:hash('6')});
+    Object.assign(binding,{startSHA256:hash('6'),windowSHA256:hash('7'),lockSHA256:hash('a'),dialogLockSHA256:hash('b')});
+  }
+  const intent={schema:'vortex-private-driver-restart-close-intent/1',...common,atUTC:'2026-12-08T14:00:00.123Z',
+    logOffset:42,logPrefixTailSHA256:hash('A'),windows:[42,43],queueReaderSHA256:hash('e'),
+    hostExeSHA256:expected.priorExeSHA256,hostAsarSHA256:expected.priorAppAsarSHA256};
+  const dispatch={posted:2,atUTC:'2026-12-08T14:00:01.1234567Z',forceUsed:false};
+  const result={schema:'vortex-private-driver-restart-close-result/1',...common,
+    observedAtUTC:'2026-12-08T14:00:05.123Z',allVortexProcessesExited:true,forceUsed:false};
+  const review={schema:'vortex-private-driver-restart-close-review/1',nativeCloseApproved:true,
+    restartOnly:true,exclusiveWindowConfirmed:true,updaterUpgradeAuthorized:false,runtimeWorkspace:expected.runtimeWorkspace,
+    trackedOwnerSessionId:expected.sessionId,trackedOwnerLaunchSHA256:expected.launchSHA256,
+    trackedOwnerRole:role,trackedOwnerLedger:expected.ledger,
+    beforeNativeSHA256:intent.beforeNativeSHA256,retainedBundleSHA256:intent.retainedBundleSHA256,
+    hostSHA256:intent.hostSHA256,queueReaderSHA256:intent.queueReaderSHA256,
+    close:{mode:common.mode,priorMainPid:common.priorMainPid,priorMainCreationTime:common.priorMainCreationTime},
+    issuedAtUTC:'2026-12-08T13:59:49.1933253Z',expiresAtUTC:'2026-12-08T14:10:00.000Z'};
+  return {binding,intent,dispatch,result,review,expected,now};
+}
+
+test('binds original normal-close receipt trio to a specific approved candidate launch',()=>{
+  const scoped=witnessedClose('stock-to-candidate');
+  assert.equal(validateTrackedOwnerClose(scoped),scoped.result);
+  for(const change of [
+    args=>{args.binding.launchSHA256=hash('f');},
+    args=>{args.binding.sessionId='2'.repeat(32);},
+    args=>{args.binding.role='candidate-to-stock';},
+    args=>{args.binding.closeDispatchSHA256='unknown';},
+    args=>{args.binding.priorMainPid=4321;},
+  ]){
+    const args=witnessedClose('stock-to-candidate');
+    change(args);
+    assert.throws(()=>validateTrackedOwnerClose(args),/TRACKED_START_CLOSE_BINDING/);
+  }
+});
+
+test('a newly wrapped old close cannot cross the before-effect review binding',()=>{
+  for(const change of [
+    args=>{delete args.review.trackedOwnerLaunchSHA256;},
+    args=>{args.review.trackedOwnerSessionId='2'.repeat(32);},
+    args=>{args.review.trackedOwnerLedger='F:/Local/copied-ledger';},
+    args=>{args.review.trackedOwnerRole='candidate-to-stock';},
+    args=>{args.review.updaterUpgradeAuthorized=true;},
+    args=>{args.review.runtimeWorkspace='D:/Unrelated';},
+    args=>{args.review.expiresAtUTC=args.result.observedAtUTC;},
+    args=>{args.review.issuedAtUTC=args.dispatch.atUTC;},
+    args=>{args.review.close.priorMainCreationTime='134410234567890124';},
+  ]){
+    const args=witnessedClose('stock-to-candidate');
+    change(args);
+    assert.throws(()=>validateTrackedOwnerClose(args),/TRACKED_START_CLOSE_REVIEW/);
+  }
+});
+
+test('refuses forged or uncorrelated close evidence including arbitrary close booleans and impossible chronology',()=>{
+  for(const change of [
+    args=>{args.result={observedAtUTC:args.result.observedAtUTC,mode:args.result.mode,allVortexProcessesExited:true,forceUsed:false,priorMainPid:4321};},
+    args=>{args.intent.priorMainCreationTime='134410234567890124';},
+    args=>{args.intent.priorMainPid=args.result.priorMainPid=0;},
+    args=>{args.intent.priorMainCreationTime=args.result.priorMainCreationTime='9999999999999999999';},
+    args=>{args.intent.hostAsarSHA256=hash('f');},
+    args=>{args.intent.hostExeSHA256=hash('f');},
+    args=>{args.result.beforeNativeSHA256=hash('f');},
+    args=>{args.result.retainedBundleSHA256=hash('f');},
+    args=>{args.result.hostSHA256=hash('f');},
+    args=>{args.result.forceUsed=true;},
+    args=>{args.result.allVortexProcessesExited=false;},
+    args=>{args.dispatch.posted=0;},
+    args=>{args.dispatch.posted=3;},
+    args=>{args.dispatch.atUTC='2026-12-08T13:59:59.000Z';},
+    args=>{args.result.observedAtUTC='2026-12-08T14:00:21.000Z';},
+    args=>{args.intent.atUTC='2026-12-08T13:50:20.000Z';},
+    args=>{args.intent.atUTC='2026-11-31T14:00:00.000Z';},
+    args=>{args.intent.windows=[42,42];},
+    args=>{args.intent.logOffset=0;},
+  ]){
+    const args=witnessedClose('stock-to-candidate');
+    change(args);
+    assert.throws(()=>validateTrackedOwnerClose(args),/TRACKED_START_CLOSE_UNVERIFIED/);
+  }
+});
+
+test('candidate-to-stock proof requires both occupied lock pins and actual candidate main generation',()=>{
+  const scoped=witnessedClose('candidate-to-stock');
+  assert.equal(validateTrackedOwnerClose(scoped),scoped.result);
+  for(const change of [
+    args=>{args.binding.startSHA256=hash('f');},
+    args=>{delete args.binding.dialogLockSHA256;},
+    args=>{delete args.binding.lockSHA256;},
+  ]){
+    const args=witnessedClose('candidate-to-stock');
+    change(args);
+    assert.throws(()=>validateTrackedOwnerClose(args),/TRACKED_START_CLOSE_BINDING/);
+  }
+  scoped.intent.priorMainCreationTime=scoped.result.priorMainCreationTime='134410234567890124';
+  assert.throws(()=>validateTrackedOwnerClose(scoped),/TRACKED_START_CLOSE_UNVERIFIED/);
+});
+
+function census(rows) {
+  return JSON.stringify({schema:'tracked-owner-process-census/1',rows});
+}
+
+test('an empty process census needs complete explicit JSON, never a count, failed command or absent row shape',()=>{
+  assert.deepEqual(parseTrackedStartupCensus(census([])),[]);
+  for(const payload of ['0','', '{}', '{"schema":"tracked-owner-process-census/1","rows":null}',
+    'Access denied\n'+census([]),census([{name:'Vortex.exe',pid:3921}]),
+    census([{name:'VortexUpdater.exe',pid:13}]),census([{name:'Cyberpunk2077.exe',pid:0}]),
+    census([{name:'7z.exe',pid:13},{name:'Cyberpunk2077.exe',pid:13}])]){
+    assert.throws(()=>parseTrackedStartupCensus(payload));
+  }
+  assert.deepEqual(parseTrackedStartupCensus(census([{name:'7z.exe',pid:13}])),[{name:'7z.exe',pid:13}]);
+});
+
+test('census preserves main, renderer and other helper role and both timestamp domains',()=>{
+  const main={name:'Vortex.exe',pid:16,parent:2,exe:'C:\\Program Files\\Vortex\\Vortex.exe',
+    generation:priorMainGeneration,creationCim:'2026-12-08T14:00:00.1234567Z',role:'main'};
+  const renderer={...main,pid:17,parent:16,generation:'134410234567811123',role:'renderer'};
+  const helper={...renderer,pid:18,role:'helper'};
+  assert.deepEqual(parseTrackedStartupCensus(census([main,renderer,helper])),[main,renderer,helper]);
+  assert.throws(()=>parseTrackedStartupCensus(census([{...main,creationCim:priorMainGeneration}])),/TRACKED_START_CENSUS/);
+  assert.throws(()=>parseTrackedStartupCensus(census([{...main,generation:main.creationCim}])),/TRACKED_START_CENSUS/);
+});
