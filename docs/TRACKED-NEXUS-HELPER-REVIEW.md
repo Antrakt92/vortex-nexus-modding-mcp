@@ -364,10 +364,51 @@ readback distinguishes an absent pair, an exact disabled registration and a
 conflict, including a partial pair. The isolated fixture runs that readback
 again after normal restart and hydration.
 
-An agent-facing installation tool still needs a source-admitted transport to
-that internal command on the ordinary host, a durable persistence witness and
-a freshly checked deployment guard. The isolated fixture supplies and verifies
-these inputs within its sealed scope.
+The source-pinned 2.11 host entrypoint can start the bounded renderer channel
+after UI initialization. It checks the exact user data, resources and game
+paths, a quiet profile, disabled automatic deployment and the original
+deployment manifest before every dispatch. The channel verifies the sealed
+request, live destination custody and reviewed archive and staged file hashes.
+The isolated fixture exercises the host and channel with synthetic user data.
+
+### Prepare an ordinary-host window
+
+Run the read-only preflight against the fixed input packet:
+
+```powershell
+node tools/modding/vortex-agent/tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID
+```
+
+Reconcile any shared unresolved operation before scheduling effects. Take a new
+preflight after reconciliation, reserve the lifecycle window, and verify that
+the game and collection queues are idle. Use the existing guarded automation
+command to set automatic deployment to false if the reviewed operation
+requires it. Bind only the checked archives, their identities, explicit
+disabled owner IDs and a fresh deadline in the launch plan.
+
+After an independently verified normal close, start the source-pinned alternate
+Vortex application with the same ordinary user data and the exact launch plan
+path and SHA-256 in `NEXUS_VORTEX_TRACKED_OWNER_PLAN` and
+`NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256`. Record the newly observed main PID
+and native generation in its separate start receipt. The host writes an
+exclusive readiness receipt only after checking the actual renderer context.
+The guarded launcher takes the SHA-256 of `close-result.json` in the same
+task directory. It requires the exact stopped host, an empty operation
+interlock and a verified deployment manifest before launching the alternate
+renderer against ordinary Vortex user data. It does not copy or launch the game.
+
+```powershell
+node tools/modding/vortex-agent/tracked-owner-start.mjs --apply ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_SHA256
+node tools/modding/vortex-agent/tracked-owner-window.mjs --apply ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 START_SHA256
+```
+
+The driver accepts only the files in the exact approved plan and keeps the ordinary
+mutation lock through reconciliation. After any sent command, reconcile the
+original attempt using the rendered owner, download marker and staged bytes.
+An independent normal-close and persistence readback still has to qualify the
+exact ordinary-host workflow, including recognition of this operation's own
+completed lock. The driver deliberately does not clear the lock, toggle
+deployment, start Vortex or issue any activation request.
 
 The direct registration route verifies the files from the original archive.
 For collection members with local deltas, the maintained route is the

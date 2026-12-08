@@ -1,0 +1,18 @@
+{
+  "schema": "native-source-patch/1",
+  "upstreamCommit": "9c785f8ae3741def2421d6a1ed66cf52b1035414",
+  "patchSHA256": "3108d808672dd80b44d5e0f87da761bbf83fd6c85aae2747c2160ffda2312871",
+  "preparedOnly": true,
+  "nativeAcceptanceVerified": false,
+  "files": [
+    {
+      "upstreamPath": "src/renderer/src/renderer.tsx",
+      "inputSHA256": "8b5906912b60ed04c17860fb631fd870dd3db03a6d15c20acb88f804ba8fc46c",
+      "outputSHA256": "e1d9bf5ea6316a0102cdea4bd20f2a6fb94f58cd7aab546d948b17aa8c0a670c"
+    }
+  ],
+  "addedRendererSources": {
+    "tracked-owner-host.mjs": "cc60d8409d61ed142a72bfe5a25c799abb5054888bdb3c536ee6f86f2ff3c611",
+    "tracked-owner-mailbox.mjs": "52126649d8d51fd38a75ad562ea227e467c7bbb549628fa7bdb288e53b88eeea"
+  }
+}
