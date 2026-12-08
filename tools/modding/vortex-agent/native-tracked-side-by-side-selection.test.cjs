@@ -108,6 +108,9 @@ test('refuses original drift, active-profile ambiguity, unowned stage and old al
     ['ORIGINAL_ALREADY_OWNED', ({before, plan}) => {before.owners[0].nexusFileId = plan.original.nexusFileId;}],
     ['ORIGINAL_PHYSICAL_ALIAS', ({before, plan}) => {before.owners[0].stagingFilesystemId = plan.original.filesystemId;}],
     ['PLAN', ({plan}) => {plan.newOwnerId = 'CON .safe';}],
+    ['PLAN', ({plan}) => {plan.newOwnerId = '0';}],
+    ['PLAN', ({plan}) => {plan.newOwnerId = '123';}],
+    ['PLAN', ({plan}) => {plan.newOwnerId = '4294967294';}],
     ['ORIGINAL', ({plan}) => {plan.original.fileName = 'COM².rar';}],
     ['ORIGINAL', ({plan}) => {plan.original.fileName = 'renamed.exe';}],
   ];
@@ -115,6 +118,16 @@ test('refuses original drift, active-profile ambiguity, unowned stage and old al
     const input = fixture();
     change(input);
     assert.throws(() => prepare(input.plan, input.before), failure(code));
+  }
+});
+
+test('preserves insertion order for valid non-index owner names', () => {
+  for (const name of ['001','4294967295']) {
+    const {plan, before, after} = fixture();
+    plan.newOwnerId = before.destination.name = after.destination.name = name;
+    after.archive.installedOwner = name;
+    after.owners.at(-1).id = after.owners.at(-1).installationPath = name;
+    assert.ok(verify(prepare(plan, before), after, 'after').modelVerified);
   }
 });
 

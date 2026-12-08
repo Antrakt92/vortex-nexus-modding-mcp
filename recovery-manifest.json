@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "c3f826948c87718e38992d7eac28bc4a1797ab9d78b1e9d8938d3a61dcacd25e"
+      "sha256_lf": "389223c8d940b31181944198cf5cab7f3eb420ea133964f1015892bde7f9d5ce"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -1753,6 +1753,14 @@
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/previous-version-profile.patch",
       "sha256_lf": "d7c6fd1ff0834622110f7868a4c2512722609c1460ac5d17d7f5181c06f33e18"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-side-by-side-registration.json",
+      "sha256_lf": "b3819ebae8187336e109e0dc023d577bff768d2aa37d4d99b5dd02c667a49e7e"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-patches/vortex-2.11.0/tracked-side-by-side-registration.patch",
+      "sha256_lf": "c9b35aa75e6930e8e1cb9772ee3bab53376afd9285d7323690f0fc51eb215219"
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.9.1/activation-join.json",
@@ -3092,19 +3100,23 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-rar-fixture.test.mjs",
-      "sha256_lf": "5a8cbf99bce1a90b810a0f4f71a42739092f5ea8872564fb3c8dfc98dcf8867d"
+      "sha256_lf": "bd34a75eef2ece6548a93ebde6e1d3734122bee9877caa66724ef0bd82e233e6"
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-request-mapping.test.mjs",
       "sha256_lf": "18fc2561d49e0f6e1487df97e1235cf2658860530a4d1525eb9d0573912016dc"
     },
     {
+      "path": "tools/modding/vortex-agent/native-tracked-side-by-side-registration.test.mjs",
+      "sha256_lf": "4c12ed7d3d5d109dba89436d33025e714b912f779a96c011540f7771454c2035"
+    },
+    {
       "path": "tools/modding/vortex-agent/native-tracked-side-by-side-selection.cjs",
-      "sha256_lf": "e283560cb2064e638084d974b9db21102abcf4638a729b9ae070a680b22abc9c"
+      "sha256_lf": "057070d502a95c31276f189a7246721fac79420de9e3e536f600ef3b022d4d4e"
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-side-by-side-selection.test.cjs",
-      "sha256_lf": "39b16cb07f5beebb7da513a5873a095f200afd5f7f975b9b7ef7e1ce1cdd75bc"
+      "sha256_lf": "2003da37fa9ee2f963a7e990a83856cd4151011c9fb93c5656b852669a07fb59"
     },
     {
       "path": "tools/modding/vortex-agent/native-tracking-patch.test.mjs",
@@ -3525,6 +3537,10 @@
     {
       "path": "tools/modding/vortex-agent/tracked-capture-materialize.test.py",
       "sha256_lf": "3f3b2986799d13402863ecab432e21b0b5814876719c69466f03b2e221d24a12"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-native-payload.mjs",
+      "sha256_lf": "a58eb9575f9d649c60f3a14fa3964de39faacd2112791a067c0e4bebc585e40a"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-nexus-policy.cjs",

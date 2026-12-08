@@ -309,19 +309,22 @@ CRC, encryption and installer behavior require separate verification.
 
 1. Bind each exact original with the resident proof. Independently validate the
    supported archive structure, declared paths, bounded extraction and resulting
-   payload hashes using the pinned native decoder. The stock RAR fixture
-   exercises RAR4 listing, CRC and sample member bytes.
+   payload hashes using the pinned native decoder. The decoder tests cover ZIP,
+   7z, RAR4 and RAR5, including RAR5 with BLAKE2sp and no CRC. The independent
+   manifest supplies a SHA-256 for each file.
 2. Run the internal selection model over detached native inventory projections.
    The target owner starts absent, the old owner and every existing collection
    rule stay pinned, and the target must remain disabled in all profiles. The
    model's prepared snapshot and checks carry no permission to install.
 3. Connect those checks to a dedicated native operation with a fresh target
-   reservation, durable intent and the stock installer/extractor integration.
-   The native selector must choose a new owner before entering replacement or
-   dependency-ignore logic. Reserve and validate the target and temporary path
-   across native awaits. Keep failure cleanup bound to owned paths and preserve
-   the original download record on archive failure. Qualify terminal outcomes
-   against native receipts and independent staging hashes.
+   reservation and durable intent. Stream the stock decoder's output to
+   numbered private files and pass the reviewed destination names to the
+   handle-based transfer. The decoder can normalize names when listing an
+   archive, so this route uses filenames from the independent reviewed manifest.
+   Reserve and validate the target and temporary path across native awaits.
+   Keep failure cleanup bound to owned paths and preserve the original
+   download record on archive failure. Qualify terminal outcomes against native
+   receipts and independent staging hashes.
 4. Verify the isolated 2.11.0 run with an old disabled owner depended on by an
    older collection and an old enabled owner in another profile. Include one
    ordinary ZIP, a real RAR, stale context, collision, original-record drift,
@@ -329,6 +332,9 @@ CRC, encryption and installer behavior require separate verification.
    ownership, the complete previous owners and rules, all profile flags, and a
    staged-disabled new owner. Activation and deployment are separate operations.
 
-Current scope covers steps 1 and 2 at the identity, decoder and model layers.
-The native operation and complete isolated installation remain qualification
-requirements before exposing any installation tool.
+Current tests cover the identity, decoder and selection layers. The Windows
+fixture also passes a decoded RAR through the existing handle-based transfer
+and verifies that a second transfer refuses an occupied destination and
+preserves its contents. This test uses private scratch as the destination.
+The dedicated operation, storage reconciliation and complete isolated Vortex
+installation remain required before exposing an installation tool.

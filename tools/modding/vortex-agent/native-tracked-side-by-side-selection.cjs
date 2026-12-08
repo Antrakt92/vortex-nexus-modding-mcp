@@ -56,6 +56,8 @@ function context(input) {
 const windowsReserved = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i;
 function targetName(value) {
   return isNativeModId(value) && /^[\x20-\x7e]+$/.test(value) && !windowsReserved.test(value)
+    // Stock matching takes the first applicable owner; array-index keys sort first.
+    && !(/^(?:0|[1-9]\d{0,9})$/.test(value) && Number(value) < 0xffffffff)
     && !/\.installing$/i.test(value)
     && !['__proto__', 'constructor', 'prototype', '__folder_managed_by_vortex'].includes(fold(value));
 }

@@ -1,0 +1,207 @@
+--- a/src/renderer/src/reducers/index.ts
++++ b/src/renderer/src/reducers/index.ts
+@@ -2,6 +2,7 @@
+  * top level reducer. This combines all reducers into one
+  */
+ 
++import { types as nodeTypes } from "node:util";
+ import * as path from "path";
+ 
+ import { unknownToError } from "@vortex/shared";
+@@ -394,11 +395,195 @@
+   return silentlyRepaired;
+ }
+ 
++const trackedOwnerRegistrationType = "VORTEX_INTERNAL_REGISTER_TRACKED_NEXUS_DISABLED_OWNER";
++const trackedOwnerRegistrationGame = "cyberpunk2077";
++const trackedOwnerRegistrationActions = new WeakMap<object, {
++  expectedState: IState;
++  selection: TrackedOwnerRegistration;
++}>();
++
++interface TrackedOwnerRegistration {
++  profileId: string;
++  downloadId: string;
++  ownerId: string;
++  fileName: string;
++  nexusModId: number;
++  nexusFileId: number;
++  size: number;
++  md5: string;
++  version: string;
++  installTime: string;
++}
++
++const trackedRegistrationId = (value: string) => typeof value === "string"
++  && /^[a-z0-9_-]{1,128}$/i.test(value)
++  && !["__proto__", "constructor", "prototype"].includes(value.toLowerCase());
++
++function trackedRegistrationIndex(value: string) {
++  // Native findModByRef returns the first matching owner. Integer property
++  // keys enumerate before the previously installed string keys.
++  return /^(?:0|[1-9]\d{0,9})$/.test(value) && Number(value) < 0xffffffff;
++}
++
++function trackedRegistrationName(value: string) {
++  return typeof value === "string" && value.length > 0 && value.length <= 204
++    && value === value.trim() && !value.startsWith(".") && !value.endsWith(".") && !value.includes("~")
++    && !/[<>:"/\\|?*\p{C}]/u.test(value)
++    && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$)/i.test(value)
++    && !["__proto__", "constructor", "prototype", "__folder_managed_by_vortex"].includes(value.toLowerCase());
++}
++
++function trackedPositive(value: unknown): value is number {
++  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
++}
++
++function trackedNumericId(value: unknown) {
++  return typeof value === "string" && /^[1-9]\d*$/.test(value) && trackedPositive(Number(value))
++    && value === String(Number(value)) ? Number(value) : value;
++}
++
++// Future internal callers must bind this action to the still-owned publication,
++// native manager exclusion and durable intent. Preparing it provides none of
++// those facts. The executor must supply the actual current root and dispatch
++// the same action directly, outside extension APIs and BATCHING.
++export function prepareTrackedNexusOwnerRegistrationAction(
++  expectedState: IState,
++  input: TrackedOwnerRegistration,
++): Readonly<{ type: string }> {
++  const fields: ReadonlyArray<keyof TrackedOwnerRegistration> = [
++    "profileId", "downloadId", "ownerId", "fileName", "nexusModId", "nexusFileId", "size",
++    "md5", "version", "installTime",
++  ];
++  if (!expectedState || !input || typeof input !== "object" || nodeTypes.isProxy(input)
++      || (Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null)
++      || Reflect.ownKeys(input).length !== fields.length) throw new Error("TRACKED_OWNER_REGISTRATION_SELECTION");
++  const values = fields.map((key) => {
++    const descriptor = Object.getOwnPropertyDescriptor(input, key);
++    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
++      throw new Error("TRACKED_OWNER_REGISTRATION_SELECTION");
++    }
++    return [key, descriptor.value];
++  });
++  const { profileId, downloadId, ownerId, fileName, nexusModId, nexusFileId, size, md5,
++    version, installTime } = Object.fromEntries(values) as unknown as TrackedOwnerRegistration;
++  if (!trackedRegistrationId(profileId) || !trackedRegistrationId(downloadId)
++      || !trackedRegistrationName(ownerId) || trackedRegistrationIndex(ownerId)
++      || /\.installing$/i.test(ownerId)
++      || !trackedRegistrationName(fileName) || !/\.(?:zip|7z|rar)$/i.test(fileName)
++      || ![nexusModId, nexusFileId, size].every(trackedPositive)
++      || typeof md5 !== "string" || !/^[a-f0-9]{32}$/.test(md5) || md5.length !== 32
++      || typeof version !== "string" || version.length === 0 || version.length > 80
++      || version !== version.trim() || /\p{C}/u.test(version)
++      || typeof installTime !== "string" || installTime.length !== 24
++      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(installTime)
++      || !Number.isFinite(Date.parse(installTime)) || new Date(installTime).toISOString() !== installTime) {
++    throw new Error("TRACKED_OWNER_REGISTRATION_SELECTION");
++  }
++  const action = Object.freeze({ type: trackedOwnerRegistrationType });
++  trackedOwnerRegistrationActions.set(action, { expectedState, selection: {
++    profileId, downloadId, ownerId, fileName, nexusModId, nexusFileId, size, md5, version, installTime,
++  } });
++  return action;
++}
++
++function applyTrackedNexusOwnerRegistration(
++  state: IState,
++  expectedState: IState,
++  selection: TrackedOwnerRegistration,
++): IState {
++  // Any Redux transition after the admitted snapshot invalidates this exact CAS.
++  if (state !== expectedState) return state;
++  const gameId = trackedOwnerRegistrationGame;
++  const { profileId, downloadId, ownerId, fileName, nexusModId, nexusFileId, size, md5,
++    version, installTime } = selection;
++  const profileSettings = state.settings?.profiles;
++  const { profiles, downloads, mods } = state.persistent ?? {};
++  if (profileSettings?.activeProfileId !== profileId || profileSettings.nextProfileId !== profileId
++      || !profiles || !downloads?.files || !mods
++      || !Object.hasOwn(profiles, profileId) || profiles[profileId]?.gameId !== gameId) return state;
++  const download = Object.hasOwn(downloads.files, downloadId) ? downloads.files[downloadId] : undefined;
++  const info = download?.modInfo;
++  const nexus = info?.nexus?.ids;
++  const optionalIdsMatch = (ids: unknown[], expected: number) =>
++    ids.every((id) => id === undefined || trackedNumericId(id) === expected);
++  if (!download || download.state !== "finished" || download.installed !== undefined
++      || !Array.isArray(download.game) || download.game.length !== 1 || download.game[0] !== gameId
++      || download.localPath !== fileName || download.size !== size || info?.source !== "nexus"
++      || nexus?.gameId !== gameId || trackedNumericId(nexus?.modId) !== nexusModId
++      || trackedNumericId(nexus?.fileId) !== nexusFileId
++      || ("type" in nexus && nexus.type !== undefined && nexus.type !== 0)
++      || [info.collectionId, info.collectionSlug, info.revisionId, info.revisionNumber,
++        nexus.collectionId, nexus.collectionSlug, nexus.revisionId, nexus.revisionNumber]
++        .some((value) => value !== undefined)
++      || !optionalIdsMatch([info.modId, info.ids?.modId, info.meta?.details?.modId], nexusModId)
++      || !optionalIdsMatch([info.fileId, info.ids?.fileId, info.meta?.details?.fileId,
++        info.nexus?.fileInfo?.file_id], nexusFileId)
++      || (download.fileMD5 !== undefined
++        && (typeof download.fileMD5 !== "string" || download.fileMD5.toLowerCase() !== md5))) return state;
++
++  const target = ownerId.toLowerCase();
++  const claimsName = (name: unknown) => typeof name === "string"
++    && [target, target + ".installing"].includes(name.toLowerCase());
++  const profileRows = Object.values(profiles);
++  if (profileRows.length > 2000) return state;
++  let flags = 0;
++  for (const profile of profileRows) {
++    if (!profile || typeof profile !== "object") return state;
++    if (profile.gameId !== gameId) continue;
++    if (!profile.modState || typeof profile.modState !== "object" || Array.isArray(profile.modState)) return state;
++    const keys = Object.keys(profile.modState);
++    flags += keys.length;
++    if (flags > 50000 || keys.some(claimsName)) return state;
++  }
++  const modGroups = Object.entries(mods);
++  if (modGroups.length > 2000) return state;
++  let owners = 0;
++  for (const [ownerGame, group] of modGroups) {
++    if (!group || typeof group !== "object" || Array.isArray(group)) return state;
++    const rows = Object.entries(group);
++    owners += rows.length;
++    if (owners > 10000) return state;
++    for (const [key, mod] of rows) {
++      if (!mod || typeof mod !== "object" || mod.state === "installing" || mod.archiveId === downloadId) return state;
++      const ownerMD5 = mod.attributes?.fileMD5;
++      if (ownerMD5 !== undefined && (typeof ownerMD5 !== "string" || ownerMD5.toLowerCase() === md5)) return state;
++      if (ownerGame.toLowerCase() === gameId && (claimsName(key) || claimsName(mod.id)
++          || claimsName(mod.installationPath)
++          || (trackedNumericId(mod.attributes?.modId) === nexusModId
++            && trackedNumericId(mod.attributes?.fileId) === nexusFileId))) return state;
++    }
++  }
++
++  const newOwner: IState["persistent"]["mods"][string][string] = {
++    id: ownerId, archiveId: downloadId, type: "", installationPath: ownerId, state: "installed",
++    attributes: {
++      name: ownerId, source: "nexus", downloadGame: gameId, fileName, fileMD5: md5, fileSize: size,
++      modId: nexusModId, fileId: nexusFileId, version, installTime,
++    },
++  };
++  // Match the stock mod and download record paths and installed marker. Only the
++  // final root reaches the store. No profile flag or prior record is modified.
++  const registered = setSafe(state, ["persistent", "mods", gameId, ownerId], newOwner);
++  return setSafe(registered, ["persistent", "downloads", "files", downloadId, "installed"], { gameId, modId: ownerId });
++}
++
++function withTrackedNexusOwnerRegistration(reduce: Reducer<any>) {
++  return (state: IState, action): IState => {
++    if (action?.type !== trackedOwnerRegistrationType) return reduce(state, action);
++    const attempt = trackedOwnerRegistrationActions.get(action);
++    if (!attempt) return state;
++    trackedOwnerRegistrationActions.delete(action);
++    return applyTrackedNexusOwnerRegistration(state, attempt.expectedState, attempt.selection);
++  };
++}
++
+ function reducers(extensionReducers: IExtensionReducer[], onError: (err: Error) => void) {
+   const tree = buildReducerTree(extensionReducers);
+   // querySanitize is no longer needed — sanitization is handled
+   // asynchronously before hydration via sanitizeHydrationState()
+-  return enableBatching(deriveReducer("", tree, () => Decision.SANITIZE, onError));
++  return withTrackedNexusOwnerRegistration(
++    enableBatching(deriveReducer("", tree, () => Decision.SANITIZE, onError)),
++  );
+ }
+ 
+ export default reducers;

@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
 
 const decoderDirectory = process.env.VORTEX_TRACKED_RAR_DECODER_DIRECTORY;
@@ -14,6 +15,35 @@ const stockDecoder = {
 };
 const member = 'r6/scripts/tracked_rar_fixture.reds';
 const contents = Buffer.from('// Synthetic archive fixture for Vortex MCP tests.\n');
+
+const transferScript = `
+import importlib.util
+import json
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location('owned_transfer', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+request = json.load(sys.stdin)
+source = Path(request['source'])
+parent = Path(request['parent'])
+
+def identity(directory):
+    observed = directory.stat()
+    return {'schema': module.IDENTITY_SCHEMA, 'volumeSerialNumber': str(observed.st_dev),
+            'fileId': str(observed.st_ino)}
+
+lease = module.OwnedFileTransfer(str(source), identity(source), str(parent), identity(parent), 'owned')
+try:
+    lease.acquire()
+    for row in request['files']:
+        lease.transfer(row['sourceRelative'], row['path'], row['bytes'], row['sha256'])
+    result = lease.destination_observation()
+finally:
+    lease.close()
+print(json.dumps(result))
+`;
 
 function rarHeader(type, flags, body = Buffer.alloc(0)) {
   const header = Buffer.alloc(7 + body.length);
@@ -94,4 +124,168 @@ test('pinned Vortex 2.11 Windows decoder lists, tests and extracts a stored RAR 
     assert.notEqual(result.status, null);
     assert.notEqual(result.status, 0);
   }
+});
+
+function vint(value) {
+  const output = [];
+  do {
+    const next = value % 128;
+    value = Math.floor(value / 128);
+    output.push(next + (value > 0 ? 128 : 0));
+  } while (value > 0);
+  return Buffer.from(output);
+}
+
+function rar5Header(...fields) {
+  const body = Buffer.concat(fields.map(field => typeof field === 'number' ? vint(field) : field));
+  const checked = Buffer.concat([vint(body.length),body]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32LE(crc32(checked));
+  return Buffer.concat([crc,checked]);
+}
+
+function storedRar5(entries) {
+  return Buffer.concat([
+    Buffer.from('526172211a070100','hex'),rar5Header(1,0,0),
+    ...entries.flatMap(({path,data})=>{
+      const name=Buffer.from(path);
+      const crc=Buffer.alloc(4);
+      crc.writeUInt32LE(crc32(data));
+      return [rar5Header(2,2,data.length,4,data.length,32,crc,0,0,name.length,name),data];
+    }),
+    rar5Header(5,0,0),
+  ]);
+}
+
+test('pinned RAR5 decoder verifies a BLAKE2sp-only member with no CRC', {
+  skip: process.platform !== 'win32' || !decoderDirectory,
+}, async t=>{
+  const {proveTrackedNativePayload}=await import('./tracked-native-payload.mjs');
+  const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'vortex-tracked-blake-'));
+  const file=path.join(cwd,'blake.rar');
+  t.after(async()=>{
+    await fs.unlink(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    await fs.rmdir(cwd);
+  });
+  const name=Buffer.from('blake.txt');
+  const data=Buffer.from('synthetic RAR5 checksum fixture');
+  // BLAKE2sp digest independently generated using WinRAR's -htb option.
+  const checksum=Buffer.from('a44690086698c85264cb68036b6eea585a60ed7e0622801f0fd8e4e40b11de65','hex');
+  const archive=hash=>{
+    const extra=Buffer.concat([vint(34),vint(2),vint(0),hash]);
+    return Buffer.concat([Buffer.from('526172211a070100','hex'),rar5Header(1,0,0),
+      rar5Header(2,3,extra.length,data.length,0,data.length,32,0,0,name.length,name,extra),
+      data,rar5Header(5,0,0)]);
+  };
+  const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+  const manifest=[{path:name.toString(),bytes:data.length,sha256:sha(data)}];
+  const run=bytes=>proveTrackedNativePayload(file,{format:'rar5',bytes:bytes.length,sha256:sha(bytes)},manifest);
+  const good=archive(checksum);
+  await fs.writeFile(file,good,{flag:'wx'});
+  const proof=await run(good);
+  assert.deepEqual(proof.files,[{...manifest[0],crc32:null}]);
+  const bad=archive(Buffer.alloc(32));
+  await fs.writeFile(file,bad);
+  await assert.rejects(run(bad),/TRACKED_PAYLOAD_NATIVE_DECODER_FAILED/);
+});
+
+test('payload proof invokes the pinned decoder for ZIP, 7z, RAR4 and RAR5 with independent per-file hashes', {
+  skip: process.platform !== 'win32' || !decoderDirectory
+    ? 'requires VORTEX_TRACKED_RAR_DECODER_DIRECTORY pointing to the pinned Windows decoder'
+    : false,
+}, async t=>{
+  const {proveTrackedNativePayload,withTrackedNativePayload}=await import('./tracked-native-payload.mjs');
+  const exe=path.join(decoderDirectory,'7z.exe');
+  const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'vortex-tracked-manifest-'));
+  const cleanup=[];
+  const cleanupDirectories=[];
+  t.after(async()=>{
+    for(const file of cleanup) await fs.unlink(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    for(const dir of cleanupDirectories) await fs.rmdir(dir).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    await fs.rmdir(cwd);
+  });
+  const sha=data=>createHash('sha256').update(data).digest('hex');
+  const files=[
+    {path:'a.txt',data:Buffer.from('first reviewed member')},
+    {path:'b.txt',data:Buffer.alloc(0)},
+    {path:'c.txt',data:Buffer.from('last member has a distinct size')},
+  ];
+  for (const entry of files) {
+    const file=path.join(cwd,entry.path);
+    cleanup.push(file);
+    await fs.writeFile(file,entry.data,{flag:'wx'});
+  }
+  for(const [extension,format] of [['zip','zip'],['7z','7z'],['rar','rar4'],['rar','rar5']]){
+    const file=path.join(cwd,format+'.'+extension);
+    cleanup.push(file);
+    const entries=format==='rar4' ? [{path:member,data:contents}] : files;
+    const manifest=entries.map(({path,data})=>({path,bytes:data.length,sha256:sha(data)}));
+    if(format==='rar4')await fs.writeFile(file,storedRarFixture().bytes,{flag:'wx'});
+    else if(format==='rar5')await fs.writeFile(file,storedRar5(entries),{flag:'wx'});
+    else execFileSync(exe,['a','-t'+format,'-bd','--',file,...entries.map(e=>e.path)],
+      {cwd,timeout:5000,windowsHide:true,maxBuffer:64*1024});
+    const archive=await fs.readFile(file);
+    const pins={format,bytes:archive.length,sha256:sha(archive)};
+    const proof=await proveTrackedNativePayload(file,pins,manifest);
+    assert.equal(proof.archivePayloadVerified,true);
+    assert.equal(proof.nativeInstallVerified,false);
+    assert.deepEqual(proof.files.map(({path,bytes,sha256})=>({path,bytes,sha256})),manifest);
+    let privateRoot;
+    await withTrackedNativePayload(file,pins,manifest,async ({proof:handoff,sourceRoot,files:ready})=>{
+      privateRoot=sourceRoot;
+      assert.deepEqual(handoff,proof);
+      assert.equal(ready.length,entries.length);
+      for (const [index,entry] of ready.entries()) {
+        assert.equal(entry.sourceRelative,'member-'+String(index).padStart(4,'0'));
+        const expected=entries.find(candidate=>candidate.path===entry.path);
+        assert.deepEqual(await fs.readFile(path.join(sourceRoot,entry.sourceRelative)),expected.data);
+      }
+    });
+    await assert.rejects(fs.stat(privateRoot),{code:'ENOENT'});
+    if(format==='rar4'){
+      const owner=path.join(cwd,'owned',...member.split('/'));
+      cleanup.push(owner);
+      cleanupDirectories.push(...['owned/r6/scripts','owned/r6','owned'].map(name=>path.join(cwd,name)));
+      await withTrackedNativePayload(file,pins,manifest,async ({sourceRoot,files:ready})=>{
+        const request=JSON.stringify({source:sourceRoot,parent:cwd,files:ready});
+        const helper=fileURLToPath(new URL('./owned-file-transfer.py',import.meta.url));
+        const transfer=()=>execFileSync(process.env.VORTEX_TRACKED_TRANSFER_PYTHON ?? 'python',
+          ['-B','-c',transferScript,helper],{input:request,windowsHide:true,timeout:10000,stdio:['pipe','pipe','pipe']});
+        const observation=JSON.parse(transfer());
+        assert.equal(observation.directoryIdentity.schema,'win-file-id128/1');
+        assert.deepEqual(await fs.readFile(owner),contents);
+        assert.throws(transfer);
+        assert.deepEqual(await fs.readFile(owner),contents);
+      });
+      await assert.rejects(withTrackedNativePayload(file,pins,[{...manifest[0],sha256:'0'.repeat(64)}],
+        ()=>assert.fail('Unverified bytes reached the consumer')),
+        /TRACKED_PAYLOAD_MEMBER_BYTES_MISMATCH/);
+      const wrong=Buffer.from(archive);
+      wrong[storedRarFixture().contentOffset]^=1;
+      const corrupt=path.join(cwd,'changed-content.rar');
+      cleanup.push(corrupt);
+      await fs.writeFile(corrupt,wrong,{flag:'wx'});
+      await assert.rejects(proveTrackedNativePayload(corrupt,{...pins,sha256:sha(wrong)},manifest),
+        /TRACKED_PAYLOAD_(?:MEMBER_BYTES_MISMATCH|NATIVE_DECODER_FAILED)/);
+    }
+  }
+});
+
+test('listing proof refuses extra members, aliases, split/encrypted entries and installer scripts',async()=>{
+  const {parseTrackedPayloadListing}=await import('./tracked-native-payload.mjs');
+  const approved=new Map([['a.txt',{bytes:1,sha256:'b'.repeat(64)}]]);
+  const row=(name='a.txt',extras='')=>
+    'Path = '+name+'\nSize = 1\nAttributes = A\nEncrypted = -\nCRC = D3D99E8B\n'+extras;
+  const parse=(rows,header='')=>parseTrackedPayloadListing(
+    '7-Zip\n\n--\nPath = fixture.rar\nType = Rar\nPhysical Size = 145\n'+header+'\n----------\n'+rows,
+    'rar4',145,approved);
+  assert.equal(parse(row()).files[0].path,'a.txt');
+  for(const entry of [
+    row('../a.txt'),row('a.txt','Symbolic Link = elsewhere'),
+    row('a.txt','Volume Index = 2'),row('a.txt','Split After = +'),
+    row('a.txt').replace('Encrypted = -','Encrypted = +'),row('fomod/ModuleConfig.xml'),
+    row('r6/__folder_managed_by_vortex'),row('SHORT~1/a.txt'),row('r6/é.txt'),
+    row()+'\n'+row('A.txt'),row()+'\n'+row('b.txt'),
+  ])assert.throws(()=>parse(entry),/^Error: TRACKED_PAYLOAD_/);
+  assert.throws(()=>parse(row(),'Multivolume = +\n'),/TRACKED_PAYLOAD_CONTAINER_REFUSED/);
 });
