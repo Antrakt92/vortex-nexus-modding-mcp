@@ -346,11 +346,21 @@ protected records after a normal restart. A separate batch uses exact Nexus
 originals with pinned member manifests, copied into isolated downloads, and
 verifies each corresponding registration and staged tree after hydration.
 The fixture uses isolated Nexus tracking records, an owned staging directory
-and a fixture-specific launcher. Its custody handles close before renderer
-registration. Subsequent readback verifies the archived and staged bytes.
+and a fixture-specific launcher. The tracked-owner custody worker preserves
+the native destination handles until the controller provides a registration
+witness. Subsequent readback verifies the archived and staged bytes.
 
-An agent-facing installation tool still needs a source-admitted executor
-that couples the operation receipt, destination lease and renderer dispatch.
+The worker's intent is created before the destination is acquired. Losing the
+registration response leaves the original intent and copied bytes for
+reconciliation. EOF closes the handles and does not create a release receipt
+or remove the destination. Retrying the same operation ID cannot acquire
+another destination.
+
+An agent-facing installation tool still needs a source-admitted production
+renderer entrypoint and a witness tied to that host's actual persistence.
+The fixture controller supplies the registration witness only after an exact
+native observation. That private controller's ability to supply a witness is
+not authorization to attach it to the ordinary Vortex instance.
 
 ### Publication and settlement
 
