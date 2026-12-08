@@ -331,6 +331,11 @@ CRC, encryption and installer behavior require separate verification.
    extractor failure and lost-response settlement. Verify releases of native
    ownership, the complete previous owners and rules, all profile flags, and a
    staged-disabled new owner. Activation and deployment are separate operations.
+   Budget the literal Windows path for the copied application before building
+   the fixture. Vortex's bundled DuckDB loader can reject its own
+   `level_pivot.duckdb_extension` path at startup even when the file copier
+   successfully created that path. Use a short isolated directory with its own
+   user data, dedicated stage and task-only downloads.
 
 Current tests cover the identity, decoder and selection layers. The Windows
 fixture also passes a decoded RAR through the existing handle-based transfer
