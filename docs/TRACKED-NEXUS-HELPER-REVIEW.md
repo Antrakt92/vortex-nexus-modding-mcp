@@ -342,8 +342,12 @@ Current tests cover identity, decoding and selection. In the isolated stock
 empty fixture staging directory. A second transfer refuses the occupied
 destination. The isolated renderer registers the transferred owner and archive
 marker together, then verifies them against the same staged bytes and
-protected records after a normal restart. The fixture uses synthetic Nexus
-records, an owned staging directory and a fixture-specific launcher.
+protected records after a normal restart. A separate batch uses exact Nexus
+originals with pinned member manifests, copied into isolated downloads, and
+verifies each corresponding registration and staged tree after hydration.
+The fixture uses isolated Nexus tracking records, an owned staging directory
+and a fixture-specific launcher. Its custody handles close before renderer
+registration. Subsequent readback verifies the archived and staged bytes.
 
 An agent-facing installation tool still needs a source-admitted executor
 that couples the operation receipt, destination lease and renderer dispatch.
