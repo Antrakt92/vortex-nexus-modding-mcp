@@ -548,7 +548,12 @@ function createOperations(api, actions, selectors, options = {}) {
       (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
         insist(typeof options.privateCollectionPause === 'function', 'COLLECTION_PAUSE_CONTROLLER_UNAVAILABLE');
         return options.privateCollectionPause(args, effect, beforeCompletion, onRelease);
-      }).then(result => { options.privateCollectionPauseCommitted?.(args); return result; }),
+      }).then(result => { options.privateCollectionEndCommitted?.(args); return result; }),
+    dismiss_incomplete_private_collection: args => mutate('dismiss_incomplete_private_collection', args,
+      (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
+        insist(typeof options.privateCollectionDismissIncomplete === 'function', 'COLLECTION_INCOMPLETE_CONTROLLER_UNAVAILABLE');
+        return options.privateCollectionDismissIncomplete(args, effect, beforeCompletion, onRelease);
+      }).then(result => { options.privateCollectionEndCommitted?.(args); return result; }),
     finish_reviewed_private_collection: args => mutate('finish_reviewed_private_collection', args, (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
       insist(typeof options.privateCollectionFinish === 'function', 'COLLECTION_WIZARD_PRIVATE_CONTROLLER_UNAVAILABLE');
       return options.privateCollectionFinish(args, effect, beforeCompletion, onRelease);

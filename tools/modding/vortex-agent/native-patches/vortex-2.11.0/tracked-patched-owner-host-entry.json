@@ -1,0 +1,25 @@
+{
+  "schema": "native-source-patch/1",
+  "upstreamCommit": "9c785f8ae3741def2421d6a1ed66cf52b1035414",
+  "baseOwnerEntryCommit": "4f50480a81298c6cea7a61c28953f60241511dd1",
+  "baseOwnerEntryPatchSHA256": "3108d808672dd80b44d5e0f87da761bbf83fd6c85aae2747c2160ffda2312871",
+  "requiredPatchedRegistrationSourceSHA256": "bed54bb9b03239ebc62fdf978abae7d9f055c5736becae5fbc530aa745a37e2a",
+  "patchSHA256": "c354692f05a7642eab19677cab0a67727b8c2b9f5a318437c32d331ae458424b",
+  "preparedOnly": true,
+  "nativeAcceptanceVerified": false,
+  "files": [
+    {
+      "upstreamPath": "src/renderer/src/renderer.tsx",
+      "inputSHA256": "e1d9bf5ea6316a0102cdea4bd20f2a6fb94f58cd7aab546d948b17aa8c0a670c",
+      "outputSHA256": "f2cf68e4a690c2ad55d3ac4bb9aac98d09c073f728ab60010dc86e6337a45026"
+    }
+  ],
+  "addedRendererSources": {
+    "immutable-records.mjs": "2ded0c033a09469a0eaf3a589e6f0b6c73899a9f3ffce3e030d61004eee15cbc",
+    "strict-json.cjs": "da505c1dab4681950fba5f0fa0324ac33ee92b79c90656a7ee872686de655922",
+    "tracked-owner-host.mjs": "85813ae6ad88030c02bf7baab800ecc7f7ae6a4fc6353fd191567172384f5277",
+    "tracked-owner-mailbox.mjs": "52b940a5865cbffebd1d62f84b3070a69e75bb3075453fdc1fb506053a94b0a2",
+    "tracked-owner-patched-bindings.mjs": "5760d9ac4fbb555da7be73be45444117b655ed977ea00606217dc977d66af517",
+    "tracked-owner-patched-host.mjs": "617feb89e0d627dba8bbcbee8d8b1dc1efabfb468597cd7839d2fa4a0bab0727"
+  }
+}

@@ -32,18 +32,38 @@ function fixture(t, options = {}) {
     trackedReviewSHA256:'a'.repeat(64), gamePath:dir, stagingPath:dir, downloadPath:dir,
     filesystemIds:{ gamePath:identity(dir), stagingPath:identity(dir), downloadPath:identity(dir) } };
   const binding = { ...args, committed:true, requestId:startRequestId, prepared:{ verifyFiles() {} },
+    matchesActiveSession:current=>current===active && options.staleGeneration!==true,
     postprocessVerified:()=>options.noPostprocess!==true };
   const events = new EventEmitter(), calls = [];
-  let visible = true, clock = 0;
+  let visible = !options.early, clock = 0;
+  if (options.early) {
+    active.totalRequired++;
+    active.mods.requires_retry={type:'requires', status:'installing'};
+    active.downloadedCount=2;
+    state.settings.automation={deploy:false};
+    state.settings.gameMode.discovered[gameId].tools={'V2077-game-exe-modded':{timestamp:1,path:'unchanged.exe'}};
+    state.session.base.activity.installing_dependencies=[modId];
+    args.earlyPause={acceptNativePostprocess:true,pendingMemberKeys:['requires_retry']};
+  }
   events.on('pause-collection', (...values) => {
     calls.push(values);
     if (options.noTransition) return;
     if (!options.noPauseMarker) root.attributes.collectionPauseCount=(root.attributes.collectionPauseCount??0)+1;
     const c=state.session.collections;
     c.sessionHistory[sessionId]=options.corruptHistory ? { ...active, bad:true } : active;
+    if (options.resyncStatus) {
+      c.sessionHistory[sessionId]=structuredClone(active);
+      c.sessionHistory[sessionId].mods.requires_retry.status=options.resyncStatus;
+      if (options.resyncStatus==='pending') c.sessionHistory[sessionId].downloadedCount--;
+    }
     c.lastActiveSessionId=sessionId;
     c.activeSession=undefined;
     visible=false;
+    if (options.early && !options.noPostprocessEvents) {
+      state.session.base.activity.installing_dependencies=[];
+      events.emit('deploy-mods',()=>{},undefined,undefined,{isCollectionPostprocessCall:true});
+      events.emit('collection-postprocess-complete',gameId,modId);
+    }
     options.after?.(state,events,manifest);
   });
   const api = { events, getState:()=>state, translate:()=> 'Revision 0' };
@@ -82,6 +102,65 @@ test('pause can preserve a deployment with no manifest', async t => {
   assert.deepEqual(f.calls,[[gameId,modId,'user']]);
   assert.equal(result.deploymentManifestPreserved,true);
   assert.equal(fs.existsSync(f.manifest),false);
+});
+
+test('early pause verifies the original generation, retains resynced unfinished history and reports a changed manifest',async t=>{
+  const f=fixture(t,{early:true,resyncStatus:'downloaded',after:(_state,_events,file)=>fs.writeFileSync(file,'{"files":[],"postprocessed":true}')});
+  const result=await f.ops.pause_collection_install(f.args);
+  assert.deepEqual(f.calls,[[gameId,modId,'user']]);
+  assert.equal(result.earlyPause,true);
+  assert.equal(result.nativePostprocessObserved,true);
+  assert.equal(result.installationCompleted,false);
+  assert.equal(result.deploymentManifestPreserved,false);
+  assert.equal(f.state.session.collections.sessionHistory[sessionId].mods.requires_retry.status,'downloaded');
+  const check=await f.ops.reconcile_operation({requestId});
+  assert.equal(check.terminalOperationVerified,true);
+  assert.equal(check.completion.deploymentManifestPreserved,false);
+});
+
+test('early pause accepts only the native pending resync and its downloaded counter adjustment',async t=>{
+  const f=fixture(t,{early:true,resyncStatus:'pending'});
+  const result=await f.ops.pause_collection_install(f.args);
+  assert.equal(result.earlyPause,true);
+  assert.equal(f.state.session.collections.sessionHistory[sessionId].downloadedCount,1);
+});
+
+test('early pause verifies the managed discovery timestamp refresh without accepting other settings changes',async t=>{
+  const tool=state=>state.settings.gameMode.discovered[gameId].tools['V2077-game-exe-modded'];
+  const f=fixture(t,{early:true,after:state=>{tool(state).timestamp=Date.now();}});
+  const result=await f.ops.pause_collection_install(f.args);
+  assert.equal(result.nativeToolDiscoveryTimestampRefreshed,true);
+  const changed=fixture(t,{early:true,after:state=>{
+    tool(state).timestamp=Date.now();
+    tool(state).path='changed.exe';
+  }});
+  await assert.rejects(changed.ops.pause_collection_install(changed.args),/PROTECTED_STATE_CHANGED_SETTINGS/);
+});
+
+test('early pause holds any false installed result in native history',async t=>{
+  const f=fixture(t,{early:true,resyncStatus:'installed'});
+  await assert.rejects(f.ops.pause_collection_install(f.args),/SESSION_HISTORY_UNVERIFIED/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.receipts,'unresolved.json'))).requestId,requestId);
+});
+
+for (const [label,opts,change,code] of [
+  ['different generation',{staleGeneration:true},()=>{},/EARLY_SESSION_GENERATION_UNVERIFIED/],
+  ['wrong pending members',{},f=>{f.args.earlyPause.pendingMemberKeys=['requires_other'];},/EARLY_PENDING_MEMBERS_CHANGED/],
+  ['other native activity',{},f=>{f.state.session.base.activity.mods=['unrelated'];},/HOST_BUSY_OR_COMPLETED/],
+  ['automatic deployment enabled',{},f=>{f.state.settings.automation.deploy=true;},/EARLY_SESSION_GENERATION_UNVERIFIED/],
+  ['queued native dialog',{},f=>{f.state.session.notifications.dialogs.push({id:'other'});},/HOST_BUSY_OR_COMPLETED/],
+]) test('early pause refuses '+label,async t=>{
+  const f=fixture(t,{early:true,...opts});
+  change(f);
+  await assert.rejects(f.ops.pause_collection_install(f.args),code);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('early pause retains the original interlock when the renderer stops before postprocessing is proven',async t=>{
+  const f=fixture(t,{early:true,noPostprocessEvents:true});
+  await assert.rejects(f.ops.pause_collection_install(f.args),/TERMINAL_TIMEOUT/);
+  assert.deepEqual(f.calls,[[gameId,modId,'user']]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.receipts,'unresolved.json'))).requestId,requestId);
 });
 
 test('an enabled Done does not authorize pause before postprocess completion', async t => {

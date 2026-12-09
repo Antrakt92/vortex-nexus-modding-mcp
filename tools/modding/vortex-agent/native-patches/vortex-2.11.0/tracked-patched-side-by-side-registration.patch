@@ -1,0 +1,242 @@
+--- a/src/renderer/src/reducers/index.ts
++++ b/src/renderer/src/reducers/index.ts
+@@ -5,11 +5,11 @@
+ import { types as nodeTypes } from "node:util";
+ import { resolveCollectionMods } from "../extensions/collections/util/resolveCollectionMods/resolveCollectionMods";
+ import { findModByRef } from "../extensions/mod_management/util/findModByRef";
+-import { isDependencyRule, ruleInstallSpec } from "../extensions/mod_management/util/testModReference";
++import { isDependencyRule, modMatchesInstallSpec, ruleInstallSpec } from "../extensions/mod_management/util/testModReference";
+ import * as path from "path";
+ 
+ import { unknownToError } from "@vortex/shared";
+-import { pick } from "lodash";
++import { isEqual, pick } from "lodash";
+ import type { Reducer, ReducersMapObject } from "redux";
+ import { combineReducers } from "redux";
+ import { createReducer } from "redux-act";
+@@ -403,6 +403,7 @@
+ const trackedOwnerRegistrationActions = new WeakMap<object, {
+   expectedState: IState;
+   selection: TrackedOwnerRegistration;
++  patchedSpec?: TrackedPatchedOwnerSpec;
+ }>();
+ 
+ interface TrackedOwnerRegistration {
+@@ -418,6 +419,11 @@
+   installTime: string;
+ }
+ 
++interface TrackedPatchedOwnerSpec {
++  patches: Record<string, string>;
++  fileList: Array<{ path: string; md5: string }>;
++}
++
+ const trackedRegistrationId = (value: string) => typeof value === "string"
+   && /^[a-z0-9_-]{1,128}$/i.test(value)
+   && !["__proto__", "constructor", "prototype"].includes(value.toLowerCase());
+@@ -434,6 +440,68 @@
+     && !/[<>:"/\\|?*\p{C}]/u.test(value)
+     && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$)/i.test(value)
+     && !["__proto__", "constructor", "prototype", "__folder_managed_by_vortex"].includes(value.toLowerCase());
++}
++
++function trackedPatchRecord(value: unknown): value is Record<string, unknown> {
++  return value !== null && typeof value === "object" && !nodeTypes.isProxy(value)
++    && [Object.prototype, null].includes(Object.getPrototypeOf(value));
++}
++
++function trackedPatchData(record: object, key: PropertyKey) {
++  const descriptor = Object.getOwnPropertyDescriptor(record, key);
++  if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value"))
++    throw new Error("TRACKED_OWNER_PATCH_SPEC");
++  return descriptor.value;
++}
++
++function trackedPatchPath(value: unknown): value is string {
++  if (typeof value !== "string" || value.length > 512) return false;
++  const parts = value.split("/");
++  return parts.length <= 32 && parts.every(trackedRegistrationName);
++}
++
++function checkedTrackedPatchSpec(input: unknown): TrackedPatchedOwnerSpec {
++  if (!trackedPatchRecord(input) || Reflect.ownKeys(input).length !== 2)
++    throw new Error("TRACKED_OWNER_PATCH_SPEC");
++  const patches = trackedPatchData(input, "patches");
++  const fileList = trackedPatchData(input, "fileList");
++  if (!trackedPatchRecord(patches) || nodeTypes.isProxy(fileList) || !Array.isArray(fileList)
++      || Object.getPrototypeOf(fileList) !== Array.prototype || fileList.length > 256
++      || Reflect.ownKeys(fileList).length !== fileList.length + 1)
++    throw new Error("TRACKED_OWNER_PATCH_SPEC");
++
++  const names = Reflect.ownKeys(patches);
++  if (names.length === 0 || names.length > 64) throw new Error("TRACKED_OWNER_PATCH_SPEC");
++  const seenPatches = new Set<string>();
++  const patchEntries = names.map(name => {
++    if (!trackedPatchPath(name) || seenPatches.has(name.toLowerCase()))
++      throw new Error("TRACKED_OWNER_PATCH_SPEC");
++    const crc = trackedPatchData(patches, name);
++    if (typeof crc !== "string" || !/^[0-9A-F]{8}$/.test(crc))
++      throw new Error("TRACKED_OWNER_PATCH_SPEC");
++    seenPatches.add(name.toLowerCase());
++    return [name, crc];
++  });
++  const seenFiles = new Set<string>();
++  const exactFiles = new Set<string>();
++  const rows = Array.from({ length: fileList.length }, (_, index) => {
++    const row = trackedPatchData(fileList, String(index));
++    if (!trackedPatchRecord(row) || Reflect.ownKeys(row).length !== 2)
++      throw new Error("TRACKED_OWNER_PATCH_SPEC");
++    const path = trackedPatchData(row, "path");
++    const md5 = trackedPatchData(row, "md5");
++    if (!trackedPatchPath(path) || seenFiles.has(path.toLowerCase())
++        || typeof md5 !== "string" || !/^[0-9a-f]{32}$/.test(md5))
++      throw new Error("TRACKED_OWNER_PATCH_SPEC");
++    seenFiles.add(path.toLowerCase());
++    exactFiles.add(path);
++    return { path, md5 };
++  });
++  // An empty list means no native filter. With an explicit filter every
++  // patched destination must occur in that exact ordered list.
++  if (rows.length > 0 && names.some(name => typeof name !== "string" || !exactFiles.has(name)))
++    throw new Error("TRACKED_OWNER_PATCH_SPEC");
++  return { patches: Object.fromEntries(patchEntries), fileList: rows };
+ }
+ 
+ function trackedPositive(value: unknown): value is number {
+@@ -500,7 +568,20 @@
+   dispatch(action: Readonly<{ type: string }>): unknown;
+ }
+ 
+-export function readTrackedNexusOwnerForCustody(state: IState, input: TrackedOwnerRegistration) {
++function trackedOwnerSpecMatches(
++  owner: IState["persistent"]["mods"][string][string],
++  patchedSpec: TrackedPatchedOwnerSpec | undefined,
++) {
++  const attrs = owner.attributes;
++  if (attrs?.installerChoices !== undefined) return false;
++  if (patchedSpec === undefined)
++    return attrs?.patches === undefined && attrs?.fileList === undefined;
++  return modMatchesInstallSpec(owner, patchedSpec) && isEqual(attrs?.fileList, patchedSpec.fileList);
++}
++
++function readTrackedOwnerVariant(
++  state: IState, input: TrackedOwnerRegistration, patchedSpec?: TrackedPatchedOwnerSpec,
++) {
+   // Reuse the closed selection parser. Spend this private token without dispatch.
+   const token = prepareTrackedNexusOwnerRegistrationAction(state, input);
+   const { selection } = trackedOwnerRegistrationActions.get(token);
+@@ -522,6 +603,7 @@
+       || !Array.isArray(download.game) || download.game.length !== 1 || download.game[0] !== gameId
+       || info?.source !== "nexus" || ids?.gameId !== gameId || trackedNumericId(ids?.modId) !== nexusModId
+       || trackedNumericId(ids?.fileId) !== nexusFileId
++      || (patchedSpec !== undefined && download.fileMD5 === undefined)
+       || (download.fileMD5 !== undefined && (typeof download.fileMD5 !== "string" || download.fileMD5.toLowerCase() !== md5)))
+     return result("conflict");
+   const owner = persistent.mods?.[gameId]?.[ownerId];
+@@ -534,9 +616,22 @@
+       || owner.installationPath !== ownerId || attrs?.modId !== nexusModId || attrs?.fileId !== nexusFileId
+       || attrs?.fileMD5 !== md5 || attrs?.version !== version || attrs?.installTime !== selection.installTime
+       || attrs?.fileName !== fileName || attrs?.fileSize !== size || attrs?.source !== "nexus"
++      || !trackedOwnerSpecMatches(owner, patchedSpec)
+       || download.installed?.gameId !== gameId || download.installed.modId !== ownerId)
+     return result("conflict");
+   return result("registered-disabled");
++}
++
++export function readTrackedNexusOwnerForCustody(state: IState, input: TrackedOwnerRegistration) {
++  return readTrackedOwnerVariant(state, input);
++}
++
++// Separate trusted reader for a reviewed patch variant, with the same download
++// identity and disabled-owner rules as the original archive route.
++export function readTrackedPatchedNexusOwnerForCustody(
++  state: IState, input: TrackedOwnerRegistration, installSpec: TrackedPatchedOwnerSpec,
++) {
++  return readTrackedOwnerVariant(state, input, checkedTrackedPatchSpec(installSpec));
+ }
+ 
+ function trackedOwnerOnlyChange<T extends object>(
+@@ -549,10 +644,11 @@
+ 
+ // This entry is internal to the trusted renderer. The caller must independently
+ // admit the host and verify the live custody worker and exact staged bytes.
+-export function registerTrackedNexusOwnerForCustody(
++function registerTrackedOwnerVariant(
+   store: TrackedOwnerRendererStore,
+   input: TrackedOwnerRegistration,
+   binding: TrackedOwnerCustodyBinding,
++  patchedSpec?: TrackedPatchedOwnerSpec,
+ ) {
+   const operationId = binding?.operationId;
+   const requestSHA256 = binding?.requestSHA256;
+@@ -563,7 +659,9 @@
+   }
+   const before = store.getState();
+   const action = prepareTrackedNexusOwnerRegistrationAction(before, input);
+-  const selection = trackedOwnerRegistrationActions.get(action).selection;
++  const attempt = trackedOwnerRegistrationActions.get(action);
++  if (patchedSpec !== undefined) attempt.patchedSpec = patchedSpec;
++  const { selection } = attempt;
+   store.dispatch(action);
+   const after = store.getState();
+   if (after === before) throw new Error("TRACKED_OWNER_REGISTRATION_REFUSED");
+@@ -579,6 +677,7 @@
+   const exactPreservation = owner?.id === ownerId && owner.state === "installed"
+     && owner.archiveId === downloadId && owner.installationPath === ownerId
+     && owner.attributes?.modId === nexusModId && owner.attributes?.fileId === nexusFileId && owner.attributes?.fileMD5 === md5
++    && trackedOwnerSpecMatches(owner, patchedSpec)
+     && download?.installed?.gameId === gameId && download.installed.modId === ownerId
+     && trackedOwnerOnlyChange(before, after, "persistent")
+     && trackedOwnerOnlyChange(before.persistent,
+@@ -599,10 +698,27 @@
+   });
+ }
+ 
++export function registerTrackedNexusOwnerForCustody(
++  store: TrackedOwnerRendererStore, input: TrackedOwnerRegistration, binding: TrackedOwnerCustodyBinding,
++) {
++  return registerTrackedOwnerVariant(store, input, binding);
++}
++
++// Only the separately reviewed renderer may supply a patch spec. Native stores
++// the original base CRCs and file-list MD5s. The caller must independently
++// verify the applied patch assets and final bytes under live destination custody.
++export function registerTrackedPatchedNexusOwnerForCustody(
++  store: TrackedOwnerRendererStore, input: TrackedOwnerRegistration, binding: TrackedOwnerCustodyBinding,
++  installSpec: TrackedPatchedOwnerSpec,
++) {
++  return registerTrackedOwnerVariant(store, input, binding, checkedTrackedPatchSpec(installSpec));
++}
++
+ function applyTrackedNexusOwnerRegistration(
+   state: IState,
+   expectedState: IState,
+   selection: TrackedOwnerRegistration,
++  patchedSpec?: TrackedPatchedOwnerSpec,
+ ): IState {
+   // Any Redux transition after the admitted snapshot invalidates this exact CAS.
+   if (state !== expectedState) return state;
+@@ -631,6 +747,7 @@
+       || !optionalIdsMatch([info.modId, info.ids?.modId, info.meta?.details?.modId], nexusModId)
+       || !optionalIdsMatch([info.fileId, info.ids?.fileId, info.meta?.details?.fileId,
+         info.nexus?.fileInfo?.file_id], nexusFileId)
++      || (patchedSpec !== undefined && download.fileMD5 === undefined)
+       || (download.fileMD5 !== undefined
+         && (typeof download.fileMD5 !== "string" || download.fileMD5.toLowerCase() !== md5))) return state;
+ 
+@@ -672,6 +789,7 @@
+     attributes: {
+       name: ownerId, source: "nexus", downloadGame: gameId, fileName, fileMD5: md5, fileSize: size,
+       modId: nexusModId, fileId: nexusFileId, version, installTime,
++      ...(patchedSpec === undefined ? {} : { patches: patchedSpec.patches, fileList: patchedSpec.fileList }),
+     },
+   };
+   const previous = mods[gameId] ?? {};
+@@ -734,6 +852,6 @@
+     const attempt = trackedOwnerRegistrationActions.get(action);
+     if (!attempt) return state;
+     trackedOwnerRegistrationActions.delete(action);
+-    return applyTrackedNexusOwnerRegistration(state, attempt.expectedState, attempt.selection);
++    return applyTrackedNexusOwnerRegistration(state, attempt.expectedState, attempt.selection, attempt.patchedSpec);
+   };
+ }

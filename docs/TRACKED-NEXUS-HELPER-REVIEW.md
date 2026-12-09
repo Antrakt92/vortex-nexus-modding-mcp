@@ -265,6 +265,15 @@ state with the previous provider preserved. A capture receipt establishes the
 inputs to this review. A verified install receipt and independent readback
 establish the resulting owner.
 
+An exact-version dependency can still block a side-by-side installation.
+Stock Vortex 2.11.0 checks matching `requires` rules on installed records for
+the game before offering the previous-version choice. This includes disabled
+collection roots and skips only the source root of the current install.
+The stock Ignore response changes the old rules globally. There is no qualified
+route in this helper for retaining those rules while adding a newer Nexus
+version. A profile clone shares the roots and rules. Qualify a separate native
+side-by-side contract against these exact dependencies before admitting it.
+
 Local tests:
 
 ```powershell
@@ -346,11 +355,142 @@ protected records after a normal restart. A separate batch uses exact Nexus
 originals with pinned member manifests, copied into isolated downloads, and
 verifies each corresponding registration and staged tree after hydration.
 The fixture uses isolated Nexus tracking records, an owned staging directory
-and a fixture-specific launcher. Its custody handles close before renderer
-registration. Subsequent readback verifies the archived and staged bytes.
+and a fixture-specific launcher. The tracked-owner custody worker preserves
+the native destination handles until the controller provides a registration
+witness. Subsequent readback verifies the archived and staged bytes.
 
-An agent-facing installation tool still needs a source-admitted executor
-that couples the operation receipt, destination lease and renderer dispatch.
+The worker's intent is created before the destination is acquired. Losing the
+registration response leaves the original intent and copied bytes for
+reconciliation. EOF closes the handles and does not create a release receipt
+or remove the destination. Retrying the same operation ID cannot acquire
+another destination.
+
+The internal renderer command dispatches one registration and returns a receipt
+only after reading both records and verifying that existing records, profiles and
+other state are preserved. The receipt binds the request and retained custody
+receipt, and records that persistence still needs verification. The companion
+readback distinguishes an absent pair, an exact disabled registration and a
+conflict, including a partial pair. The isolated fixture runs that readback
+again after normal restart and hydration.
+
+The source-pinned 2.11 host entrypoint can start the bounded renderer channel
+after UI initialization. It checks the exact user data, resources and game
+paths, a quiet profile, disabled automatic deployment and the original
+deployment manifest before every dispatch. The channel verifies the sealed
+request, live destination custody and reviewed archive and staged file hashes.
+The isolated fixture exercises the host and channel with synthetic user data.
+
+### Prepare an ordinary-host window
+
+Run the read-only preflight against the fixed input packet:
+
+```powershell
+node tools/modding/vortex-agent/tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID --include-baseline
+```
+
+Reconcile any shared unresolved operation before scheduling effects. Take a new
+preflight after reconciliation, reserve the lifecycle window, and verify that
+the game and collection queues are idle. Use the existing guarded automation
+command to set automatic deployment to false if the reviewed operation
+requires it. Bind only the checked archives, their identities, explicit
+disabled owner IDs and a fresh deadline in the launch plan. Copy the observed
+`context.filesystemIds` to `plan.filesystemIds` and each archive's
+`archiveGenerationSHA256` to its row alongside the reviewed byte digest. The
+optional baseline contains the curated state and digest needed for comparison
+after an ordinary restart. Keep it in the private task ledger.
+Bind the observed `deploymentPending` value as well. A pre-existing pending
+flag may be retained with automatic deployment off. Restore auto-deployment
+only once the flag is clear, since stock schedules a deploy when enabling it
+with pending work.
+
+After an independently verified normal close, start the source-pinned alternate
+Vortex application with the same ordinary user data and the exact launch plan
+path and SHA-256 in `NEXUS_VORTEX_TRACKED_OWNER_PLAN` and
+`NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256`. Record the newly observed main PID
+and native generation in its separate start receipt. The host writes an
+exclusive readiness receipt only after checking the actual renderer context.
+The guarded launcher takes the SHA-256 of `close-binding.json` in the same task
+directory. The binding points to `RESTART-CLOSE-INTENT.json`,
+`RESTART-CLOSE-DISPATCH.json` and `RESTART-CLOSE-RESULT.json` from the reviewed
+normal-close helper. Its original `ROOT-RESTART-REVIEW.json` must bind the
+tracked owner session, launch SHA, launch directory and role before shutdown.
+The launcher requires the exact stopped host, an empty operation
+interlock and a verified deployment manifest before launching the alternate
+renderer against ordinary Vortex user data. It does not copy or launch the game.
+
+```powershell
+node tools/modding/vortex-agent/tracked-owner-start.mjs --apply ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_BINDING_SHA256
+node tools/modding/vortex-agent/tracked-owner-window.mjs --apply ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 START_SHA256
+```
+
+The driver accepts only the files in the exact approved plan. It retains both
+the ordinary and native dialog locks through reconciliation. A partial lock
+acquisition has its own receipt. Keep the original attempt if command
+publication, registration or custody release is uncertain.
+
+After a verified normal close of the candidate, place the close binding and
+original helper receipts in the task's `restore` directory. The binding must
+pin the original candidate start, completed window and both owned locks.
+Check the stopped candidate and unchanged stock executable with:
+
+```powershell
+node tools/modding/vortex-agent/tracked-owner-start.mjs --verify-restore ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 RESTORE_BINDING_SHA256
+```
+
+In the authorized restore window, use `--restore-stock` with those same inputs
+to start the pinned ordinary Vortex. It writes one start intent, checks both
+locks again and leaves them in place. The start receipt identifies the process.
+
+After starting the ordinary host, compare the preflight baseline with fresh
+stock readback using `compareTrackedOwnerPersistedState`. Separately verify
+the staged files and the deployed disk state before releasing the two locks.
+The read-only comparison checks the new disabled owners and download markers,
+existing mods and rules, all profiles, unrelated downloads and the pinned
+deployment manifest. A complete run against ordinary user data is still an
+acceptance gate.
+
+The direct registration route verifies the files from the original archive.
+For collection members with local deltas, the maintained route is the
+[reviewed private collection workflow](STOCK-LOCAL-INSTALL.md#preserve-an-installed-owner-while-testing-a-new-patch-variant).
+It binds the canonical downloads and reviewed patch results to the collection's
+install specification. Run the patch-readiness check on the staged root before
+Start. Collection Start can enable dependencies in its target profile.
+
+### Replay a patched package offline
+
+The patched payload compiler takes a digest-pinned evidence document and a
+digest-pinned private collection ZIP. It reopens the original archives through
+the stock decoder and checks the full input tree. It then replays each approved
+delta with the pinned stock WASM and checks the complete output tree. A native
+file list is accepted when it is empty or covers the entire original tree.
+Every supplied file-list MD5 must match the original member bytes, including
+members that will be patched.
+
+```powershell
+node tools/modding/vortex-agent/tracked-owner-patched-payload.mjs --compile-offline ABSOLUTE_EVIDENCE EVIDENCE_SHA256 ABSOLUTE_PATCH_ZIP PATCH_ZIP_SHA256 ABSOLUTE_NEW_LOCAL_STATE_CHILD
+```
+
+Keep the reviewed document named by `reviewSHA256` next to the evidence file.
+Retain the prior codec receipts, the fresh replay receipt, and
+`PATCHED-PAYLOAD.json` with its exact output paths. Treat the outputs as private
+task inputs. The compiler does not open a Vortex transport or approve a managed
+installation. Qualify native metadata, disabled registration and post-restart
+readback separately on an isolated stock host. Collection Start remains a
+separate check because Vortex can reinstall a patched member on its download
+path even when native install-spec metadata matches.
+
+The patched runtime entry uses `tracked-owner-patched-launch/1` and binds
+`patchedPayloadFile`, `patchedPayloadSHA256` and each row's
+`collectionInstallSpec`. After a verified close, start the source-pinned
+patched renderer using the same guarded starter. Dispatch with
+`tracked-owner-window.mjs --apply-patched`. The ordinary archive route keeps
+its existing `tracked-owner-launch/1` and `--apply` entry.
+
+Before stopping the patched renderer, capture the complete record fingerprint
+of each new owner after native spec readback. Require the exact fingerprints
+again after starting ordinary Vortex. The curated attributes expose archive
+identity and independent disk checks expose final file bytes. The fingerprint
+comparison also binds the persisted native patch map and ordered file list.
 
 ### Publication and settlement
 

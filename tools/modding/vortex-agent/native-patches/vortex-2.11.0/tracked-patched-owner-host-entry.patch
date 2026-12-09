@@ -1,0 +1,89 @@
+--- a/src/renderer/src/renderer.tsx
++++ b/src/renderer/src/renderer.tsx
+@@ -152,6 +152,7 @@
+ import { initApplicationMenu } from "./menu";
+ import reducer, { buildReducerTree, Decision, sanitizeHydrationState,
+   registerTrackedNexusOwnerForCustody, readTrackedNexusOwnerForCustody,
++  registerTrackedPatchedNexusOwnerForCustody, readTrackedPatchedNexusOwnerForCustody,
+ } from "./reducers/index";
+ import { installPathForGame as trackedStage } from "./extensions/mod_management/selectors";
+ import { downloadPathForGame as trackedDownloads } from "./extensions/download_management/selectors";
+@@ -899,33 +900,57 @@
+   // Keep the command unavailable unless the reviewed controller has explicitly
+   // launched this exact host with a fresh digest-pinned plan.
+   const trackedOwnerPlan = process.env.NEXUS_VORTEX_TRACKED_OWNER_PLAN;
+-  if (trackedOwnerPlan !== undefined) {
+-    const launchSHA256 = process.env.NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256;
++  const trackedOwnerSHA256 = process.env.NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256;
++  const patchedOwnerPlan = process.env.NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN;
++  const patchedOwnerSHA256 = process.env.NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN_SHA256;
++  const trackedOwnerRequested = trackedOwnerPlan !== undefined || trackedOwnerSHA256 !== undefined;
++  const patchedOwnerRequested = patchedOwnerPlan !== undefined || patchedOwnerSHA256 !== undefined;
++  const trackedOwnerContext = {
++    actual: () => {
++      const state = store.getState();
++      const gameId = "cyberpunk2077";
++      return {
++        appVersion: ApplicationData.instance.version,
++        userData: ApplicationData.instance.paths.userData,
++        resources: process.resourcesPath,
++        game: state.settings.gameMode.discovered[gameId]?.path,
++        stage: trackedStage(state, gameId),
++        downloads: trackedDownloads(state, gameId),
++      };
++    },
++    getState: () => store.getState(),
++  };
++  const reportTrackedOwnerRefusal = (error: unknown) => {
++    const message = error instanceof Error ? error.message : "";
++    log("error", "Tracked owner installation requires reconciliation", {
++      code: /^TRACKED_[A-Z_]{1,100}$/.test(message) ? message : "TRACKED_OWNER_HOST_FAILURE",
++    });
++  };
++  if (trackedOwnerRequested && patchedOwnerRequested) {
++    reportTrackedOwnerRefusal(new Error("TRACKED_OWNER_HOST_PLAN_CONFLICT"));
++  } else if (patchedOwnerRequested) {
++    if (!patchedOwnerPlan || !patchedOwnerSHA256 || !/^[a-f0-9]{64}$/.test(patchedOwnerSHA256)) {
++      reportTrackedOwnerRefusal(new Error("TRACKED_PATCHED_OWNER_HOST_PLAN"));
++    } else {
++      void import(/* webpackMode: "eager" */ "./tracked-owner-patched-host.mjs")
++        .then(({ runTrackedPatchedOwnerHost }) => runTrackedPatchedOwnerHost({
++          ...trackedOwnerContext,
++          launchFile: patchedOwnerPlan,
++          launchSHA256: patchedOwnerSHA256,
++          register: (input, binding, spec) => registerTrackedPatchedNexusOwnerForCustody(store, input, binding, spec),
++          readback: (input, spec) => readTrackedPatchedNexusOwnerForCustody(store.getState(), input, spec),
++        })).catch(reportTrackedOwnerRefusal);
++    }
++  } else if (trackedOwnerPlan !== undefined) {
+     void import(/* webpackMode: "eager" */ "./tracked-owner-host.mjs").then(({ runTrackedOwnerHost }) =>
+       runTrackedOwnerHost({
++        ...trackedOwnerContext,
+         launchFile: trackedOwnerPlan,
+-        launchSHA256,
+-        actual: () => {
+-          const state = store.getState();
+-          const gameId = "cyberpunk2077";
+-          return {
+-            appVersion: ApplicationData.instance.version,
+-            userData: ApplicationData.instance.paths.userData,
+-            resources: process.resourcesPath,
+-            game: state.settings.gameMode.discovered[gameId]?.path,
+-            stage: trackedStage(state, gameId),
+-            downloads: trackedDownloads(state, gameId),
+-          };
+-        },
+-        getState: () => store.getState(),
++        launchSHA256: trackedOwnerSHA256,
+         register: (input, binding) => registerTrackedNexusOwnerForCustody(store, input, binding),
+         readback: input => readTrackedNexusOwnerForCustody(store.getState(), input),
+       }),
+-    ).catch(error => {
+-      log("error", "Tracked owner installation requires reconciliation", {
+-        code: /^TRACKED_[A-Z_]{1,100}$/.test(error instanceof Error ? error.message : "") && error instanceof Error ? error.message : "TRACKED_OWNER_HOST_FAILURE",
+-      });
+-    });
++    ).catch(reportTrackedOwnerRefusal);
+   }
+ 
+   let lastUserId: number | undefined;

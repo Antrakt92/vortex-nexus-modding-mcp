@@ -132,3 +132,25 @@ test('aria disabled and inert targets cannot be candidates', () => {
   delete f.buttons[1].attrs['aria-disabled']; f.modal.attrs.inert = '';
   assert.equal(read(f).candidate, null);
 });
+
+test('terminal incomplete mode requires the stock heading and failure panel before selecting Close', () => {
+  const f = fixture('finish', ['View failed mods','Close']);
+  const mode = {...options,terminalIncomplete:true};
+  const title = f.modal.add(new Element('div',{class:'modal-header'}))
+    .add(new Element('h4',{class:'modal-title'},'Collection installation incomplete'));
+  assert.equal(inspect(f.doc,mode).reason,'incomplete_review_unverified');
+  f.modal.add(new Element('div',{class:'collection-finished-failures'}));
+  assert.equal(inspect(f.doc,mode).phase,'incomplete_close');
+  assert.equal(inspect(f.doc,mode).candidate.element,f.buttons[1]);
+  assert.equal(read(f).candidate,null);
+  title.value = 'Collection installation complete';
+  assert.equal(inspect(f.doc,mode).reason,'incomplete_review_unverified');
+});
+
+test('terminal incomplete mode recognizes residual Done without a failure panel', () => {
+  const f = fixture('finish');
+  f.modal.add(new Element('div',{class:'modal-header'}))
+    .add(new Element('h4',{class:'modal-title'},'Collection installation complete'));
+  assert.equal(inspect(f.doc,{...options,terminalIncomplete:true}).phase,'incomplete_followup');
+  assert.equal(read(f).phase,'finish');
+});

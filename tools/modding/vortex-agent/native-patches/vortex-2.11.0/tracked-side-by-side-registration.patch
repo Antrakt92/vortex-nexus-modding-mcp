@@ -11,7 +11,7 @@
  import * as path from "path";
  
  import { unknownToError } from "@vortex/shared";
-@@ -394,11 +398,243 @@
+@@ -394,11 +398,353 @@
    return silentlyRepaired;
  }
  
@@ -104,6 +104,116 @@
 +    profileId, downloadId, ownerId, fileName, nexusModId, nexusFileId, size, md5, version, installTime,
 +  } });
 +  return action;
++}
++
++interface TrackedOwnerCustodyBinding {
++  operationId: string;
++  requestSHA256: string;
++  heldReceiptSHA256: string;
++}
++
++interface TrackedOwnerRendererStore {
++  getState(): IState;
++  dispatch(action: Readonly<{ type: string }>): unknown;
++}
++
++export function readTrackedNexusOwnerForCustody(state: IState, input: TrackedOwnerRegistration) {
++  // Reuse the closed selection parser. Spend this private token without dispatch.
++  const token = prepareTrackedNexusOwnerRegistrationAction(state, input);
++  const { selection } = trackedOwnerRegistrationActions.get(token);
++  trackedOwnerRegistrationActions.delete(token);
++  const gameId = trackedOwnerRegistrationGame;
++  const { ownerId, downloadId, profileId, nexusModId, nexusFileId, md5, size, fileName, version } = selection;
++  const result = (status: "registered-disabled" | "absent" | "conflict") =>
++    Object.freeze({ schema: "tracked-owner-renderer-readback/1", status,
++      gameId, profileId, ownerId, downloadId, nexusModId, nexusFileId });
++  const persistent = state.persistent;
++  const profile = persistent?.profiles?.[profileId];
++  if (state.settings?.profiles?.activeProfileId !== profileId
++      || state.settings.profiles.nextProfileId !== profileId || profile?.gameId !== gameId)
++    return result("conflict");
++  const download = persistent.downloads?.files?.[downloadId];
++  const info = download?.modInfo;
++  const ids = info?.nexus?.ids;
++  if (download?.state !== "finished" || download.size !== size || download.localPath !== fileName
++      || !Array.isArray(download.game) || download.game.length !== 1 || download.game[0] !== gameId
++      || info?.source !== "nexus" || ids?.gameId !== gameId || trackedNumericId(ids?.modId) !== nexusModId
++      || trackedNumericId(ids?.fileId) !== nexusFileId
++      || (download.fileMD5 !== undefined && (typeof download.fileMD5 !== "string" || download.fileMD5.toLowerCase() !== md5)))
++    return result("conflict");
++  const owner = persistent.mods?.[gameId]?.[ownerId];
++  const noFlags = Object.values(persistent.profiles).every(row =>
++    row?.gameId !== gameId || row.modState != null && !Object.hasOwn(row.modState, ownerId));
++  if (!noFlags) return result("conflict");
++  if (owner === undefined && download.installed === undefined) return result("absent");
++  const attrs = owner?.attributes;
++  if (owner?.state !== "installed" || owner.id !== ownerId || owner.archiveId !== downloadId
++      || owner.installationPath !== ownerId || attrs?.modId !== nexusModId || attrs?.fileId !== nexusFileId
++      || attrs?.fileMD5 !== md5 || attrs?.version !== version || attrs?.installTime !== selection.installTime
++      || attrs?.fileName !== fileName || attrs?.fileSize !== size || attrs?.source !== "nexus"
++      || download.installed?.gameId !== gameId || download.installed.modId !== ownerId)
++    return result("conflict");
++  return result("registered-disabled");
++}
++
++function trackedOwnerOnlyChange<T extends object>(
++  before: T, after: T, key: string, delta = 0,
++): boolean {
++  return Object.keys(after).length === Object.keys(before).length + delta
++    && Object.hasOwn(after, key)
++    && Object.entries(before).every(([name, value]) => name === key || Object.hasOwn(after, name) && after[name] === value);
++}
++
++// This entry is internal to the trusted renderer. The caller must independently
++// admit the host and verify the live custody worker and exact staged bytes.
++export function registerTrackedNexusOwnerForCustody(
++  store: TrackedOwnerRendererStore,
++  input: TrackedOwnerRegistration,
++  binding: TrackedOwnerCustodyBinding,
++) {
++  const operationId = binding?.operationId;
++  const requestSHA256 = binding?.requestSHA256;
++  const heldReceiptSHA256 = binding?.heldReceiptSHA256;
++  if (typeof operationId !== "string" || !/^op_[a-f0-9]{32}$/.test(operationId)
++      || ![requestSHA256, heldReceiptSHA256].every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))) {
++    throw new Error("TRACKED_OWNER_CUSTODY_BINDING");
++  }
++  const before = store.getState();
++  const action = prepareTrackedNexusOwnerRegistrationAction(before, input);
++  const selection = trackedOwnerRegistrationActions.get(action).selection;
++  store.dispatch(action);
++  const after = store.getState();
++  if (after === before) throw new Error("TRACKED_OWNER_REGISTRATION_REFUSED");
++
++  const gameId = trackedOwnerRegistrationGame;
++  const { ownerId, downloadId, profileId, nexusModId, nexusFileId, md5 } = selection;
++  const beforeMods = before.persistent.mods[gameId] ?? {};
++  const afterMods = after.persistent.mods[gameId];
++  const beforeDownloads = before.persistent.downloads.files;
++  const afterDownloads = after.persistent.downloads.files;
++  const owner = afterMods?.[ownerId];
++  const download = afterDownloads?.[downloadId];
++  const exactPreservation = owner?.id === ownerId && owner.state === "installed"
++    && owner.archiveId === downloadId && owner.installationPath === ownerId
++    && owner.attributes?.modId === nexusModId && owner.attributes?.fileId === nexusFileId && owner.attributes?.fileMD5 === md5
++    && download?.installed?.gameId === gameId && download.installed.modId === ownerId
++    && trackedOwnerOnlyChange(before, after, "persistent")
++    && trackedOwnerOnlyChange(before.persistent,
++      { ...after.persistent, downloads: before.persistent.downloads }, "mods")
++    && trackedOwnerOnlyChange(before.persistent.mods, after.persistent.mods, gameId,
++      Number(!Object.hasOwn(before.persistent.mods, gameId)))
++    && trackedOwnerOnlyChange(beforeMods, afterMods, ownerId, 1)
++    && trackedOwnerOnlyChange(before.persistent.downloads, after.persistent.downloads, "files")
++    && trackedOwnerOnlyChange(beforeDownloads, afterDownloads, downloadId)
++    && trackedOwnerOnlyChange(beforeDownloads[downloadId], download, "installed", 1)
++    && Object.values(after.persistent.profiles).every(profile =>
++      profile.gameId !== gameId || !Object.hasOwn(profile.modState, ownerId));
++  if (!exactPreservation) throw new Error("TRACKED_OWNER_REGISTRATION_UNCERTAIN");
++  return Object.freeze({
++    schema: "tracked-owner-renderer-registration/1", operationId, requestSHA256, heldReceiptSHA256,
++    ownerId, downloadId, nexusModId, nexusFileId, profileId,
++    disabled: true, archiveMarkerMatched: true, protectedStateUnchanged: true, persistenceVerified: false,
++  });
 +}
 +
 +function applyTrackedNexusOwnerRegistration(
