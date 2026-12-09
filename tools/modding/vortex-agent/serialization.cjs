@@ -367,7 +367,7 @@ function operational(kind, trail) {
     if (trail[0] === 'format') return 'trackedOriginalFormat';
     if (trail[0] === 'md5') return 'trackedOriginalMD5';
     if (trail[0] === 'archiveFilesystemId') return 'filesystemId';
-    if (trail[0] === 'archiveGenerationSHA256') return 'sha256';
+    if (['archiveGenerationSHA256','archiveFilenameSHA256'].includes(trail[0])) return 'sha256';
   }
   if (kind === 'read_download_retirement_readiness' && trail.length === 1) {
     if (['gameId','profileId','downloadId'].includes(trail[0])) return trail[0];

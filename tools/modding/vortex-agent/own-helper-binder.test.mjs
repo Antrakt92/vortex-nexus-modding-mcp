@@ -95,10 +95,13 @@ const privateStageCases = [
   { title: 'does not install an import carrying a collection revision', importInfo: {ids:{revisionId:42}}, failure: 'IMPORTED_IDENTITY_CHANGED' },
   { title: 'does not install an import carrying a Nexus file ID', importInfo: {meta:{details:{fileId:42}}}, failure: 'IMPORTED_IDENTITY_CHANGED' },
   { title: 'stops polling an import reported failed by Vortex', importState: 'failed', failure: 'IMPORT_REQUIRES_USER_ATTENTION' },
+  { title: 'refuses a numeric string in the recipe before import', recipeSize: '8', badRecipe: true },
+  { title: 'refuses a numeric size that differs from its review before import', recipeSize: 9, badRecipe: true },
   { title: 'refuses a successful callback past the native deadline', expireDuring: 'callback', failure: 'NATIVE_TIMEOUT' },
   { title: 'refuses a finished import first read past its settlement deadline', expireDuring: 'import-read', failure: 'IMPORT_NOT_SETTLED' },
 ];
-for (const {title,retainFlag,importInfo,importState = 'finished',expireDuring,failure} of privateStageCases) test(`private native stage ${title}`, async t => {
+for (const {title,retainFlag,importInfo,importState = 'finished',expireDuring,failure,
+  recipeSize = 8,badRecipe} of privateStageCases) test(`private native stage ${title}`, async t => {
   const root = fixtureDirectory(t, scratch, 'reviewed-stage-');
   const gamePath = path.join(root, 'game'), stagingPath = path.join(root, 'stage');
   const downloadPath = path.join(root, 'downloads'), inbox = path.join(root, 'collection-inbox');
@@ -106,7 +109,9 @@ for (const {title,retainFlag,importInfo,importState = 'finished',expireDuring,fa
   for (const dir of [gamePath, stagingPath, downloadPath, inbox, reviewRoot]) fs.mkdirSync(dir);
   fs.writeFileSync(path.join(gamePath, 'vortex.deployment.json'), '{"files":[]}');
   const gameId = 'cyberpunk2077', profileId = 'active', modId = 'test-collection', downloadId = 'newDownload';
-  const name = modId + '.zip', recipe = '{}', bytes = zip([{ name: 'collection.json', content: recipe }]);
+  const name = modId + '.zip';
+  const recipe = JSON.stringify({mods:[{source:{type:'nexus',modId:1,fileId:2,fileSize:recipeSize}}]});
+  const bytes = zip([{ name: 'collection.json', content: recipe }]);
   fs.writeFileSync(path.join(inbox, name), bytes);
   const recipeHash = sha(Buffer.from(recipe)), md5 = 'a'.repeat(32);
   const review = { schema: 'required-nexus-collection-review/1', candidateArchiveBytes: bytes.length,
@@ -157,6 +162,13 @@ for (const {title,retainFlag,importInfo,importState = 'finished',expireDuring,fa
   const apply = (beforeEffect = () => {}) => stage(args, (run, eligible) => {
     beforeEffect(); eligible(); effectCount++; return run();
   }, verify => { completion = verify; }, proveArchive);
+  if (badRecipe) {
+    await assert.rejects(apply(), /COLLECTION_WIZARD_PRIVATE_RECIPE_SOURCE_CHANGED/);
+    assert.equal(effectCount, 0);
+    assert.deepEqual(state.persistent.downloads.files, {});
+    assert.deepEqual(state.persistent.mods, {});
+    return;
+  }
   if (failure) {
     await assert.rejects(apply(), {message:'COLLECTION_WIZARD_PRIVATE_' + failure});
     assert.equal(effectCount, 1);

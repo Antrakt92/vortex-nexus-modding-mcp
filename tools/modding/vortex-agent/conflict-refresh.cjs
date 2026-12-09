@@ -68,10 +68,9 @@ async function refreshPrivateCollectionConflicts(api, selectors, args, admit, wi
   const existingErrors = new Set(initial.session?.notifications?.notifications?.filter(row => row.type === 'error'));
   const activityClear = state => {
     const activity = state.session?.base?.activity;
-    const dependencies = activity?.installing_dependencies;
-    const modsActivity = activity?.mods;
-    return activity != null && (dependencies === undefined || Array.isArray(dependencies) && dependencies.length === 0)
-      && (modsActivity === undefined || Array.isArray(modsActivity) && modsActivity.every(id => id === 'conflicts'));
+    return activity != null && typeof activity === 'object' && !Array.isArray(activity)
+      && Object.entries(activity).every(([group, entries]) => Array.isArray(entries)
+        && (group === 'mods' ? entries.every(id => id === 'conflicts') : entries.length === 0));
   };
   const matches = state => matchesPrivateOrigin(state, selectors, args) && activityClear(state)
     && state.persistent.profiles === profiles && state.persistent.mods === mods && state.persistent.downloads === downloads

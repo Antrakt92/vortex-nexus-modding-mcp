@@ -13,7 +13,7 @@ const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const gameId = 'cyberpunk2077', profileId = 'fixture-profile', modId = 'FixtureRoot', downloadId = 'fixture-download';
 
-function fixture(t, completionTime) {
+function fixture(t, completionTime, { nativeActivity = {}, duringScan = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-conflict-refresh-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const gamePath = path.join(root, 'game'), stagingPath = path.join(root, 'staging'), reviewRoot = path.join(root, 'review');
@@ -44,7 +44,7 @@ function fixture(t, completionTime) {
       mods: { [gameId]: { [modId]: { state: 'installed', type: 'collection', archiveId: downloadId, installationPath: modId, rules } } },
       downloads: { files: { [downloadId]: { state: 'finished', localPath: modId + '.zip', game: [gameId] } } },
     },
-    session: { base: { activity: { mods: [] } }, collections: {}, notifications: { dialogs: [], notifications: [] },
+    session: { base: { activity: { mods: [], ...nativeActivity } }, collections: {}, notifications: { dialogs: [], notifications: [] },
       dependencies: { unsolvedConflictsCount: 0, hasUnsolvedConflicts: false, conflicts: {} } },
   };
   const handlers = new Map(), events = new EventEmitter();
@@ -59,6 +59,13 @@ function fixture(t, completionTime) {
   const event = 'update-conflicts-and-rules';
   events.on(event, () => {
     act('START_ACTIVITY', activity, () => state.session.base.activity.mods.push('conflicts'));
+    if (duringScan) {
+      state.session.base.activity.dependencies = ['gathering'];
+      subscriber();
+      // This operation is no longer visible by the terminal read.
+      state.session.base.activity.dependencies = [];
+      subscriber();
+    }
     act('SET_UNSOLVED_CONFLICTS_COUNT', { count: 0 }, () => {});
     act('STOP_ACTIVITY', activity, () => state.session.base.activity.mods.pop());
   });
@@ -89,7 +96,7 @@ function fixture(t, completionTime) {
 }
 
 test('conflict refresh accepts a witnessed native result within its deadline and verifies until release', async t => {
-  const f = fixture(t, 19);
+  const f = fixture(t, 19, { nativeActivity: {dependencies: [], 'mods-uninstalling': []} });
   try {
     assert.equal((await f.refresh()).recalculationVerified, true);
     assert.equal(f.nativeCalls, 1);
@@ -103,6 +110,25 @@ test('a fulfilled native result at the deadline cannot bypass a delayed timeout 
   const f = fixture(t, 20);
   try {
     await assert.rejects(f.refresh(), /CONFLICT_REFRESH_NATIVE_TIMEOUT/);
+    assert.equal(f.nativeCalls, 1);
+    assert.equal(f.verifier, undefined);
+  } finally { f.release(); }
+  assert.equal(f.subscribed, false);
+});
+
+test('conflict refresh refuses dispatch while a native uninstall is in flight', async t => {
+  const f = fixture(t, 19, { nativeActivity: {'mods-uninstalling': ['member']} });
+  try {
+    await assert.rejects(f.refresh(), /CONFLICT_REFRESH_HOST_BUSY/);
+    assert.equal(f.nativeCalls, 0);
+    assert.equal(f.verifier, undefined);
+  } finally { f.release(); }
+});
+
+test('transient native dependency gathering during a scan invalidates its result', async t => {
+  const f = fixture(t, 19, { duringScan: true });
+  try {
+    await assert.rejects(f.refresh(), /CONFLICT_REFRESH_CONTEXT_CHANGED/);
     assert.equal(f.nativeCalls, 1);
     assert.equal(f.verifier, undefined);
   } finally { f.release(); }

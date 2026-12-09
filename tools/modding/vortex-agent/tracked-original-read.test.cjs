@@ -49,6 +49,7 @@ for (const [name,signature,format] of [
       format,md5:record.fileMD5,trackedMD5Verified:true,
       archiveFilesystemId:physical.dev+':'+physical.ino,
       archiveGenerationSHA256:createHash('sha256').update(stamp).digest('hex'),
+      archiveFilenameSHA256:createHash('sha256').update(name).digest('hex'),
       archiveSha256Verified:true,archivePayloadVerified:false,nativeEffects:false,installSupported:false,
     });
     assert.equal(JSON.stringify(state),before);
@@ -103,6 +104,9 @@ test('wire serialization keeps exact reported pins or refuses credential overlap
   state.persistent.nexus={userInfo:{name:downloadId}};
   const result=await ops.read_tracked_nexus_original(args);
   assert.deepEqual(safe(result,api,'read_tracked_nexus_original'),result);
+  assert.equal(JSON.stringify(result).includes('Stock.rar'),false);
+  assert.throws(()=>safe({...result,archiveFilenameSHA256:'invalid hash'},api,'read_tracked_nexus_original'),
+    /OPERATIONAL_VALUE_NOT_CURATED/);
   assert.throws(()=>safe(result,api,'read_tracked_nexus_original',[downloadId]),/OPERATIONAL_SECRET_OVERLAP/);
 });
 

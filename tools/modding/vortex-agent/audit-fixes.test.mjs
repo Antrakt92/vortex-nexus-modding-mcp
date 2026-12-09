@@ -161,6 +161,7 @@ test('audit: enable cannot publish success after the final flag changes during r
 function deploymentFixture(f, { initial = false, final = false, profile = 'p', skips = false, running = true,
   settled = true, otherGameOnly = false } = {}) {
   const gameId = f.args.gameId;
+  f.api.events.on('deploy-mods', () => {});
   f.state.persistent.deployment = { needToDeploy: { [gameId]: initial } };
   let args;
   f.api.ext.awaitModsDeployment = async (...call) => {
@@ -173,6 +174,30 @@ function deploymentFixture(f, { initial = false, final = false, profile = 'p', s
   };
   return () => args;
 }
+
+for (const removedDuringIntent of [false, true]) test('audit: deploy refuses an absent native listener ' +
+  (removedDuringIntent ? 'at dispatch' : 'at preflight'), async t => {
+  let f;
+  const handler = () => {};
+  f = await fixture(t, async file => {
+    if (removedDuringIntent && file.endsWith('unresolved.json')) f.api.events.removeListener('deploy-mods', handler);
+  });
+  if (removedDuringIntent) f.api.events.on('deploy-mods', handler);
+  let calls = 0;
+  f.api.ext.awaitModsDeployment = async () => {
+    calls++;
+    throw Error('TEST_NATIVE_CALLBACK_WOULD_NEVER_SETTLE');
+  };
+  await assert.rejects(f.ops.deploy_mods(f.args), /DEPLOY_NATIVE_LISTENER_UNAVAILABLE/);
+  assert.equal(calls, 0);
+  const receipts = path.join(f.dir, 'receipts');
+  const failure = JSON.parse(await fs.readFile(path.join(receipts, f.args.requestId + '.failed.json')));
+  assert.equal(failure.effectsMayHaveOccurred, false);
+  assert.equal(failure.inspectBeforeRetry, false);
+  for (const name of ['unresolved.json', 'mutation.lock', f.args.requestId + '.completion.json']) {
+    await assert.rejects(fs.access(path.join(receipts, name)), {code:'ENOENT'});
+  }
+});
 
 test('audit: deployment verifies requested native progress and a clean empty result', async t => {
   const f = await fixture(t);
@@ -208,6 +233,7 @@ for (const [label, evidence] of [
 
 test('audit: deploy preserves native rejection and releases its observation', async t => {
   const f = await fixture(t);
+  f.api.events.on('deploy-mods', () => {});
   f.api.ext.awaitModsDeployment = async () => { throw Error('NATIVE_DEPLOYMENT_CANCELLED'); };
   await assert.rejects(f.ops.deploy_mods(f.args), /NATIVE_DEPLOYMENT_CANCELLED/);
   assert.equal(f.api.events.listenerCount('mods-did-deploy'), 0);

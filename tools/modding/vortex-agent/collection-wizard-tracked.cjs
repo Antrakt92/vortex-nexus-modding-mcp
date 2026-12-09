@@ -171,6 +171,23 @@ function fileStamp(info) {
   return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 }
 
+function verifyPrivateRecipeSources(content, required) {
+  const reason = 'PRIVATE_RECIPE_SOURCE_CHANGED';
+  requireProof(content.length <= LIMITS.evidenceBytes, reason);
+  let recipe;
+  try { recipe = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(content)); }
+  catch { throw Error('COLLECTION_WIZARD_' + reason); }
+  requireProof(Array.isArray(recipe?.mods) && recipe.mods.length === required.length, reason);
+  // Stock copies fileSize to the native rule without coercion.
+  for (const [index, mod] of recipe.mods.entries()) {
+    const source = mod?.source, member = required[index];
+    requireProof(source?.type === 'nexus' && member
+      && positiveId(source.modId) === member.modId && positiveId(source.fileId) === member.fileId
+      && Number.isSafeInteger(source.fileSize) && source.fileSize > 0
+      && source.fileSize === member.archiveBytes, reason);
+  }
+}
+
 function provePrivateCollectionRoot(inbox, modId, review) {
   requireProof(typeof modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(modId),
     'PRIVATE_ROOT_ID_INVALID');
@@ -199,7 +216,7 @@ function provePrivateCollectionRoot(inbox, modId, review) {
       offset += read;
     }
     requireProof(fileStamp(fs.fstatSync(fd, { bigint: true })) === pinned, 'PRIVATE_ROOT_ARCHIVE_CHANGED');
-    const verified = inspectCollectionZip(bytes);
+    const verified = inspectCollectionZip(bytes, recipe => verifyPrivateRecipeSources(recipe, review.required));
     requireProof(verified.sha256 === review.candidateArchiveSHA256
       && isDeepStrictEqual({ ...verified.payload }, review.stagedRootFiles), 'PRIVATE_ROOT_REVIEW_MISMATCH');
   } finally { fs.closeSync(fd); }

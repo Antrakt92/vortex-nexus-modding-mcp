@@ -712,7 +712,9 @@ def install(expected_sha, from_sha=None, package_root=None):
                     raise RuntimeError('Upgrade target changed during swap')
                 check_swap_parents()
             staged.rename(target)
-            if directory_identity(target) != staged_identity or package(target, expected_sha, '1.1.0') != staged_provenance:
+            installed_generation = target_generation()
+            if (installed_generation[0][:2] != staged_identity or installed_generation[1] != staged_generation[1]
+                    or package(target, expected_sha, '1.1.0') != staged_provenance):
                 raise RuntimeError('Staged package changed during swap')
             if receipt_pins() != pins:
                 raise RuntimeError('Receipt pins changed during upgrade')
@@ -723,6 +725,8 @@ def install(expected_sha, from_sha=None, package_root=None):
                 raise RuntimeError('Upgrade receipt destination already exists')
             if prepared_receipt_generation(receipt_pending, receipt_bytes) != receipt_generation:
                 raise RuntimeError('Prepared upgrade receipt changed before publication')
+            if target_generation() != installed_generation:
+                raise RuntimeError('Installed package changed before upgrade receipt publication')
             publication_attempted = True
             publish_upgrade_receipt(receipt_pending, receipt_final)
             if os.name != 'nt':
@@ -787,6 +791,15 @@ def install(expected_sha, from_sha=None, package_root=None):
         if not receipt_committed():
             raise RuntimeError('Upgrade receipt publication uncertain; plugin state retained')
         check_swap_parents()
+        # A committed receipt is historical proof, not a reason to roll back a
+        # package that changed after publication. Retain the package and receipt.
+        changed_message = 'Upgrade receipt committed but installed package changed; retained packages require inspection'
+        try:
+            installed_unchanged = target_generation() == installed_generation
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError(changed_message) from error
+        if not installed_unchanged:
+            raise RuntimeError(changed_message)
         print(json.dumps(result))
 
 def sync_provenance(expected_sha, package_root=None):

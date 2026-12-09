@@ -428,6 +428,14 @@ the ordinary and native dialog locks through reconciliation. A partial lock
 acquisition has its own receipt. Keep the original attempt if command
 publication, registration or custody release is uncertain.
 
+The automated stock restore below requires every planned row to have completed
+custody release. An interrupted or partly successful batch needs reconciliation
+of the original per-row receipts, staged destinations, native owner and archive
+markers, and any remaining custody workers. Preserve both locks and the
+original attempt records during that inspection. Reissuing the batch or using
+the completed-window restore contract cannot establish what the interrupted
+operation changed.
+
 After a verified normal close of the candidate, place the close binding and
 original helper receipts in the task's `restore` directory. The binding must
 pin the original candidate start, completed window and both owned locks.

@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.21.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.0) | 2026-12-09 | Guarded side-by-side installation, private collection recovery, and stronger runtime checks |
 | [0.20.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.20.0) | 2026-12-08 | Verify exact tracked Nexus originals and qualify disabled side-by-side installation in isolation |
 | [0.19.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.19.0) | 2026-12-05 | Recycle finished downloads, verify collection install specifications, and repair exact ordering rules |
 | [0.18.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.18.0) | 2026-12-04 | Profile cloning, reviewed variant migration, and clearer collection recovery |
@@ -33,6 +34,36 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.21.0 — 2026-12-09
+
+### Added
+
+- Add a reviewed Vortex 2.11.0 workflow to install exact tracked Nexus
+  originals and reviewed patched variants as separate, disabled owners. The
+  workflow checks the archive and staged files, preserves existing owners and
+  dependency rules, and verifies registration after a normal restart. It uses
+  a separate source-pinned Vortex renderer and a scoped controller.
+- Allow an explicitly reviewed early pause of the current private collection
+  after native installation questions have been cancelled. The receipt records
+  stock postprocessing and whether deployment changed.
+- Dismiss an exact terminal incomplete private collection session while
+  preserving its failed outcome and member history.
+
+### Fixed
+
+- Reject a wrong tracked archive filename during preflight, before opening the
+  installation window. Reject colliding owner names and stale host activity
+  observations at the same stage.
+- Check patched payload sizes against the native patch and file-list limits
+  before handing files to the Vortex installer.
+- Refuse conflict refresh while unrelated Vortex activity is running and
+  invalidate its proof if competing activity starts mid-scan.
+- Decline Deploy before dispatch when the native deployment listener is absent.
+- Verify the private collection recipe's tracked sources and archive sizes
+  before Vortex imports the candidate.
+- Recheck the installed adapter's physical generation around publication of the
+  local upgrade receipt and report drift for reconciliation.
 
 ## 0.20.0 — 2026-12-08
 
