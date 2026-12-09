@@ -12,6 +12,9 @@ const SHA = /^[a-f0-9]{64}$/;
 const MD5 = /^[a-f0-9]{32}$/;
 const CRC = /^[A-F0-9]{8}$/;
 const maxFile = 64 * 1024 ** 2;
+// Match checkedTrackedPatchSpec in the admitted Vortex renderer.
+const maxNativePatchEntries = 64;
+const maxNativeFileListEntries = 256;
 const localState = fileURLToPath(new URL('../../../local-state/', import.meta.url));
 const digest = (data, algorithm = 'sha256') => createHash(algorithm).update(data).digest('hex');
 const need = (valid, error) => { if (!valid) throw Error('TRACKED_PATCHED_' + error); };
@@ -43,7 +46,8 @@ export function validatePatchedOwnerEvidence(review) {
       && whole(pkg.archiveBytes) && pkg.archiveBytes > 0 && pkg.archiveBytes <= maxFile
       && Array.isArray(pkg.originalAndFinalFullTree) && pkg.originalAndFinalFullTree.length > 0
       && pkg.originalAndFinalFullTree.length <= 2048 && Array.isArray(pkg.binaryPatches)
-      && pkg.binaryPatches.length > 0 && pkg.binaryPatches.length <= pkg.originalAndFinalFullTree.length,'PACKAGE');
+      && pkg.binaryPatches.length > 0 && pkg.binaryPatches.length <= maxNativePatchEntries
+      && pkg.binaryPatches.length <= pkg.originalAndFinalFullTree.length,'PACKAGE');
     const archiveName = pkg.canonicalArchive.toLowerCase();
     need(!modIds.has(pkg.nexusModId) && !fileIds.has(pkg.nexusFileId) && !archiveNames.has(archiveName),'PACKAGE_DUPLICATE');
     modIds.add(pkg.nexusModId);
@@ -88,7 +92,8 @@ export function validatePatchedOwnerEvidence(review) {
       && Object.keys(spec.patches).length === patched.size
       && [...patched.values()].every(delta => Object.hasOwn(spec.patches,delta.destination)
         && spec.patches[delta.destination] === delta.originalCRC32)
-      && Array.isArray(spec.fileList) && (spec.fileList.length === 0 || spec.fileList.length === members.size),'NATIVE_SPEC');
+      && Array.isArray(spec.fileList) && spec.fileList.length <= maxNativeFileListEntries
+      && (spec.fileList.length === 0 || spec.fileList.length === members.size),'NATIVE_SPEC');
     const listed = new Set();
     for (const file of spec.fileList) {
       need(exact(file,'path md5') && memberPath(file.path) && pinned(MD5,file.md5)

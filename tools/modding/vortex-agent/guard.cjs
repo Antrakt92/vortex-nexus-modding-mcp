@@ -199,6 +199,7 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
       && /^[^ .<>:"/\\|?*\x00-\x1f][^<>:"/\\|?*\x00-\x1f]{0,192}\.(?:zip|7z|rar)$/i.test(pinned.localPath)
       && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$)/i.test(pinned.localPath),
     'TRACKED_ORIGINAL_ARCHIVE_NAME_UNSUPPORTED');
+    original.filenameSHA256 = crypto.createHash('sha256').update(pinned.localPath).digest('hex');
   }
   const recordPin = JSON.stringify(pinned);
   const verifyRecord = () => insist(JSON.stringify(projection()) === recordPin, 'DOWNLOAD_RECORD_CHANGED');
@@ -611,8 +612,13 @@ function createOperations(api, actions, selectors, options = {}) {
     }),
     deploy_mods: args => mutate('deploy_mods', args, async (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
       const before = flags(args);
-      insist(typeof api.ext.awaitModsDeployment === 'function' &&
-        typeof api.events?.on === 'function' && typeof api.events?.removeListener === 'function', 'DEPLOY_API_UNAVAILABLE');
+      const events = api.events;
+      insist(typeof api.ext?.awaitModsDeployment === 'function' && typeof events?.on === 'function'
+        && typeof events.removeListener === 'function' && typeof events.listenerCount === 'function', 'DEPLOY_API_UNAVAILABLE');
+      // Stock awaits a native callback even when its emitter has no listener.
+      const ensureNativeListener = () => insist(api.events === events && events.listenerCount('deploy-mods') > 0,
+        'DEPLOY_NATIVE_LISTENER_UNAVAILABLE');
+      ensureNativeListener();
       const pending = () => api.getState().persistent?.deployment?.needToDeploy;
       let started = false, observed = 0, beforeSettlement;
       const deployed = profileId => {
@@ -622,10 +628,10 @@ function createOperations(api, actions, selectors, options = {}) {
         }
       };
       await effect(() => {
-        onRelease(() => api.events.removeListener('mods-did-deploy', deployed));
-        api.events.on('mods-did-deploy', deployed);
+        onRelease(() => events.removeListener('mods-did-deploy', deployed));
+        events.on('mods-did-deploy', deployed);
         return api.ext.awaitModsDeployment(args.profileId, () => { started = true; }, { failOnError: true });
-      });
+      }, ensureNativeListener);
       // Stock Vortex publishes mods-did-deploy before baking settings, then replaces
       // needToDeploy even when it was already false. 2.9.1 may resolve after errors
       // during that interval, and all reviewed versions resolve some skipped runs.
@@ -661,6 +667,7 @@ function createOperations(api, actions, selectors, options = {}) {
         nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,size:args.size,sha256:args.sha256,
         format:original.format,md5:original.md5,trackedMD5Verified:original.trackedMD5Verified,
         archiveFilesystemId:original.filesystemId,archiveGenerationSHA256:original.generationSHA256,
+        archiveFilenameSHA256:original.filenameSHA256,
         archiveSha256Verified:true,archivePayloadVerified:false,nativeEffects:false,
         installSupported:false};
     },

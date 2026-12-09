@@ -12,7 +12,7 @@ const id = async file => {
   return `${stat.dev}:${stat.ino}`;
 };
 
-async function fixture(t) {
+async function fixture(t, {unfilteredMembers=2, unfilteredPatches=1, listedMembers=2} = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'patched-owner-bindings-')));
   t.after(() => fs.rm(root,{recursive:true,force:true}));
   const localStateRoot = path.join(root,'local-state');
@@ -28,7 +28,9 @@ async function fixture(t) {
     const sourceRoot = path.join(task,'payload-'+index);
     await fs.mkdir(sourceRoot);
     const files = [];
-    for (const [member,data] of [Buffer.from('fixture modified postimage'),Buffer.alloc(0)].entries()) {
+    const memberCount = index === 0 ? unfilteredMembers : listedMembers;
+    for (let member = 0; member < memberCount; member++) {
+      const data = member === 0 ? Buffer.from('fixture modified postimage') : Buffer.alloc(0);
       const sourceRelative = 'member-'+String(member).padStart(4,'0');
       const destination = `r6/scripts/fixture-${index}/file-${1-member}.reds`;
       await fs.writeFile(path.join(sourceRoot,sourceRelative),data,{flag:'wx'});
@@ -38,7 +40,8 @@ async function fixture(t) {
       nexusModId:25552+index,nexusFileId:189000+index,version:'3.07.'+index,
       archiveSHA256:hash('archive'+index),archiveMD5:hash('archive'+index,'md5'),archiveBytes:1234+index,
       collectionInstallSpec:{
-        patches:{[files[0].path]:'ABCD0123'},
+        patches:Object.fromEntries(files.slice(0,index === 0 ? unfilteredPatches : 1)
+          .map(({path}) => [path,'ABCD0123'])),
         fileList:index ? files.map(file => ({path:file.path,md5:hash(file.path,'md5')})) : [],
       },
       sourceRoot,files,
@@ -69,6 +72,22 @@ test('joins both compiled packages in launch order without rearranging private s
   const bound = await bind();
   assert.deepEqual(bound,[...receipt.packages].reverse().map(({sourceRoot,files}) => ({sourceRoot,files})));
   assert.deepEqual(plan,before);
+});
+
+test('launch binds the native limit and preserves a larger unfiltered tree', async t => {
+  const {bind} = await fixture(t,{unfilteredMembers:257,unfilteredPatches:64,listedMembers:256});
+  const result = await bind();
+  assert.deepEqual(result.map(pkg => pkg.files.length),[256,257]);
+});
+
+test('launch rejects a compiled payload with too many native patch entries', async t => {
+  const {bind} = await fixture(t,{unfilteredMembers:65,unfilteredPatches:65});
+  await assert.rejects(bind(),/TRACKED_PATCHED_BIND_SPEC/);
+});
+
+test('launch rejects a compiled payload with an oversized explicit native file list', async t => {
+  const {bind} = await fixture(t,{listedMembers:257});
+  await assert.rejects(bind(),/TRACKED_PATCHED_BIND_SPEC/);
 });
 
 test('rejects stale receipt digest, duplicate JSON keys, and cross-task receipt aliases',async t=>{

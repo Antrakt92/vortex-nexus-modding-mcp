@@ -77,6 +77,18 @@ test('refuses partial native file lists because this compiler stages the full tr
   assert.throws(() => validatePatchedOwnerEvidence(input));
 });
 
+test('enforces native patch-count and explicit file-list limits during offline review', () => {
+  const input = reviewed();
+  input.packages = [packageEvidence(100, 200, '1.0', 'zip', 256, 64, true)];
+  assert.doesNotThrow(() => validatePatchedOwnerEvidence(input));
+  input.packages = [packageEvidence(100, 200, '1.0', 'zip', 257, 64, false)];
+  assert.doesNotThrow(() => validatePatchedOwnerEvidence(input));
+  input.packages = [packageEvidence(100, 200, '1.0', 'zip', 257, 64, true)];
+  assert.throws(() => validatePatchedOwnerEvidence(input), /TRACKED_PATCHED_NATIVE_SPEC/);
+  input.packages = [packageEvidence(100, 200, '1.0', 'zip', 256, 65, true)];
+  assert.throws(() => validatePatchedOwnerEvidence(input), /TRACKED_PATCHED_PACKAGE/);
+});
+
 test('requires bounded packages and preserves the offline-only evidence scope', () => {
   for (const change of [
     input => { input.nativeEffects = true; },

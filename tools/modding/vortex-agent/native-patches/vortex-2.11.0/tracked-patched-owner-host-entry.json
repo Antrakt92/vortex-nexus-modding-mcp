@@ -19,7 +19,7 @@
     "strict-json.cjs": "da505c1dab4681950fba5f0fa0324ac33ee92b79c90656a7ee872686de655922",
     "tracked-owner-host.mjs": "85813ae6ad88030c02bf7baab800ecc7f7ae6a4fc6353fd191567172384f5277",
     "tracked-owner-mailbox.mjs": "52b940a5865cbffebd1d62f84b3070a69e75bb3075453fdc1fb506053a94b0a2",
-    "tracked-owner-patched-bindings.mjs": "5760d9ac4fbb555da7be73be45444117b655ed977ea00606217dc977d66af517",
+    "tracked-owner-patched-bindings.mjs": "c715687f15cafc7bd5fbd4e18e559646c474d4c178a29bdc3100c147a309652a",
     "tracked-owner-patched-host.mjs": "617feb89e0d627dba8bbcbee8d8b1dc1efabfb468597cd7839d2fa4a0bab0727"
   }
 }

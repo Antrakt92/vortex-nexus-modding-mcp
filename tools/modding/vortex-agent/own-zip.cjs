@@ -129,7 +129,7 @@ function inspectPlainCyberpunkZip(bytes) {
   return {...proof,fileDigests};
 }
 
-function inspectCollectionZip(bytes) {
+function inspectCollectionZip(bytes, visitRecipe) {
   const review = inspectZip(bytes, (rawName, flags) => {
     let name;
     try {
@@ -143,7 +143,9 @@ function inspectCollectionZip(bytes) {
       'COLLECTION_ZIP_UNEXPECTED_MEMBER');
     relative(name.replace(/[!#&'()—]/g, 'x'));
     return { directory: false, clean: name };
-  });
+  }, visitRecipe && ((name, content) => {
+    if (name === 'collection.json') visitRecipe(content);
+  }));
   need(Object.hasOwn(review.payload, 'collection.json'), 'COLLECTION_ZIP_RECIPE_REQUIRED');
   return review;
 }

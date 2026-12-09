@@ -67,6 +67,7 @@ function fixture(t, options = {}, implementation = guard) {
   const api = { getState: () => state, onAsync: (event, fn) => hooks.set(event, fn),
     lookupModMeta: () => { metadataCalls++; return options.metadata?.(metadataCalls) ?? Promise.resolve([]); },
     events: { on: (...args) => events.on(...args), prependListener: (...args) => events.prependListener(...args), removeListener: (...args) => events.removeListener(...args),
+      listenerCount: (...args) => events.listenerCount(...args),
       emit(event, ...args) {
         events.emit(event, ...args); calls.push(event);
         if (event === 'import-downloads') {
@@ -330,6 +331,7 @@ for (const operation of ['set_mods_enabled', 'deploy_mods']) test(`${operation} 
   const f = fixture(t);
   const { archivePath, size, sha256, ...context } = f.args;
   f.state.persistent.mods[G].existing = { id: 'existing', state: 'installed', installationPath: 'existing' };
+  f.api.events.on('deploy-mods', () => {});
   f.api.ext = { awaitModsDeployment: async (profileId, progress) => {
     progress('Loading deployment manifest', 0);
     f.api.events.emit('mods-did-deploy', profileId, {});

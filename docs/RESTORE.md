@@ -104,6 +104,12 @@ exclusive `upstream` directory and interrupted work can remain there. An existin
 packaging recheck source, dependency and workspace pins. The package is under
 `<workspace>/local-state/vortex-agent-build/plugin/vortex-agent`.
 
+If the Windows compiler reports `More data is available` when resolving a
+dependency under `node_modules`, retry in a fresh, short artifact workspace.
+Append `--config.virtual-store-dir-max-length=45` to the frozen pnpm install
+above to shorten virtual-store names. Keep `NEXUS_RUNTIME_WORKSPACE` set to the
+original runtime workspace when building this way.
+
 If the vendored source snapshot is absent, `--prepare` can recover the pinned
 upstream Git checkout for source inspection. That checkout lacks the reviewed
 `THIRD-PARTY-NOTICES.md` and uses the original dependency lock. Restore the
@@ -171,7 +177,9 @@ Use a candidate package built from the current source inventory. The builder
 and installer share `maintained-sources.json` and verify each candidate source
 pin, including the inventory itself. If an upgrade fails before completion, the
 installer can restore the previously installed package. To reinstall an older
-build separately, use that build's matching recovery workflow.
+build separately, use that build's matching recovery workflow. If a committed
+receipt is followed by an installed-package change warning, preserve that
+receipt and inspect both packages before starting Vortex or trying another swap.
 
 The completed upgrade receipt identifies the previous active directory in
 `retiredPlugin` and its verified rollback copy in `oldBundleBackup`. After the

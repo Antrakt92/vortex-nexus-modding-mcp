@@ -456,6 +456,48 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(upgrade.sha(self.plugins / 'vortex-agent/index.js'), self.old)
         self.assertEqual(receipt.read_bytes(), b'independent receipt changed')
 
+    def test_candidate_changed_during_receipt_scan_is_not_committed(self):
+        target = self.plugins / 'vortex-agent/index.js'
+        original_pins = upgrade.receipt_pins
+        changed = b'independent candidate edit after swap'
+
+        def receipt_pins():
+            pins = original_pins()
+            if upgrade.sha(target) == self.new:
+                target.write_bytes(changed)
+            return pins
+
+        with patch.object(upgrade, 'receipt_pins', side_effect=receipt_pins):
+            with self.assertRaisesRegex(RuntimeError, 'Installed package changed before upgrade receipt publication'):
+                upgrade.install(self.new, self.old)
+        self.assertEqual(upgrade.sha(target), self.old)
+        retained, = (self.plugins.parent / 'temp').glob('vortex-agent-failed-*')
+        self.assertEqual((retained / 'index.js').read_bytes(), changed)
+        self.assertFalse(list(upgrade.UPGRADES.glob('*/upgrade.json')))
+        self.assertTrue(self.marker.exists())
+
+    def test_candidate_changed_after_receipt_commit_is_retained_and_reported(self):
+        target = self.plugins / 'vortex-agent/index.js'
+        publish = upgrade.publish_upgrade_receipt
+        changed = b'independent candidate edit after receipt publication'
+        stdout = io.StringIO()
+
+        def publish_then_change(pending, final):
+            publish(pending, final)
+            target.write_bytes(changed)
+
+        with patch.object(upgrade, 'publish_upgrade_receipt', side_effect=publish_then_change), \
+                contextlib.redirect_stdout(stdout):
+            with self.assertRaisesRegex(RuntimeError, 'Upgrade receipt committed but installed package changed'):
+                upgrade.install(self.new, self.old)
+        self.assertEqual(stdout.getvalue(), '')
+        self.assertEqual(target.read_bytes(), changed)
+        retired, = (self.plugins.parent / 'temp').glob('vortex-agent-old-*')
+        self.assertEqual(upgrade.sha(retired / 'index.js'), self.old)
+        committed, = upgrade.UPGRADES.glob('*/upgrade.json')
+        self.assertEqual(json.loads(committed.read_text(encoding='utf-8'))['sha256'], self.new)
+        self.assertTrue(self.marker.exists())
+
     def test_wrong_runtime_workspace_refuses_before_swap_and_preserves_receipts(self):
         metadata = self.source / 'provenance.json'
         value = json.loads(metadata.read_text())

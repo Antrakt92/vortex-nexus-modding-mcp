@@ -11,6 +11,9 @@ const maintainedLocalState = path.resolve(path.dirname(fileURLToPath(import.meta
 const maxReceipt = 1024 ** 2;
 const maxMember = 64 * 1024 ** 2;
 const maxTotal = 256 * 1024 ** 2;
+// Match checkedTrackedPatchSpec in the admitted Vortex renderer.
+const maxNativePatchEntries = 64;
+const maxNativeFileListEntries = 256;
 const SHA = /^[a-f0-9]{64}$/;
 const MD5 = /^[a-f0-9]{32}$/;
 const CRC = /^[0-9A-F]{8}$/;
@@ -100,10 +103,12 @@ function checkedFiles(files, receipt) {
 }
 
 function checkSpec(spec, files) {
-  require(exact(spec,['patches','fileList']) && plain(spec.patches)
-    && Object.keys(spec.patches).length > 0 && Object.keys(spec.patches).length <= files.size
-    && Object.entries(spec.patches).every(([member,crc]) => files.has(member) && matches(CRC,crc))
-    && Array.isArray(spec.fileList) && [0,files.size].includes(spec.fileList.length), 'SPEC');
+  require(exact(spec,['patches','fileList']) && plain(spec.patches), 'SPEC');
+  const patches = Object.entries(spec.patches);
+  require(patches.length > 0 && patches.length <= maxNativePatchEntries
+    && patches.length <= files.size && patches.every(([member,crc]) => files.has(member) && matches(CRC,crc))
+    && Array.isArray(spec.fileList) && spec.fileList.length <= maxNativeFileListEntries
+    && [0,files.size].includes(spec.fileList.length), 'SPEC');
   const listed = new Set();
   for (const entry of spec.fileList) {
     require(exact(entry,['path','md5']) && files.has(entry.path) && !listed.has(entry.path)
