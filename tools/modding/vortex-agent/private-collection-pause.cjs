@@ -7,8 +7,10 @@ const { normalizeSession } = require('./collection-wizard-native.cjs');
 const { inspect } = require('./collection-wizard-dom.cjs');
 const { ACTIVE, TERMINAL } = require('./download-identity.cjs');
 const { matchesPrivateOrigin } = require('./private-collection-activation.cjs');
+const { validEarlyPause } = require('./receipts.cjs');
 
 const EVENT = 'pause-collection';
+const MODDED_CYBERPUNK_TOOL = 'V2077-game-exe-modded';
 const need = (condition, reason) => { if (!condition) throw Error('COLLECTION_PAUSE_' + reason); };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const bind = ['gameId','profileId','modId','downloadId','trackedReviewSHA256','sessionId','startRequestId'];
@@ -23,8 +25,7 @@ function pinManifest(gamePath) {
       'MANIFEST_UNVERIFIABLE');
     return stamp(stat);
   }
-  const expected = fileStamp();
-  return () => need(fileStamp() === expected, 'DEPLOYMENT_MANIFEST_CHANGED');
+  return fileStamp;
 }
 
 async function pauseCollectionInstall(api, selectors, util, args, binding, effect, beforeCompletion, onRelease, {
@@ -41,12 +42,20 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
   need(active?.gameId === gameId && active.profileId === profileId && active.collectionId === modId
     && active.sessionId === sessionId, 'SESSION_CHANGED');
   const normalized = normalizeSession(active, true);
+  const early = args.earlyPause;
+  const pending = normalized.memberIdentity.filter(row => row[2] !== 'installed');
+  if (early !== undefined) {
+    need(validEarlyPause(early) && same(pending.map(row=>row[0]), [...early.pendingMemberKeys].sort())
+      && pending.every(([,type,status,id])=>type==='requires' && status==='installing' && id===null),
+    'EARLY_PENDING_MEMBERS_CHANGED');
+  }
+  const installed = normalized.memberIdentity.filter(row => row[2] === 'installed');
   need(!normalized.stalled && normalized.totalMembers > 0 && normalized.totalMembers <= 512
-    && normalized.statuses.installed === normalized.totalMembers
-    && normalized.memberIdentity.every(([, type, status, id]) => type === 'requires' && status === 'installed'
+    && (early !== undefined || pending.length === 0)
+    && installed.every(([, type, , id]) => type === 'requires'
       && typeof id === 'string' && state.persistent.mods[gameId]?.[id]?.state === 'installed'
       && state.persistent.profiles[profileId].modState?.[id]?.enabled === true)
-    && new Set(normalized.memberIdentity.map(row => row[3])).size === normalized.totalMembers,
+    && new Set(installed.map(row => row[3])).size === installed.length,
   'SESSION_NOT_SETTLED');
   need(state.persistent.profiles[profileId].modState?.[modId]?.enabled === true, 'ROOT_NOT_ACTIVE');
   const snapshot = structuredClone(active);
@@ -62,9 +71,31 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
     && pauseCountBefore < Number.MAX_SAFE_INTEGER, 'PAUSE_COUNT_UNVERIFIED');
   const expectedPaused = structuredClone(retained);
   expectedPaused.mods[gameId][modId].attributes = { ...attrs, collectionPauseCount:pauseCountBefore + 1 };
+  const toolTimestamp = settings => settings?.gameMode?.discovered?.[gameId]?.tools?.[MODDED_CYBERPUNK_TOOL]?.timestamp;
+  const initialToolTimestamp = toolTimestamp(retained.settings);
   const historyAfter = { ...sessionBefore, lastActiveSessionId:sessionId, activeSession:undefined,
     sessionHistory:{ ...sessionBefore.sessionHistory, [sessionId]:snapshot } };
-  const manifest = pinManifest(args.gamePath);
+  function sameResyncedSession(actual) {
+    if (same(actual, snapshot)) return true;
+    if (early === undefined || !actual?.mods) return false;
+    // Stock cleanupPendingInstalls reconstructs cancelled dependencies before
+    // finishInstallSession archives them. Accept only the reviewed status changes.
+    const restored = structuredClone(actual);
+    let noLongerDownloaded = 0;
+    for (const [key] of pending) {
+      const member = restored.mods[key];
+      if (!member || !['installing','downloaded','pending'].includes(member.status)) return false;
+      if (member.status === 'pending') noLongerDownloaded++;
+      member.status = 'installing';
+    }
+    if (noLongerDownloaded !== 0) {
+      if (!Number.isSafeInteger(restored.downloadedCount)) return false;
+      restored.downloadedCount += noLongerDownloaded;
+    }
+    return same(restored, snapshot);
+  }
+  const manifestGeneration = pinManifest(args.gamePath);
+  const initialManifestGeneration = manifestGeneration();
   const t = (...input) => api.translate(...input);
   const dom = () => inspectDOM(getDocument(), { t });
   const originalOwner = state.persistent.mods[gameId][modId];
@@ -72,29 +103,83 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
     replace:{ number:originalOwner.attributes?.version ?? '0', forceRevision:'' },
   });
   let completed = 0;
+  let dispatching = false;
+  let dispatchTime;
+  let postprocessed = 0;
+  let deploymentRequests = 0;
+  let unrelatedPostprocess = false;
   const onDone = (game, mod) => { if (game === gameId && mod === modId) completed++; };
   onRelease(() => events.removeListener('did-install-collection', onDone));
   events.on('did-install-collection', onDone);
+  if (early !== undefined) {
+    const onPostprocess = (game, mod) => {
+      if (!dispatching) return;
+      if (game === gameId && mod === modId) postprocessed++;
+      else unrelatedPostprocess = true;
+    };
+    const onDeploy = (_callback, profile, _progress, options) => {
+      if (!dispatching) return;
+      if ((profile === undefined || profile === profileId) && options?.isCollectionPostprocessCall === true) deploymentRequests++;
+      else unrelatedPostprocess = true;
+    };
+    onRelease(() => {
+      events.removeListener('collection-postprocess-complete', onPostprocess);
+      events.removeListener('deploy-mods', onDeploy);
+    });
+    events.on('collection-postprocess-complete', onPostprocess);
+    events.on('deploy-mods', onDeploy);
+  }
 
   function sample(transitioning = false) {
     need(api.getState === read && api.events === events && events.emit === emit
       && events.listenerCount(EVENT) === 1, 'NATIVE_HANDLER_CHANGED');
     binding.prepared.verifyFiles();
-    manifest();
+    if (early === undefined || !transitioning)
+      need(manifestGeneration() === initialManifestGeneration, 'DEPLOYMENT_MANIFEST_CHANGED');
     const current = read.call(api);
     const { persistent, session } = current;
     const protectedNow = protect(current);
-    need(matchesPrivateOrigin(current, selectors, args)
-      && (same(protectedNow, retained) || (transitioning && same(protectedNow, expectedPaused))), 'PROTECTED_STATE_CHANGED');
+    const waitingForOwnedPostprocess = early !== undefined && transitioning && postprocessed === 0;
+    const observedToolTimestamp = toolTimestamp(protectedNow.settings);
+    const refreshedTool = early !== undefined && transitioning && postprocessed === 1 && deploymentRequests === 1
+      && Number.isSafeInteger(initialToolTimestamp) && Number.isSafeInteger(observedToolTimestamp)
+      && observedToolTimestamp > initialToolTimestamp && observedToolTimestamp >= dispatchTime
+      && observedToolTimestamp <= Date.now();
+    const checkedState = { ...protectedNow };
+    if (refreshedTool) {
+      // Cyberpunk Support re-registers the modded tool on deployment. The
+      // discovered-tool reducer stamps that refresh without editing preferences.
+      checkedState.settings = structuredClone(protectedNow.settings);
+      checkedState.settings.gameMode.discovered[gameId].tools[MODDED_CYBERPUNK_TOOL].timestamp = initialToolTimestamp;
+    }
+    need(matchesPrivateOrigin(current, selectors, args), 'PROTECTED_STATE_CHANGED_ORIGIN');
+    if (!waitingForOwnedPostprocess) {
+      for (const key of Object.keys(retained)) {
+        need(same(checkedState[key], retained[key]) || (transitioning && same(checkedState[key], expectedPaused[key])),
+          'PROTECTED_STATE_CHANGED_' + key.toUpperCase());
+      }
+    }
+    const activity = session.base?.activity;
+    const quiet = activity && Object.values(activity).every(group => Array.isArray(group) && group.length === 0);
+    const ownDependencies = activity && same(activity.installing_dependencies, [modId])
+      && Object.entries(activity).every(([key, group])=>key==='installing_dependencies'
+        || (Array.isArray(group) && group.length===0));
     need(session.notifications?.dialogs?.length === 0 && session.base?.toolsRunning
       && Object.keys(session.base.toolsRunning).length === 0 && session.base.activity
-      && Object.values(session.base.activity).every(group => Array.isArray(group) && group.length === 0)
+      && (early === undefined ? quiet : transitioning || ownDependencies)
       && Object.values(persistent.downloads.files).every(row => !ACTIVE.has(row.state) && TERMINAL.has(row.state))
       && Object.values(persistent.mods[gameId]).every(row => row.state === 'installed')
       && completed === 0, 'HOST_BUSY_OR_COMPLETED');
-    return { collections:session.collections, pauseStateVerified:same(protectedNow, expectedPaused) };
+    return { collections:session.collections, quiet, pauseStateVerified:same(checkedState, expectedPaused), observedToolTimestamp };
   }
   function before() {
+    if (early !== undefined) {
+      const current = sample().collections;
+      need(state.settings?.automation?.deploy === false && binding.matchesActiveSession?.(current.activeSession) === true,
+        'EARLY_SESSION_GENERATION_UNVERIFIED');
+      need(same(current, sessionBefore) && dom().status === 'idle', 'EARLY_SESSION_CHANGED');
+      return;
+    }
     need(binding.postprocessVerified?.() === true, 'POSTPROCESS_COMPLETION_UNPROVEN');
     need(same(sample().collections, sessionBefore), 'SESSION_CHANGED');
     const view = dom();
@@ -104,20 +189,41 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
   }
 
   before();
-  await effect(() => need(emit.call(events, EVENT, gameId, modId, 'user'), 'NATIVE_HANDLER_MISSING'), before);
+  await effect(() => {
+    dispatching = true;
+    dispatchTime = Date.now();
+    need(emit.call(events, EVENT, gameId, modId, 'user'), 'NATIVE_HANDLER_MISSING');
+  }, before);
   const deadline = now() + timeoutMs;
   function verifyTerminal() {
-    const { collections, pauseStateVerified } = sample(true);
+    const { collections, quiet, pauseStateVerified, observedToolTimestamp } = sample(true);
+    if (early !== undefined) need(!unrelatedPostprocess && postprocessed <= 1 && deploymentRequests <= 1,
+      'EARLY_POSTPROCESS_UNVERIFIED');
     if (same(collections, sessionBefore)) return false;
-    need(same(collections, historyAfter) && pauseStateVerified, 'SESSION_HISTORY_UNVERIFIED');
-    return dom().status === 'idle';
+    if (early !== undefined && collections?.activeSession !== undefined) {
+      need(sameResyncedSession(collections.activeSession)
+        && same({ ...collections, activeSession:snapshot }, sessionBefore), 'SESSION_HISTORY_UNVERIFIED');
+      return false;
+    }
+    const history = collections?.sessionHistory?.[sessionId];
+    need(sameResyncedSession(history)
+      && same({ ...collections, sessionHistory:{ ...collections?.sessionHistory,[sessionId]:snapshot } },historyAfter),
+    'SESSION_HISTORY_UNVERIFIED');
+    if (!pauseStateVerified && early !== undefined && postprocessed === 0) return false;
+    need(pauseStateVerified,'SESSION_HISTORY_UNVERIFIED');
+    if (dom().status !== 'idle' || (early !== undefined && !(quiet && postprocessed === 1 && deploymentRequests === 1))) return false;
+    return { observedToolTimestamp };
   }
   while (now() < deadline) {
-    if (verifyTerminal() && now() < deadline) {
-      beforeCompletion(() => need(verifyTerminal(), 'TERMINAL_STATE_CHANGED'));
+    const terminal = verifyTerminal();
+    if (terminal && now() < deadline) {
+      const finalManifestGeneration = manifestGeneration();
+      beforeCompletion(() => need(same(verifyTerminal(),terminal) && manifestGeneration() === finalManifestGeneration, 'TERMINAL_STATE_CHANGED'));
       return { modId, downloadId:args.downloadId, sessionId, trackedReviewSHA256:args.trackedReviewSHA256,
         startRequestId:args.startRequestId, pauseCountBefore, pauseCountAfter:pauseCountBefore + 1, paused:true, nativeSessionRetained:true, installationCompleted:false,
-        protectedStatePreserved:true, deploymentManifestPreserved:true };
+        protectedStatePreserved:true, deploymentManifestPreserved:finalManifestGeneration === initialManifestGeneration,
+        ...(early !== undefined && { earlyPause:true, nativePostprocessObserved:true,
+          nativeToolDiscoveryTimestampRefreshed:terminal.observedToolTimestamp !== initialToolTimestamp }) };
     }
     await wait(Math.min(100, Math.max(0, deadline - now())));
   }

@@ -265,6 +265,15 @@ state with the previous provider preserved. A capture receipt establishes the
 inputs to this review. A verified install receipt and independent readback
 establish the resulting owner.
 
+An exact-version dependency can still block a side-by-side installation.
+Stock Vortex 2.11.0 checks matching `requires` rules on installed records for
+the game before offering the previous-version choice. This includes disabled
+collection roots and skips only the source root of the current install.
+The stock Ignore response changes the old rules globally. There is no qualified
+route in this helper for retaining those rules while adding a newer Nexus
+version. A profile clone shares the roots and rules. Qualify a separate native
+side-by-side contract against these exact dependencies before admitting it.
+
 Local tests:
 
 ```powershell

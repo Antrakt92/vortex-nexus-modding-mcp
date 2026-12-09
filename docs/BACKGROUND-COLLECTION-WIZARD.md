@@ -470,12 +470,53 @@ root enabled and does not create a Done completion. Reconcile the original
 request after a lost response. An uncertain terminal outcome keeps the
 mutation interlock.
 
+For an unfinished required-only session after native questions have been
+cancelled, the separate `earlyPause` mode of the same command takes
+`pendingMemberKeys` and `acceptNativePostprocess: true`. Read the member keys
+from `diagnose_collection_install` in the same renderer. The original Start
+generation must still own the session. The exact pending members must all be
+installing and unassociated with an installed result. Auto-deploy must be off,
+the native dialog queue must be empty, and the only activity may be dependency
+installation for that collection.
+
+Stock Pause can request collection postprocessing and a native deployment even
+with auto-deploy off. An early-pause receipt requires the exact paused history,
+the owned postprocess event, one native collection deployment request, and
+preserved mod records, downloads, profiles, and settings. It reports whether
+the manifest generation stayed the same and whether native deployment
+refreshed the Cyberpunk modded-tool discovery timestamp. All other tool
+metadata stays pinned. Verify deployed files independently
+afterward. Unexpected state or incomplete evidence holds the original request.
+Stock cancellation may return the pinned members to downloaded or pending in
+the recorded history. Changes to other members or their installed owners fail
+verification. The paired `--wizard-private-early-pause-probe` covers the
+cancelled installer question and the typed pause receipt on an isolated host.
+
 The paired native fixture uses `--wizard-private-pause-probe` with the required
 wizard options. It verifies both the native history and the authenticated
 MCP receipt on a synthetic test collection. The active session and stock
 session history exist only in the current renderer. A normal Vortex close
 flushes persistent state but does not invoke Pause or Done. Reopening Vortex
 cannot recover the old active session.
+
+### Dismiss a terminal incomplete private installation
+
+Use `dismiss_incomplete_private_collection` after the original private Start
+reaches the stock **Collection installation incomplete** screen. Supply the
+same Start, root, archive, review and session identity as Pause, the complete
+`failedMemberKeys` list from `diagnose_collection_install`, the current
+`manifestSHA256`, and a fresh request ID. The session must contain only
+required members with terminal installed or failed outcomes, with at least
+one exact failed member, an empty native queue and idle Vortex.
+
+The operation clicks **Close** once and verifies that stock Vortex archived
+the exact failed session. If the same review still shows **Done** after
+settling, the operation rechecks the failed history and dismisses that
+residual control once. The result always reports
+`installationCompleted: false`. Profiles, rules, downloads, settings and the
+deployment manifest are preserved. Stock Vortex clears the root's
+install-start, pause-count and resume-count markers when archiving the
+failed session. Reconcile the original request after an uncertain result.
 
 ### Run the private workflow through MCP
 

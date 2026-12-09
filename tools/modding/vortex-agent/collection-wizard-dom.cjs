@@ -20,7 +20,7 @@ function visible(element, doc) {
   return typeof element.getClientRects === 'function' && element.getClientRects().length > 0;
 }
 
-function inspect(doc, { t, profileLabel } = {}) {
+function inspect(doc, { t, profileLabel, terminalIncomplete = false } = {}) {
   const refuse = reason => ({ status: 'ambiguous', reason, candidate: null });
   try {
     if (!doc || typeof doc.querySelectorAll !== 'function' || typeof t !== 'function') return refuse('document_or_translation_unavailable');
@@ -71,6 +71,21 @@ function inspect(doc, { t, profileLabel } = {}) {
       'no_thanks,view_optionals,install_optionals', 'view_failed,no_thanks,view_optionals,install_optionals',
       'done', 'view_failed,done'];
     if (!accepted.includes(actions)) return refuse('unexpected_footer_shape');
+    if (terminalIncomplete) {
+      const heading = all(modal, '.modal-header .modal-title');
+      const failures = all(modal, '.collection-finished-failures');
+      const incomplete = actions === 'view_failed,close';
+      const followup = actions === 'done';
+      const title = t(incomplete ? 'Collection installation incomplete' : 'Collection installation complete');
+      if (phase !== 'finish' || (!incomplete && !followup) || heading.length !== 1
+        || !visible(heading[0], doc) || typeof title !== 'string' || title.trim() !== text(heading[0])
+        || failures.length !== (incomplete ? 1 : 0) || (incomplete && !visible(failures[0], doc)))
+        return refuse('incomplete_review_unverified');
+      const index = buttons.findIndex(button => button.action === (incomplete ? 'close' : 'done') && button.enabled);
+      return { status:'observed', phase:incomplete ? 'incomplete_close' : 'incomplete_followup',
+        name:text(names[0]), revisionLabel:text(revisions[0]),
+        candidate:index < 0 ? null : {element:elements[index], modal} };
+    }
     const action = phase === 'start' ? 'install_now' : actions === 'done' ? 'done'
       : actions === 'no_thanks,view_optionals,install_optionals' ? 'no_thanks' : null;
     const index = buttons.findIndex(button => button.action === action && button.enabled);
