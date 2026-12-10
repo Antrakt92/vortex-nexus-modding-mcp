@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.21.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.1) | 2026-12-10 | More reliable Vortex startup, private collection checks, and Nexus CLI installation verification |
 | [0.21.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.0) | 2026-12-09 | Guarded side-by-side installation, private collection recovery, and stronger runtime checks |
 | [0.20.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.20.0) | 2026-12-08 | Verify exact tracked Nexus originals and qualify disabled side-by-side installation in isolation |
 | [0.19.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.19.0) | 2026-12-05 | Recycle finished downloads, verify collection install specifications, and repair exact ordering rules |
@@ -34,6 +35,24 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.21.1 — 2026-12-10
+
+### Fixed
+
+- Retry a transient Windows process census change within the approved Vortex
+  startup deadline. Fail immediately on invalid data or a competing host.
+- Check private collection recipe metadata and native host activity before
+  starting each import or installation effect.
+- Hold incomplete collection dismissal for reconciliation if the settlement
+  deadline passes while verifying the final state.
+- Recheck the installed files and receipt after Nexus CLI installation before
+  reporting success.
+
+### Maintenance
+
+- Update the development toolchain to Vite 8.4.1, Oxfmt 0.81.0 and Oxlint 1.96.0.
+  Production dependency versions are unchanged.
 
 ## 0.21.0 — 2026-12-09
 
