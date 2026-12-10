@@ -95,13 +95,24 @@ const privateStageCases = [
   { title: 'does not install an import carrying a collection revision', importInfo: {ids:{revisionId:42}}, failure: 'IMPORTED_IDENTITY_CHANGED' },
   { title: 'does not install an import carrying a Nexus file ID', importInfo: {meta:{details:{fileId:42}}}, failure: 'IMPORTED_IDENTITY_CHANGED' },
   { title: 'stops polling an import reported failed by Vortex', importState: 'failed', failure: 'IMPORT_REQUIRES_USER_ATTENTION' },
+  { title: 'refuses a concurrent uninstall immediately before import', busyAt: 'import' },
+  { title: 'refuses concurrent dependency preparation immediately before install', busyAt: 'install' },
   { title: 'refuses a numeric string in the recipe before import', recipeSize: '8', badRecipe: true },
   { title: 'refuses a numeric size that differs from its review before import', recipeSize: 9, badRecipe: true },
+  { title: 'refuses a different download checksum before import', recipeSource:{md5:'f'.repeat(32)}, badRecipe:true },
+  { title: 'refuses an explicit tag different from its review before import', recipeSource:{tag:'wrong'}, badRecipe:true },
+  { title: 'refuses an optional member before import', recipeMod:{optional:true}, badRecipe:true },
+  { title: 'refuses a different install phase before import', recipeMod:{phase:1}, badRecipe:true },
+  { title: 'refuses a non-exact update policy before import', recipeSource:{updatePolicy:'prefer'}, badRecipe:true },
+  { title: 'refuses hardcoded installer choices before import', recipeMod:{choices:{}}, badRecipe:true },
+  { title: 'refuses member file overrides before import', recipeMod:{fileOverrides:[]}, badRecipe:true },
+  { title: 'refuses another game domain before import', recipeMod:{domainName:'skyrimspecialedition'}, badRecipe:true },
+  { title: 'accepts a tagless recipe while leaving native tag binding to the post-check', recipeSource:{tag:undefined,md5:'A'.repeat(32)} },
   { title: 'refuses a successful callback past the native deadline', expireDuring: 'callback', failure: 'NATIVE_TIMEOUT' },
   { title: 'refuses a finished import first read past its settlement deadline', expireDuring: 'import-read', failure: 'IMPORT_NOT_SETTLED' },
 ];
 for (const {title,retainFlag,importInfo,importState = 'finished',expireDuring,failure,
-  recipeSize = 8,badRecipe} of privateStageCases) test(`private native stage ${title}`, async t => {
+  recipeSize = 8,badRecipe,recipeMod,recipeSource,busyAt} of privateStageCases) test(`private native stage ${title}`, async t => {
   const root = fixtureDirectory(t, scratch, 'reviewed-stage-');
   const gamePath = path.join(root, 'game'), stagingPath = path.join(root, 'stage');
   const downloadPath = path.join(root, 'downloads'), inbox = path.join(root, 'collection-inbox');
@@ -110,17 +121,20 @@ for (const {title,retainFlag,importInfo,importState = 'finished',expireDuring,fa
   fs.writeFileSync(path.join(gamePath, 'vortex.deployment.json'), '{"files":[]}');
   const gameId = 'cyberpunk2077', profileId = 'active', modId = 'test-collection', downloadId = 'newDownload';
   const name = modId + '.zip';
-  const recipe = JSON.stringify({mods:[{source:{type:'nexus',modId:1,fileId:2,fileSize:recipeSize}}]});
+  const md5 = 'a'.repeat(32);
+  const recipe = JSON.stringify({mods:[{domainName:gameId, ...recipeMod,
+    source:{type:'nexus',modId:1,fileId:2,fileSize:recipeSize,md5,tag:'one',...recipeSource}}]});
   const bytes = zip([{ name: 'collection.json', content: recipe }]);
   fs.writeFileSync(path.join(inbox, name), bytes);
-  const recipeHash = sha(Buffer.from(recipe)), md5 = 'a'.repeat(32);
+  const recipeHash = sha(Buffer.from(recipe));
   const review = { schema: 'required-nexus-collection-review/1', candidateArchiveBytes: bytes.length,
     candidateArchiveSHA256: sha(bytes), recipeSHA256: recipeHash, stagedRootFiles: { 'collection.json': recipeHash },
     required: [{ index: 0, tag: 'one', modId: 1, fileId: 2, archiveBytes: 8, originalMD5: md5, originalSHA256: 'b'.repeat(64), fileList: [] }],
     patches: [] };
   const body = JSON.stringify(review), trackedReviewSHA256 = sha(Buffer.from(body));
   fs.writeFileSync(path.join(reviewRoot, trackedReviewSHA256 + '.json'), body);
-  const state = { session: { collections: {}, notifications: { dialogs: [] } }, settings: { profiles: { nextProfileId: profileId } },
+  const state = { session: { base: {activity:{}}, collections: {}, notifications: { dialogs: [] } },
+    settings: { profiles: { nextProfileId: profileId } },
     persistent: { mods: {}, downloads: { files: {} }, profiles: { active: { gameId, modState: {
       ...(retainFlag ? { [modId]: { enabled: false, enabledTime: 17 } } : {}),
     } }, dev: { gameId, modState: { keep: { enabled: true } } } } } };
@@ -162,6 +176,20 @@ for (const {title,retainFlag,importInfo,importState = 'finished',expireDuring,fa
   const apply = (beforeEffect = () => {}) => stage(args, (run, eligible) => {
     beforeEffect(); eligible(); effectCount++; return run();
   }, verify => { completion = verify; }, proveArchive);
+  if (busyAt) {
+    await assert.rejects(apply(() => {
+      if (effectCount === 0 && busyAt === 'import') {
+        state.session.base.activity['mods-uninstalling'] = ['other'];
+      } else if (effectCount === 1 && busyAt === 'install') {
+        state.session.base.activity.dependencies = ['gathering'];
+      }
+    }), /HOST_BUSY/);
+    assert.equal(effectCount, busyAt === 'import' ? 0 : 1);
+    assert.equal(completion, undefined);
+    assert.deepEqual(state.persistent.mods, {});
+    assert.deepEqual(Object.keys(state.persistent.downloads.files), busyAt === 'import' ? [] : [downloadId]);
+    return;
+  }
   if (badRecipe) {
     await assert.rejects(apply(), /COLLECTION_WIZARD_PRIVATE_RECIPE_SOURCE_CHANGED/);
     assert.equal(effectCount, 0);

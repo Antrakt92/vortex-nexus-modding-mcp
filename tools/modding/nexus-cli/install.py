@@ -166,8 +166,13 @@ def install():
         if current != generation:
             raise RuntimeError(message)
     else:
-        publish_new_file(receipt_path, (json.dumps(receipt, indent=2) + '\n').encode('utf-8'),
-                         before_publish=verify_installed_files)
+        raw = (json.dumps(receipt, indent=2) + '\n').encode('utf-8')
+        publish_new_file(receipt_path, raw, before_publish=verify_installed_files)
+        try:
+            verify_installed_files()
+            verify_existing_file(receipt_path, raw)
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError('Installation changed after receipt publication; preserve and inspect') from error
     print(json.dumps(receipt))
 
 if __name__ == '__main__':

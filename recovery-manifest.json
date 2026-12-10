@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "b07df5773b0492b0875965f62ded6f5974a33cbc090cdfe959bea0754dbaf897"
+      "sha256_lf": "f41c53b22f6c98b180ba8ce5f3d16fa702e298b5a09f876d6b63cd660b1b5f96"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -656,7 +656,7 @@
     },
     {
       "path": "tools/modding/nexus-cli/install.py",
-      "sha256_lf": "067e14bfb7f69aa5398b56891d2f6e418aced2d41eb9c092c462358a8c08f836"
+      "sha256_lf": "0636613f958319e14db3f0a76a9e3714c94f3c37cdda4eca52a4ec0af3aa41ef"
     },
     {
       "path": "tools/modding/nexus-cli/nexusmods.ps1",
@@ -668,7 +668,7 @@
     },
     {
       "path": "tools/modding/nexus-cli/test_portable_paths.py",
-      "sha256_lf": "57ddc3d1e106d2ae575904fe7d48c3441389dba66c5a1115a417b45150e66b1c"
+      "sha256_lf": "512bd2a542dbbda5742d0a5c752a4790aa6dcdf3796475aedd1df600dd6d36c0"
     },
     {
       "path": "tools/modding/nexus-publish/README.md",
@@ -960,7 +960,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-tracked.cjs",
-      "sha256_lf": "e766f430ef3dfc0a6684ca6f2cd630c06b3fb0b86aecfb599be785a3924cc0dc"
+      "sha256_lf": "b1d2fb09d218ad4c3c88ec1952803448a976cf27f170b2eb70e841058315f519"
     },
     {
       "path": "tools/modding/vortex-agent/collection-wizard-tracked.test.cjs",
@@ -3172,7 +3172,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/own-helper-binder.test.mjs",
-      "sha256_lf": "aca18ffffae23a7811e89cddfd2b4628e1ae726e35798c00808d59465c099e3d"
+      "sha256_lf": "fb6da6793ae0dd9d0f267fe285bb23541e6cfb0d801aec93e526768b20acdac0"
     },
     {
       "path": "tools/modding/vortex-agent/own-install-preflight.mjs",
@@ -3384,11 +3384,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-incomplete.cjs",
-      "sha256_lf": "07ba1321062b52190e8c9f2b144f3e5874855ae908f10bd20d3a066be5611246"
+      "sha256_lf": "3788fd5f82e235dc0882c7e951ed7eb3ada0ef9ebed2bd88e8333417d36d6eb6"
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-incomplete.test.cjs",
-      "sha256_lf": "c8486c1d182d66b326270a2bcb0c2662bce4cbfdd7804bc06c63a45c7b47a5dd"
+      "sha256_lf": "d98cd59f9470b95bccbf52a33a499fed5172fad788c5da5d96035596885f2f4b"
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-patch-check.cjs",
@@ -3408,7 +3408,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-retirement.cjs",
-      "sha256_lf": "71e1911da1d0f60bd52d1c3913ef585a70157ff7e36a688f035ddcc2fc999b4c"
+      "sha256_lf": "273a0b14791b2d820bbb20198f90d625b1bc9c0a60c5137bfd095369afe6fa2e"
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-retirement.test.cjs",
@@ -3416,7 +3416,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-stage.cjs",
-      "sha256_lf": "5708f154d2e155675ad01fac571190fa54f43e8513407283ac8191afaf5b7a46"
+      "sha256_lf": "de7ba3ba901aa874935beee033baf0c2fb848bc5911465f93999c6ad08312353"
     },
     {
       "path": "tools/modding/vortex-agent/private-collection-vote.cjs",
@@ -3676,11 +3676,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-start.mjs",
-      "sha256_lf": "77bf2e6de79279dc2f0f1a81e8bc59923af4adf3f67422745f861f9cf9823f9e"
+      "sha256_lf": "17b58aa5304335a63912c644df934e1dd38e6810fc645ebbf8dc1c24346c804c"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-start.test.mjs",
-      "sha256_lf": "c7576b3bc4c9c7676b97e1878d60b47bbc7f198fbef031160cbe191f5ca4bbdb"
+      "sha256_lf": "8d3533eaa112ce87ceecdc641055dd940fec4424a92d9f39a2437076728e9ca4"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-window.mjs",

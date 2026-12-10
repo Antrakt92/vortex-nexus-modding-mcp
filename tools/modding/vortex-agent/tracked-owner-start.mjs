@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -14,6 +15,8 @@ const generation=value=>typeof value==='string' && /^[1-9][0-9]{16,18}$/.test(va
 const same=(left,right)=>typeof left==='string' && typeof right==='string' && path.relative(left,right)==='';
 const exact=(value,fields)=>value && !Array.isArray(value) && typeof value==='object'
   && Object.keys(value).sort().join(',')===fields.slice().sort().join(',');
+const censusBudgetMs=8000;
+const censusChurnStatus=75;
 function utc(value) {
   if(typeof value!=='string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,7}Z$/.test(value)) return false;
   const timestamp=Date.parse(value);
@@ -21,6 +24,7 @@ function utc(value) {
 }
 const processes=String.raw`
 $ErrorActionPreference='Stop'
+$censusChurn=${censusChurnStatus}
 $filter="Name='Vortex.exe' OR Name='Cyberpunk2077.exe' OR Name='REDprelauncher.exe' OR Name='REDlauncher.exe' OR Name='7z.exe'"
 $checked=@(Get-CimInstance Win32_Process -ErrorAction Stop -Filter $filter)
 $held=@{}
@@ -28,10 +32,18 @@ try {
   $rows=@($checked | ForEach-Object {
     if($_.Name -ieq 'Vortex.exe'){
       if(-not $_.ExecutablePath -or -not $_.CommandLine){throw 'Incomplete Vortex census'}
-      $item=Get-Process -Id $_.ProcessId -ErrorAction Stop
+      try {
+        $item=Get-Process -Id $_.ProcessId -ErrorAction Stop
+      } catch {
+        if($_.FullyQualifiedErrorId -eq 'NoProcessFoundForGivenId,Microsoft.PowerShell.Commands.GetProcessCommand'){
+          exit $censusChurn
+        }
+        throw
+      }
       $held[$_.ProcessId]=$item
       $null=$item.Handle
-      if($item.HasExited -or $item.Path -ine $_.ExecutablePath){throw 'Vortex census identity changed'}
+      if($item.HasExited){exit $censusChurn}
+      if($item.Path -ine $_.ExecutablePath){throw 'Vortex census identity changed'}
       $command=$_.CommandLine
       $role=if($command -match '(?:^|\s)(?:"--type=renderer"|--type=renderer)(?=\s|$)'){'renderer'}
             elseif($command -match '(?:^|\s)"?--type='){'helper'} else {'main'}
@@ -44,13 +56,20 @@ try {
   })
   $final=@{}
   @(Get-CimInstance Win32_Process -ErrorAction Stop -Filter $filter) | ForEach-Object {$final[$_.ProcessId]=$_}
-  if($final.Count -ne $checked.Count){throw 'Process census changed'}
+  if($final.Count -ne $checked.Count){exit $censusChurn}
   foreach($before in $checked){
     $current=$final[$before.ProcessId]
-    if(-not $current -or $current.Name -ine $before.Name -or $current.CreationDate -ne $before.CreationDate -or
-       $current.ParentProcessId -ne $before.ParentProcessId -or $current.ExecutablePath -ine $before.ExecutablePath -or
-       $current.CommandLine -cne $before.CommandLine -or ($held.ContainsKey($before.ProcessId) -and $held[$before.ProcessId].HasExited)){
-      throw 'Process census identity changed'
+    if(-not $current){exit $censusChurn}
+    if($before.CreationDate -isnot [datetime] -or $current.CreationDate -isnot [datetime]){
+      throw 'Incomplete process census generation'
+    }
+    if($current.CreationDate -ne $before.CreationDate -or
+       ($held.ContainsKey($before.ProcessId) -and $held[$before.ProcessId].HasExited)){
+      exit $censusChurn
+    }
+    if($current.Name -ine $before.Name -or $current.ParentProcessId -ne $before.ParentProcessId -or
+       $current.ExecutablePath -ine $before.ExecutablePath -or $current.CommandLine -cne $before.CommandLine){
+      throw 'Process census metadata changed without a generation change'
     }
   }
   ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{schema='tracked-owner-process-census/1';rows=@($rows)})
@@ -58,9 +77,9 @@ try {
   foreach($item in $held.Values){$item.Dispose()}
 }
 `;
-const powershell=command=>execFileSync(path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+const powershell=(command,timeout)=>execFileSync(path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
   ['-NoProfile','-NonInteractive','-Command',command],
-  {encoding:'utf8',timeout:8000,windowsHide:true}).trim();
+  {encoding:'utf8',timeout,windowsHide:true}).trim();
 
 async function observe(file, maxBytes, pinnedGeneration) {
   const stat=await fs.lstat(file,{bigint:true});
@@ -115,8 +134,26 @@ export function parseTrackedStartupCensus(output) {
   return census.rows;
 }
 
-export function readTrackedStartupProcesses() {
-  return parseTrackedStartupCensus(powershell(processes));
+export function readTrackedStartupProcesses({run = powershell, timeoutMs = censusBudgetMs,
+  clock = () => performance.now()} = {}) {
+  require(Number.isInteger(timeoutMs) && timeoutMs>0 && timeoutMs<=censusBudgetMs,'TRACKED_START_CENSUS_TIMEOUT');
+  // A renderer or helper may appear or exit between the two native snapshots.
+  // Retry only that explicit outcome, with the original total read budget.
+  const deadline=clock()+timeoutMs;
+  for(let attempt=0;attempt<3;attempt++){
+    const remaining=Math.ceil(deadline-clock());
+    require(remaining>0,'TRACKED_START_CENSUS_TIMEOUT');
+    let output;
+    try { output=run(processes,remaining); }
+    catch(error) {
+      if(error?.status!==censusChurnStatus || error.signal!==null) throw error;
+      continue;
+    }
+    const cohort=parseTrackedStartupCensus(output);
+    require(clock()<deadline,'TRACKED_START_CENSUS_TIMEOUT');
+    return cohort;
+  }
+  throw Error('TRACKED_START_CENSUS_UNSTABLE');
 }
 
 const closeFields=['beforeNativeSHA256','retainedBundleSHA256','rootReviewSHA256','hostSHA256',
@@ -248,12 +285,42 @@ async function assertReceiptPathsAbsent(receipts,names) {
   }
 }
 
+const censusTimeLeft=(deadline,now)=>Math.min(censusBudgetMs,Math.floor(deadline-now()));
+
+export async function observeTrackedStartupHost(child,exe,deadline,
+  {readCensus=readTrackedStartupProcesses,now=Date.now,wait=delay}={}) {
+  const running=()=>child.exitCode===null && child.signalCode===null;
+  while(running()){
+    const timeoutMs=censusTimeLeft(deadline,now);
+    if(timeoutMs<=0) break;
+    let cohort;
+    try { cohort=readCensus({timeoutMs}); }
+    catch(error) {
+      if(error?.message!=='TRACKED_START_CENSUS_UNSTABLE') throw error;
+    }
+    if(cohort){
+      require(cohort.every(row=>same(row.exe,exe)),'TRACKED_START_COMPETING_PROCESS');
+      const mains=cohort.filter(row=>row.role==='main');
+      require(mains.length<=1 && (!mains[0] || mains[0].pid===child.pid),'TRACKED_START_COMPETING_PROCESS');
+      if(mains[0]){
+        require(now()<deadline && running(),'TRACKED_START_IDENTITY_UNPROVEN');
+        return {mainPid:child.pid,mainGeneration:mains[0].generation,mainCreationCim:mains[0].creationCim};
+      }
+    }
+    const remaining=deadline-now();
+    if(remaining>0 && running()) await wait(Math.min(50,remaining));
+  }
+  throw Error('TRACKED_START_IDENTITY_UNPROVEN');
+}
+
 async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterlocks) {
   const log=await fs.open(logFile,'wx');
   let child;
   try {
     await recheck();
-    require(readTrackedStartupProcesses().length===0,'TRACKED_START_COMPETING_PROCESS');
+    const timeoutMs=censusTimeLeft(deadline,Date.now);
+    require(timeoutMs>0,'TRACKED_START_PROOF_EXPIRED');
+    require(readTrackedStartupProcesses({timeoutMs}).length===0,'TRACKED_START_COMPETING_PROCESS');
     await checkInterlocks();
     require(Date.now()<deadline,'TRACKED_START_PROOF_EXPIRED');
     // Stock takes a separate custom-persistence branch for --user-data, even
@@ -267,20 +334,7 @@ async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterloc
     child?.unref();
     await log.close();
   }
-  let observed;
-  while(!observed && Date.now()<deadline && child.exitCode===null && child.signalCode===null){
-    let cohort;
-    try { cohort=readTrackedStartupProcesses(); }
-    catch { await delay(50); continue; }
-    require(cohort.every(row=>same(row.exe,exe)),'TRACKED_START_COMPETING_PROCESS');
-    const mains=cohort.filter(row=>row.role==='main');
-    require(mains.length<=1 && (!mains[0] || mains[0].pid===child.pid),'TRACKED_START_COMPETING_PROCESS');
-    observed=mains[0];
-    if(!observed) await delay(50);
-  }
-  require(observed && Date.now()<deadline && child.exitCode===null && child.signalCode===null,
-    'TRACKED_START_IDENTITY_UNPROVEN');
-  return {mainPid:child.pid,mainGeneration:observed.generation,mainCreationCim:observed.creationCim};
+  return observeTrackedStartupHost(child,exe,deadline);
 }
 
 async function start(launchFile,launchSHA256,closeBindingSHA256) {
@@ -303,7 +357,9 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
     && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
   'TRACKED_START_PINS_CHANGED');
   await assertAdapter(plan,close.retainedBundleSHA256);
-  require(readTrackedStartupProcesses().length===0,'TRACKED_START_COMPETING_PROCESS');
+  const timeoutMs=censusTimeLeft(plan.deadline,Date.now);
+  require(timeoutMs>0,'TRACKED_START_PROOF_EXPIRED');
+  require(readTrackedStartupProcesses({timeoutMs}).length===0,'TRACKED_START_COMPETING_PROCESS');
   await writeOnce(path.join(root,'start-intent.json'),{launchSHA256,closeBindingSHA256,sessionId:plan.sessionId,
     previousMainPid:close.priorMainPid,previousMainGeneration:close.priorMainCreationTime});
   const env=trackedOwnerHostEnv(process.env,plan.runtimeWorkspace,{launchFile,launchSHA256,

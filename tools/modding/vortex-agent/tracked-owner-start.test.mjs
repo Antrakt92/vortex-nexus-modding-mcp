@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import {execFileSync,spawnSync} from 'node:child_process';
+import path from 'node:path';
 import test from 'node:test';
-import { parseTrackedStartupCensus,trackedOwnerHostEnv,validateTrackedOwnerClose } from './tracked-owner-start.mjs';
+import { observeTrackedStartupHost,parseTrackedStartupCensus,readTrackedStartupProcesses,
+  trackedOwnerHostEnv,validateTrackedOwnerClose } from './tracked-owner-start.mjs';
 
 const hash=value=>value.repeat(64);
 const now=Date.parse('2026-12-08T14:00:20.000Z');
@@ -153,3 +156,141 @@ test('census preserves main, renderer and other helper role and both timestamp d
   assert.throws(()=>parseTrackedStartupCensus(census([{...main,creationCim:priorMainGeneration}])),/TRACKED_START_CENSUS/);
   assert.throws(()=>parseTrackedStartupCensus(census([{...main,generation:main.creationCim}])),/TRACKED_START_CENSUS/);
 });
+
+test('startup census retries renderer churn and returns only a complete observation',()=>{
+  const main={name:'Vortex.exe',pid:16,parent:2,exe:'C:\\Program Files\\Vortex\\Vortex.exe',
+    generation:priorMainGeneration,creationCim:'2026-12-08T14:00:00.1234567Z',role:'main'};
+  const renderer={...main,pid:17,parent:16,generation:'134410234567811123',role:'renderer'};
+  let count=0;
+  const result=readTrackedStartupProcesses({run:(_script,timeout)=>{
+    assert.ok(timeout>0 && timeout<=8000);
+    if(++count===1) throw Object.assign(Error('test census churn'),{status:75,signal:null});
+    return census([main,renderer]);
+  }});
+  assert.deepEqual(result,[main,renderer]);
+  assert.equal(count,2);
+});
+
+test('startup census bounds churn and does not retry unknown failures or malformed output',()=>{
+  let count=0;
+  assert.throws(()=>readTrackedStartupProcesses({run:()=>{
+    count++;
+    throw Object.assign(Error('test census churn'),{status:75,signal:null});
+  }}),/TRACKED_START_CENSUS_UNSTABLE/);
+  assert.equal(count,3);
+  for(const payload of [new Error('Access denied'),census([{name:'Vortex.exe',pid:16}])]){
+    count=0;
+    assert.throws(()=>readTrackedStartupProcesses({run:()=>{
+      count++;
+      if(payload instanceof Error) throw payload;
+      return payload;
+    }}),/Access denied|TRACKED_START_CENSUS/);
+    assert.equal(count,1);
+  }
+});
+
+test('startup census keeps a smaller caller time budget',()=>{
+  assert.deepEqual(readTrackedStartupProcesses({timeoutMs:500,run:(_script,timeout)=>{
+    assert.ok(timeout>0 && timeout<=500);
+    return census([]);
+  }}),[]);
+});
+
+test('startup census rejects a result that finishes parsing at the deadline',()=>{
+  let time=0;
+  assert.throws(()=>readTrackedStartupProcesses({timeoutMs:500,clock:()=>time,run:()=>({
+    toString(){time=500;return census([]);}
+  })}),/TRACKED_START_CENSUS_TIMEOUT/);
+});
+
+test('startup observes the same child after census churn or no complete main',async()=>{
+  const child={pid:16,exitCode:null,signalCode:null};
+  const exe=path.resolve('Vortex.exe');
+  const main={exe,pid:child.pid,role:'main',generation:priorMainGeneration,creationCim:'2026-12-08T14:00:00.1234567Z'};
+  const timeouts=[];
+  let time=0;
+  const result=await observeTrackedStartupHost(child,exe,120,{
+    now:()=>time,wait:ms=>{time+=ms;},
+    readCensus:({timeoutMs})=>{
+      timeouts.push(timeoutMs);
+      if(timeouts.length===1) throw Error('TRACKED_START_CENSUS_UNSTABLE');
+      return timeouts.length===2?[]:[main];
+    },
+  });
+  assert.deepEqual(timeouts,[120,70,20]);
+  assert.deepEqual(result,{mainPid:child.pid,mainGeneration:main.generation,mainCreationCim:main.creationCim});
+});
+
+test('startup does not retry failed permissions, malformed census or a competing host',async()=>{
+  const child={pid:16,exitCode:null,signalCode:null};
+  const exe=path.resolve('Vortex.exe');
+  for(const failure of ['Access denied','TRACKED_START_CENSUS','TRACKED_START_COMPETING_PROCESS']){
+    let runs=0;
+    await assert.rejects(observeTrackedStartupHost(child,exe,60000,{
+      now:()=>0,wait:()=>assert.fail('Unexpected retry'),
+      readCensus:({timeoutMs})=>{
+        assert.equal(timeoutMs,8000);
+        runs++;
+        if(failure==='TRACKED_START_COMPETING_PROCESS') return [{exe,pid:17,role:'main'}];
+        throw Error(failure);
+      },
+    }),new RegExp(failure));
+    assert.equal(runs,1);
+  }
+});
+
+test('startup refuses the expected child when observation reaches the approved deadline',async()=>{
+  const child={pid:16,exitCode:null,signalCode:null};
+  const exe=path.resolve('Vortex.exe');
+  let time=0;
+  await assert.rejects(observeTrackedStartupHost(child,exe,500,{
+    now:()=>time,wait:()=>assert.fail('Unexpected retry'),
+    readCensus:()=>{
+      time=500;
+      return [{exe,pid:child.pid,role:'main'}];
+    },
+  }),/TRACKED_START_IDENTITY_UNPROVEN/);
+});
+
+test('Windows census script distinguishes a changing cohort from a complete empty cohort',
+  {skip: process.platform!=='win32'},()=>{
+    const shell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    let runs=0;
+    const observed=readTrackedStartupProcesses({run:(script,timeout)=>{
+      const fixture=++runs===1?`
+        $script:censusReads=0
+        function Get-CimInstance {
+          if((++$script:censusReads) -eq 2){
+            [pscustomobject]@{Name='7z.exe';ProcessId=123;CreationDate=[datetime]::UtcNow}
+          }
+        }
+      `:'function Get-CimInstance {}';
+      return execFileSync(shell,['-NoProfile','-NonInteractive','-Command',fixture+'\n'+script],
+        {encoding:'utf8',timeout,windowsHide:true}).trim();
+    }});
+    assert.deepEqual(observed,[]);
+    assert.equal(runs,2);
+  });
+
+test('Windows census script refuses changed metadata under the same process generation',
+  {skip: process.platform!=='win32'},()=>{
+    const shell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    let runs=0;
+    assert.throws(()=>readTrackedStartupProcesses({run:(script,timeout)=>{
+      runs++;
+      const fixture=`
+        $script:censusReads=0
+        $script:creation=[datetime]::UtcNow
+        function Get-CimInstance {
+          $command=if((++$script:censusReads) -eq 1){'original'}else{$null}
+          [pscustomobject]@{Name='7z.exe';ProcessId=123;CreationDate=$script:creation;CommandLine=$command}
+        }
+      `;
+      const result=spawnSync(shell,['-NoProfile','-NonInteractive','-Command',fixture+'\n'+script],
+        {encoding:'utf8',timeout,windowsHide:true});
+      assert.equal(result.status,1);
+      assert.match(result.stderr,/Process census metadata changed without a generation change/);
+      throw Object.assign(Error('Incomplete native metadata'),{status:result.status,signal:result.signal});
+    }}),/Incomplete native metadata/);
+    assert.equal(runs,1);
+  });

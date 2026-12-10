@@ -108,6 +108,11 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
       need(observed === deploymentBefore || (observed && deploymentBefore && observed.equals(deploymentBefore)),
         'DEPLOYMENT_CHANGED');
     }
+    function assertNativeActivityIdle() {
+      const activity = api.getState().session?.base?.activity;
+      need(activity && typeof activity === 'object' && !Array.isArray(activity)
+        && Object.values(activity).every(group => Array.isArray(group) && group.length === 0), 'HOST_BUSY');
+    }
     function noOwner() {
       need(pathAbsent(ownerPath) && pathAbsent(ownerPath + '.installing')
         && !Object.keys(capture().mods).some(id => id.toLowerCase() === args.modId.toLowerCase()),
@@ -122,12 +127,14 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
     need(!Object.values(initial.downloads).some(row => row.localPath?.toLowerCase() === name.toLowerCase()),
       'DOWNLOAD_COLLISION');
     noDownloadFiles();
+    assertNativeActivityIdle();
     const ids = await effect(() => nativeCallback(api, 'import-downloads', cb => [[source.file], rows => cb(null, rows), true]), () => {
       quiet(); noOwner(); need(isDeepStrictEqual(capture(), initial), 'BASELINE_CHANGED');
       if (args.releaseBaseline !== undefined)
         verifyReleaseBaseline(args.releaseBaseline, review.candidateArchiveSHA256, deploymentManifest(),
           readReleaseState && (() => readReleaseState(args)));
       noDownloadFiles();
+      assertNativeActivityIdle();
     });
     need(Array.isArray(ids) && ids.length === 1 && validDownloadId(ids[0]) && !Object.hasOwn(initial.downloads, ids[0]),
       'IMPORT_ID_UNVERIFIED');
@@ -170,7 +177,10 @@ function createPrivateCollectionStage(api, admit, root = build, readReleaseState
       return nativeCallback(api, 'start-install-download', cb => [
         downloadId, { allowAutoEnable: false, profileId: args.profileId }, cb,
       ]);
-    }, () => verifyState(false));
+    }, () => {
+      verifyState(false);
+      assertNativeActivityIdle();
+    });
     need(modId === args.modId, 'ROOT_IDENTITY_CHANGED');
     const verifyStaged = await proveStagedReview(args.stagingPath, modId, review);
     const verify = () => { verifyState(true); verifyStaged(); verifyRootInventory(ownerPath, review.stagedRootFiles); };

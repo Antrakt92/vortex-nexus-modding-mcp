@@ -178,13 +178,18 @@ function verifyPrivateRecipeSources(content, required) {
   try { recipe = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(content)); }
   catch { throw Error('COLLECTION_WIZARD_' + reason); }
   requireProof(Array.isArray(recipe?.mods) && recipe.mods.length === required.length, reason);
-  // Stock copies fileSize to the native rule without coercion.
+  // Stock collectionModToRule carries these recipe fields into the native
+  // rule. Validate the known projection before import and keep the native
+  // post-check for generated tags, versions and the complete install spec.
   for (const [index, mod] of recipe.mods.entries()) {
     const source = mod?.source, member = required[index];
-    requireProof(source?.type === 'nexus' && member
+    requireProof(source?.type === 'nexus' && member && mod.domainName === gameId
       && positiveId(source.modId) === member.modId && positiveId(source.fileId) === member.fileId
-      && Number.isSafeInteger(source.fileSize) && source.fileSize > 0
-      && source.fileSize === member.archiveBytes, reason);
+      && Number.isSafeInteger(source.fileSize) && source.fileSize > 0 && source.fileSize === member.archiveBytes
+      && typeof source.md5 === 'string' && md5.test(source.md5) && source.md5.toLowerCase() === member.originalMD5
+      && typeof member.tag === 'string' && tagPattern.test(member.tag) && (source.tag == null || source.tag === member.tag)
+      && !['latest', 'prefer'].includes(source.updatePolicy) && !mod.optional && (mod.phase ?? 0) === 0
+      && mod.choices === undefined && mod.fileOverrides === undefined, reason);
   }
 }
 

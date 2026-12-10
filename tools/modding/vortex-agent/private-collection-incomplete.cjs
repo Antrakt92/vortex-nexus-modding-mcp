@@ -116,6 +116,7 @@ async function dismissIncompletePrivateCollection(api, selectors, util, args, bi
   let followupDismissed = false;
   while (now() < deadline) {
     const observed = sample();
+    if (now() >= deadline) break;
     if (observed.terminal && observed.view.status === 'idle') {
       beforeCompletion(() => {
         const final = sample();

@@ -457,6 +457,13 @@ existing mods and rules, all profiles, unrelated downloads and the pinned
 deployment manifest. A complete run against ordinary user data is still an
 acceptance gate.
 
+On startup, stock Vortex may queue a metadata lookup for an existing download.
+A changed hash on an unrelated download still holds strict readback. A lookup
+log proves which record was queried. It cannot prove the field-level delta
+because the stock lookup can update the source, Nexus IDs or game assignment.
+Retain the original observations and receipts until the exact changed fields,
+download identity and archive, existing owners and deployment reconcile.
+
 The direct registration route verifies the files from the original archive.
 For collection members with local deltas, the maintained route is the
 [reviewed private collection workflow](STOCK-LOCAL-INSTALL.md#preserve-an-installed-owner-while-testing-a-new-patch-variant).

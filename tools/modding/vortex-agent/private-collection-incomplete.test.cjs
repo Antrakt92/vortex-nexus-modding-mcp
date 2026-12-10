@@ -64,9 +64,15 @@ function fixture(t, options = {}) {
     options.after?.(state,events,manifest);
   }};
   const done={click(){calls.push('done');phase='idle';}};
-  const inspectDOM=()=>phase==='idle' ? {status:'idle'} : {status:'observed',phase,name:'Private',
-    revisionLabel:'Revision 0',candidate:{element:phase==='incomplete_close' ? close : done,
-      modal:options.foreignFollowup && phase==='incomplete_followup' ? {} : modal}};
+  const inspectDOM=()=>{
+    if (phase==='idle') {
+      if (options.expireOnTerminalObservation) clock=800;
+      return {status:'idle'};
+    }
+    return {status:'observed',phase,name:'Private',revisionLabel:'Revision 0',
+      candidate:{element:phase==='incomplete_close' ? close : done,
+        modal:options.foreignFollowup && phase==='incomplete_followup' ? {} : modal}};
+  };
   const receipts=path.join(dir,'receipts');
   const ops=createOperations(api,{},selectors,{receipts,stopped:()=>{},
     privateCollectionDismissIncomplete:(parameters,effect,completed,release)=>
@@ -119,6 +125,7 @@ for (const [options,code] of [
   [{followup:true,corruptHistory:true},/SESSION_HISTORY_UNVERIFIED/],
   [{followup:true,foreignFollowup:true},/FOLLOWUP_CONTROL_CHANGED/],
   [{activeFollowup:true},/TERMINAL_TIMEOUT/],
+  [{expireOnTerminalObservation:true},/TERMINAL_TIMEOUT/],
   [{followup:true,after:state=>{state.persistent.profiles.other.modState.member.enabled=true;}},/PROTECTED_STATE_CHANGED_PROFILES/],
   [{followup:true,after:state=>{state.persistent.deployment.needToDeploy[gameId]=true;}},/PROTECTED_STATE_CHANGED_DEPLOYMENT/],
   [{followup:true,after:(_state,events)=>events.emit('did-install-collection',gameId,'other')},/NATIVE_EVENT_UNVERIFIED/],

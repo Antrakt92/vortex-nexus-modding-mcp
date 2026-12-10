@@ -266,4 +266,4 @@ function createPrivateCollectionRetirement(api, selectors, util, admit, { dataRo
   };
 }
 
-module.exports = { createPrivateCollectionRetirement, expectedDialog };
+module.exports = { createPrivateCollectionRetirement };

@@ -208,6 +208,31 @@ class PortablePathsTests(unittest.TestCase):
                 self.assertFalse(receipt.exists())
                 self.assertEqual(retained.read_bytes(), reformatted)
 
+    def test_refuses_success_if_published_receipt_or_runtime_changes(self):
+        for changed_name in ('nexusmods.exe', 'installation.json'):
+            with self.subTest(changed_file=changed_name), tempfile.TemporaryDirectory(prefix='cli receipt readback ') as root:
+                installer = self.fixture_installer(root)
+                receipt = installer.ROOT / 'installation.json'
+                target = receipt if changed_name == receipt.name else installer.ROOT / installer.VERSION / changed_name
+                changed = b'Independent change after receipt publication'
+                publish = installer.publish_new_file
+
+                def publish_then_change(path, data, **options):
+                    publish(path, data, **options)
+                    if path == receipt:
+                        target.write_bytes(changed)
+
+                with (
+                    patch.object(installer, 'publish_new_file', side_effect=publish_then_change),
+                    patch.object(installer.urllib.request, 'urlopen', side_effect=AssertionError('No download allowed')),
+                    contextlib.redirect_stdout(io.StringIO()) as stdout,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, 'Installation changed after receipt publication'):
+                        installer.install()
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertEqual(target.read_bytes(), changed)
+                self.assertTrue(receipt.exists())
+
     def test_interrupted_file_write_leaves_retryable_installation(self):
         for interrupted_file in ('archive', 'runtime', 'receipt'):
             with self.subTest(file=interrupted_file), tempfile.TemporaryDirectory(prefix='cli interrupted write ') as root:
