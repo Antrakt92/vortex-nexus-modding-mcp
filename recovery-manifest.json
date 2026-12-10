@@ -128,7 +128,7 @@
     },
     {
       "path": "dependencies/vortex-mcp/UPSTREAM-PROVENANCE.json",
-      "sha256_lf": "f20035ea512ae22b5ef7065addf15a7bc47c3466e587ece1c7daf48f7ce4c409"
+      "sha256_lf": "55b0bed1c2a8fcb0886613f0a0f3b4ff97fb4cc19b54f19be779e5dd947cbaa8"
     },
     {
       "path": "dependencies/vortex-mcp/info.json",
@@ -136,11 +136,11 @@
     },
     {
       "path": "dependencies/vortex-mcp/package.json",
-      "sha256_lf": "e1269a90a81cf330dfc02ed122abc13a8b40a4da76e0c30f264034e66e7675dc"
+      "sha256_lf": "10a691f8926a2e441fb054139e0602cca1b316a90870265a26b289b53598fa7f"
     },
     {
       "path": "dependencies/vortex-mcp/pnpm-lock.yaml",
-      "sha256_lf": "31f5ec134d0628307aa6f194421071390e79bf0395ffa6fcc82e6158a8f3b8d7"
+      "sha256_lf": "7aff93e98ed86afbae6e598f1cde69982677c114211144961e0fdcb46529997e"
     },
     {
       "path": "dependencies/vortex-mcp/scripts/check-source.mjs",
@@ -236,7 +236,7 @@
     },
     {
       "path": "docs/DEPENDENCY-AUDIT.md",
-      "sha256_lf": "c4cc02cddd6e77ebe760cae3cec6614a1125daa03ffcf0126d6cfc1f49c05162"
+      "sha256_lf": "36a5e3b358f1815fe6cccc33b010038ef9e856db95637672fdae955fbab6c7a7"
     },
     {
       "path": "docs/FILE-PROOF-WORKER.md",

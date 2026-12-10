@@ -93,8 +93,8 @@
     "README.md": "85cd1d093053bdc2d87310ddbbb2654c1ea1e4d97a42be43e2e5ec4861276e38",
     "THIRD-PARTY-NOTICES.md": "2360461d29b9631efd1671e75204839c94ee0223b42115f5554cb2c1ba07e2b7",
     "info.json": "1f5248540d472cab8a5db09b00b7b8f727b737c9401e3c9fbcb2e45206611441",
-    "package.json": "e1269a90a81cf330dfc02ed122abc13a8b40a4da76e0c30f264034e66e7675dc",
-    "pnpm-lock.yaml": "31f5ec134d0628307aa6f194421071390e79bf0395ffa6fcc82e6158a8f3b8d7",
+    "package.json": "10a691f8926a2e441fb054139e0602cca1b316a90870265a26b289b53598fa7f",
+    "pnpm-lock.yaml": "7aff93e98ed86afbae6e598f1cde69982677c114211144961e0fdcb46529997e",
     "scripts/generate-readme-tools-table.mjs": "5b21e96b2e1a7f075df71efb5e90d17e6745175f4f4e394ba7120d65bc638c18",
     "scripts/install-local.mjs": "8f22ee0d9f55c7f4c526149a9ff9a6ec5594554612e3313d5c8af0e43955e634",
     "src/index.ts": "1fe71d6b654b7fb2da70052ba73998e157be219874fb2fe1c3a7257962fc10e7",
@@ -144,7 +144,7 @@
     "vitest.config.ts",
     "scripts/check-source.mjs"
   ],
-  "acceptedSourceTreeSHA256": "ad983f54fe9fec3233ecd9f4206144dda12644052e9e4b62483a79f98d7edf8d",
+  "acceptedSourceTreeSHA256": "0a8ea12c6ca5839ff83cbbcdcb0a6a6aa4efb933a04593383928118bed153951",
   "runtimeLicenses": {
     "zod@4.6.7": "MIT",
     "@modelcontextprotocol/server@2.4.0": "Apache-2.0",

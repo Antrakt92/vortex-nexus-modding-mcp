@@ -283,3 +283,16 @@ install ran with lifecycle scripts disabled. The registry audit returned zero
 known advisories across seven production entries and 222 total entries.
 Typecheck, lint, formatting, all 144 upstream tests and the upstream build
 passed. The existing lint and Vite configuration warnings remain visible.
+
+## 10 December 2026 development toolchain refresh
+
+[Dependabot #298](https://github.com/Antrakt92/vortex-nexus-modding-mcp/pull/298)
+updates Vite to 8.4.1, Oxfmt to 0.81.0 and Oxlint to 1.96.0. The dependency
+changes are in the development toolchain, including optional Oxc platform
+bindings and Vite's resolved helpers. The seven production entries are unchanged.
+
+Registry SHA-512 matched all 42 added or changed package pins. A frozen install
+with lifecycle scripts disabled passed typecheck, lint, formatting, all 144
+upstream tests and the upstream build. The production and full registry audits
+returned zero known advisories across seven and 222 entries respectively. The
+existing lint and Vite configuration warnings remained visible.
