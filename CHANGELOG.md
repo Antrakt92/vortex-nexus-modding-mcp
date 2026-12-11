@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.22.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.22.0) | 2026-12-11 | Official Vortex 2.12.0 support and reliable early collection pauses |
 | [0.21.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.1) | 2026-12-10 | More reliable Vortex startup, private collection checks, and Nexus CLI installation verification |
 | [0.21.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.0) | 2026-12-09 | Guarded side-by-side installation, private collection recovery, and stronger runtime checks |
 | [0.20.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.20.0) | 2026-12-08 | Verify exact tracked Nexus originals and qualify disabled side-by-side installation in isolation |
@@ -35,6 +36,30 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.22.0 — 2026-12-11
+
+### Added
+
+- Use the reviewed Cyberpunk 2077 workflows on official Vortex 2.12.0 for
+  local ZIP installs, private collections, native dialogs, profile cloning,
+  deployment controls, conflict checks and download retirement.
+- Create and replay collection patches with the verified Vortex 2.12.0 codec.
+  Each report identifies the exact Vortex package used.
+
+### Fixed
+
+- When required mods are still missing, Vortex 2.12.0 defers postprocessing
+  until installation resumes. Early Pause now verifies that the deployment
+  stayed unchanged and records the deferred work in its receipt.
+- Remove event listeners after successful and failed pauses so later
+  collection operations do not inherit them.
+
+### Compatibility
+
+- Vortex 2.11.0 remains supported. Its custom side-by-side installer and
+  profile-aware renderer are specific to that version. On stock 2.12.0,
+  automatic version selection still requires a verified target profile.
 
 ## 0.21.1 — 2026-12-10
 
