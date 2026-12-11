@@ -5,7 +5,7 @@ official Vortex installer. It leaves the mod disabled and does not deploy it.
 The extension stays installed; agents do not generate a temporary plugin or
 restart Vortex for each mod.
 
-This path supports the reviewed **official Vortex 2.9.1, 2.10.1 and 2.11.0** packages
+This path supports the reviewed **official Vortex 2.9.1, 2.10.1, 2.11.0 and 2.12.0** packages
 and extension sources. It does not require a Vortex fork, application patch or UI automation.
 The stock event/callback approach was investigated from
 [Doodlebot](https://github.com/doodlum/vortex-doodlebot/tree/3b78fdfba1d1d07858908fffea53b32d46033df1).
@@ -231,6 +231,21 @@ source pin. Set `VORTEX_NATIVE_DIALOG_2101_APP_ASAR` to its `resources/app.asar`
 and run `node --test tools/modding/vortex-agent/wire.test.mjs` with the built
 artifact and prepared vendor tree. This test exercises modeled Cancel, Ignore
 and Update current profile callbacks through the compiled MCP and its receipts.
+
+## Verify official Vortex 2.12.0
+
+Use the paired fixture with `--host-version 2.12.0` and the executable digest
+from the [2.12.0 manifest](../tools/modding/vortex-agent/stock-vortex-2.12.0-admission.json).
+It binds the signed Windows executable, ASAR, bundled plugins and reviewed
+user extensions to the [upstream source](https://github.com/Nexus-Mods/Vortex/tree/a1de492abd5e1a6a93c3ff53fe042023e1537167).
+Verify `read_local_install_readiness` again after loading the adapter. A healthy
+bridge alone cannot establish that the current sources are admitted.
+
+Paired runs on 11 December 2026 verified import, disabled install, activation,
+deployment, hardlink identity, restoration, and independent post-exit checks.
+The download retirement probe also checked the watcher and Recycle Bin.
+These fixtures use synthetic packages. Custom 2.11.0 renderers and tracked
+side-by-side registration remain outside this stock admission.
 
 ## Verify official Vortex 2.11.0
 

@@ -27,8 +27,9 @@ These routes are independent; the publication runner is not needed to inspect Vo
 
 Installation and deployment of new local Cyberpunk 2077 ZIPs were verified on
 reviewed official packages of [Vortex 2.9.1](STOCK-LOCAL-INSTALL.md#verification-boundary),
-[2.10.1](STOCK-LOCAL-INSTALL.md#verify-official-vortex-2101) and
-[2.11.0](STOCK-LOCAL-INSTALL.md#verify-official-vortex-2110). Collection controls
+[2.10.1](STOCK-LOCAL-INSTALL.md#verify-official-vortex-2101),
+[2.11.0](STOCK-LOCAL-INSTALL.md#verify-official-vortex-2110) and
+[2.12.0](STOCK-LOCAL-INSTALL.md#verify-official-vortex-2120). Collection controls
 have their own host and workflow requirements. See
 [collection workflows](BACKGROUND-COLLECTION-WIZARD.md) and
 [native questions](NATIVE-DIALOGS.md).

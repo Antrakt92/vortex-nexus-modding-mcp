@@ -151,11 +151,12 @@ function hostPins(config) {
   return { executable, appAsar, hold: observeOrdinaryHold(config.hold) };
 }
 function loadFixtureAdmission(version) {
-  must(['2.9.1', '2.10.1', '2.11.0'].includes(version), 'FIXTURE_HOST_VERSION_UNREVIEWED');
+  must(['2.9.1', '2.10.1', '2.11.0', '2.12.0'].includes(version), 'FIXTURE_HOST_VERSION_UNREVIEWED');
   const bytes = fs.readFileSync(path.join(here, 'stock-vortex-' + version + '-admission.json'));
   const admission = JSON.parse(bytes);
   must(admission.schema === 'stock-vortex-source-admission/1' && admission.vortexVersion === version
     && /^[a-f0-9]{64}$/.test(admission.appAsarSha256) && Array.isArray(admission.extensions)
+    && (!['2.11.0', '2.12.0'].includes(version) || /^[a-f0-9]{64}$/.test(admission.provenance?.vortexExeSha256))
     && (version === '2.9.1' || /^[a-f0-9]{40}$/.test(admission.provenance?.vortexSourceCommit)),
     'FIXTURE_HOST_ADMISSION_INVALID');
   return { admission, sha256: sha(bytes) };
@@ -214,12 +215,13 @@ async function main() {
     return i > 2 ? process.argv[i + 1] : undefined;
   };
   const hostVersion = option('--host-version');
+  const reviewedModernStock = ['2.11.0', '2.12.0'].includes(hostVersion);
   const curated = process.argv.includes('--mcp-local-archive');
   const wizardProbe = process.argv.includes('--required-wizard-probe');
   const inputLoaderProbe = process.argv.includes('--input-loader-archive');
-  must(!inputLoaderProbe || hostVersion === '2.11.0' && curated && !stopped && !wizardProbe
+  must(!inputLoaderProbe || reviewedModernStock && curated && !stopped && !wizardProbe
     && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
-      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag)), 'INPUT_LOADER_REQUIRES_PAIRED_STOCK_211');
+      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag)), 'INPUT_LOADER_REQUIRES_PAIRED_STOCK_211_OR_212');
   const countArg = option('--wizard-member-count');
   must(!process.argv.includes('--wizard-member-count') || wizardProbe && ['1', '2'].includes(countArg),
     'WIZARD_MEMBER_COUNT_INVALID');
@@ -251,8 +253,8 @@ async function main() {
     'SAME_RENDERER_REQUIRES_SINGLE_FRESH_LIFECYCLE_MEMBER');
   const privateRestartProbe = privateLifecycleProbe && !privateSameRendererProbe || explicitPrivateRestart;
   const privateRetirementProbe = process.argv.includes('--wizard-private-retirement-probe');
-  must(!privateRetirementProbe || hostVersion === '2.11.0' && !privateRestartProbe && !privateSameRendererProbe,
-    'PRIVATE_RETIREMENT_REQUIRES_STOCK_211_STAGING_WITHOUT_ACTIVATION');
+  must(!privateRetirementProbe || reviewedModernStock && !privateRestartProbe && !privateSameRendererProbe,
+    'PRIVATE_RETIREMENT_REQUIRES_STOCK_211_OR_212_STAGING_WITHOUT_ACTIVATION');
   const privateStageProbe = privateRestartProbe || privateSameRendererProbe || privateRetirementProbe
     || process.argv.includes('--wizard-private-stage-probe');
   const releaseCaptureProbe = privateStageProbe || process.argv.includes('--wizard-release-capture-probe');
@@ -267,9 +269,9 @@ async function main() {
   must(!crcMismatch || patchProbe, 'WIZARD_CRC_MISMATCH_REQUIRES_BINARY_PROBE');
   must(!patchProbe || wizardProbe && memberCount === 1 && !skipOptional, 'WIZARD_BINARY_PROBE_REQUIRES_ONE_OWNED_BUNDLE');
   must(!skipOptional || wizardProbe, 'WIZARD_OPTIONAL_PROBE_REQUIRES_WIZARD');
-  must(!wizardProbe || (hostVersion === '2.11.0' && curated && !stopped
+  must(!wizardProbe || (reviewedModernStock && curated && !stopped
     && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
-      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'WIZARD_PROBE_REQUIRES_PAIRED_STOCK_211');
+      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'WIZARD_PROBE_REQUIRES_PAIRED_STOCK_211_OR_212');
   let wizardVersion;
   if (wizardProbe) {
     const source = paths.absolute(option('--fixture-version-dll'), 'FIXTURE_VERSION_DLL');
@@ -279,12 +281,12 @@ async function main() {
     wizardVersion = { source, sha256: pin.sha256 };
   }
   const downloadRetirementProbe = process.argv.includes('--download-retirement-probe');
-  must(!downloadRetirementProbe || (hostVersion === '2.11.0' && curated && !stopped && !wizardProbe
+  must(!downloadRetirementProbe || (reviewedModernStock && curated && !stopped && !wizardProbe
     && !inputLoaderProbe && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
-      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'DOWNLOAD_RETIREMENT_REQUIRES_PAIRED_STOCK_211');
+      '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'DOWNLOAD_RETIREMENT_REQUIRES_PAIRED_STOCK_211_OR_212');
   const nativeDialogProbeAll = process.argv.includes('--native-dialog-probe-all');
   const nativeDialogProbe = nativeDialogProbeAll || process.argv.includes('--native-dialog-probe');
-  must(!nativeDialogProbe || (hostVersion === '2.11.0' && curated), 'NATIVE_DIALOG_PROBE_REQUIRES_STOCK_211');
+  must(!nativeDialogProbe || (reviewedModernStock && curated), 'NATIVE_DIALOG_PROBE_REQUIRES_STOCK_211_OR_212');
   must(!process.argv.includes('--host-version') || (hostVersion && curated
     && !process.argv.includes('--source-admission') && !process.argv.includes('--source-admission-sha256')),
     'FIXTURE_HOST_VERSION_REQUIRES_REVIEWED_CURATED_ROUTE');
@@ -293,7 +295,7 @@ async function main() {
   if (stockReview) {
     const ordinary = paths.absolute(option('--ordinary-workspace'), 'ORDINARY_WORKSPACE');
     const expectedExe = option('--vortex-exe-sha256');
-    if (hostVersion === '2.11.0') {
+    if (reviewedModernStock) {
       must(expectedExe === stockReview.admission.provenance.vortexExeSha256, 'FIXTURE_EXECUTABLE_NOT_STOCK_REVIEWED');
     }
     const outside = (parent, child) => {
@@ -629,7 +631,7 @@ async function main() {
     fs.mkdirSync(buildRoot, { recursive: true });
     // input.json is itself in the reviewed executable closure.
     write(path.join(driver, 'input.json'), input);
-    write(path.join(buildRoot, 'collection-wizard-reviewed-helpers-2.11.0.json'), {
+    write(path.join(buildRoot, 'collection-wizard-reviewed-helpers-' + input.hostVersion + '.json'), {
       schema: 'collection-wizard-reviewed-helpers/1', reviewed: true, appAsarSha256: input.appAsarSha256,
       helpers: [{ folder: path.basename(driver), files: helperFiles.map(file =>
         ({ path: file, sha256: sha(fs.readFileSync(path.join(driver, file))) })) }],

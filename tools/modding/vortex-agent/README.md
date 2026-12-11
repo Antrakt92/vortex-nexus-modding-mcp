@@ -230,7 +230,7 @@ limit accounts for the full path of the archive in the private folder.
 
 `retire_download` requires those exact identity and archive pins, a fresh active
 context and filesystem IDs, the deployment manifest SHA-256, and a unique
-`requestId`. It is limited to the admitted stock Vortex 2.11.0 Windows host.
+`requestId`. It is limited to the admitted stock Vortex 2.11.0 and 2.12.0 Windows hosts.
 Readiness reports host support. The native backend also requires the archive
 to be on a fixed local NTFS volume and checks that when opening the file.
 Stock `remove-download` can permanently remove the archive and has no

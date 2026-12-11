@@ -64,7 +64,7 @@ function classify(rows, sample) {
 async function runOwnedPatchProbe({api, input, probe, owner, modId, archiveId, boundary, contained, inspect, note}) {
   need(process.env.VORTEX_AGENT_NATIVE_FIXTURE === input.root
     && process.env.VORTEX_E2E === '1' && process.env.VORTEX_E2E_HEADLESS === '1'
-    && input.hostVersion === '2.11.0' && probe.binaryPatchOnly === true, 'FIXTURE_BOUNDARY');
+    && ['2.11.0', '2.12.0'].includes(input.hostVersion) && probe.binaryPatchOnly === true, 'FIXTURE_BOUNDARY');
   boundary();
   const rows = probe.binaryPatchFiles;
   const crcMismatch = probe.crcMismatch === true;

@@ -3,7 +3,7 @@ const {performance}=require('node:perf_hooks');
 const {createHash}=require('node:crypto');
 const {isDate,isProxy} = require('node:util/types');
 const {validateCollectionDialog} = require('./collection-dialog-policy.cjs');
-const {createWizardHostAdmission} = require('./collection-wizard-host.cjs');
+const {createWizardHostAdmission,supportsPrivateCollection} = require('./collection-wizard-host.cjs');
 const IDENTITY = ['gameId','profileId','modId','archiveId','collectionId','revisionId','revisionNumber'];
 const PRIVATE_IDENTITY = ['gameId','profileId','modId','archiveId','startRequestId','trackedReviewSHA256'];
 const PRIVATE_PINS = ['sessionId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint'];
@@ -177,6 +177,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
       need(observed?.lastActive===profile && selectors.lastActiveProfileForGame?.(s,game)===profile,
         'PRIVATE_INSTALL_PROFILE_UNVERIFIED');
       if (proof.nativeProfileWitness===true) {
+        need(proof.hostVersion==='2.11.0','SOURCE_NOT_ADMITTED');
         const ext=api.ext, readWitness=ext?.readPreviousVersionPromptBinding;
         need(typeof readWitness==='function','PRIVATE_INSTALL_PROFILE_UNVERIFIED');
         const witness=readWitness.call(ext,target.dialogId);
@@ -266,7 +267,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
         status:'held',reason:'COLLECTION_DIALOG_UNAVAILABLE',sourceAdmitted:false,
         callbackOriginVerified:false,targetArchiveIdentityVerified:false,nativeTransitionVerified:false};
       try{const proof=await readAdmission();readAdmission.revalidate(proof);
-        need(!isPrivate||proof.hostVersion==='2.11.0','SOURCE_NOT_ADMITTED');out.sourceAdmitted=true;
+        need(!isPrivate||supportsPrivateCollection(proof.hostVersion),'SOURCE_NOT_ADMITTED');out.sourceAdmitted=true;
         need(!prepared||prepared.phase==='completed','ACTION_ALREADY_PENDING');
         const b=binding(),s=getState.call(api),dialogs=field(field(field(s,'session'),'notifications'),'dialogs');
         need(Array.isArray(dialogs)&&dialogs.length>0,'DIALOGS_UNAVAILABLE');
@@ -281,7 +282,7 @@ function createCollectionDialogController(api,{selectors,util,getBinding,authori
       need(!noEffectRequests.has(requestId),'REQUEST_ALREADY_USED');
       const r={phase:'checking',requestId,expected,expectedKey:fingerprint(expected)};prepared=r;
       try{r.proof=await writeAdmission();need(prepared===r&&r.phase==='checking','REENTRY');
-        need(!isPrivate||r.proof.hostVersion==='2.11.0','SOURCE_NOT_ADMITTED');
+        need(!isPrivate||supportsPrivateCollection(r.proof.hostVersion),'SOURCE_NOT_ADMITTED');
         const p=project(expected,r.proof);Object.assign(r,p,{phase:'prepared',checking:false});validate(args);
       }catch(e){hold(r,e);}
     },

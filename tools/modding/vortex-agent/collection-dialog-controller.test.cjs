@@ -6,7 +6,7 @@ const {QUESTION_TEXT,ACTIONS}=require('./collection-dialog-policy.cjs');
 // Whole maintained controller and policy. Only host source admission, SDK
 // selectors/display, genuine-wizard binding and stock event callbacks are modeled.
 // No filesystem, Electron, install engine, UIA, dispatch or live API is executed.
-function fixture({privateSession=false,authorizePrivateTarget,nativeProfileWitness=false,transitionTimeoutMs=1000}={}){
+function fixture({hostVersion='2.11.0',privateSession=false,authorizePrivateTarget,nativeProfileWitness=false,transitionTimeoutMs=1000}={}){
   const identity={gameId:'cyberpunk2077',profileId:'p',modId:'collection',archiveId:'collection-dl',
     ...(privateSession ? {startRequestId:'private_start_1',trackedReviewSHA256:'a'.repeat(64)}
       : {collectionId:10,revisionId:20,revisionNumber:13})};
@@ -21,8 +21,8 @@ function fixture({privateSession=false,authorizePrivateTarget,nativeProfileWitne
   const asyncEvents=new Map(),calls=[];let onRead=()=>{},close=()=>{state.session.notifications.dialogs.shift();};
   const api={getState(){onRead();return state;},closeDialog(...args){calls.push(args);return close(...args);},
     events:new EventEmitter(),onAsync(name,fn){assert.equal(asyncEvents.has(name),false);asyncEvents.set(name,fn);}};
-  const admit=async()=>{assert.equal(source,true);writeProof={hostVersion:'2.11.0',nativeProfileWitness};return writeProof;};admit.revalidate=p=>{assert.equal(source,true);assert.equal(p,writeProof);};
-  const admitRead=async()=>{assert.equal(source,true);readProof={hostVersion:'2.11.0',nativeProfileWitness};return readProof;};admitRead.revalidate=p=>{assert.equal(source,true);assert.equal(p,readProof);};
+  const admit=async()=>{assert.equal(source,true);writeProof={hostVersion,nativeProfileWitness};return writeProof;};admit.revalidate=p=>{assert.equal(source,true);assert.equal(p,writeProof);};
+  const admitRead=async()=>{assert.equal(source,true);readProof={hostVersion,nativeProfileWitness};return readProof;};admitRead.revalidate=p=>{assert.equal(source,true);assert.equal(p,readProof);};
   const options={selectors:{activeGameId:()=>identity.gameId,activeProfileId:()=>identity.profileId,lastActiveProfileForGame:()=>identity.profileId},
     util:{renderModName:mod=>mod.attributes.name+(mod.attributes.version?' '+mod.attributes.version:'')},
     getBinding:()=>b,admit,admitRead,pollMs:1,transitionTimeoutMs,
@@ -69,6 +69,14 @@ test('admitted native witness binds a private dialog without an explicit option 
   await fixtureState.c.prepare(final);
   fixtureState.c.respond(final);
   assert.deepEqual(fixtureState.calls,[['d1','Update current profile',{remember:false}]]);
+});
+
+test('stock 2.12 cannot borrow the 2.11 renderer profile witness',async()=>{
+  const f=fixture({hostVersion:'2.12.0',privateSession:true,nativeProfileWitness:true});
+  f.api.ext={readPreviousVersionPromptBinding:()=>assert.fail('2.11 reader called on a different host')};
+  await f.observe('dl','new','cyberpunk2077',{omitProfile:true});
+  assert.equal((await f.c.readiness()).reason,'COLLECTION_DIALOG_SOURCE_NOT_ADMITTED');
+  assert.deepEqual(f.calls,[]);
 });
 
 test('an unadmitted host cannot supply a native preview even when its reader returns matching fields',async()=>{
@@ -126,9 +134,9 @@ test('observed collection member joins source records and answers only exact cur
   assert.equal(f.c.verifyTransition(f.args,result),true);
 });
 
-test('private question accepts exactly one observed tracked install and attests a scoped answer',async()=>{
+for(const hostVersion of ['2.11.0','2.12.0'])test(hostVersion+' private question accepts exactly one observed tracked install and attests a scoped answer',async()=>{
   const proofs=[];
-  const f=fixture({privateSession:true,authorizePrivateTarget:(b,t,m)=>proofs.push([b,t,m])});
+  const f=fixture({hostVersion,privateSession:true,authorizePrivateTarget:(b,t,m)=>proofs.push([b,t,m])});
   await f.observe();
   const ready=await f.c.readiness();
   assert.equal(ready.schema,'private-collection-dialog-readiness/1');

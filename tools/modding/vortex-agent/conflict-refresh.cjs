@@ -1,5 +1,6 @@
 'use strict';
 
+const { supportsPrivateCollection } = require('./collection-wizard-host.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -49,7 +50,7 @@ async function refreshPrivateCollectionConflicts(api, selectors, args, admit, wi
     } = {}) {
   need(witness && typeof api.store?.subscribe === 'function' && typeof api.emitAndAwait === 'function', 'WITNESS_UNAVAILABLE');
   const admission = await admit();
-  need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
+  need(supportsPrivateCollection(admission.hostVersion), 'HOST_UNREVIEWED');
   const read = () => api.getState();
   const initial = read();
   need(matchesPrivateOrigin(initial, selectors, args), 'ORIGIN_UNVERIFIED');

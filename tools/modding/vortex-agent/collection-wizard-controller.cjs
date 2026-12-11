@@ -6,7 +6,7 @@ const {observeNative,completedSessionProof}=require('./collection-wizard-native.
 const {validateCollectionWizard}=require('./collection-wizard-policy.cjs');
 const {prepareBundleRules,verifyBundleSession}=require('./collection-wizard-bundles.cjs');
 const {trackedDownloadReadiness,readTrackedReview,reviewedTrackedPins,proveStagedReview,proveTrackedDownloads,verifyTrackedSession,proveTrackedPatchTargets}=require('./collection-wizard-tracked.cjs');
-const {createWizardHostAdmission}=require('./collection-wizard-host.cjs');
+const {createWizardHostAdmission,supportsPrivateCollection}=require('./collection-wizard-host.cjs');
 const controllers=new WeakMap();
 const need=(v,code)=>{if(!v)throw Error('COLLECTION_WIZARD_'+code);};
 const stable=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)
@@ -14,7 +14,7 @@ const stable=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.i
 const positive=v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 const reviewDigest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 function checkStartRules(rules,hostVersion,state,selectors,util){
- if(hostVersion==='2.11.0'){
+ if(supportsPrivateCollection(hostVersion)){
   const plan=prepareBundleRules(rules);
   if(!plan)throw Error('COLLECTION_WIZARD_'+(trackedDownloadReadiness(rules,state,selectors,util)??'REQUIRED_BUNDLE_NOT_REVIEWED'));
   return plan;
@@ -127,7 +127,7 @@ function createCollectionWizardController(api,options){
   if(!starting)requireObservedSession();
   const rules=rawOwner(args.modId).rules??[];
   uniqueReferences(rules);
-  if(args.trackedReviewSHA256!==undefined)need(reviewDigest(args.trackedReviewSHA256)&&hostVersion==='2.11.0','TRACKED_REVIEW_DIGEST_INVALID');
+  if(args.trackedReviewSHA256!==undefined)need(reviewDigest(args.trackedReviewSHA256)&&supportsPrivateCollection(hostVersion),'TRACKED_REVIEW_DIGEST_INVALID');
   const tracked=starting?args.trackedReviewSHA256!==undefined:binding.trackedPlan!==undefined;
   if(!starting&&!reading){
    need(args.trackedReviewSHA256===binding.trackedPlan?.digest,'TRACKED_REVIEW_CHANGED');

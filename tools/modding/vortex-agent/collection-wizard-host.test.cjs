@@ -16,13 +16,14 @@ function fixture(version='2.9.1'){
    reads++;const f=files.get(key(p));if(!f)throw Error('MODELED_FILE_MISSING');
    const count=f.body.copy(output,offset,position,position+length);afterRead?.(p,count);return count;
   }};
- put(pkg,'official host');put(path.join(own,'index.js'),'reviewed adapter');
+ put(path.join(root,'Vortex.exe'),'modeled executable');put(pkg,'official host');put(path.join(own,'index.js'),'reviewed adapter');
  put(path.join(own,'provenance.json'),JSON.stringify({pluginSha256:sha('reviewed adapter')}));
  let extensions=[{dynamic:true,path:own,name:'adapter',info:{id:'adapter',version:'1.0',bundled:false}},{dynamic:false,name:'builtin'}];
  const api={getState:()=>({app:{appVersion:version}}),getLoadedExtensions:()=>extensions};
  const stub={normalizeAdditionalSources:require('./local-install-host.cjs').normalizeAdditionalSources,createLocalInstallHostAdmission({packagePath,expected}){factories++;return async()=>{
   proves++;const all=[{path:packagePath,sha256:expected.appAsarSha256},...expected.dynamic.flatMap(d=>d.files.map(f=>({path:path.join(d.path,f.path),sha256:f.sha256}))),...(expected.additionalSources||[])];
-  const sources=all.map(f=>{const body=files.get(key(f.path))?.body;assert.ok(body,'modeled admitted file exists');assert.equal(f.path===packagePath?body.toString():sha(body),f.path===packagePath?'official host':f.sha256);return {...f,generation:stamp(f.path)};});
+  const sources=all.map(f=>{const body=files.get(key(f.path))?.body;assert.ok(body,'modeled admitted file exists');if(f.path===path.join(root,'Vortex.exe'))assert.equal(f.sha256,'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae');
+  else assert.equal(f.path===packagePath?body.toString():sha(body),f.path===packagePath?'official host':f.sha256);return {...f,generation:stamp(f.path)};});
   beforeReturn?.();return {appAsarSha256:expected.appAsarSha256,dynamicExtensions:expected.dynamic.length,sources};
  };}};
  const module={exports:{}};
@@ -150,14 +151,31 @@ test('default helper ledger path is scoped to the admitted 2.10.1 host',async()=
  await assert.rejects(admit(),/ADMISSION_INVALID/);
 });
 
-test('2.11 admits only the scoped wizard and update-prompt controller',async()=>{
- const f=fixture('2.11.0');
+test('2.12 admission never inherits a 2.11 helper manifest or an unreviewed patch release',async()=>{
+ const f=fixture('2.12.0');
+ const options={requiredBundledWizard:true};
+ const manifest=path.join(f.root,'collection-wizard-reviewed-helpers-2.12.0.json');
+ f.put(manifest,JSON.stringify({schema:'collection-wizard-reviewed-helpers/1',reviewed:true,
+   appAsarSha256:require('./stock-vortex-2.11.0-admission.json').appAsarSha256,helpers:[]}));
+ await assert.rejects(f.make(null,options)(),/ADMISSION_INVALID/);
+ await assert.rejects(fixture('2.12.1').make(null,options)(),/UNREVIEWED_HOST/);
+});
+
+for(const version of ['2.11.0','2.12.0'])test(version+' admits only the scoped wizard and update-prompt controller',async()=>{
+ const f=fixture(version);
  await assert.rejects(f.make()(),/COLLECTION_WIZARD_UNREVIEWED_HOST/);
  for(const options of [{requiredBundledWizard:true},{stockUpdatePrompt:true}]){
   const admit=f.make(null,options),proof=await admit();
-  assert.equal(proof.hostVersion,'2.11.0');
-  assert.equal(proof.appAsarSha256,require('./stock-vortex-2.11.0-admission.json').appAsarSha256);
+  assert.equal(proof.hostVersion,version);
+  assert.equal(proof.nativeProfileWitness,undefined);
+  const exe=path.join(f.root,'Vortex.exe');
+  assert.equal(proof.sources.some(row=>row.path===exe),version==='2.12.0');
+  assert.equal(proof.appAsarSha256,require('./stock-vortex-'+version+'-admission.json').appAsarSha256);
   assert.equal(admit.revalidate(proof),proof);
+  if(version==='2.12.0'){
+   f.put(exe,'other generation');
+   assert.throws(()=>admit.revalidate(proof),/SOURCE_GENERATION_CHANGED/);
+  }
  }
  await assert.rejects(f.make()(),/COLLECTION_WIZARD_UNREVIEWED_HOST/);
 });

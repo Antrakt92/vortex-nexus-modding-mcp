@@ -1,10 +1,27 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import assert from 'node:assert/strict';
 
 // The curated mod list has no total count or pagination token. At the limit,
 // equality of before/after slices cannot prove preservation of the inventory.
 export const ORDINARY_MOD_LIMIT = 500;
+
+// 2.12 InstallDriver skips finalization on an incomplete required round.
+// Prove the round actually ended, not merely that the deploy event was absent.
+export function assertPauseRound(version, modId, paused) {
+  assert.ok(['2.11.0', '2.12.0'].includes(version));
+  const deferred = version === '2.12.0';
+  assert.equal(paused.postprocessCompleted, !deferred);
+  assert.equal(paused.deploymentRequests, deferred ? 0 : 1);
+  if (deferred) {
+    assert.deepEqual(paused.dependencyRounds, [{ game: 'cyberpunk2077', mod: modId, recommendations: false }]);
+    assert.notEqual(paused.manifestBefore, undefined);
+    assert.deepEqual(paused.manifestAfter, paused.manifestBefore);
+    assert.deepEqual(paused.targetAfter, paused.targetBefore);
+    assert.equal(paused.pendingPayloadDeployed, false);
+  }
+}
 
 export function observeFixtureTerminal(child) {
   let terminal = null;

@@ -4,9 +4,9 @@ const {createCollectionWizardController,getCollectionWizardController}=require('
 const fs=require('node:fs'),path=require('node:path'),{createHash}=require('node:crypto');
 const {fixtureDirectory}=require('./test-fixture-directory.cjs');
 
-async function trackedFixture(t){
+async function trackedFixture(t,version='2.11.0'){
  const root=fixtureDirectory(t,path.join(require('./paths.cjs').workspace,'local-state','vortex-agent-tests'),'tracked-wizard-');
- const f=fixture('2.11.0',{reviewRoot:root,transitionTimeoutMs:200});
+ const f=fixture(version,{reviewRoot:root,transitionTimeoutMs:200});
  const {gameId}=f.args,tag='reviewed',modId=112,fileId=394,destination='r6/scripts/test.reds';
  const archiveSHA='a'.repeat(64),memberSHA='b'.repeat(64),originalMD5='c'.repeat(32),originalCRC32='1234ABCD';
  const write=(name,bytes)=>{
@@ -40,8 +40,8 @@ async function trackedFixture(t){
  return {f,start,done,prove,requests,target,asset,archiveSHA,memberSHA};
 }
 
-test('tracked wizard binds one review across Start and Done and verifies native owners and patched bytes',async t=>{
- const {f,start,done,prove,requests,target,archiveSHA,memberSHA}=await trackedFixture(t);
+for(const version of ['2.11.0','2.12.0'])test(version+' tracked wizard binds one review across Start and Done and verifies native owners and patched bytes',async t=>{
+ const {f,start,done,prove,requests,target,archiveSHA,memberSHA}=await trackedFixture(t,version);
  await f.c.prepare(start,prove);
  assert.deepEqual(requests,[{downloadId:'archive',size:12,sha256:archiveSHA},{downloadId:'member-archive',size:345,sha256:memberSHA}]);
  f.c.click(start);
@@ -80,8 +80,8 @@ function fixture(hostVersion,extraOptions={},awaitUI=async()=>{}){
  ext:{nexusGetCollectionRevision:async()=>{changeDuringFetch();return revision;}}};
  let emitClose=true;
  const session=()=>{
-  const rules=hostVersion==='2.11.0'?owner.rules:[];
-  const mods=hostVersion==='2.11.0'?Object.fromEntries(rules.map(rule=>[
+  const rules=['2.11.0','2.12.0'].includes(hostVersion)?owner.rules:[];
+  const mods=['2.11.0','2.12.0'].includes(hostVersion)?Object.fromEntries(rules.map(rule=>[
    rule.type+'_'+rule.reference.tag, rule.type==='requires'
     ?{type:rule.type,status:'installed',modId:rule.reference.tag,rule:structuredClone(rule)}
     :{type:rule.type,status:'ignored',rule:structuredClone(rule)},
@@ -92,11 +92,11 @@ function fixture(hostVersion,extraOptions={},awaitUI=async()=>{}){
  };
  const element={click(){clicks++;if(mode==='start'){
   s.session.collections.activeSession=session();
-  if(hostVersion==='2.11.0')owner.rules=owner.rules.map(rule=>rule.type==='recommends'?{...rule,ignored:true}:rule);
+  if(['2.11.0','2.12.0'].includes(hostVersion))owner.rules=owner.rules.map(rule=>rule.type==='recommends'?{...rule,ignored:true}:rule);
   mode='working';
  }else if(mode==='finish'||mode==='optionalFinish'){
   const c=s.session.collections;
-  if(hostVersion==='2.11.0'&&emitClose)api.events.emit('did-install-collection',gameId,'owner');
+  if(['2.11.0','2.12.0'].includes(hostVersion)&&emitClose)api.events.emit('did-install-collection',gameId,'owner');
   c.sessionHistory[c.activeSession.sessionId]=c.activeSession;c.lastActiveSessionId=c.activeSession.sessionId;c.activeSession=undefined;mode='idle';
  }}};
  const modal={};

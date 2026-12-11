@@ -1,5 +1,6 @@
 'use strict';
 
+const { supportsPrivateCollection } = require('./collection-wizard-host.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -108,7 +109,7 @@ function createPrivateCollectionRetirement(api, selectors, util, admit, { dataRo
       && [keeperSHA256, expectedRootSHA256].every(value => typeof value === 'string' && pin.test(value)),
       'ARGUMENTS');
     const admission = await admit();
-    need(admission.hostVersion === '2.11.0' && typeof api.closeDialog === 'function'
+    need(supportsPrivateCollection(admission.hostVersion) && typeof api.closeDialog === 'function'
       && typeof util.findDownloadByRef === 'function' && typeof util.testModReference === 'function'
       && typeof util.renderModName === 'function' && typeof util.findModByRef === 'function'
       && typeof util.getGame === 'function', 'HOST_UNREVIEWED');

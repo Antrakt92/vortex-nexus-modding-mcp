@@ -95,7 +95,7 @@ function readProfileCloneReadiness(api,selectors,util,args) {
 async function cloneActiveCyberpunkProfile(api,actions,selectors,util,args,admit,effect,beforeCompletion) {
   need(args.gameId === 'cyberpunk2077' && profileId.test(args.profileId) && cloneName.test(args.cloneName), 'INPUT_INVALID');
   const admission = await admit();
-  need(admission.hostVersion === '2.11.0' && typeof actions.setProfile === 'function', 'HOST_UNREVIEWED');
+  need(['2.11.0','2.12.0'].includes(admission.hostVersion) && typeof actions.setProfile === 'function', 'HOST_UNREVIEWED');
   const cloneId = 'mcp-' + sha(JSON.stringify([args.profileId,args.requestId])).slice(0,24);
   const userData = util.getVortexPath('userData');
   need(path.isAbsolute(userData),'PATH_CHANGED');

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32 } from 'node:zlib';
 import { createImmutableRecordIO, generation } from './immutable-records.mjs';
-import { COLLECTION_HDIFF_PROVENANCE, patchFitsNativeCap } from './collection-hdiff.mjs';
+import { reviewedCodec, patchFitsNativeCap } from './collection-hdiff.mjs';
 import strictJSON from './strict-json.cjs';
 import ownZip from './own-zip.cjs';
 
@@ -144,8 +144,7 @@ function patchReceipts(input) {
     const receipt = input.readJSON(file,ref.sha256,MAX_JSON);
     need(keys(receipt,['schema','planSHA256','appAsarSHA256','wasmSHA256','nativeEffects','operations'])
       && receipt.schema === 'collection-hdiff-result/1' && matches(receipt.planSHA256,SHA)
-      && receipt.appAsarSHA256 === COLLECTION_HDIFF_PROVENANCE.appAsarSHA256
-      && receipt.wasmSHA256 === COLLECTION_HDIFF_PROVENANCE.wasmSHA256 && receipt.nativeEffects === false
+      && reviewedCodec(receipt.appAsarSHA256, receipt.wasmSHA256) && receipt.nativeEffects === false
       && Array.isArray(receipt.operations) && receipt.operations.length > 0
       && receipt.operations.length <= MAX_OPERATIONS, 'REPLAY_RECEIPT_INVALID');
     const byId = new Map();

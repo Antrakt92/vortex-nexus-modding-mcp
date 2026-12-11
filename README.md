@@ -23,7 +23,7 @@ Mods metadata searches and uploads.
 **Build from source on Windows.** Follow the [setup guide](docs/GETTING-STARTED.md)
 to install the Vortex extension. Inspection, downloads, enabling mods and deployment
 use the running Vortex process. New own-local Cyberpunk ZIPs can also be installed
-disabled through MCP on the reviewed official Vortex 2.9.1, 2.10.1 and 2.11.0 hosts.
+disabled through MCP on the reviewed official Vortex 2.9.1, 2.10.1, 2.11.0 and 2.12.0 hosts.
 
 ## What you can do
 
@@ -79,7 +79,7 @@ set the matching `NEXUS_WORKSPACE`; see [configuration](docs/CONFIGURATION.md).
 - **Tested with official Vortex 2.9.1 and 2.10.1 for Cyberpunk 2077.**
   See [the isolated installation and deployment checks](docs/STOCK-LOCAL-INSTALL.md#verify-official-vortex-2101)
   and [earlier live verification](docs/AUDIT-20261029.md#subsequent-live-upgrade-and-acceptance--2026-10-29).
-  Vortex 2.11.0 has a separate [own-local ZIP admission](docs/STOCK-LOCAL-INSTALL.md#verify-official-vortex-2110).
+  [Vortex 2.11.0](docs/STOCK-LOCAL-INSTALL.md#verify-official-vortex-2110) and [2.12.0](docs/STOCK-LOCAL-INSTALL.md#verify-official-vortex-2120) have separate host checks.
   The setup guide lists other games with process checks; those games have not
   all been tested through a full install and deploy cycle.
 - **Local installation has a narrow scope.** `install_local_archive` handles new,

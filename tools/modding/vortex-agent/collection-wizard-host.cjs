@@ -77,6 +77,9 @@ function census(api){
  return identities.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 function freeze(value){if(value&&typeof value==='object'){for(const item of Object.values(value))freeze(item);Object.freeze(value);}return value;}
+// This scopes the workflow only. The exact ASAR, extensions and live generation
+// are verified separately before any operation.
+const supportsPrivateCollection = version => version === '2.11.0' || version === '2.12.0';
 function createWizardHostAdmission(api,util,options={}){
  const disk=options.fsSyncImpl||fs;
  const packagePath=path.join(path.dirname(process.execPath),'resources/app.asar');
@@ -100,7 +103,7 @@ function createWizardHostAdmission(api,util,options={}){
   try{
    const version=hostVersion();
    const witnessHost=options.requiredBundledWizard===true?reviewedProfileWitnessHost(version):undefined;
-   const stock=witnessHost??((options.requiredBundledWizard===true||options.stockUpdatePrompt===true)&&version==='2.11.0'
+   const stock=witnessHost??((options.requiredBundledWizard===true||options.stockUpdatePrompt===true)&&supportsPrivateCollection(version)
     ? officialLocalInstallHost(version) : officialVortexHost(version));
    need(stock,'COLLECTION_WIZARD_UNREVIEWED_HOST');
    const {appAsarSha256}=stock,manifestPath=manifestPathFor(version);
@@ -110,6 +113,10 @@ function createWizardHostAdmission(api,util,options={}){
    const helpers=manifest?validateHelpers(manifest.value,appAsarSha256):[];if(manifest)metadata.push(manifest.proof);
    const provenance=readMetadata(provenancePath,disk);need(isHash(provenance.value.pluginSha256),'COLLECTION_WIZARD_ADMISSION_INVALID');metadata.push(provenance.proof);
    const dynamic=[],external=[];
+   if(version==='2.12.0'){
+    need(isHash(stock.provenance?.vortexExeSha256),'COLLECTION_WIZARD_UNREVIEWED_HOST');
+    external.push({path:process.execPath,sha256:stock.provenance.vortexExeSha256});
+   }
    for(const extension of loaded){
     if(!extension.dynamic)continue;
     const root=extension.path;
@@ -139,4 +146,4 @@ function createWizardHostAdmission(api,util,options={}){
  Object.defineProperty(admit,'revalidate',{value:proof=>{try{return assertCurrent(proof);}catch(error){current=null;throw error;}}});
  return admit;
 }
-module.exports={createWizardHostAdmission,reviewedHelpers,OFFICIAL_HOST};
+module.exports={createWizardHostAdmission,supportsPrivateCollection,reviewedHelpers,OFFICIAL_HOST};

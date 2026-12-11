@@ -5,11 +5,20 @@ import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { patchFitsNativeCap, runOfflineCollectionHdiff } from './collection-hdiff.mjs';
+import { reviewedCodec, COLLECTION_HDIFF_PROVENANCE, patchFitsNativeCap, runOfflineCollectionHdiff } from './collection-hdiff.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const installed = fs.existsSync('C:/Program Files/Vortex/resources/app.asar');
 const FAILURE_RECEIPT = 'NATIVE-HDIFF-FAILED.json';
+
+test('codec receipts bind an exact container and the reviewed WASM together', () => {
+  const {appAsarSHA256,wasmSHA256} = COLLECTION_HDIFF_PROVENANCE;
+  for (const container of [appAsarSHA256, '3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a']) {
+    assert.equal(reviewedCodec(container,wasmSHA256),true);
+    assert.equal(reviewedCodec(container,'0'.repeat(64)),false);
+  }
+  assert.equal(reviewedCodec('0'.repeat(64),wasmSHA256),false);
+});
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'collection-hdiff-test-'));
@@ -52,10 +61,11 @@ test('plan digest, task boundary, traversal and duplicate IDs fail before writes
   for (const name of ['no-effects','outside','duplicates']) assert.equal(fs.existsSync(path.join(f.task, name)), false);
 });
 
-test('installed stock 2.11 WASI creates BSDIFF40 and applies exact bytes', { skip:!installed }, async t => {
+test('installed stock WASI creates BSDIFF40 and applies exact bytes', { skip:!installed }, async t => {
   const f = fixture(t);
   const create = f.make('generated', [f.create]);
   const result = await runOfflineCollectionHdiff(create);
+  assert.equal(result.appAsarSHA256, sha(fs.readFileSync('C:/Program Files/Vortex/resources/app.asar')));
   const patch = fs.readFileSync(path.join(f.task, 'generated/base.diff'));
   assert.equal(patch.subarray(0,8).toString(), 'BSDIFF40');
   assert.equal(result.operations[0].original.crc32, f.original.crc32);

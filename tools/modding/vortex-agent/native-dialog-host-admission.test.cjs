@@ -63,3 +63,10 @@ test('official 2.11.0 dialog admission accepts only its reviewed stock ASAR',t=>
   assert.throws(fixture(t,{version:'2.10.1',hash}).admit,/HOST_SOURCE_UNREVIEWED/);
   assert.throws(fixture(t,{version,hash:'f'.repeat(64)}).admit,/HOST_SOURCE_UNREVIEWED/);
 });
+test('official 2.12.0 dialog admission rejects adjacent versions and the prior package',t=>{
+  const version='2.12.0',hash='3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a';
+  assert.equal(fixture(t,{version,hash}).admit().variant,'official-2.12.0');
+  assert.throws(fixture(t,{version:'2.11.0',hash}).admit,/HOST_SOURCE_UNREVIEWED/);
+  assert.throws(fixture(t,{version:'2.12.1',hash}).admit,/HOST_VERSION_UNSUPPORTED/);
+  assert.throws(fixture(t,{version,hash:require('./stock-vortex-2.11.0-admission.json').appAsarSha256}).admit,/HOST_SOURCE_UNREVIEWED/);
+});

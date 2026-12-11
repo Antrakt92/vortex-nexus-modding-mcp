@@ -55,6 +55,18 @@ test('unretained enabled flag is rejected', async t => {
   const f = fixture(t); f.actions.setModsEnabled = async () => {};
   await assert.rejects(f.ops.set_mods_enabled(f.args), /FLAGS_UNVERIFIED/);
 });
+function installDeploymentListener(f, deploy) {
+  f.api.events.on('deploy-mods', deploy);
+  f.api.ext.awaitModsDeployment = async (...args) => {
+    assert.equal(f.api.events.emit('deploy-mods', ...args), true);
+  };
+}
+test('deployment without a native listener refuses before calling the extension', async t => {
+  const f = fixture(t);
+  f.api.ext.awaitModsDeployment = async () => assert.fail('would wait forever');
+  await assert.rejects(f.ops.deploy_mods(f.args), /DEPLOY_NATIVE_LISTENER_UNAVAILABLE/);
+  assert.equal(f.api.events.listenerCount('mods-did-deploy'), 0);
+});
 function reportDeployment(f, profileId, progress) {
   progress('Loading deployment manifest', 0);
   f.api.events.emit('mods-did-deploy', profileId, {});
@@ -62,11 +74,11 @@ function reportDeployment(f, profileId, progress) {
 }
 test('deploy uses the exact profile and reports operation-level result', async t => {
   const f = fixture(t);
-  f.api.ext.awaitModsDeployment = async (profileId, progress, options) => {
+  installDeploymentListener(f, (profileId, progress, options) => {
     assert.equal(profileId, 'p');
     assert.deepEqual(options, { failOnError: true });
     reportDeployment(f, profileId, progress);
-  };
+  });
   const result = await f.ops.deploy_mods(f.args);
   assert.equal(result.deploymentPromiseResolved, true); assert.equal(result.diskDeploymentVerified, false);
 });
@@ -111,10 +123,11 @@ test('Windows guard rejects game process and Vortex running-tool state', async (
   assert.throws(() => module.exports.stopped({ session: { base: { toolsRunning: { any: true } } } }, 'cyberpunk2077'), /GAME_OR_TOOL/);
 });
 test('unexpected unrelated enabled changes during deployment are rejected', async t => {
-  const f = fixture(t); f.api.ext.awaitModsDeployment = async (profileId, progress) => {
+  const f = fixture(t);
+  installDeploymentListener(f, (profileId, progress) => {
     f.state.persistent.profiles.p.modState.unrelated = { enabled: true };
     reportDeployment(f, profileId, progress);
-  };
+  });
   await assert.rejects(f.ops.deploy_mods(f.args), /OTHER_ENABLED/);
 });
 test('cross-process mutation exclusion', async t => {

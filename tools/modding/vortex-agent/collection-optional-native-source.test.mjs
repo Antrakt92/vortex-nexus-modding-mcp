@@ -21,9 +21,9 @@ const files = {
     '17ae04ad718b417dd13d6be6bb058628db5345a61f8b379ce677086a87b701b1'],
 };
 
-function readSource([file, sha256]) {
-  const spec = `${commit}:src/renderer/src/${file}`;
-  const bytes = execFileSync('git', ['-C', repo, 'show', spec]);
+function readSource([file, sha256], sourceRoot = repo, revision = commit) {
+  const spec = `${revision}:src/renderer/src/${file}`;
+  const bytes = execFileSync('git', ['-C', sourceRoot, 'show', spec]);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256, spec);
   return bytes.toString('utf8').replace(/\r\n/g, '\n');
 }
@@ -169,4 +169,43 @@ test('stock 2.11 optional footer can return to review without importing its fres
   assert.equal(member.modId, undefined);
   assert.deepEqual(state.persistent.downloads.files, {});
   assert.equal(events.some(([name]) => name === 'did-install-collection'), false);
+});
+
+const stock212 = process.env.VORTEX_212_SOURCE_REPO;
+test('stock 2.12 defers postprocessing only for an incomplete required round', {
+  skip: stock212 ? false : 'Set VORTEX_212_SOURCE_REPO to the existing pinned stock clone',
+}, async () => {
+  assert.ok(path.isAbsolute(stock212));
+  const read = pin => readSource(pin, stock212, 'a1de492abd5e1a6a93c3ff53fe042023e1537167');
+  const driver = read([files.driver[0], '71516e211e4e89bdba56e833217254eee4845cab1af11a4acc20565e08423b26']);
+  const code = [
+    slice(read(files.reconstruction), 'export ', 'function isTerminalMemberStatus('),
+    slice(driver, '', 'function membersSettled('),
+    'class Driver {',
+    slice(driver, 'public ', 'isInstallComplete(', '  '),
+    slice(driver, 'private ', 'async onDidInstallDependencies(', '  '),
+    '}',
+    'Driver',
+  ].join('\n');
+  const root = { id:'reviewed', type:'collection' };
+  const game = 'cyberpunk2077';
+  const state = { persistent:{ mods:{ [game]:{ [root.id]:root } } } };
+  const member = { type:'requires', status:'installing' };
+  const session = { collectionId:root.id, mods:{ one:member } };
+  const Driver = runInNewContext(stripTypeScriptTypes(code), {
+    INSTALLING_NOTIFICATION_ID:'installing-', MOD_TYPE:'collection', log() {},
+    getCollectionActiveSession:() => session,
+  }, { filename:'vortex-stock-2.12.0-dependency-round.ts', timeout:1000 });
+  let finalized = 0;
+  const instance = Object.assign(new Driver(), {
+    mCollection:root, mGameId:game,
+    mApi:{ getState:() => state, dismissNotification() {}, events:{ emit() {} } },
+    mProgressDebouncer:{ clear() {} }, triggerUpdate() {}, async initCollectionInfo() {},
+    async finalizeInstalledCollection() { finalized++; },
+  });
+  for (const status of ['installing','downloaded','pending','installed']) {
+    member.status = status;
+    await instance.onDidInstallDependencies(game, root.id, false);
+    assert.equal(finalized, status === 'installed' ? 1 : 0, status);
+  }
 });

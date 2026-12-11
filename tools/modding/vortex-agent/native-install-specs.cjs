@@ -1,5 +1,6 @@
 'use strict';
 
+const { supportsPrivateCollection } = require('./collection-wizard-host.cjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
@@ -85,7 +86,7 @@ async function prepareNativeInstallSpecs(api, selectors, util, args, admit, revi
   const admission = await admit();
   const adapter = admission?.sources?.find(row => typeof row?.path === 'string'
     && path.relative(path.join(__dirname,'index.js'), row.path) === '');
-  need(admission?.hostVersion === '2.11.0' && admission.sourceAdmitted === true
+  need(supportsPrivateCollection(admission?.hostVersion) && admission.sourceAdmitted === true
     && hexDigest.test(admission.appAsarSha256) && adapter && hexDigest.test(adapter.sha256), 'SOURCE_UNVERIFIED');
   const review = readTrackedReview(reviewRoot, args.trackedReviewSHA256);
   const initial = api.getState(), {gameId, profileId, modId, downloadId} = args;

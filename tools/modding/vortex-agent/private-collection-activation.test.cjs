@@ -533,7 +533,7 @@ test('private activation holds if native resolution fields change after preparin
   assert.equal(prepared.rules[0].extra.fileName, 'reviewed.zip');
 });
 
-test('a stale matching postimage identifies its owner and rejects Start before opening archives', async t => {
+for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion+' a stale matching postimage identifies its owner and rejects Start before opening archives', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'vortex-private-patch-target-'));
   t.after(() => fs.rmSync(root,{recursive:true,force:true}));
   const f = fixture();
@@ -565,7 +565,7 @@ test('a stale matching postimage identifies its owner and rejects Start before o
     patches:[{tag:'tracked',modId:100,fileId:200,destination,assetPath,assetSHA256,originalCRC32:crc,targetSHA256}]});
   const trackedReviewSHA256 = sha(review);
   fs.writeFileSync(path.join(reviewRoot,trackedReviewSHA256 + '.json'),review);
-  const admit = Object.assign(async () => ({hostVersion:'2.11.0'}),{revalidate() {}});
+  const admit = Object.assign(async () => ({hostVersion}),{revalidate() {}});
   const args = {...f.args,stagingPath,trackedReviewSHA256};
   const util = {ruleInstallSpec:rule => ({patches:rule.patches}),findModByRef:(_rule,owners) => owners[old]};
   const ready = () => readPrivateCollectionPatchTargets(f.api,f.selectors,args,admit,util,root);
@@ -582,6 +582,7 @@ test('a stale matching postimage identifies its owner and rejects Start before o
   fs.writeFileSync(payload,'reviewed postimage');
   assert.equal((await ready()).status,'ready');
   const prepared = await preparePrivateCollectionActivation(f.api,f.selectors,args,admit,async () => () => {},root,util);
+  assert.equal(prepared.hostVersion,hostVersion);
   fs.writeFileSync(payload,'later drift');
   assert.throws(prepared.validate,/TRACKED_REVIEW_STAGED_CHANGED/);
 });

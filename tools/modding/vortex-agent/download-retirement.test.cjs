@@ -34,7 +34,7 @@ async function fixture(t, options={}) {
   const selectors={activeGameId:s=>s.persistent.profiles[s.settings.profiles.activeProfileId]?.gameId,
     activeProfileId:s=>s.settings.profiles.activeProfileId,installPathForGame:()=>stagingPath,downloadPathForGame:()=>downloadPath};
   const util={findDownloadByRef:()=>undefined,getVortexPath:()=>root};
-  const admit=async()=>({hostVersion:'2.11.0'});
+  const admit=async()=>({hostVersion:options.hostVersion ?? '2.11.0'});
   admit.revalidate=()=>{};
   const args={gameId,profileId,downloadId,nexusModId:11,nexusFileId:22,requestId,gamePath,stagingPath,downloadPath,
     filesystemIds:{gamePath:identity(gamePath),stagingPath:identity(stagingPath),downloadPath:identity(downloadPath)},
@@ -71,8 +71,8 @@ async function fixture(t, options={}) {
   return {args,ops,state,mod,manifest,receipts,bin,called,held:downloadRetirementPaths(downloadPath,archivePath,requestId).heldArchivePath};
 }
 
-test('guard commits a positively observed recycle and leaves protected data unchanged',async t=>{
-  const f=await fixture(t);
+for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion + ' guard commits a positively observed recycle and leaves protected data unchanged',async t=>{
+  const f=await fixture(t,{hostVersion});
   const result=await f.ops.retire_download(f.args);
   assert.equal(result.archiveRecycled,true);
   assert.equal(result.downloadRecordRemoved,true);

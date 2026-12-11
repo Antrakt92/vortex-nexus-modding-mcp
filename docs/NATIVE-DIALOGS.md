@@ -56,7 +56,7 @@ Before ignoring dependencies or updating, establish that it belongs to the
 authorized installation and assess the affected dependencies separately.
 
 The native source admission supports the reviewed Vortex 2.9.1 packages and
-official Vortex 2.10.1 and 2.11.0. Unknown source, changed context, unsupported
+official Vortex 2.10.1, 2.11.0 and 2.12.0. Unknown source, changed context, unsupported
 question shapes, stale observations and
 ambiguous dialog IDs refuse before a response. No generic dispatcher, arbitrary
 code, keyboard input or window automation is involved.
@@ -79,6 +79,14 @@ and collection wizard admission require separate evidence.
 A successful response proves that the selected question disappeared. It does not
 prove callback origin, archive identity, installation completion, rollback or disk
 deployment. Verify those separately before continuing a release.
+
+## Stock 2.12.0
+
+The paired native dialog probe verified synthetic callbacks and queue changes.
+The private installer probe separately confirmed that a previous-version
+question still lacks an explicit target profile. Keep the profile-bound
+answer on hold in this case. A successful synthetic callback does not prove
+which profile a real installation would modify.
 
 ## Profile attribution for private collections on stock 2.11.0
 

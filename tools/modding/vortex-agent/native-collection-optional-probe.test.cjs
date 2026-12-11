@@ -112,6 +112,15 @@ test('manual optional probe binds exact live recommendation and verifies indepen
   await assert.rejects(runOwnedOptionalMemberProbe(f.ctx), /ATTEMPT_ALREADY_USED/);
 });
 
+test('manual optional probe supports reviewed 2.12.0 only within the isolated fixture', async t => {
+  const f = fixture(t);
+  f.ctx.input.hostVersion = '2.12.1';
+  await assert.rejects(runOwnedOptionalMemberProbe(f.ctx), /FIXTURE_BOUNDARY/);
+  assert.equal(f.emitted.length, 0);
+  f.ctx.input.hostVersion = '2.12.0';
+  assert.equal((await runOwnedOptionalMemberProbe(f.ctx)).installedId, 'optional');
+});
+
 test('manual optional probe refuses active session, stale receipt, or differing bundled bytes before effect', async t => {
   for (const [name, fail, reason] of [
     ['active', f => { f.state.session.collections.activeSession = {}; }, /SESSION_ACTIVE/],

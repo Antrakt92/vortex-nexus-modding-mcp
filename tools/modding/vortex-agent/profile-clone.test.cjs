@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const {cloneActiveCyberpunkProfile} = require('./profile-clone.cjs');
 
-function fixture(t) {
+function fixture(t,hostVersion='2.11.0') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'vortex-clone-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const gameId = 'cyberpunk2077', profileId = 'current';
@@ -23,7 +23,7 @@ function fixture(t) {
   const api = {getState:()=>state,store:{dispatch:profile=>{ state.persistent.profiles[profile.id]=profile; }}};
   const actions = {setProfile:value=>value}, selectors = {activeGameId:()=>gameId,activeProfileId:()=>profileId};
   const util = {getVortexPath:key=>key==='userData'?real:path.join(real,'temp')};
-  const admit = Object.assign(async()=>({hostVersion:'2.11.0'}),{revalidate() {}});
+  const admit = Object.assign(async()=>({hostVersion}),{revalidate() {}});
   let effects = 0, verify;
   const run = (cloneName='AUDIT5 Rollback')=>cloneActiveCyberpunkProfile(api,actions,selectors,util,
     {gameId,profileId,cloneName,requestId:'clone_fixture_1',gamePath:real},admit,async (work,guard)=>{
@@ -32,8 +32,8 @@ function fixture(t) {
   return {run,state,parent,source,verify:()=>verify(),effects:()=>effects};
 }
 
-test('clone preserves all profile flags, copies ordinary files without aliases and keeps the original active',async t=>{
-  const f = fixture(t), before = structuredClone(f.state.persistent.profiles.current);
+for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion + ' clone preserves all profile flags, copies ordinary files without aliases and keeps the original active',async t=>{
+  const f = fixture(t,hostVersion), before = structuredClone(f.state.persistent.profiles.current);
   const result = await f.run();
   assert.equal(result.profileActivated,false);
   assert.equal(result.profileFileCount,1);

@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const {readDeploymentAutomation,setDeploymentAutomation} = require('./deployment-automation.cjs');
 
-test('changes only the pinned auto-apply value and refuses restoration while deploy is pending', async t => {
+for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion + ' changes only the pinned auto-apply value and refuses restoration while deploy is pending', async t => {
   const gamePath = fs.mkdtempSync(path.join(os.tmpdir(),'vortex-deploy-setting-'));
   t.after(()=>fs.rmSync(gamePath,{recursive:true,force:true}));
   const gameId = 'cyberpunk2077', profileId='profile';
@@ -16,7 +16,7 @@ test('changes only the pinned auto-apply value and refuses restoration while dep
   const api = {getState:()=>state,store:{dispatch:value=>{state.settings.automation.deploy=value;}}};
   const actions={setAutoDeployment:value=>value}, selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId};
   const util={getVortexPath:()=>gamePath};
-  const admit=Object.assign(async()=>({hostVersion:'2.11.0'}),{revalidate(){}});
+  const admit=Object.assign(async()=>({hostVersion}),{revalidate(){}});
   let effects=0, verify;
   const run = (expectedEnabled,enabled)=>setDeploymentAutomation(api,actions,selectors,util,
     {expectedEnabled,enabled,gameId,profileId,gamePath},admit,async(work,check)=>{check(); effects++; return work();},fn=>{verify=fn;});

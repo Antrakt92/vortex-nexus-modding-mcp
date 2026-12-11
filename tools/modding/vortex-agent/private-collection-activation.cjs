@@ -1,5 +1,6 @@
 'use strict';
 
+const { supportsPrivateCollection } = require('./collection-wizard-host.cjs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { inspect } = require('./collection-wizard-dom.cjs');
@@ -210,7 +211,7 @@ const privatePatchTargets = (api, args, review, rules, util) => assessPrivatePat
 
 async function readPrivateCollectionPatchTargets(api, selectors, args, admit, util, root = build) {
   const admission = await admit();
-  need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
+  need(supportsPrivateCollection(admission.hostVersion), 'HOST_UNREVIEWED');
   const review = readTrackedReview(path.join(root,'collection-review'),args.trackedReviewSHA256);
   const state = api.getState();
   need(matchesPrivateOrigin(state,selectors,args), 'LOCAL_ORIGIN_CHANGED');
@@ -238,7 +239,7 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
   need(typeof args.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(args.modId)
     && validDownloadId(args.downloadId), 'ACTIVATION_ID_INVALID');
   const admission = await admit();
-  need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
+  need(supportsPrivateCollection(admission.hostVersion), 'HOST_UNREVIEWED');
   const readReview = digest => readTrackedReview(path.join(root, 'collection-review'), digest);
   const review = readReview(args.trackedReviewSHA256);
   const initial = api.getState();
@@ -286,7 +287,7 @@ async function preparePrivateCollectionActivation(api, selectors, args, admit, p
     return targets;
   }
   validate();
-  return { validate, verifyFiles, targets, rules, review, readReview, profilesBefore, votesBefore, proveReused, patchRows:patchReadiness.rows };
+  return { hostVersion:admission.hostVersion, validate, verifyFiles, targets, rules, review, readReview, profilesBefore, votesBefore, proveReused, patchRows:patchReadiness.rows };
 }
 
 function finishReuseReview(prepared, digest, session, plan, installedMods) {

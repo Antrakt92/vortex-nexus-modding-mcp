@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
-const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
+const { createWizardHostAdmission, supportsPrivateCollection } = require('./collection-wizard-host.cjs');
 // Official 2.9.1 ASAR ec3a29d58ea65a1ca84e456742c894a19efe96920a6710063d221d451a26d59a.
 // Renderer171 eventHandlers.ts SHA 7e2769980f6c7d44599829d4631ff022a181fd700e8dbc87deccc06af28b8a12.
 // Renderer242 InstallChangelogDialog.tsx SHA 882e6bb4dbc44300806e9f1df7f1f23e4e5c4db692a02cf269af520722c3d063.
@@ -44,7 +44,7 @@ function inspectPrompt(doc, expected, t, hostVersion) {
     }
     need(roots.length === 1 && expected, 'PROMPT_UNBOUND');
     const modal = roots[0];
-    const admittedFadeRoot = hostVersion === '2.11.0' && openBootstrapModal(modal) ? modal : undefined;
+    const admittedFadeRoot = supportsPrivateCollection(hostVersion) && openBootstrapModal(modal) ? modal : undefined;
     const displayed = element => visible(element, doc, admittedFadeRoot);
     need(displayed(modal), 'MODAL_NOT_VISIBLE');
     need(!all(doc, '.modal,[role="dialog"]').some(node => node !== modal && !modal.contains(node)

@@ -71,8 +71,9 @@ function fixture(t) {
     read:() => readNativeInstallSpecs(api,selectors,util,args,admission,reviewRoot)};
 }
 
-test('complete 245-member native projection attributes the bytes and exposes a disabled historical ordering target', async t => {
+for (const version of ['2.11.0','2.12.0']) test(version+' complete 245-member native projection attributes the bytes and exposes a disabled historical ordering target', async t => {
   const f = fixture(t), before = JSON.stringify(f.model);
+  f.proof.hostVersion = version;
   const result = await f.read();
   assert.equal(f.count(),245);assert.equal(result.nativeInstallSpecs.rows.length,245);
   assert.equal(result.nativeInstallSpecs.helperSHA256,sha('loaded adapter'));

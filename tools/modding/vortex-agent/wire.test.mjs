@@ -18,6 +18,7 @@ import fixtureDirectories from './test-fixture-directory.cjs';
 const artifact = process.env.VORTEX_ADAPTER_TEST_ARTIFACT || paths.build + '/upstream/adapted-dist/index.js';
 const realRequire = createRequire(artifact);
 const nativeDialogFixture = [
+  {asar: process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR, version: '2.12.0'},
   {asar: process.env.VORTEX_NATIVE_DIALOG_2110_APP_ASAR, version: '2.11.0'},
   {asar: process.env.VORTEX_NATIVE_DIALOG_2101_APP_ASAR, version: '2.10.1'},
   {asar: process.env.VORTEX_NATIVE_APP_ASAR, version: '2.9.1'},

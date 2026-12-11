@@ -25,7 +25,7 @@ async function setDeploymentAutomation(api,actions,selectors,util,args,admit,eff
   need(typeof args.expectedEnabled === 'boolean' && typeof args.enabled === 'boolean' && args.enabled !== args.expectedEnabled,
     'TRANSITION_REQUIRED');
   const admission = await admit();
-  need(admission.hostVersion === '2.11.0' && typeof actions.setAutoDeployment === 'function','SOURCE_UNAVAILABLE');
+  need(['2.11.0','2.12.0'].includes(admission.hostVersion) && typeof actions.setAutoDeployment === 'function','SOURCE_UNAVAILABLE');
   const manifest = path.join(args.gamePath,'vortex.deployment.json');
   const manifestGeneration = () => {
     const s = fs.lstatSync(manifest,{bigint:true,throwIfNoEntry:false});

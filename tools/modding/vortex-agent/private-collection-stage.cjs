@@ -1,5 +1,6 @@
 'use strict';
 
+const { supportsPrivateCollection } = require('./collection-wizard-host.cjs');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const path = require('node:path');
@@ -70,7 +71,7 @@ function verifyReleaseBaseline(baseline, candidateSHA256, manifest, readMetadata
 function createPrivateCollectionStage(api, admit, root = build, readReleaseState, observeInstall) {
   return async (args, effect, beforeCompletion, proveArchive) => {
     const admission = await admit();
-    need(admission.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
+    need(supportsPrivateCollection(admission.hostVersion), 'HOST_UNREVIEWED');
     const review = readTrackedReview(path.join(root, 'collection-review'), args.trackedReviewSHA256);
     const source = provePrivateCollectionRoot(path.join(root, 'collection-inbox'), args.modId, review);
     const name = path.basename(source.file);

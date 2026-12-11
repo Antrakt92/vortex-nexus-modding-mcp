@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { COLLECTION_HDIFF_PROVENANCE, runOfflineCollectionHdiff } from './collection-hdiff.mjs';
+import { reviewedCodec, runOfflineCollectionHdiff } from './collection-hdiff.mjs';
 import { generation, identity } from './immutable-records.mjs';
 import ownZip from './own-zip.cjs';
 import strictJSON from './strict-json.cjs';
@@ -149,8 +149,7 @@ async function checkPriorReplay(delta, cache) {
   }
   const {sha256,report} = cache.get(reportPath);
   need(sha256 === delta.nativeReplayReportSHA256 && report.schema === 'collection-hdiff-result/1'
-    && report.nativeEffects === false && report.appAsarSHA256 === COLLECTION_HDIFF_PROVENANCE.appAsarSHA256
-    && report.wasmSHA256 === COLLECTION_HDIFF_PROVENANCE.wasmSHA256
+    && report.nativeEffects === false && reviewedCodec(report.appAsarSHA256, report.wasmSHA256)
     && Array.isArray(report.operations),'PRIOR_REPLAY');
   const matches = report.operations.filter(row => row.original?.sha256 === delta.originalSHA256
     && row.original?.crc32 === delta.originalCRC32 && row.original?.bytes === delta.originalBytes

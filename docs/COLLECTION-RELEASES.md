@@ -173,7 +173,7 @@ After restart, pass `--after-restart` with that plan. The runner retains the
 refusal and uses the new ID only after verification. A source admission failure
 reports `start_source_unavailable` and calls for checking the loaded bundle.
 After Done, `read_private_collection_install_specs` reads one enabled,
-reviewed private root on the admitted Vortex 2.11.0 renderer. Supply
+reviewed private root on the admitted Vortex 2.11.0 or 2.12.0 renderer. Supply
 `gameId`, `profileId`, `modId`, `downloadId` and `trackedReviewSHA256`.
 It verifies the installed recipe and returns its file pin, one native
 install-spec result per recipe member in recipe order, and the staged patch

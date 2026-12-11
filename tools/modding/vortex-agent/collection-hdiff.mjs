@@ -8,6 +8,7 @@ import strictJSON from './strict-json.cjs';
 import { createImmutableRecordIO } from './immutable-records.mjs';
 
 // Official Vortex 2.11.0, upstream source 9c785f8ae3741def2421d6a1ed66cf52b1035414.
+// 2.12.0 (a1de492abd5e1a6a93c3ff53fe042023e1537167) ships the identical WASM.
 // bsdiff-worker.cjs wraps the WASI program. Only the pinned WASM runs here.
 const HOST = Object.freeze({
   appAsar: 'C:/Program Files/Vortex/resources/app.asar',
@@ -18,6 +19,11 @@ const HOST = Object.freeze({
 export const COLLECTION_HDIFF_PROVENANCE = Object.freeze({
   appAsarSHA256:HOST.appAsarSHA256, wasmSHA256:HOST.wasmSHA256,
 });
+const reviewedContainers = new Set([HOST.appAsarSHA256,
+  '3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a']);
+export function reviewedCodec(container, wasm) {
+  return reviewedContainers.has(container) && wasm === HOST.wasmSHA256;
+}
 const SHA = /^[a-f0-9]{64}$/;
 const CRC = /^[A-F0-9]{8}$/;
 const MAX_INPUT_BYTES = 2 ** 31;
@@ -161,7 +167,8 @@ function verifyPatchHeader(filename, expectedBytes) {
 
 function codec(asar) {
   const archive = readBounded(path.resolve(asar), MAX_ASAR_BYTES);
-  need(hash(archive) === HOST.appAsarSHA256, 'ASAR_NOT_REVIEWED');
+  const appAsarSHA256 = hash(archive);
+  need(reviewedContainers.has(appAsarSHA256), 'ASAR_NOT_REVIEWED');
   const headerSize = archive.readUInt32LE(12);
   const dataOffset = 8 + archive.readUInt32LE(4);
   need(headerSize > 0 && 16 + headerSize <= dataOffset && dataOffset < archive.length, 'ASAR_HEADER');
@@ -170,11 +177,11 @@ function codec(asar) {
   const start = dataOffset + Number(entry.offset);
   need(Number.isSafeInteger(start) && start >= dataOffset && start + entry.size <= archive.length, 'ASAR_MEMBER_RANGE');
   const wasm = archive.subarray(start, start + entry.size);
-  need(hash(wasm) === HOST.wasmSHA256, 'WASM_NOT_REVIEWED');
+  need(reviewedCodec(appAsarSHA256, hash(wasm)), 'WASM_NOT_REVIEWED');
   const module = new WebAssembly.Module(wasm);
   need(WebAssembly.Module.imports(module).every(entry => entry.module === 'wasi_snapshot_preview1')
     && WebAssembly.Module.exports(module).some(entry => entry.name === '_start' && entry.kind === 'function'), 'WASM_INTERFACE');
-  return module;
+  return {module, appAsarSHA256};
 }
 
 function safeInput(task, name) {
@@ -320,12 +327,12 @@ export async function runOfflineCollectionHdiff({ planPath, planSHA256,
   need(hash(bytes) === planSHA256, 'PLAN_DIGEST_CHANGED');
   const plan = strictJSON.parseStrictJSON(bytes, { maxBytes:MAX_PLAN_BYTES });
   const operations = validatePlan(plan, task);
-  const module = codec(appAsar);
+  const {module, appAsarSHA256} = codec(appAsar);
   revalidateTask();
   const output = path.join(task, plan.output);
   fs.mkdirSync(output, { mode:0o700 });
   const revalidateOutput = stableDirectory(output);
-  const evidence = { planSHA256, appAsarSHA256:HOST.appAsarSHA256, wasmSHA256:HOST.wasmSHA256, nativeEffects:false };
+  const evidence = { planSHA256, appAsarSHA256, wasmSHA256:HOST.wasmSHA256, nativeEffects:false };
   const results = [];
   for (const row of operations) {
     const diagnostics = { id:row.id, action:row.action, originalBytes:null, targetBytes:null,

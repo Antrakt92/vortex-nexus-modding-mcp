@@ -13,7 +13,7 @@ const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const gameId = 'cyberpunk2077', profileId = 'fixture-profile', modId = 'FixtureRoot', downloadId = 'fixture-download';
 
-function fixture(t, completionTime, { nativeActivity = {}, duringScan = false } = {}) {
+function fixture(t, completionTime, { nativeActivity = {}, duringScan = false, hostVersion = '2.11.0' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-conflict-refresh-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const gamePath = path.join(root, 'game'), stagingPath = path.join(root, 'staging'), reviewRoot = path.join(root, 'review');
@@ -82,7 +82,7 @@ function fixture(t, completionTime, { nativeActivity = {}, duringScan = false } 
     },
   };
   const selectors = { activeGameId: () => gameId, activeProfileId: () => profileId };
-  const admit = Object.assign(async () => ({ hostVersion: '2.11.0' }), { revalidate() {} });
+  const admit = Object.assign(async () => ({ hostVersion }), { revalidate() {} });
   const args = { gameId, profileId, modId, downloadId, gamePath, stagingPath, trackedReviewSHA256, manifestSHA256: sha256(manifest) };
   return {
     refresh: () => refreshPrivateCollectionConflicts(api, selectors, args, admit, witness,
@@ -95,8 +95,8 @@ function fixture(t, completionTime, { nativeActivity = {}, duringScan = false } 
   };
 }
 
-test('conflict refresh accepts a witnessed native result within its deadline and verifies until release', async t => {
-  const f = fixture(t, 19, { nativeActivity: {dependencies: [], 'mods-uninstalling': []} });
+for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion+' conflict refresh accepts a witnessed native result within its deadline and verifies until release', async t => {
+  const f = fixture(t, 19, { hostVersion, nativeActivity: {dependencies: [], 'mods-uninstalling': []} });
   try {
     assert.equal((await f.refresh()).recalculationVerified, true);
     assert.equal(f.nativeCalls, 1);

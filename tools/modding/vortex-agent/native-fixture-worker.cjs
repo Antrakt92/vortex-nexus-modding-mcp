@@ -36,18 +36,21 @@ function diagnosticProof(value, completed = false) {
     'INSTALL_DIAGNOSTICS_COUNTS_INVALID');
   }
 }
-const stock211 = input.hostVersion === '2.11.0';
-const namedArchiveOrder = stock211 || input.hostVersion === '2.10.1';
+const stock212 = input.hostVersion === '2.12.0';
+const reviewedModernStock = stock212 || input.hostVersion === '2.11.0';
+const namedArchiveOrder = reviewedModernStock || input.hostVersion === '2.10.1';
 const archiveOrderId = namedArchiveOrder ? 'cyberpunk2077-archive' : undefined;
 const expectedOrder = namedArchiveOrder
   ? [input.payloadPath, ...(input.planPackages || []).map(item => item.payloadPath)].map(file => path.basename(file)).sort()
   : [];
 const orderSourceBlobs = namedArchiveOrder ? {
-  profiles: stock211 ? '8093d79474e8dafdfdd66c3e52a9588b1b8ee624' : '6e8ba559e24efe4522019f41211469336f5e39fc',
-  installManager: stock211 ? 'e4f9054700ed02e6d344489d958092ce0212f74a' : '41889630b3ebc826e3ef8e3847bc6706bee9fa48',
+  profiles: stock212 ? '938dee701269dfa8adffb6e3e13d8e719c419329'
+      : reviewedModernStock ? '8093d79474e8dafdfdd66c3e52a9588b1b8ee624' : '6e8ba559e24efe4522019f41211469336f5e39fc',
+  installManager: stock212 ? '3b1f0ed14ac1f5b3709e991c801566e59c0638dd'
+      : reviewedModernStock ? 'e4f9054700ed02e6d344489d958092ce0212f74a' : '41889630b3ebc826e3ef8e3847bc6706bee9fa48',
   activity: '250cf30f897938ed1705cfec654b3b6b4f79d598', loadOrder: '493e510f653e5736de484e143dde7e57fd77a18e',
   loadOrderAction: '7ab7ff28037ab6a143cb783f8ede85145f617854',
-  namedLoadOrderReducer: '02675b153879c7cc809dcb3f59fe36c6b4cefeb5',
+  namedLoadOrderReducer: stock212 ? '631c2daa4e96f6080fdfe79576ebaf0505906e68' : '02675b153879c7cc809dcb3f59fe36c6b4cefeb5',
   validationAction: '3546403b98078e3e8904c1c99a6ddc4b04a04603',
   reduxWatcher: '5bde67b43af3c10ca70297129539e5ba1819cb8b',
 } : {
@@ -529,9 +532,13 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
         const manifestBefore = pinManifest();
         let postprocessCompleted = false;
         let deploymentRequests = 0;
+        const dependencyRounds = [];
+        const onDependencies = (game, mod, recommendations) => {
+          dependencyRounds.push({ game, mod, recommendations });
+        };
         const settingsBefore = previous.typedEarlyPauseProbe ? structuredClone(state().settings) : undefined;
         const onDeploy = (_callback,_profileId,_progress,options)=>{
-          if (options?.isCollectionPostprocessCall === true) deploymentRequests++;
+          if (stock212 || options?.isCollectionPostprocessCall === true) deploymentRequests++;
         };
         const onPostprocess = (game,mod)=>{
           if (game !== G || mod !== probe.modId) return;
@@ -549,6 +556,7 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
         };
         api.events.on('deploy-mods',onDeploy);
         api.events.on('collection-postprocess-complete',onPostprocess);
+        if (stock212) api.events.on('did-install-dependencies',onDependencies);
         const earlyPauseRequestId = previous.typedEarlyPauseProbe ? request('early_pause') : undefined;
         try {
           if (earlyPauseRequestId !== undefined) {
@@ -556,14 +564,26 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
               downloadId:stage.downloadId, trackedReviewSHA256:probe.trackedReviewSHA256, sessionId:start.sessionId,
               startRequestId:request('start'), requestId:earlyPauseRequestId,
               earlyPause:{acceptNativePostprocess:true,pendingMemberKeys:['requires_'+source.tag]}});
-            must(result.earlyPause === true && result.paused === true && result.nativePostprocessObserved === true
+            must(result.earlyPause === true && result.paused === true && result.nativePostprocessObserved === !stock212
+              && (!stock212 || (result.nativePostprocessDeferred === true
+                && result.nativeToolDiscoveryTimestampRefreshed === false && result.deploymentManifestPreserved === true))
               && result.installationCompleted === false,'FIXTURE_TYPED_EARLY_PAUSE_UNVERIFIED');
           } else {
             must(api.events.emit('pause-collection',G,probe.modId,'user'),'FIXTURE_PRIVATE_CANCEL_PAUSE_HANDLER_MISSING');
           }
-          await wait(()=>postprocessCompleted && state().session.collections.activeSession === undefined,
+          // 2.12 defers postprocessing until a resume completes all required members.
+          await wait(()=>(stock212 ? dependencyRounds.length > 0 : postprocessCompleted)
+            && state().session.collections.activeSession === undefined
+            && (!stock212 || !state().session.base.activity.installing_dependencies?.length),
             'FIXTURE_PRIVATE_CANCEL_PAUSE_POSTPROCESS_NOT_SETTLED');
+          if (stock212) {
+            await new Promise(resolve=>setTimeout(resolve,500));
+            must(isDeepStrictEqual(dependencyRounds,[{game:G,mod:probe.modId,recommendations:false}])
+              && !postprocessCompleted && deploymentRequests === 0 && isDeepStrictEqual(pinManifest(),manifestBefore),
+              'FIXTURE_PRIVATE_PAUSE_DEFERRED_UNVERIFIED');
+          }
         } finally {
+          if (stock212) api.events.removeListener('did-install-dependencies',onDependencies);
           api.events.removeListener('deploy-mods',onDeploy);
           api.events.removeListener('collection-postprocess-complete',onPostprocess);
         }
@@ -575,13 +595,15 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
         const {probeModId,target,before:targetBefore,originalAutoDeploy}=pendingDeploymentProbe;
         const targetAfter=diskProof(target);
         const autoDeployEnabled=state().settings.automation.deploy;
-        must(autoDeployEnabled===false && [input.sentinelSha256,input.payloadSha256].includes(targetAfter.sha256),
+        must(autoDeployEnabled===false && [input.sentinelSha256,input.payloadSha256].includes(targetAfter.sha256)
+          && (!stock212 || isDeepStrictEqual(targetAfter,targetBefore)),
           'FIXTURE_PAUSE_PENDING_DEPLOYMENT_UNEXPECTED_RESULT');
         note('private-release-native-version-cancel-paused',{sessionId:start.sessionId,
           ...(earlyPauseRequestId !== undefined && {earlyPauseRequestId}),
           memberStatus:pausedMember?.status,paused:true,queueEmpty:true,protectedUnchanged:true,
           onlyRootPauseCountChanged:attrs.collectionPauseCount,activityBefore,activityAfter:afterHost.activity,
           postprocessCompleted,deploymentRequests,manifestBefore,manifestAfter:pinManifest(),
+          ...(stock212 && {dependencyRounds}),
           autoDeployEnabled,targetBefore,targetAfter,pendingPayloadDeployed:targetAfter.sha256===input.payloadSha256});
         await rpc(token,'set_mods_enabled',{...context,requestId:request('pending_payload_restore'),modIds:[probeModId],enabled:false});
         await rpc(token,'deploy_mods',{...context,requestId:request('pending_payload_restore_deploy')});
@@ -694,7 +716,7 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
 async function requiredWizardProbe(api, token, health, boundary, note) {
   boundary();
   const probe = input.wizardProbe, state = () => api.getState();
-  must(input.hostVersion === '2.11.0' && sha(contained(probe.collectionPath)) === probe.sha256,
+  must(reviewedModernStock && sha(contained(probe.collectionPath)) === probe.sha256,
     'WIZARD_PROBE_INPUT_CHANGED');
   const readiness = await rpc(token, 'read_collection_wizard');
   note('required-wizard-idle', { readiness });
@@ -1086,7 +1108,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
 }
 async function downloadRetirementProbe(api, token, health, boundary, note) {
   const [targetSource, siblingSource] = input.downloadRetirementProbe;
-  must(stock211 && input.installRoute === 'mcp-local-archive' && targetSource.role === 'target'
+  must(reviewedModernStock && input.installRoute === 'mcp-local-archive' && targetSource.role === 'target'
     && siblingSource.role === 'sibling' && targetSource.name !== siblingSource.name, 'FIXTURE_DOWNLOAD_RETIREMENT_SCOPE');
   const pins = Object.fromEntries(['gameId', 'profileId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds']
     .map(key => [key, health[key]]));
@@ -1242,7 +1264,7 @@ async function run(api) {
     must(!input.ownLocalPlan || input.installRoute === 'mcp-local-archive' && input.withExistingMod && !input.candidateAssessment,
       'OWN_LOCAL_PLAN_REQUIRES_EXCLUSIVE_EXISTING_CURATED_FIXTURE');
     must(input.nativeDialogProbeMode === undefined || input.nativeDialogProbeMode === 'all-actions/1'
-      && input.nativeDialogProbe === true && input.hostVersion === '2.11.0'
+      && input.nativeDialogProbe === true && reviewedModernStock
       && input.installRoute === 'mcp-local-archive', 'FIXTURE_NATIVE_DIALOG_MODE_INVALID');
     boundary(false); save();
     if (input.ownLocalPlan) {

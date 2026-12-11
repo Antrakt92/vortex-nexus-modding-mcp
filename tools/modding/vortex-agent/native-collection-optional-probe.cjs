@@ -22,7 +22,7 @@ async function runOwnedOptionalMemberProbe({ api, actions, util, input, probe, r
   finished, boundary, contained, diskProof, bounded, wait, verifyDeployment, note }) {
   need(root === input.root && root === process.env.VORTEX_AGENT_NATIVE_FIXTURE
     && process.env.VORTEX_E2E === '1' && process.env.VORTEX_E2E_HEADLESS === '1'
-    && input.hostVersion === '2.11.0' && probe === input.wizardProbe && probe.manualOptional === true, 'FIXTURE_BOUNDARY');
+    && ['2.11.0', '2.12.0'].includes(input.hostVersion) && probe === input.wizardProbe && probe.manualOptional === true, 'FIXTURE_BOUNDARY');
   for (const dependency of [boundary, contained, diskProof, bounded, wait, verifyDeployment, note,
     actions?.addModRule, util?.findModByRef, api?.emitAndAwait, api?.events?.on, api?.events?.removeListener]) {
     need(typeof dependency === 'function', 'FIXTURE_DEPENDENCY');

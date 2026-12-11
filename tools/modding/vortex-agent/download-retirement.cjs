@@ -39,7 +39,7 @@ async function retireDownload(api,selectors,util,args,catalog,admit,native,recei
   {wait=sleep,timeoutMs=10000,signal}={}) {
   need(validDownloadRetirementParameters(args) && typeof native?.stage==='function' && typeof native.recycle==='function','ARGUMENTS');
   const admission=await admit();
-  need(admission.hostVersion==='2.11.0' && admission.nativeProfileWitness!==true,'HOST_UNREVIEWED');
+  need(['2.11.0','2.12.0'].includes(admission.hostVersion) && admission.nativeProfileWitness!==true,'HOST_UNREVIEWED');
   const {readiness,verifyBefore,verifyRoot,sourceNodeId}=await prepareDownloadRetirement(api,selectors,util,args,catalog,signal);
   const source=readiness.file;
   need(path.normalize(args.archivePath)===path.normalize(source) && readiness.size===args.size

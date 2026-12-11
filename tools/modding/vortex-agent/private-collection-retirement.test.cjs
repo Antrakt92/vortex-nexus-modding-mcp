@@ -46,7 +46,7 @@ function collectionZip() {
   return Buffer.concat([local, name, recipe, central, name, end]);
 }
 
-function fixture(t, { linked = true, alterDialog = () => {}, alterConfirmation = () => {}, afterEffect = () => {} } = {}) {
+function fixture(t, { hostVersion = '2.11.0', linked = true, alterDialog = () => {}, alterConfirmation = () => {}, afterEffect = () => {} } = {}) {
   const dataRoot = fixtureDirectory(t, os.tmpdir(), 'vortex-retire-');
   const [gamePath, stagingPath, downloadPath, keeperDir] =
     ['game', 'stage', 'downloads', 'collection-retirement-keepers'].map(name => {
@@ -105,7 +105,7 @@ function fixture(t, { linked = true, alterDialog = () => {}, alterConfirmation =
   const util = { renderModName: m => m.attributes.name, getGame: () => ({ getModPaths: () => ({ '':gamePath }) }),
     testModReference: (mod, ref) => mod.id === ref?.id, findDownloadByRef: ref => ref.id + '-download',
     findModByRef: (ref, mods) => mods[ref.id] };
-  const admit = Object.assign(async () => ({ hostVersion:'2.11.0' }), { revalidate() {} });
+  const admit = Object.assign(async () => ({ hostVersion }), { revalidate() {} });
   const expectedRootSHA256 = readModRecordFingerprints(api, selectors, { gameId, profileId, modIds:[modId] }).records[0].recordDigest;
   const args = { gameId, profileId, modId, expectedRootSHA256, keeperSHA256, gamePath, stagingPath, downloadPath,
     requestId:'retire_test_01', filesystemIds:{ gamePath:identity(gamePath), stagingPath:identity(stagingPath), downloadPath:identity(downloadPath) } };
@@ -124,8 +124,8 @@ function fixture(t, { linked = true, alterDialog = () => {}, alterConfirmation =
   return { args, root, state, calls, run, manifest, archive, target, util, ledger, ops, complete:() => complete() };
 }
 
-test('removes just the disabled root with two false options and verifies a terminal receipt', async t => {
-  const f = fixture(t);
+for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion+' removes just the disabled root with two false options and verifies a terminal receipt', async t => {
+  const f = fixture(t, {hostVersion});
   const result = await f.run();
   assert.deepEqual(f.calls, [['prompt', modId], ['confirm','reviewed','Remove collection',
     { delete_mods:false, delete_archives:false }]]);

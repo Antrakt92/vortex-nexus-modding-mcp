@@ -5,8 +5,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
-import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeFixtureTerminal,
+import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeFixtureTerminal,
   observeOrdinaryHold, ordinaryProcessesPreserved, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
+
+test('2.12 deferred pause requires one exact dependency round, no deployment and unchanged disk proofs', () => {
+  const round = { game: 'cyberpunk2077', mod: 'root', recommendations: false };
+  const paused = { dependencyRounds: [round], postprocessCompleted: false, deploymentRequests: 0,
+    pendingPayloadDeployed: false, manifestBefore: null, manifestAfter: null,
+    targetBefore: { filesystemId: 'original' }, targetAfter: { filesystemId: 'original' } };
+  assertPauseRound('2.12.0', 'root', paused);
+  for (const drift of [
+    { dependencyRounds: [] }, { dependencyRounds: [round, round] },
+    { dependencyRounds: [{ ...round, recommendations: true }] },
+    { dependencyRounds: [{ ...round, mod: 'other' }] },
+    { deploymentRequests: 1 }, { postprocessCompleted: true }, { manifestAfter: {} },
+    { targetAfter: { filesystemId: 'changed' } }, { pendingPayloadDeployed: true },
+  ]) assert.throws(() => assertPauseRound('2.12.0', 'root', { ...paused, ...drift }));
+  assert.throws(() => assertPauseRound('2.11.0', 'root', paused));
+  assertPauseRound('2.11.0', 'root', { postprocessCompleted: true, deploymentRequests: 1 });
+  assert.throws(() => assertPauseRound('2.12.1', 'root', paused));
+});
 
 function holdFixture(t) {
   const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'vortex-fixture-hold-'));
@@ -287,6 +305,17 @@ test('fixture host admission is chosen from tracked versions and exhausts only t
     /FIXTURE_SUPPORT_NOT_STOCK_REVIEWED/);
   assert.throws(() => reviewedFixtureExtensions(review, 'ordinary-profile-plugin', indexHash, 'C:/Vortex.exe'),
     /FIXTURE_SUPPORT_NOT_STOCK_REVIEWED/);
+  for (const version of ['2.11.0', '2.12.0']) {
+    manifest.vortexVersion = version;
+    manifest.provenance.vortexExeSha256 = 'f'.repeat(64);
+    const stock = loadFixtureAdmission(version);
+    assert.equal(files.at(-1), 'C:\\review\\stock-vortex-' + version + '-admission.json');
+    assert.equal(stock.admission.vortexVersion, version);
+    delete manifest.provenance.vortexExeSha256;
+    assert.throws(() => loadFixtureAdmission(version), /FIXTURE_HOST_ADMISSION_INVALID/);
+  }
+  assert.throws(() => loadFixtureAdmission('2.12.1'), /FIXTURE_HOST_VERSION_UNREVIEWED/);
+  manifest.vortexVersion = '2.10.1';
   delete manifest.provenance.vortexSourceCommit;
   assert.throws(() => loadFixtureAdmission('2.10.1'), /FIXTURE_HOST_ADMISSION_INVALID/);
 });

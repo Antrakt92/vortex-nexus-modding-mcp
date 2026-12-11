@@ -31,7 +31,7 @@ Implementation checklist:
 - [x] Accept Install Now against a real authorized collection flow.
 - [ ] Accept Done through MCP in the same uninterrupted collection flow.
 
-Scope: Cyberpunk 2077, reviewed official Vortex 2.9.1, 2.10.1 or the bounded 2.11.0 route below, a newly observed
+Scope: Cyberpunk 2077, reviewed official Vortex 2.9.1, 2.10.1 or the bounded 2.11.0 or 2.12.0 route below, a newly observed
 collection owner, and the reviewed controls in the same flow. Existing owners
 without an observed lifecycle event, profile creation or switching, failure
 footers, unknown dialogs and incomplete sessions hold. A matching display
@@ -130,6 +130,16 @@ deployed owners and bytes separately. For the isolated stock 2.11.0 test, add
 `--wizard-runner` to the required-only fixture command below. It drops the
 real Install Now acknowledgement at the client boundary, completes via the
 native receipt, and invokes the same request again to check resumption.
+
+## Official Vortex 2.12.0
+
+Use the [2.12.0 host checks](STOCK-LOCAL-INSTALL.md#verify-official-vortex-2120)
+with the private workflow below. The paired `--wizard-private-same-renderer-probe`
+verified Stage, Install Now, Done, deployment and conflict refresh in one
+renderer. For a version DLL with Windows system hardlinks, supply an independent
+fixture copy with the same verified digest. The separate early pause probe
+verified a cancelled question, one ended dependency round and deferred
+postprocessing with the original manifest intact.
 
 ## Official Vortex 2.11.0
 
@@ -479,7 +489,13 @@ installing and unassociated with an installed result. Auto-deploy must be off,
 the native dialog queue must be empty, and the only activity may be dependency
 installation for that collection.
 
-Stock Pause can request collection postprocessing and a native deployment even
+On 2.12.0, early Pause must observe exactly one matching
+`did-install-dependencies` for required members, no postprocessing, no deploy
+request and the original manifest. The receipt records
+`nativePostprocessDeferred: true` and `nativePostprocessObserved: false`.
+Keep the session pending until Resume finishes the required members.
+
+On 2.11.0, stock Pause can request collection postprocessing and a native deployment even
 with auto-deploy off. An early-pause receipt requires the exact paused history,
 the owned postprocess event, one native collection deployment request, and
 preserved mod records, downloads, profiles, and settings. It reports whether

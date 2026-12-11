@@ -1,7 +1,7 @@
 # Offline Vortex binary patches
 
 Use this for reviewing or rebasing the binary patches of a collection prepared
-for official Vortex 2.11.0. The CLI runs the installed, hash-pinned
+for official Vortex 2.11.0 and 2.12.0. Each receipt records the actual container digest. The CLI runs the installed, hash-pinned
 `hdiffz.wasm` via WASI in a worker. It may read the installed
 `C:/Program Files/Vortex/resources/app.asar`. The collection inputs and generated
 outputs live in task-owned local state. Node 22.2 or newer with `node:zlib.crc32`

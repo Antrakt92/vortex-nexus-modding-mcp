@@ -9,7 +9,7 @@ import paths from './paths.cjs';
 import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
 import { validInstallDiagnostics } from './install-diagnostics.cjs';
-import { assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeOrdinaryHold, ordinaryProcessesPreserved } from './native-fixture-snapshot.mjs';
+import { assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeOrdinaryHold, ordinaryProcessesPreserved } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
 const [fixturePath, mode, ...extra] = process.argv.slice(2);
 assert.ok(fixturePath && !extra.length && (mode === undefined || mode === '--check-only'),
@@ -30,8 +30,9 @@ assert.equal(result.fixtureProcessRecordError, undefined, 'Expected a recorded f
 assert.deepEqual(result.fixtureTerminal, { event: 'exit', code: 0, signal: null }, 'Expected a clean fixture exit');
 assert.ok(hasGracefulFixtureClose(receipt), 'Expected a graceful fixture close request');
 const event = phase => { const found = receipt.events.filter(e => e.phase === phase); assert.equal(found.length, 1, phase); return found[0]; };
-const stock211 = input.hostVersion === '2.11.0';
-const namedArchiveOrder = stock211 || input.hostVersion === '2.10.1';
+const stock212 = input.hostVersion === '2.12.0';
+const reviewedModernStock = stock212 || input.hostVersion === '2.11.0';
+const namedArchiveOrder = reviewedModernStock || input.hostVersion === '2.10.1';
 const expectedOrder = namedArchiveOrder
   ? [input.payloadPath, ...(input.planPackages || []).map(item => item.payloadPath)].map(file => path.basename(file)).sort()
   : [];
@@ -47,11 +48,13 @@ function checkLoadOrderBarrier(barrier) {
       if (order.validationRequired) assert.equal(order.validationObserved, true);
     }
     assert.deepEqual(barrier.sourceBlobs, {
-      profiles: stock211 ? '8093d79474e8dafdfdd66c3e52a9588b1b8ee624' : '6e8ba559e24efe4522019f41211469336f5e39fc',
-      installManager: stock211 ? 'e4f9054700ed02e6d344489d958092ce0212f74a' : '41889630b3ebc826e3ef8e3847bc6706bee9fa48',
+      profiles: stock212 ? '938dee701269dfa8adffb6e3e13d8e719c419329'
+      : reviewedModernStock ? '8093d79474e8dafdfdd66c3e52a9588b1b8ee624' : '6e8ba559e24efe4522019f41211469336f5e39fc',
+      installManager: stock212 ? '3b1f0ed14ac1f5b3709e991c801566e59c0638dd'
+      : reviewedModernStock ? 'e4f9054700ed02e6d344489d958092ce0212f74a' : '41889630b3ebc826e3ef8e3847bc6706bee9fa48',
       activity: '250cf30f897938ed1705cfec654b3b6b4f79d598',
       loadOrder: '493e510f653e5736de484e143dde7e57fd77a18e', loadOrderAction: '7ab7ff28037ab6a143cb783f8ede85145f617854',
-      namedLoadOrderReducer: '02675b153879c7cc809dcb3f59fe36c6b4cefeb5',
+      namedLoadOrderReducer: stock212 ? '631c2daa4e96f6080fdfe79576ebaf0505906e68' : '02675b153879c7cc809dcb3f59fe36c6b4cefeb5',
       validationAction: '3546403b98078e3e8904c1c99a6ddc4b04a04603',
       reduxWatcher: '5bde67b43af3c10ca70297129539e5ba1819cb8b',
     });
@@ -369,13 +372,15 @@ assert.ok(![...before.processes, ...after.processes].some(row => row.pid === fix
 const fixtureExecutable = before.executable?.file ?? before.processes.find(row => !row.type)?.exe;
 assert.equal(fixtureProcess.executable, fixtureExecutable, 'Fixture executable differs from the admitted host');
 if (input.hostVersion) {
-  assert.ok(['2.9.1', '2.10.1', '2.11.0'].includes(input.hostVersion));
+  assert.ok(['2.9.1', '2.10.1', '2.11.0', '2.12.0'].includes(input.hostVersion));
   const reviewedPath = new URL('./stock-vortex-' + input.hostVersion + '-admission.json', import.meta.url);
   assert.equal(hash(reviewedPath), input.sourceAdmissionSHA256);
   const reviewed = JSON.parse(fs.readFileSync(reviewedPath, 'utf8'));
+  assert.equal(reviewed.vortexVersion, input.hostVersion);
+  if (reviewedModernStock) assert.equal(input.sourcePin, reviewed.provenance.vortexSourceCommit);
   assert.equal(input.appAsarSha256, reviewed.appAsarSha256);
   assert.equal(before.appAsar.sha256, input.appAsarSha256);
-  if (stock211) assert.equal(before.executable.sha256, reviewed.provenance.vortexExeSha256);
+  if (reviewedModernStock) assert.equal(before.executable.sha256, reviewed.provenance.vortexExeSha256);
   const readiness = event('authenticated-local-install-readiness').readiness;
   assert.equal(readiness.sourceAdmissionVerified, true);
   assert.equal(readiness.hostVersion, input.hostVersion);
@@ -450,7 +455,7 @@ function verifyOwnedPatchProbe(probe, installed, fixtureFile) {
   assert.match(proof.installationPath, /^[A-Za-z0-9_.-]+$/);
   assert.ok(!['.', '..'].includes(proof.installationPath));
   const helperRoot = path.join(root, 'userdata', 'plugins', 'native-agent-fixture');
-  const reviewed = read('local-state/vortex-agent-build/collection-wizard-reviewed-helpers-2.11.0.json');
+  const reviewed = read('local-state/vortex-agent-build/collection-wizard-reviewed-helpers-' + input.hostVersion + '.json');
   const helper = reviewed.helpers.find(row => row.folder === 'native-agent-fixture');
   for (const name of ['input.json', 'native-collection-patch-probe.cjs', 'collection-wizard-dom.cjs'])
     assert.equal(fixtureFile(path.join(helperRoot, name)), helper.files.find(file => file.path === name)?.sha256);
@@ -540,7 +545,7 @@ function verifyOwnedPatchProbe(probe, installed, fixtureFile) {
   return { outcome: deployedAndHardlinked ? 'expected_bytes_deployed' : 'expected_staging_deployment_unverified', files: rows };
 }
 if (input.wizardProbe) {
-  assert.equal(stock211, true);
+  assert.equal(reviewedModernStock, true);
   const probe = input.wizardProbe;
   const fixtureFile = file => {
     const relative = path.relative(root, file);
@@ -700,8 +705,7 @@ if (input.wizardProbe) {
         assert.equal(paused.protectedUnchanged,true);
         assert.equal(paused.activityAfter.otherActivityCount,0);
         assert.deepEqual(paused.activityBefore.installing_dependencies,[privateProbe.modId]);
-        assert.equal(paused.postprocessCompleted,true);
-        assert.equal(paused.deploymentRequests,1);
+        assertPauseRound(input.hostVersion,privateProbe.modId,paused);
         assert.equal(paused.autoDeployEnabled,false);
         assert.equal(paused.targetBefore.sha256,input.sentinelSha256);
         assert.equal(paused.targetAfter.sha256,paused.pendingPayloadDeployed ? input.payloadSha256 : input.sentinelSha256);
@@ -709,7 +713,12 @@ if (input.wizardProbe) {
           const {attempt,completion:proof} = operation(paused.earlyPauseRequestId,'pause_collection_install');
           assert.deepEqual(attempt.parameters.earlyPause.pendingMemberKeys,['requires_'+privateProbe.lifecycle.tag]);
           assert.equal(proof.earlyPause,true);
-          assert.equal(proof.nativePostprocessObserved,true);
+          assert.equal(proof.nativePostprocessObserved,!stock212);
+          if (stock212) {
+            assert.equal(proof.nativePostprocessDeferred,true);
+            assert.equal(proof.nativeToolDiscoveryTimestampRefreshed,false);
+            assert.equal(proof.deploymentManifestPreserved,true);
+          }
           assert.equal(proof.sessionId,held.sessionId);
           assert.equal(proof.installationCompleted,false);
         }
@@ -1229,8 +1238,8 @@ if (activityWatch.length) {
     assert.equal(row.nativeEffects, false);
   }
 }
-assert.ok(input.nativeDialogProbeMode === undefined || allNativeDialogActions && stock211 && input.nativeDialogProbe === true);
-if (stock211) assert.equal(nativeDialogObserved, input.nativeDialogProbe === true);
+assert.ok(input.nativeDialogProbeMode === undefined || allNativeDialogActions && reviewedModernStock && input.nativeDialogProbe === true);
+if (reviewedModernStock) assert.equal(nativeDialogObserved, input.nativeDialogProbe === true);
 if (input.nativeDialogProbe || (input.hostVersion === '2.10.1' && (nativeDialogObserved || input.ownLocalPlan || input.candidateAssessment))) {
   const observed = event('authenticated-native-dialog-readiness');
   const dialog = observed.nativeDialog;
@@ -1411,7 +1420,7 @@ function verifyRetirementRecycleEntry({ heldArchivePath, sha256, size }, after) 
   assert.equal(hash(recycled), sha256, 'Recycled synthetic archive differs from the original');
 }
 if (input.downloadRetirementProbe) {
-  assert.equal(stock211, true);
+  assert.equal(reviewedModernStock, true);
   assert.equal(input.installRoute, 'mcp-local-archive');
   assert.equal(input.downloads, path.join(root, 'downloads', 'cyberpunk2077'));
   const original = fs.readFileSync(path.join(paths.build, 'plugin/vortex-agent/index.js'), 'utf8');

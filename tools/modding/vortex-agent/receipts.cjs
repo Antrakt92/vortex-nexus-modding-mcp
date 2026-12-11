@@ -232,14 +232,17 @@ function validCompletion(value, attempt) {
   if (value.operation === 'pause_collection_install') return keys(value, [...fields, 'modId', 'downloadId',
     'trackedReviewSHA256', 'sessionId', 'startRequestId', 'paused', 'nativeSessionRetained', 'installationCompleted',
     'protectedStatePreserved', 'deploymentManifestPreserved', 'pauseCountBefore', 'pauseCountAfter',
-    ...(a.earlyPause !== undefined ? ['earlyPause','nativePostprocessObserved','nativeToolDiscoveryTimestampRefreshed'] : [])])
+    ...(a.earlyPause !== undefined ? ['earlyPause','nativePostprocessObserved','nativeToolDiscoveryTimestampRefreshed',
+      ...(value.nativePostprocessDeferred === true ? ['nativePostprocessDeferred'] : [])] : [])])
     && ['modId','downloadId','trackedReviewSHA256','sessionId','startRequestId'].every(key => value[key] === a[key])
     && value.paused === true && value.nativeSessionRetained === true && value.installationCompleted === false
     && value.protectedStatePreserved === true
     && (a.earlyPause === undefined ? value.deploymentManifestPreserved === true
-      : value.earlyPause === true && value.nativePostprocessObserved === true
-        && typeof value.nativeToolDiscoveryTimestampRefreshed === 'boolean'
-        && typeof value.deploymentManifestPreserved === 'boolean')
+      : value.earlyPause === true && (value.nativePostprocessDeferred === true
+        ? value.nativePostprocessObserved === false && value.nativeToolDiscoveryTimestampRefreshed === false
+          && value.deploymentManifestPreserved === true
+        : value.nativePostprocessObserved === true && typeof value.nativeToolDiscoveryTimestampRefreshed === 'boolean'
+          && typeof value.deploymentManifestPreserved === 'boolean'))
     && Number.isSafeInteger(value.pauseCountBefore) && value.pauseCountBefore >= 0
     && Number.isSafeInteger(value.pauseCountAfter) && value.pauseCountAfter === value.pauseCountBefore + 1;
   if (value.operation === 'finish_reviewed_private_collection') return keys(value, [...fields, 'modId', 'downloadId',

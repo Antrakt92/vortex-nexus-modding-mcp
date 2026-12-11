@@ -128,3 +128,34 @@ test('2.11.0 admission is scoped to local install and uses only its own exact pa
     expected: { appAsarSha256: officialVortexHost('2.10.1').appAsarSha256, dynamic: [] } })(),
   /LOCAL_INSTALL_HOST_UNREVIEWED_VERSION/);
 });
+test('2.12.0 binds the official EXE, package and updated bundled code without enabling a custom witness', async () => {
+  const { officialVortexHost, officialLocalInstallHost, reviewedProfileWitnessHost } = require('./official-vortex-hosts.cjs');
+  const version = '2.12.0';
+  const pinned = officialLocalInstallHost(version);
+  assert.equal(pinned?.appAsarSha256, '3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a');
+  assert.equal(officialVortexHost(version), undefined);
+  assert.equal(reviewedProfileWitnessHost(version), undefined);
+  assert.equal(officialLocalInstallHost('2.12.1'), undefined);
+  const f = fixture(version);
+  assert.equal((await f.read()()).hostVersion, version);
+  const { expected } = f.calls[0];
+  assert.equal(expected.appAsarSha256, pinned.appAsarSha256);
+  assert.equal(expected.additionalSources.length, 1);
+  assert.equal(expected.additionalSources[0].path, f.app);
+  assert.equal(expected.additionalSources[0].sha256, '835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae');
+  assert.notEqual(expected.dynamic[1].files[0].sha256, officialLocalInstallHost('2.11.0').extensions[0].files[0].sha256);
+  const mismatch = fixture(version);
+  await assert.rejects(mismatch.read({ packagePath: path.join(path.dirname(f.app), 'resources/app.asar'),
+    expected: { appAsarSha256: officialLocalInstallHost('2.11.0').appAsarSha256, dynamic: [] } })(),
+  /LOCAL_INSTALL_HOST_UNREVIEWED_VERSION/);
+});
+
+test('2.12.0 executable proof cannot silently replace malformed internal additional sources', async () => {
+  const { appAsarSha256 } = require('./stock-vortex-2.12.0-admission.json');
+  for (const additionalSources of [null, '', {}]) {
+    const f = fixture('2.12.0');
+    await assert.rejects(f.read({ packagePath: path.join(path.dirname(f.app), 'resources/app.asar'),
+      expected: { appAsarSha256, dynamic: [], additionalSources } })(), /LOCAL_INSTALL_HOST_BINDING_INVALID/);
+    assert.equal(f.calls.length, 0);
+  }
+});

@@ -28,6 +28,7 @@
     "stock-vortex-2.9.1-admission.json",
     "stock-vortex-2.10.1-admission.json",
     "stock-vortex-2.11.0-admission.json",
+    "stock-vortex-2.12.0-admission.json",
     "install-diagnostics.cjs",
     "installed-candidate-assessment.cjs",
     "collection-wizard-controller.cjs",

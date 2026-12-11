@@ -37,6 +37,13 @@ function localInstallAdmission(api, util, bindingOverride) {
       }
       if (binding?.expected?.appAsarSha256 !== manifest.appAsarSha256
         || (binding.expected.appVersion !== undefined && binding.expected.appVersion !== hostVersion)) throw Error('LOCAL_INSTALL_HOST_UNREVIEWED_VERSION');
+      if (hostVersion === '2.12.0') {
+        const { additionalSources = [] } = binding.expected;
+        if (!Array.isArray(additionalSources)) throw Error('LOCAL_INSTALL_HOST_BINDING_INVALID');
+        const executable = { path: process.execPath, sha256: manifest.provenance.vortexExeSha256 };
+        binding = { ...binding, expected: { ...binding.expected,
+          additionalSources: [...additionalSources, executable] } };
+      }
       const actual = path.join(path.dirname(process.execPath), 'resources/app.asar');
       if (path.resolve(binding.packagePath).toLowerCase() !== path.resolve(actual).toLowerCase())
         throw Error('LOCAL_INSTALL_HOST_RUNTIME_PATH_MISMATCH');

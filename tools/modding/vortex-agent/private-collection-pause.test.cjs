@@ -31,7 +31,7 @@ function fixture(t, options = {}) {
   const args = { gameId, profileId, modId, downloadId, sessionId, startRequestId, requestId,
     trackedReviewSHA256:'a'.repeat(64), gamePath:dir, stagingPath:dir, downloadPath:dir,
     filesystemIds:{ gamePath:identity(dir), stagingPath:identity(dir), downloadPath:identity(dir) } };
-  const binding = { ...args, committed:true, requestId:startRequestId, prepared:{ verifyFiles() {} },
+  const binding = { ...args, committed:true, requestId:startRequestId, prepared:{ hostVersion:options.hostVersion ?? '2.11.0', verifyFiles() {} },
     matchesActiveSession:current=>current===active && options.staleGeneration!==true,
     postprocessVerified:()=>options.noPostprocess!==true };
   const events = new EventEmitter(), calls = [];
@@ -77,6 +77,10 @@ function fixture(t, options = {}) {
     { inspectDOM, now:()=>clock, wait:async ms=>{clock+=ms;}, timeoutMs:250 });
   const ops=createOperations(api,{},selectors,{receipts,stopped:()=>{},
     privateCollectionPause:(parameters,effect,completed,release)=>pause(parameters,binding,effect,completed,release)});
+  const listeners = ['did-install-collection','did-install-dependencies','collection-postprocess-complete','deploy-mods'];
+  const counts = () => listeners.map(name => events.listenerCount(name));
+  const baseline = counts();
+  t.after(() => assert.deepEqual(counts(),baseline,'pause retained native event listeners'));
   return { args, binding, state, root, active, calls, ops, receipts, manifest };
 }
 
@@ -102,6 +106,43 @@ test('pause can preserve a deployment with no manifest', async t => {
   assert.deepEqual(f.calls,[[gameId,modId,'user']]);
   assert.equal(result.deploymentManifestPreserved,true);
   assert.equal(fs.existsSync(f.manifest),false);
+});
+
+test('2.12 unfinished pause waits for its own dependency round and preserves the manifest without postprocess',async t=>{
+  const f=fixture(t,{early:true,hostVersion:'2.12.0',noPostprocessEvents:true,resyncStatus:'downloaded',after:(state,events)=>{
+    state.session.base.activity.installing_dependencies=[];
+    events.emit('did-install-dependencies',gameId,modId,false);
+  }});
+  const result=await f.ops.pause_collection_install(f.args);
+  assert.equal(result.nativePostprocessObserved,false);
+  assert.equal(result.nativePostprocessDeferred,true);
+  assert.equal(result.deploymentManifestPreserved,true);
+  assert.equal(result.nativeToolDiscoveryTimestampRefreshed,false);
+  assert.equal((await f.ops.reconcile_operation({requestId})).terminalOperationVerified,true);
+  const load=kind=>JSON.parse(fs.readFileSync(path.join(f.receipts,requestId+'.'+kind+'.json'),'utf8'));
+  const attempt=load('attempt'),completion=load('completion');
+  const {validCompletion}=require('./receipts.cjs');
+  assert.equal(validCompletion(completion,attempt),true);
+  for(const drift of [{nativePostprocessObserved:true},{deploymentManifestPreserved:false},
+    {nativePostprocessDeferred:false},{nativeToolDiscoveryTimestampRefreshed:true}])
+    assert.equal(validCompletion({...completion,...drift},attempt),false);
+});
+
+for (const [label,change,code] of [
+  ['no round',()=>{},/TERMINAL_TIMEOUT/],
+  ['unrelated round',e=>e.emit('did-install-dependencies',gameId,'other',false),/EARLY_POSTPROCESS_UNVERIFIED/],
+  ['recommendations',e=>e.emit('did-install-dependencies',gameId,modId,true),/EARLY_POSTPROCESS_UNVERIFIED/],
+  ['repeated round',e=>{for(let i=0;i<2;i++)e.emit('did-install-dependencies',gameId,modId,false);},/EARLY_POSTPROCESS_UNVERIFIED/],
+  ['postprocess',e=>e.emit('collection-postprocess-complete',gameId,modId),/EARLY_POSTPROCESS_UNVERIFIED/],
+  ['deploy',e=>e.emit('deploy-mods',()=>{},profileId,undefined,{isCollectionPostprocessCall:true}),/EARLY_POSTPROCESS_UNVERIFIED/],
+  ['manifest drift',(_,file)=>fs.writeFileSync(file,'changed'),/DEPLOYMENT_MANIFEST_CHANGED/],
+]) test('2.12 unfinished pause refuses '+label,async t=>{
+  const f=fixture(t,{early:true,hostVersion:'2.12.0',noPostprocessEvents:true,after:(state,events,file)=>{
+    state.session.base.activity.installing_dependencies=[];
+    change(events,file);
+  }});
+  await assert.rejects(f.ops.pause_collection_install(f.args),code);
+  assert.equal(f.calls.length,1);
 });
 
 test('early pause verifies the original generation, retains resynced unfinished history and reports a changed manifest',async t=>{

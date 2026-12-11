@@ -233,7 +233,8 @@ function register(server, api, options = {}) {
   };
   const status = z.strictObject(statusFields);
   const pauseStatus = z.strictObject({ ...statusFields, deploymentManifestPreserved:z.boolean(),
-    earlyPause:z.literal(true).optional(), nativePostprocessObserved:z.literal(true).optional(),
+    earlyPause:z.literal(true).optional(), nativePostprocessObserved:z.boolean().optional(),
+    nativePostprocessDeferred:z.literal(true).optional(),
     nativeToolDiscoveryTimestampRefreshed:z.boolean().optional() });
   const incompleteStatus = z.strictObject({ ...statusFields, dismissedIncomplete:z.literal(true),
     followupDismissed:z.boolean(), failedCount:z.number().int().positive().max(32) });
@@ -285,7 +286,7 @@ function register(server, api, options = {}) {
       const result=await readDownloadRetirementReadiness(api,selectors,util,args,catalog,signal);
       admitRetirementHost.revalidate(admission);
       return {...result,nativeRemovalSupported:process.platform==='win32' && process.arch==='x64'
-        && admission.hostVersion==='2.11.0' && admission.nativeProfileWitness!==true};
+        && ['2.11.0','2.12.0'].includes(admission.hostVersion) && admission.nativeProfileWitness!==true};
     },false,
     'Read the exact finished single-game Nexus download, check registered consumers and hash its archive. Returns the exact archive path, identity pins and the maximum requestId length that fits the Windows retained path. Results describe this observation only.');
   const retirementPath=z.string().min(1).max(MAX_RETIREMENT_PATH_LENGTH);
@@ -330,7 +331,7 @@ function register(server, api, options = {}) {
     const result = await readNativeInstallSpecs(api,selectors,util,{...args,stagingPath:active.stagingPath},admit);
     if (!isDeepStrictEqual(active,context(api,selectors))) throw Error('COLLECTION_INSTALL_SPECS_CONTEXT_CHANGED_OR_BUSY');
     return result;
-  },false,'Read complete native install-spec matches and verified staged patch outputs for one installed reviewed private Cyberpunk collection on admitted Vortex 2.11.0. Requires an enabled root and an idle collection session. No deployment, conflict refresh or native effects.');
+  },false,'Read complete native install-spec matches and verified staged patch outputs for one installed reviewed private Cyberpunk collection on admitted Vortex 2.11.0 or 2.12.0. Requires an enabled root and an idle collection session. No deployment, conflict refresh or native effects.');
   add('diagnose_collection_install', {gameId: id, profileId: id, collectionModId: z.string().min(1).max(512).optional(),
     limit: z.number().int().min(1).max(100).default(50)},
     args => diagnoseCollectionInstall(api, selectors, args, undefined, privateBindings.get(api)), false,
@@ -362,7 +363,7 @@ function register(server, api, options = {}) {
     'Clone the current Cyberpunk profile into a unique named inactive rollback profile. Copies and verifies its profile files and flags; does not switch, deploy or change other profiles.');
   add('retire_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     expectedRootSHA256: pins.sha256, keeperSHA256: pins.sha256 }, operations.retire_reviewed_collection, true,
-    'Remove one exact obsolete disabled private Cyberpunk collection root in stock Vortex 2.11.0 using the native Remove collection prompt. Preserves member mods and downloads. Can remove the root archive after matching the verified keeper. Requires explicit authorization, root fingerprints and a durable request ID.');
+    'Remove one exact obsolete disabled private Cyberpunk collection root in stock Vortex 2.11.0 or 2.12.0 using the native Remove collection prompt. Preserves member mods and downloads. Can remove the root archive after matching the verified keeper. Requires explicit authorization, root fingerprints and a durable request ID.');
   add('stage_reviewed_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     trackedReviewSHA256: pins.sha256,
     releaseBaseline:z.strictObject({candidateSHA256:pins.sha256,manifestSHA256:pins.sha256,
@@ -371,11 +372,11 @@ function register(server, api, options = {}) {
     privateStarts.get(api)?.commitStage(args, result);
     return result;
   }, true,
-    'Install one reviewed private collection ZIP as a disabled root on admitted stock Vortex 2.11.0. The ZIP lives at collection-inbox/<modId>.zip in the adapter build workspace. Requires the exact tracked review digest. Releases no members and performs no deployment.');
+    'Install one reviewed private collection ZIP as a disabled root on admitted stock Vortex 2.11.0 or 2.12.0. The ZIP lives at collection-inbox/<modId>.zip in the adapter build workspace. Requires the exact tracked review digest. Releases no members and performs no deployment.');
   add('start_reviewed_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, stageRequestId: write.requestId.optional() },
     operations.start_reviewed_private_collection, true,
-    'Start the stock required installer for one staged private Cyberpunk collection on admitted Vortex 2.11.0. Supply stageRequestId only when read_private_collection_start verifies the original same-renderer Install Now query. Without it, use the reviewed fresh renderer. Success proves session start only.');
+    'Start the stock required installer for one staged private Cyberpunk collection on admitted Vortex 2.11.0 or 2.12.0. Supply stageRequestId only when read_private_collection_start verifies the original same-renderer Install Now query. Without it, use the reviewed fresh renderer. Success proves session start only.');
   add('read_private_collection_patch_readiness', {gameId:z.literal('cyberpunk2077'),profileId:id,
     modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),downloadId:z.string().min(1).max(512),
     trackedReviewSHA256:pins.sha256}, async args => {
@@ -396,7 +397,7 @@ function register(server, api, options = {}) {
       try {
         const admit = createWizardHostAdmission(api, util, {requiredBundledWizard:true});
         const proof = await admit();
-        if (proof.hostVersion !== '2.11.0') status = 'source_unavailable';
+        if (!['2.11.0','2.12.0'].includes(proof.hostVersion)) status = 'source_unavailable';
         else {
           admit.revalidate(proof);
           status = start.stagedStatus(args);
@@ -413,7 +414,7 @@ function register(server, api, options = {}) {
       acceptNativePostprocess: z.literal(true),
     }).optional() },
     operations.pause_collection_install, true,
-    'Pause a private collection from its exact original Start. By default requires settled Done and preserves the manifest. With earlyPause, pin the exact pending members and explicitly admit native postprocessing, including a possible deployment. Independently verify deployed files after an early pause.');
+    'Pause a private collection from its exact original Start. By default requires settled Done and preserves the manifest. With earlyPause, pin the exact pending members and explicitly admit native postprocessing, including a possible deployment. On 2.12.0 incomplete required installs must defer postprocessing and preserve the manifest. Independently verify deployed files after an early pause.');
   add('dismiss_incomplete_private_collection', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, manifestSHA256: pins.sha256,
     startRequestId: write.requestId, sessionId: z.string().min(1).max(512),
@@ -428,7 +429,7 @@ function register(server, api, options = {}) {
   add('refresh_private_collection_conflicts', { ...write, modId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     downloadId: z.string().min(1).max(512), trackedReviewSHA256: pins.sha256, manifestSHA256: pins.sha256 },
     operations.refresh_private_collection_conflicts, true,
-    'Run one stock Vortex 2.11.0 conflict refresh for the exact enabled private collection and deployment manifest after installation. Requires native start, result and stop evidence. Does not change mod rules or verify deployment bytes.');
+    'Run one stock Vortex 2.11.0 or 2.12.0 conflict refresh for the exact enabled private collection and deployment manifest after installation. Requires native start, result and stop evidence. Does not change mod rules or verify deployment bytes.');
   add('advance_collection_wizard', { ...write, modId: id, archiveId: id,
     collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     revisionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

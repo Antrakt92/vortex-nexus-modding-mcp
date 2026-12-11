@@ -164,8 +164,8 @@ test('old owner may be removed and next dialog shown after click without claimin
   f.controller.click(f.args); const result = await f.controller.waitForTransition(f.args);
   assert.equal(f.controller.verifyTransition(f.args, result), true); assert.equal(result.installationCompleted, false);
 });
-test('admitted stock 2.11 handles the exact open Bootstrap prompt in a background renderer', async () => {
-  const f = await fixture('2.11.0'); f.bind();
+for (const version of ['2.11.0','2.12.0']) test('admitted stock '+version+' handles the exact open Bootstrap prompt in a background renderer', async () => {
+  const f = await fixture(version); f.bind();
   f.ui.modal.attrs.class = 'modal fade in';
   f.ui.modal.style.opacity = '0';
   assert.equal((await f.controller.readiness()).status, 'ready');
@@ -176,7 +176,8 @@ test('admitted stock 2.11 handles the exact open Bootstrap prompt in a backgroun
   assert.equal(f.clicks, 1);
 });
 for (const [label, host, mutate] of [
-  ['host without 2.11 admission', '2.10.1', () => {}],
+  ['unreviewed patch release', '2.12.1', () => {}],
+  ['legacy host without admission', '2.10.1', () => {}],
   ['modal without the open class', '2.11.0', f => { f.ui.modal.attrs.class = 'modal fade'; }],
   ['transparent button', '2.11.0', f => { f.ui.button.style.opacity = '0'; }],
   ['hidden modal', '2.11.0', f => { f.ui.modal.attrs['aria-hidden'] = 'true'; }],

@@ -43,8 +43,13 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
     && active.sessionId === sessionId, 'SESSION_CHANGED');
   const normalized = normalizeSession(active, true);
   const early = args.earlyPause;
+  // 2.12 InstallDriver defers postprocessing until all required members are
+  // settled. Observe the owned dependency round instead of inferring success
+  // from mere silence or accepting a deployment for an incomplete collection.
+  const deferred = early !== undefined && binding.prepared.hostVersion === '2.12.0';
   const pending = normalized.memberIdentity.filter(row => row[2] !== 'installed');
   if (early !== undefined) {
+    need(deferred || binding.prepared.hostVersion === '2.11.0', 'HOST_UNREVIEWED');
     need(validEarlyPause(early) && same(pending.map(row=>row[0]), [...early.pendingMemberKeys].sort())
       && pending.every(([,type,status,id])=>type==='requires' && status==='installing' && id===null),
     'EARLY_PENDING_MEMBERS_CHANGED');
@@ -107,11 +112,28 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
   let dispatchTime;
   let postprocessed = 0;
   let deploymentRequests = 0;
+  let dependencyRounds = 0;
   let unrelatedPostprocess = false;
   const onDone = (game, mod) => { if (game === gameId && mod === modId) completed++; };
-  onRelease(() => events.removeListener('did-install-collection', onDone));
-  events.on('did-install-collection', onDone);
+  // The operation guard retains a single cleanup callback, including on failure.
+  const subscriptions = [];
+  onRelease(() => {
+    for (const [name, listener] of subscriptions) events.removeListener(name, listener);
+  });
+  function listen(name, listener) {
+    subscriptions.push([name, listener]);
+    events.on(name, listener);
+  }
+  listen('did-install-collection', onDone);
   if (early !== undefined) {
+    if (deferred) {
+      const onRound = (game, mod, recommendations) => {
+        if (!dispatching) return;
+        if (game === gameId && mod === modId && recommendations === false) dependencyRounds++;
+        else unrelatedPostprocess = true;
+      };
+      listen('did-install-dependencies', onRound);
+    }
     const onPostprocess = (game, mod) => {
       if (!dispatching) return;
       if (game === gameId && mod === modId) postprocessed++;
@@ -122,26 +144,22 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
       if ((profile === undefined || profile === profileId) && options?.isCollectionPostprocessCall === true) deploymentRequests++;
       else unrelatedPostprocess = true;
     };
-    onRelease(() => {
-      events.removeListener('collection-postprocess-complete', onPostprocess);
-      events.removeListener('deploy-mods', onDeploy);
-    });
-    events.on('collection-postprocess-complete', onPostprocess);
-    events.on('deploy-mods', onDeploy);
+    listen('collection-postprocess-complete', onPostprocess);
+    listen('deploy-mods', onDeploy);
   }
 
   function sample(transitioning = false) {
     need(api.getState === read && api.events === events && events.emit === emit
       && events.listenerCount(EVENT) === 1, 'NATIVE_HANDLER_CHANGED');
     binding.prepared.verifyFiles();
-    if (early === undefined || !transitioning)
+    if (early === undefined || deferred || !transitioning)
       need(manifestGeneration() === initialManifestGeneration, 'DEPLOYMENT_MANIFEST_CHANGED');
     const current = read.call(api);
     const { persistent, session } = current;
     const protectedNow = protect(current);
-    const waitingForOwnedPostprocess = early !== undefined && transitioning && postprocessed === 0;
+    const waitingForOwnedPostprocess = !deferred && early !== undefined && transitioning && postprocessed === 0;
     const observedToolTimestamp = toolTimestamp(protectedNow.settings);
-    const refreshedTool = early !== undefined && transitioning && postprocessed === 1 && deploymentRequests === 1
+    const refreshedTool = !deferred && early !== undefined && transitioning && postprocessed === 1 && deploymentRequests === 1
       && Number.isSafeInteger(initialToolTimestamp) && Number.isSafeInteger(observedToolTimestamp)
       && observedToolTimestamp > initialToolTimestamp && observedToolTimestamp >= dispatchTime
       && observedToolTimestamp <= Date.now();
@@ -197,7 +215,9 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
   const deadline = now() + timeoutMs;
   function verifyTerminal() {
     const { collections, quiet, pauseStateVerified, observedToolTimestamp } = sample(true);
-    if (early !== undefined) need(!unrelatedPostprocess && postprocessed <= 1 && deploymentRequests <= 1,
+    if (early !== undefined) need(!unrelatedPostprocess && (deferred
+      ? postprocessed === 0 && deploymentRequests === 0 && dependencyRounds <= 1
+      : postprocessed <= 1 && deploymentRequests <= 1),
       'EARLY_POSTPROCESS_UNVERIFIED');
     if (same(collections, sessionBefore)) return false;
     if (early !== undefined && collections?.activeSession !== undefined) {
@@ -211,7 +231,9 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
     'SESSION_HISTORY_UNVERIFIED');
     if (!pauseStateVerified && early !== undefined && postprocessed === 0) return false;
     need(pauseStateVerified,'SESSION_HISTORY_UNVERIFIED');
-    if (dom().status !== 'idle' || (early !== undefined && !(quiet && postprocessed === 1 && deploymentRequests === 1))) return false;
+    if (dom().status !== 'idle') return false;
+    if (early !== undefined && !(quiet && (deferred
+      ? dependencyRounds === 1 : postprocessed === 1 && deploymentRequests === 1))) return false;
     return { observedToolTimestamp };
   }
   while (now() < deadline) {
@@ -222,7 +244,8 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
       return { modId, downloadId:args.downloadId, sessionId, trackedReviewSHA256:args.trackedReviewSHA256,
         startRequestId:args.startRequestId, pauseCountBefore, pauseCountAfter:pauseCountBefore + 1, paused:true, nativeSessionRetained:true, installationCompleted:false,
         protectedStatePreserved:true, deploymentManifestPreserved:finalManifestGeneration === initialManifestGeneration,
-        ...(early !== undefined && { earlyPause:true, nativePostprocessObserved:true,
+        ...(early !== undefined && { earlyPause:true, nativePostprocessObserved:!deferred,
+          ...(deferred && {nativePostprocessDeferred:true}),
           nativeToolDiscoveryTimestampRefreshed:terminal.observedToolTimestamp !== initialToolTimestamp }) };
     }
     await wait(Math.min(100, Math.max(0, deadline - now())));
