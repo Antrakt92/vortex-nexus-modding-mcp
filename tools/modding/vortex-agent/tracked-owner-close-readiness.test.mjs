@@ -17,7 +17,11 @@ async function stamp(file) {
   return [value.dev,value.ino,value.birthtimeNs,value.ctimeNs].join(':');
 }
 
-async function fixture(t) {
+const exe212='835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae';
+const asar212='3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a';
+const runtime212={appVersion:'2.12.0',exeSHA256:exe212,appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a'};
+const stock212={stockExeSHA256:exe212,stockAppAsarSHA256:asar212};
+async function fixture(t, runtime={}, stock={}) {
   const task=await fs.mkdtemp(path.join(os.tmpdir(),'tracked-owner-close-test-'));
   t.after(()=>fs.rm(task,{recursive:true,force:true}));
   const root=path.join(task,'operation');
@@ -33,10 +37,15 @@ async function fixture(t) {
   const operationId='op_'+'b'.repeat(32);
   const requestSHA256='c'.repeat(64);
   const plan={schema:'tracked-owner-launch/1',approved:true,exclusiveWindow:true,sessionId,runtimeWorkspace,
-    gameId:'cyberpunk2077',appVersion:'2.11.0',stage,rows:[{requestSHA256,selection:{nexusFileId:73,downloadId:'dl',ownerId:'owner'}}]};
+    gameId:'cyberpunk2077',appVersion:'2.11.0',stage,
+    exeSHA256:'de0d6e37fed4ddf81f6e09090cc3e5cd30eb662a454e8a11cca9d85f7a567efb',
+    appAsarSHA256:'3feccd1c0d9dc91e18e28ab5b9cb39abc0425a2430b3b7e7c678ff6df88d838f',
+    ...runtime,rows:[{format:'zip',requestSHA256,selection:{nexusFileId:73,downloadId:'dl',ownerId:'owner'}}]};
   const launchSHA256=await write(launch,plan);
   const startSHA256=await write(path.join(root,'start-observed.json'),{
     sessionId,launchSHA256,mainPid:325,mainGeneration:'134410176000000000',
+    stockExeSHA256:'de0d6e37fed4ddf81f6e09090cc3e5cd30eb662a454e8a11cca9d85f7a567efb',
+    stockAppAsarSHA256:'5b9e9d725775e1c7f507680fc89840cbad7e8a4c83e410b7be22ef66009c7e4d',...stock,
   });
   const intentSHA256=await write(path.join(root,'window-intent.json'),{
     schema:'tracked-owner-window-intent/1',sessionId,launchSHA256,startSHA256,ordinaryLock,dialogLock,
@@ -121,4 +130,17 @@ test('rejects a claim of released custody when an actual release journal or rend
   await fs.writeFile(file,prior);
   await fs.writeFile(path.join(f.root,f.operationId+'.renderer.json.ready'),'foreign seal');
   await assert.rejects(inspectTrackedOwnerCloseReadiness(f.launch,f.review,f.reviewSHA256),/TRACKED_CLOSE_UNSAFE_FILE/);
+});
+
+test('2.12 close accepts only a reviewed plain launch bound to the corresponding stock start',async t=>{
+  const inspect=f=>inspectTrackedOwnerCloseReadiness(f.launch,f.review,f.reviewSHA256);
+  assert.equal((await inspect(await fixture(t,runtime212,stock212))).verified,true);
+  for(const [plan,stock] of [
+    [runtime212,{}], [{},stock212], [runtime212,{...stock212,stockExeSHA256:'0'.repeat(64)}],
+    [runtime212,{...stock212,stockAppAsarSHA256:runtime212.appAsarSHA256}],
+    [{...runtime212,appAsarSHA256:asar212},stock212], [{...runtime212,appVersion:'2.12.1'},stock212],
+    [{...runtime212,schema:'tracked-owner-patched-launch/1'},stock212],
+  ]){
+    await assert.rejects(inspect(await fixture(t,plan,stock)),/TRACKED_CLOSE_(REVIEW|WINDOW)_SCOPE/);
+  }
 });

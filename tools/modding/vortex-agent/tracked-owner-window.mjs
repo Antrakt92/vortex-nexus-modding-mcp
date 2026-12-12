@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { withTrackedNativePayload } from './tracked-native-payload.mjs';
 import { assertTrackedOwnerRoots, assertTrackedArchiveGeneration } from './tracked-owner-host.mjs';
 import { withTrackedOwnerCustody } from './tracked-owner-custody.mjs';
-import { readTrackedStartupProcesses } from './tracked-owner-start.mjs';
+import { isTrackedOwnerCandidate, isTrackedOwnerRuntime, readTrackedStartupProcesses } from './tracked-owner-start.mjs';
 import { bindTrackedPatchedPayload } from './tracked-owner-patched-bindings.mjs';
 
 const require=(condition,code)=>{if(!condition)throw Error(code);};
@@ -91,7 +91,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
   const root=path.dirname(launchFile);
   const expectedSchema=patched?'tracked-owner-patched-launch/1':'tracked-owner-launch/1';
   require(plan.approved===true && plan.exclusiveWindow===true && plan.schema===expectedSchema
-    && plan.appVersion==='2.11.0' && plan.gameId==='cyberpunk2077'
+    && isTrackedOwnerCandidate(plan) && plan.gameId==='cyberpunk2077'
     && typeof plan.profileId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(plan.profileId)
     && typeof plan.deploymentPending==='boolean'
     && plan.rows.length>0 && plan.rows.length<=8 && plan.rows.every(row=>row.selection.profileId===plan.profileId)
@@ -135,7 +135,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
   const started=await plain(path.join(root,'start-observed.json'),8192);
   require(digest(started)===startSHA256,'TRACKED_WINDOW_START_CHANGED');
   const start=JSON.parse(started);
-  require(start.launchSHA256===launchSHA256 && start.sessionId===plan.sessionId
+  require(isTrackedOwnerRuntime(plan,start) && start.launchSHA256===launchSHA256 && start.sessionId===plan.sessionId
     && Number.isSafeInteger(start.mainPid) && start.mainPid>0 && /^\d{17,20}$/.test(start.mainGeneration),
   'TRACKED_WINDOW_START_SCOPE');
   const {value:ready}=await waitJSON(path.join(root,'renderer-ready.json'),plan.deadline);

@@ -1,0 +1,31 @@
+{
+  "files": [
+    {
+      "upstreamPath": "src/renderer/src/reducers/index.ts",
+      "inputSHA256": "04b9cc92bb2848371a788d8e5dcaa292097ca7e758641d553aae225c38486e59",
+      "outputSHA256": "f46f1199eec8e60dc5dfe3370dae411babdfdcc3188d5c0d75705a5153283ca4",
+      "patch": "tracked-side-by-side-registration.patch",
+      "offset": 0,
+      "patchSHA256": "486668b2a7652ebcea27f143ea08e186128ccd247492de467ababc27ddf47763"
+    },
+    {
+      "upstreamPath": "src/renderer/src/renderer.tsx",
+      "inputSHA256": "9e76fc2b125f26753719779da42965b09736ed7b6a12ee88c42531cf0827e2c8",
+      "outputSHA256": "cb52f861468106078dfdd87c4bd494789d454aaf4f7cd80981f1b51f166bf5bd",
+      "patch": "tracked-owner-host-entry.patch",
+      "offset": 5,
+      "patchSHA256": "3108d808672dd80b44d5e0f87da761bbf83fd6c85aae2747c2160ffda2312871"
+    },
+    {
+      "upstreamPath": "src/renderer/src/tracked-owner-host.mjs",
+      "outputSHA256": "f4679dbd98744ce78367d05bcb0e58766f622f4bddf85c2f67c156461253950c"
+    },
+    {
+      "upstreamPath": "src/renderer/src/tracked-owner-mailbox.mjs",
+      "outputSHA256": "52b940a5865cbffebd1d62f84b3070a69e75bb3075453fdc1fb506053a94b0a2"
+    }
+  ],
+  "upstreamCommit": "a1de492abd5e1a6a93c3ff53fe042023e1537167",
+  "candidateAsarSHA256": "56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a",
+  "schema": "tracked-owner-plain-zip/1"
+}

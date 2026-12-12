@@ -5,10 +5,32 @@ import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import hosts from './official-vortex-hosts.cjs';
+import { supportsTrackedOwnerHostPlan } from './tracked-owner-host.mjs';
 
 const require=(condition,code)=>{if(!condition)throw Error(code);};
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+const candidate212='56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a';
+const stock212=hosts.officialLocalInstallHost('2.12.0');
+export function isTrackedOwnerCandidate(plan) {
+  if(!supportsTrackedOwnerHostPlan(plan) || !sha(plan.exeSHA256) || !sha(plan.appAsarSHA256)) return false;
+  // Preserve the reviewed 2.11 plans, but never let a 2.12 binary use the legacy lane.
+  if(plan.appVersion==='2.11.0')
+    return ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
+      && plan.exeSHA256!==stock212.provenance.vortexExeSha256 && plan.appAsarSHA256!==candidate212;
+  return plan.appVersion===stock212.vortexVersion && plan.exeSHA256===stock212.provenance.vortexExeSha256
+    && plan.appAsarSHA256===candidate212;
+}
+
+export function isTrackedOwnerRuntime(plan,start) {
+  if(!isTrackedOwnerCandidate(plan) || !sha(start?.stockExeSHA256) || !sha(start.stockAppAsarSHA256)) return false;
+  if(plan.appVersion==='2.11.0')
+    return start.stockExeSHA256!==stock212.provenance.vortexExeSha256
+      && start.stockAppAsarSHA256!==stock212.appAsarSha256;
+  return start.stockExeSHA256===plan.exeSHA256 && start.stockAppAsarSHA256===stock212.appAsarSha256;
+}
+
 const pid=value=>Number.isSafeInteger(value) && value>0 && value<=0xffffffff;
 const generation=value=>typeof value==='string' && /^[1-9][0-9]{16,18}$/.test(value)
   && BigInt(value)<=0x7fffffffffffffffn;
@@ -236,8 +258,7 @@ async function readLaunch(launchFile,launchSHA256,closeBindingSHA256) {
     && sha(launchSHA256) && sha(closeBindingSHA256),'TRACKED_START_INPUT');
   const plan=await boundJSON(launchFile,launchSHA256,2*1024*1024);
   require(plan.approved===true && plan.exclusiveWindow===true
-    && ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
-    && plan.appVersion==='2.11.0' && plan.gameId==='cyberpunk2077'
+    && isTrackedOwnerCandidate(plan) && plan.gameId==='cyberpunk2077'
     && typeof plan.profileId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(plan.profileId)
     && typeof plan.sessionId==='string' && /^[a-f0-9]{32}$/.test(plan.sessionId)
     && typeof plan.deploymentPending==='boolean'
@@ -253,7 +274,7 @@ async function readLaunch(launchFile,launchSHA256,closeBindingSHA256) {
   require(typeof plan.runtimeWorkspace==='string' && path.resolve(plan.runtimeWorkspace)===plan.runtimeWorkspace,
     'TRACKED_START_WORKSPACE');
   require(typeof plan.game==='string' && path.resolve(plan.game)===plan.game
-    && [plan.exeSHA256,plan.appAsarSHA256,plan.deploymentManifestSHA256].every(sha),'TRACKED_START_SCOPE');
+    && sha(plan.deploymentManifestSHA256),'TRACKED_START_SCOPE');
   const receipts=path.join(plan.runtimeWorkspace,'local-state','vortex-agent-build','receipts');
   require(same(await fs.realpath(receipts),receipts),'TRACKED_START_RECEIPTS_PATH');
   return {plan,root,stock,receipts};
@@ -346,6 +367,7 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
   const closeBinding=await boundJSON(path.join(root,'close-binding.json'),closeBindingSHA256);
   const stockExeSHA256=digest(exe);
   const stockAppAsarSHA256=digest(asar);
+  require(isTrackedOwnerRuntime(plan,{stockExeSHA256,stockAppAsarSHA256}),'TRACKED_START_HOST_MISMATCH');
   const {result:close}=await readClose(root,closeBinding,{
     ...lifecyclePlan(plan,launchSHA256,'stock-to-candidate',root),
     priorExeSHA256:stockExeSHA256,priorAppAsarSHA256:stockAppAsarSHA256,
@@ -367,7 +389,9 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
   const observeHost=await launchObservedHost(plan.exe,path.join(root,'host-start.log'),plan.deadline,env,async()=>{
     await assertAdapter(plan,close.retainedBundleSHA256);
     await assertReceiptPathsAbsent(receipts,lockNames);
-    require(digest(await observe(plan.exe,512*1024*1024))===plan.exeSHA256
+    require(digest(await observe(path.join(stock,'Vortex.exe'),512*1024*1024))===stockExeSHA256
+      && digest(await observe(path.join(stock,'resources','app.asar'),512*1024*1024))===stockAppAsarSHA256
+      && digest(await observe(plan.exe,512*1024*1024))===plan.exeSHA256
       && digest(await observe(path.join(plan.resources,'app.asar'),512*1024*1024))===plan.appAsarSHA256
       && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
     'TRACKED_START_PINS_CHANGED');
@@ -395,7 +419,7 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
     && entry.launchSHA256===launchSHA256 && entry.sessionId===plan.sessionId && same(entry.ledger,root);
   require(started.launchSHA256===launchSHA256 && started.sessionId===plan.sessionId
     && pid(started.mainPid) && generation(started.mainGeneration)
-    && sha(started.stockExeSHA256) && sha(started.stockAppAsarSHA256)
+    && isTrackedOwnerRuntime(plan,started)
     && window.schema==='tracked-owner-window-dispatched/1' && window.persistenceVerified===false
     && window.launchSHA256===launchSHA256 && window.sessionId===plan.sessionId
     && same(window.retainedMutationLock,lock) && same(window.retainedDialogLock,dialogLock)

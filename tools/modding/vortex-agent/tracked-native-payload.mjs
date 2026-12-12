@@ -24,7 +24,7 @@ const limits = Object.freeze({archive: 4 * 1024 ** 3, unpacked: 8 * 1024 ** 3, e
 const hash = data => createHash('sha256').update(data).digest('hex');
 const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const require = (condition, code) => { if (!condition) throw Error(code); };
-const reserved = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i;
+const reserved = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9Â¹Â²Â³]|lpt[1-9Â¹Â²Â³]) *(?:\.|$)/i;
 const stamp = stat => [stat.dev,stat.ino,stat.nlink,stat.size,stat.birthtimeNs,stat.mtimeNs,stat.ctimeNs].join(':');
 const bytes = (value, limit) => {
   require(typeof value === 'string' && /^(?:0|[1-9][0-9]*)$/.test(value)
@@ -134,15 +134,24 @@ async function ordinary(file) {
   return info;
 }
 
-async function prepareDecoder(cwd) {
+// 2.12 re-signed the same 26.00 image. Only the ZIP path was qualified.
+const zipDecoder212 = '9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9';
+export function admittedTrackedDecoder(format, exeSHA256, dllSHA256) {
+  return dllSHA256 === binaryPins['7z.dll'] && formats.has(format)
+    && (exeSHA256 === binaryPins['7z.exe'] || (format === 'zip' && exeSHA256 === zipDecoder212));
+}
+
+async function prepareDecoder(cwd, format) {
   require(process.platform === 'win32' && process.arch === 'x64', 'TRACKED_PAYLOAD_DECODER_UNAVAILABLE');
   const files = [];
-  for (const [name,digest] of Object.entries(binaryPins)) {
+  for (const name of Object.keys(binaryPins)) {
     const source = path.resolve(stock,name), target = path.join(cwd,name);
     const before = await ordinary(source);
     require(before.size <= 16n * 1024n ** 2n, 'TRACKED_PAYLOAD_DECODER_CHANGED');
     const data = await fs.readFile(source);
-    require(hash(data) === digest && stamp(await ordinary(source)) === stamp(before),
+    const digest = hash(data);
+    require((name === '7z.exe' ? admittedTrackedDecoder(format,digest,binaryPins['7z.dll'])
+      : admittedTrackedDecoder(format,files[0].digest,digest)) && stamp(await ordinary(source)) === stamp(before),
       'TRACKED_PAYLOAD_DECODER_CHANGED');
     await fs.writeFile(target,data,{flag:'wx'});
     files.push({target,digest,stamp:stamp(await ordinary(target))});
@@ -154,7 +163,7 @@ async function prepareDecoder(cwd) {
         && stamp(await ordinary(file.target)) === file.stamp, 'TRACKED_PAYLOAD_DECODER_CHANGED');
     }
   };
-  return {exe:files[0].target,verify};
+  return {exe:files[0].target,decoderSHA256:files[0].digest,verify};
 }
 
 async function copyOriginal(source, target, expected, format) {
@@ -253,7 +262,7 @@ async function inspectPayload(source, expected, reviewedEntries, consume) {
   try {
     const originalStamp=await copyOriginal(source,archive,expected,format);
     const copyStamp=stamp(await ordinary(archive));
-    const {exe,verify}=await prepareDecoder(cwd);
+    const {exe,verify,decoderSHA256}=await prepareDecoder(cwd,expected.format);
     await verify();
     const {stdout,stderr}=await exec(exe,['l','-slt','-sccUTF-8','-bd','-pNexusTrackedPayloadNoPassword','--',archive],
       {cwd,windowsHide:true,maxBuffer:limits.listing,timeout:limits.milliseconds,encoding:'buffer'})
@@ -286,7 +295,7 @@ async function inspectPayload(source, expected, reviewedEntries, consume) {
     require(stamp(await ordinary(source)) === originalStamp && stamp(await ordinary(archive)) === copyStamp,
       'TRACKED_PAYLOAD_ORIGINAL_CHANGED');
     const proof={archiveSHA256:expected.sha256,format:expected.format,archivePayloadVerified:true,
-      decoderSHA256:binaryPins['7z.exe'],total:manifest.total,
+      decoderSHA256,total:manifest.total,
       files:manifest.files.sort((left,right)=>left.path < right.path ? -1 : Number(left.path > right.path)),
       memberNamesSource:'stock-decoder-projection',nativeInstallVerified:false};
     if (consume) return await consume({proof,sourceRoot:cwd,files:memberFiles});

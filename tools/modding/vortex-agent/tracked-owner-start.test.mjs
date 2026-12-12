@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { observeTrackedStartupHost,parseTrackedStartupCensus,readTrackedStartupProcesses,
+import { isTrackedOwnerCandidate,isTrackedOwnerRuntime,observeTrackedStartupHost,parseTrackedStartupCensus,readTrackedStartupProcesses,
   trackedOwnerHostEnv,validateTrackedOwnerClose } from './tracked-owner-start.mjs';
 
 const hash=value=>value.repeat(64);
@@ -293,4 +296,46 @@ test('Windows census script refuses changed metadata under the same process gene
       throw Object.assign(Error('Incomplete native metadata'),{status:result.status,signal:result.signal});
     }}),/Incomplete native metadata/);
     assert.equal(runs,1);
+  });
+
+test('tracked runtime binds the launch type and stock generation independently of the approved plan',()=>{
+  const stock={stockExeSHA256:'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae',
+    stockAppAsarSHA256:'3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a'};
+  const plan={appVersion:'2.12.0',schema:'tracked-owner-launch/1',exeSHA256:stock.stockExeSHA256,
+    appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a',rows:[{format:'zip'},{format:'zip'}]};
+  assert.equal(isTrackedOwnerRuntime(plan,stock),true);
+  assert.equal(isTrackedOwnerRuntime(plan),false);
+  for(const delta of [
+    {appVersion:'2.11.0'}, {appVersion:'2.12.1'}, {schema:'tracked-owner-patched-launch/1'},
+    {exeSHA256:hash('e')}, {appAsarSHA256:stock.stockAppAsarSHA256}, {appAsarSHA256:hash('c')},
+    {patchedPayloadFile:'PATCHED-PAYLOAD.json'}, {patchedPayloadSHA256:hash('e')},
+    {rows:[]}, {rows:[{format:'zip'},{format:'rar'}]}, {rows:[{format:'zip',collectionInstallSpec:{}}]},
+  ]) assert.equal(isTrackedOwnerCandidate({...plan,...delta}),false);
+  for(const key of Object.keys(stock))
+    assert.equal(isTrackedOwnerRuntime(plan,{...stock,[key]:hash('a')}),false);
+});
+
+test('2.12 dispatch rejects a mixed host or patched launch before package custody',
+  {skip:process.platform!=='win32'},async t=>{
+    const {stageTrackedOwnerWindow}=await import('./tracked-owner-window.mjs');
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),'tracked-owner-window-'));
+    t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const file=path.join(root,'launch.json');
+    const plan={
+      appVersion:'2.12.0',schema:'tracked-owner-launch/1',approved:true,exclusiveWindow:true,
+      gameId:'cyberpunk2077',profileId:'fixture',deploymentPending:false,deadline:Date.now()+60000,
+      exe:path.join(root,'Vortex.exe'),python:path.join(root,'python.exe'),
+      exeSHA256:'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae',
+      appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a',rows:[{format:'zip',selection:{profileId:'fixture',nexusFileId:73}}],
+    };
+    async function check(delta,patched=false){
+      const bytes=JSON.stringify({...plan,...delta});
+      await fs.writeFile(file,bytes);
+      await stageTrackedOwnerWindow(file,createHash('sha256').update(bytes).digest('hex'),hash('a'),{patched});
+    }
+    await assert.rejects(check({appAsarSHA256:hash('e')}),/TRACKED_WINDOW_NOT_APPROVED/);
+    await assert.rejects(check({schema:'tracked-owner-patched-launch/1'},true),/TRACKED_WINDOW_NOT_APPROVED/);
+    // A valid candidate reaches the separate path guard. No real paths or launch capability are supplied.
+    await assert.rejects(check({}),/TRACKED_WINDOW_PATHS/);
+    assert.deepEqual(await fs.readdir(root),['launch.json']);
   });

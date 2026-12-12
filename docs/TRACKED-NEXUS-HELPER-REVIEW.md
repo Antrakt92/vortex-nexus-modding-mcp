@@ -559,3 +559,32 @@ or an indeterminate response never authorizes another copy or an automatic
 directory removal. Qualification needs independent observation after a
 normal restart to verify that both records survive persistence. A successful
 transition does not by itself prove persistence.
+
+## Vortex 2.12.0 plain ZIP qualification
+
+The separate renderer copy supports reviewed original ZIPs under
+`tracked-owner-launch/1`. The installed application stays intact. The
+readiness tool is read-only. This route does not enable generic installation,
+patched collections, RAR, 7z or upgrades to other host versions.
+
+The controller verifies the stock EXE and ASAR, the candidate ASAR and the
+launch schema before dispatch and again when checking the return to stock.
+The ZIP decoder has a new signature. Both its executable and its companion DLL
+must match the reviewed pair. The receipt records the executable actually used.
+
+Set `VORTEX_212_SOURCE_REPO` to a pristine checkout containing the commit in
+`native-patches/vortex-2.12.0/tracked-owner-plain.json` and run
+`node --test tracked-owner-212.test.mjs` from the agent directory. The test
+checks both original sources, exact hunk positions, patched outputs and
+renderer module hashes. An isolated two-archive run verified 88 files and
+both disabled registrations after a normal restart with prior providers
+enabled in two test profiles. The fixture uses a separate bootstrap.
+
+For an authorized window, capture a fresh preflight with
+`tracked-owner-preflight.mjs PACKAGES PROFILE --include-baseline`. Require
+the reviewed close binding, run `tracked-owner-start.mjs --apply`, then
+`tracked-owner-window.mjs --apply` with the observed start digest. After
+staging and close readiness checks, use a new reverse close binding with
+`tracked-owner-start.mjs --restore-stock`. Compare persisted records, files,
+flags, existing rules and deployment against the baseline. Each phase needs
+its own evidence. Reconcile any uncertain result before proceeding.

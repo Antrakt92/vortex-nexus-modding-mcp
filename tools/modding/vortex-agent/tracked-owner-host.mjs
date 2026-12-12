@@ -62,13 +62,21 @@ export function assertTrackedOwnerHostQuiet(state, profileId, expectedPending = 
   'TRACKED_HOST_BUSY_OR_PROFILE_CHANGED');
 }
 
+export function supportsTrackedOwnerHostPlan(plan) {
+  return plan?.appVersion==='2.11.0' || (plan?.appVersion==='2.12.0'
+    && plan.schema==='tracked-owner-launch/1'
+    && !Object.hasOwn(plan,'patchedPayloadFile') && !Object.hasOwn(plan,'patchedPayloadSHA256')
+    && Array.isArray(plan.rows) && plan.rows.length>0 && plan.rows.length<=8
+    && plan.rows.every(row=>row?.format==='zip' && !Object.hasOwn(row,'collectionInstallSpec')));
+}
+
 async function runHost({launchFile,launchSHA256,actual,getState,register,readback},schema,bind) {
   require(hash(launchSHA256)&&assertNativePath(launchFile,false).size<=2n*1024n*1024n,'TRACKED_HOST_LAUNCH_PLAN');
   const bytes=fs.readFileSync(launchFile);
   require(digest(bytes)===launchSHA256,'TRACKED_HOST_LAUNCH_PLAN_CHANGED');
   const plan=JSON.parse(bytes);
   require(plan?.schema===schema && plan.approved === true && plan.gameId==='cyberpunk2077'
-    && plan.appVersion==='2.11.0' && Array.isArray(plan.rows) && plan.rows.length>0 && plan.rows.length<=8
+    && supportsTrackedOwnerHostPlan(plan) && Array.isArray(plan.rows) && plan.rows.length>0 && plan.rows.length<=8
     && hash(plan.deploymentManifestSHA256),
   'TRACKED_HOST_LAUNCH_PLAN');
   const root=path.dirname(launchFile);

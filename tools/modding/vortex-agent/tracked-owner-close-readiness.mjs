@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { isTrackedOwnerCandidate, isTrackedOwnerRuntime } from './tracked-owner-start.mjs';
 
 const need=(value,code)=>{if(!value)throw Error(code);};
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
@@ -123,9 +124,9 @@ export async function inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,re
     && review.nativeCloseApproved===true && review.restartOnly===true && review.exclusiveWindowConfirmed===true
     && review.updaterUpgradeAuthorized===false && review.trackedOwnerRole==='candidate-to-stock'
     && samePath(review.trackedOwnerLedger,root) && samePath(review.runtimeWorkspace,plan.runtimeWorkspace)
-    && ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
+    && isTrackedOwnerCandidate(plan)
     && plan.approved===true && plan.exclusiveWindow===true
-    && plan.appVersion==='2.11.0' && plan.gameId==='cyberpunk2077'
+    && plan.gameId==='cyberpunk2077'
     && canonical(plan.runtimeWorkspace) && canonical(plan.stage)
     && typeof plan.sessionId==='string' && /^[a-f0-9]{32}$/.test(plan.sessionId) && plan.sessionId===review.trackedOwnerSessionId
     && Number.isFinite(Date.parse(review.issuedAtUTC)) && Date.parse(review.issuedAtUTC)<=now
@@ -142,7 +143,7 @@ export async function inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,re
   const bound=value=>value.sessionId===plan.sessionId && value.launchSHA256===review.trackedOwnerLaunchSHA256;
   const positivePid=value=>Number.isSafeInteger(value) && value>0 && value<=0xffffffff;
   const nativeGeneration=value=>typeof value==='string' && /^[1-9][0-9]{16,18}$/.test(value);
-  need(bound(start) && bound(intent) && bound(window)
+  need(isTrackedOwnerRuntime(plan,start) && bound(start) && bound(intent) && bound(window)
     && intent.schema==='tracked-owner-window-intent/1' && intent.startSHA256===review.trackedOwnerStartSHA256
     && window.schema==='tracked-owner-window-dispatched/1' && window.persistenceVerified===false
     && Array.isArray(window.results) && window.results.length===plan.rows.length
