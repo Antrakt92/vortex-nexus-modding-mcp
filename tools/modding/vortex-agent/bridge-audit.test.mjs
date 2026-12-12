@@ -305,16 +305,16 @@ test('cancelling a composed read drops its response and stops further probes onl
   assert.deepEqual(calls, ['health', 'health', 'health']);
 });
 
-test('cancelling download-retirement readiness settles while the read transport is still pending', {timeout: 2000}, async () => {
+async function cancelPendingReadiness(tool) {
   const entered=deferred(), release=deferred();
   const handle=handler(async (_method,{name})=>{
     if(name==='health')return reply({protocol:'vortex-agent/1',...context});
-    assert.equal(name,'read_download_retirement_readiness');
+    assert.equal(name,tool);
     entered.resolve();
     return release.promise;
   });
   await handle({jsonrpc:'2.0',id:'init',method:'initialize'});
-  const pending=handle({jsonrpc:'2.0',id:'readiness',method:'tools/call',params:{name:'read_download_retirement_readiness'}});
+  const pending=handle({jsonrpc:'2.0',id:'readiness',method:'tools/call',params:{name:tool}});
   await entered.promise;
   try {
     await handle({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:'readiness'}});
@@ -322,7 +322,11 @@ test('cancelling download-retirement readiness settles while the read transport 
     const observed=await Promise.race([pending,new Promise(resolve=>setImmediate(resolve,sentinel))]);
     assert.equal(observed,undefined);
   } finally {release.resolve(reply({ready:true})); await pending;}
-});
+}
+for (const tool of ['read_download_retirement_readiness', 'read_tracked_nexus_install_readiness']) {
+  test('cancelling ' + tool + ' settles while the read transport is still pending', {timeout: 2000},
+    () => cancelPendingReadiness(tool));
+}
 
 test('cancellation settles a direct Vortex read before the transport responds', async t => {
   const entered = deferred(), release = deferred(), finished = deferred();

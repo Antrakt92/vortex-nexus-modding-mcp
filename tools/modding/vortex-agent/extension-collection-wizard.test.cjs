@@ -19,6 +19,10 @@ function fixture() {
   const selectors = {}, util = {}, api = {};
   let operationsOptions;
   const operations = {advance_collection_update_prompt:async args=>{calls.push(['prompt',args]);return {operation:'advance_collection_update_prompt',...args};},respond_collection_dialog:async args=>{calls.push(['respond',args]);return {operation:'respond_collection_dialog',...args};},
+    read_tracked_nexus_install_readiness: async (args, signal) => {
+      calls.push(['trackedZip', args, signal]);
+      return { nativeInstallSupported: false, effectsAllowed: false };
+    },
     respond_private_collection_dialog:async args=>{calls.push(['respondPrivate',args]);return {operation:'respond_private_collection_dialog',...args};},
     advance_collection_wizard: async args => {calls.push(['advance', args]); return {operation:'advance_collection_wizard', ...args};}};
   const modules = {
@@ -67,6 +71,25 @@ test('wizard controller exists before listener and is reused by operation regist
   assert.equal(f.options().wizard, f.controllers.get(f.api));
   const other={}; const server={registerTool(){}}; f.extension.register(server,other);
   assert.notEqual(f.options().wizard, f.controllers.get(f.api));
+});
+
+test('tracked ZIP readiness keeps the full original context and no mutation authority', async () => {
+  const f = fixture();
+  f.extension.register(f.server, f.api);
+  const tool = f.tools.get('read_tracked_nexus_install_readiness');
+  const schema = tool.config.inputSchema;
+  assert.equal(schema.kind, 'strictObject');
+  assert.deepEqual(Object.keys(schema.value).sort(),
+    ['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds',
+      'downloadId','nexusModId','nexusFileId','size','sha256'].sort());
+  assert.equal(schema.value.size.constraints.max, 64 * 1024 ** 2);
+  assert.equal(tool.config.annotations.readOnlyHint, true);
+  assert.equal(tool.config.annotations.destructiveHint, false);
+  const signal = new AbortController().signal;
+  const args = { downloadId: 'original' };
+  const reply = await tool.handler(args, { signal });
+  assert.deepEqual(JSON.parse(reply.content[0].text), {nativeInstallSupported:false,effectsAllowed:false});
+  assert.deepEqual(f.calls.at(-1), ['trackedZip', args, signal]);
 });
 
 test('read wizard is strict no-argument inspection routed to cached readiness', async () => {

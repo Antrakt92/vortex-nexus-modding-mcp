@@ -8,7 +8,8 @@ const { performance } = require('node:perf_hooks');
 const { safe } = require('./serialization.cjs');
 const downloads = require('./download-identity.cjs');
 const receipts = require('./receipts.cjs');
-const { installLocalArchive } = require('./local-archive-install.cjs');
+const { installLocalArchive, packageProof } = require('./local-archive-install.cjs');
+const { LIMITS: ZIP_LIMITS } = require('./own-zip.cjs');
 const { privateRootDownloadProjection } = require('./private-collection-activation.cjs');
 const { createInstallDiagnostics, validInstallDiagnostics } = require('./install-diagnostics.cjs');
 const liveInstallDiagnostics = new Map();
@@ -199,6 +200,7 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
       && /^[^ .<>:"/\\|?*\x00-\x1f][^<>:"/\\|?*\x00-\x1f]{0,192}\.(?:zip|7z|rar)$/i.test(pinned.localPath)
       && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$)/i.test(pinned.localPath),
     'TRACKED_ORIGINAL_ARCHIVE_NAME_UNSUPPORTED');
+    if (original.admitZip) insist(/\.zip$/i.test(pinned.localPath), 'TRACKED_NEXUS_ZIP_REQUIRED');
     original.filenameSHA256 = crypto.createHash('sha256').update(pinned.localPath).digest('hex');
   }
   const recordPin = JSON.stringify(pinned);
@@ -208,9 +210,17 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
   insist(path.dirname(normalized(real)) === normalized(root)
     && normalized(file) === normalized(real), 'DOWNLOAD_PATH_ESCAPE');
   verifyRecord();
+  let beforeAdmission;
+  if (original?.admitZip) {
+    beforeAdmission = fileStamp(await fs.lstat(real, { bigint: true }));
+    verifyRecord();
+    await original.admitZip();
+    verifyRecord();
+  }
   const handle = await fs.open(real, 'r');
   try {
     const before = await handle.stat({ bigint: true });
+    if (beforeAdmission) insist(fileStamp(before) === beforeAdmission, 'DOWNLOAD_ARCHIVE_CHANGED');
     insist(before.isFile() && before.size === BigInt(args.size), 'PACKAGE_PIN_MISMATCH');
     const stamp = fileStamp(before);
     if (original) {
@@ -249,6 +259,7 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
     };
     verify();
     insist(sha256 === args.sha256, 'PACKAGE_PIN_MISMATCH');
+    if (original) original.archivePath = file;
     return verify;
   } finally { await handle.close(); }
 }
@@ -318,6 +329,46 @@ async function exclusive(dir, fn) {
     if (!failed && cleanupError) throw new Error('MUTATION_LOCK_CLEANUP_PENDING_RECONCILE', { cause: cleanupError });
   }
 }
+function trackedProviders(state, args, record) {
+  const { mods, profiles } = state.persistent;
+  const valid = value => insist(value, 'TRACKED_NEXUS_INVENTORY_UNVERIFIED');
+  const bounded = value => insist(value, 'TRACKED_NEXUS_INVENTORY_LIMIT');
+  valid(isRecord(mods) && Object.hasOwn(mods, args.gameId) && isRecord(mods[args.gameId])
+    && isRecord(profiles));
+  const previous = [];
+  let total = 0, alreadyAssociated = record.installed !== undefined;
+  for (const [game, owners] of Object.entries(mods)) {
+    valid(isRecord(owners));
+    const ids = Object.keys(owners);
+    total += ids.length;
+    bounded(total <= 20000 && (game !== args.gameId || ids.length <= 10000));
+    for (const id of ids) {
+      const mod = owners[id];
+      valid(isRecord(mod));
+      if (mod.archiveId === args.downloadId) alreadyAssociated = true;
+      if (game !== args.gameId || mod.type === 'collection') continue;
+      // Vortex can enrich logical names before choosing a previous owner.
+      // A different local filename cannot rule out a same-page candidate.
+      if (downloads.positiveId(mod.attributes?.modId) === args.nexusModId
+        || downloads.positiveId(mod.attributes?.newestFileId) === args.nexusFileId) previous.push(id);
+    }
+  }
+  const allProfiles = Object.entries(profiles);
+  bounded(allProfiles.length <= 2000);
+  let otherProfilesUsingPrevious = 0;
+  for (const [id, profile] of allProfiles) {
+    valid(isRecord(profile) && typeof profile.gameId === 'string');
+    if (id === args.profileId || profile.gameId !== args.gameId) continue;
+    let active = false;
+    for (const owner of previous) {
+      const enabled = observedEnabled(profile.modState, owner);
+      insist(enabled !== null, 'ENABLED_FLAGS_UNVERIFIED');
+      if (enabled) active = true;
+    }
+    if (active) otherProfilesUsingPrevious++;
+  }
+  return { previousProviderCandidates: previous.length, otherProfilesUsingPrevious, alreadyAssociated };
+}
 function createOperations(api, actions, selectors, options = {}) {
   const dir = options.receipts || RECEIPTS;
   const sanitize = (value, kind) => safe(value, api, kind, options.credentials || []);
@@ -330,6 +381,24 @@ function createOperations(api, actions, selectors, options = {}) {
     checkContext();
   };
   const catalog = options.catalog;
+  async function trackedProof(args, signal, admitZip) {
+    insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
+    insist(args.gameId === 'cyberpunk2077'
+      && /^[A-Za-z0-9_-]{1,128}$/.test(args.downloadId || '')
+      && [args.nexusModId,args.nexusFileId,args.size].every(value => Number.isSafeInteger(value) && value > 0)
+      && args.size <= 16 * 1024 ** 3 && /^[a-f0-9]{64}$/.test(args.sha256 || ''),
+    'TRACKED_ORIGINAL_INVALID_TARGET');
+    assertContext(api, selectors, args, () => {});
+    const original = {nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,signal,admitZip,
+      md5Hasher:crypto.createHash('md5')};
+    const verify = await archive(api,args,args.downloadId,selectors,catalog,false,original);
+    const recheck = () => {
+      assertContext(api, selectors, args, () => {});
+      verify();
+      insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
+    };
+    return { original, recheck };
+  }
   // The facade captures this request's guard; its controller/observations are
   // retained per native API + receipts path inside native-dialog-operations.
   let nativeDialogs;
@@ -649,20 +718,8 @@ function createOperations(api, actions, selectors, options = {}) {
       return { deploymentPromiseResolved: true };
     }),
     read_tracked_nexus_original: async (args, signal) => {
-      insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
-      insist(args.gameId === 'cyberpunk2077'
-        && /^[A-Za-z0-9_-]{1,128}$/.test(args.downloadId || '')
-        && [args.nexusModId,args.nexusFileId,args.size].every(value => Number.isSafeInteger(value) && value > 0)
-        && args.size <= 16 * 1024 ** 3 && /^[a-f0-9]{64}$/.test(args.sha256 || ''),
-      'TRACKED_ORIGINAL_INVALID_TARGET');
-      const checkReadContext = () => assertContext(api, selectors, args, () => {});
-      checkReadContext();
-      const original = {nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,signal,
-        md5Hasher:crypto.createHash('md5')};
-      const verify = await archive(api,args,args.downloadId,selectors,catalog,false,original);
-      checkReadContext();
-      verify();
-      insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
+      const { original, recheck } = await trackedProof(args, signal);
+      recheck();
       return {gameId:args.gameId,profileId:args.profileId,downloadId:args.downloadId,
         nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,size:args.size,sha256:args.sha256,
         format:original.format,md5:original.md5,trackedMD5Verified:original.trackedMD5Verified,
@@ -670,6 +727,36 @@ function createOperations(api, actions, selectors, options = {}) {
         archiveFilenameSHA256:original.filenameSHA256,
         archiveSha256Verified:true,archivePayloadVerified:false,nativeEffects:false,
         installSupported:false};
+    },
+    read_tracked_nexus_install_readiness: async (args, signal) => {
+      insist(typeof options.admitLocalInstallHost === 'function', 'TRACKED_NEXUS_HOST_PROOF_REQUIRED');
+      insist(args.size <= ZIP_LIMITS.archiveBytes, 'TRACKED_NEXUS_ZIP_LIMIT');
+      const record = api.getState().persistent?.downloads?.files?.[args.downloadId];
+      insist(isRecord(record), 'TRACKED_NEXUS_DOWNLOAD_CHANGED');
+      const current = () => {
+        const state = api.getState();
+        insist(state.persistent?.downloads?.files?.[args.downloadId] === record, 'TRACKED_NEXUS_DOWNLOAD_CHANGED');
+        return state;
+      };
+      const { original, recheck } = await trackedProof(args, signal, async () => {
+        current();
+        await options.admitLocalInstallHost();
+        current();
+        assertContext(api, selectors, args, () => {});
+        insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
+      });
+      recheck();
+      current();
+      const pkg = packageProof({ archivePath: original.archivePath, size: args.size, sha256: args.sha256 });
+      try {
+        const providers = trackedProviders(current(), args, record);
+        pkg.verify();
+        recheck();
+        current();
+        return { archiveSha256Verified: true, archiveCRCVerified: pkg.crcVerified,
+          payloadFilesVerified: pkg.payloadFiles, ...providers, stockHostVerified: true,
+          nativeInstallSupported: false, effectsAllowed: false };
+      } finally { pkg.close(); }
     },
     download_nexus: args => mutate('download_nexus', args, async (effect, beforeCompletion) => {
       const before = flags(args);

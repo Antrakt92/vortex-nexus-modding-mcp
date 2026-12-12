@@ -124,6 +124,168 @@ function fixture(t, options = {}) {
     counts: () => ({ effectCount, checkCount, hostChecks, replacementReached }) };
 }
 
+function trackedFixture(t, onAdmission) {
+  const f = fixture(t);
+  const { gamePath, stagingPath, downloadPath, size, sha256 } = f.args;
+  const filename = 'Tracked Nearby fixture.zip';
+  const file = path.join(downloadPath, filename);
+  fs.copyFileSync(f.args.archivePath, file);
+  const args = { gameId: G, profileId: P, gamePath, stagingPath, downloadPath, size, sha256,
+    filesystemIds: Object.fromEntries(Object.entries({ gamePath, stagingPath, downloadPath })
+      .map(([key, directory]) => [key, guard.identity(directory)])),
+    downloadId: 'original-id', nexusModId: 34650, nexusFileId: 185286 };
+  f.state.settings = { gameMode: { discovered: { [G]: { path: gamePath } } } };
+  const record = { state: 'finished', localPath: filename, game: [G], size,
+    modInfo: { source: 'nexus', nexus: { ids: { gameId: G, modId: 34650, fileId: 185286 } } } };
+  f.state.persistent.downloads.files[args.downloadId] = record;
+  f.state.persistent.mods[G].previous.attributes = { modId: 34650, fileId: 172143 };
+  f.state.persistent.profiles[P].modState.previous.enabled = false;
+  f.state.persistent.profiles.other.modState.previous.enabled = true;
+  const selectors = { activeGameId: () => G, activeProfileId: () => P,
+    installPathForGame: () => stagingPath, downloadPathForGame: () => downloadPath };
+  const ops = guard.createOperations(f.api, {}, selectors, {
+    admitLocalInstallHost: async () => onAdmission?.(record, f.state, file),
+  });
+  return { ...f, ops, args, record, file, selectors };
+}
+
+test('tracked Nexus ZIP read counts other profiles without dispatch or state changes', async t => {
+  const f = trackedFixture(t);
+  const before = structuredClone(f.state);
+  const result = await f.ops.read_tracked_nexus_install_readiness(f.args);
+  assert.deepEqual(guard.safe(result, f.api, 'read_tracked_nexus_install_readiness'), {
+    archiveSha256Verified: true, archiveCRCVerified: true, payloadFilesVerified: 1,
+    previousProviderCandidates: 1, otherProfilesUsingPrevious: 1, alreadyAssociated: false,
+    stockHostVerified: true, nativeInstallSupported: false, effectsAllowed: false });
+  assert.deepEqual(f.state, before);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked Nexus ZIP read retains the original download and host checks', async t => {
+  const f = trackedFixture(t);
+  const read = f.ops.read_tracked_nexus_install_readiness;
+  await assert.rejects(read({ ...f.args, nexusFileId: 185285 }), /TRACKED_ORIGINAL_IDENTITY_MISMATCH/);
+  await assert.rejects(read({ ...f.args, sha256: '0'.repeat(64) }), /PACKAGE_PIN_MISMATCH/);
+  await assert.rejects(read(f.args, AbortSignal.abort()), /TRACKED_ORIGINAL_READ_CANCELLED/);
+  await assert.rejects(read({ ...f.args, size: 64 * 1024 ** 2 + 1 }), /TRACKED_NEXUS_ZIP_LIMIT/);
+  const missing = guard.createOperations(f.api, {}, f.selectors);
+  await assert.rejects(missing.read_tracked_nexus_install_readiness(f.args), /TRACKED_NEXUS_HOST_PROOF_REQUIRED/);
+  f.record.modInfo.ids = { fileId: 1 };
+  await assert.rejects(read(f.args), /TRACKED_ORIGINAL_IDENTITY_MISMATCH/);
+  delete f.record.modInfo.ids;
+  f.record.fileMD5 = '0'.repeat(32);
+  await assert.rejects(read(f.args), /TRACKED_ORIGINAL_MD5_MISMATCH/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked Nexus ZIP read rejects drift during host admission', async t => {
+  for (const [change, error] of [
+    [record => { record.localPath = 'other.zip'; }, /DOWNLOAD_RECORD_CHANGED|TRACKED_NEXUS_DOWNLOAD_CHANGED/],
+    [(_, state) => { state.settings.profiles = { nextProfileId: 'other' }; }, /PROFILE_TRANSITION_PENDING/],
+    [(_, state) => { state.persistent.downloads.files['original-id'] = structuredClone(state.persistent.downloads.files['original-id']); },
+      /TRACKED_NEXUS_DOWNLOAD_CHANGED/],
+    [(_, _state, file) => fs.writeFileSync(file, 'changed'), /DOWNLOAD_ARCHIVE_CHANGED/],
+    [() => { throw Error('LOCAL_INSTALL_HOST_UNREVIEWED_VERSION'); }, /LOCAL_INSTALL_HOST_UNREVIEWED_VERSION/],
+  ]) {
+    const f = trackedFixture(t, change);
+    await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), error);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('tracked Nexus ZIP read rejects matching hashes with an incorrect CRC', async t => {
+  const f = trackedFixture(t);
+  const broken = fs.readFileSync(f.file);
+  const central = broken.indexOf(Buffer.from('504b0102', 'hex'));
+  broken[14] ^= 1;
+  broken[central + 16] ^= 1;
+  fs.writeFileSync(f.file, broken);
+  const args = { ...f.args, sha256: sha(broken) };
+  assert.equal((await f.ops.read_tracked_nexus_original(args)).archivePayloadVerified, false);
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(args), /OWN_BINDER_ZIP_CONTENT_INVALID/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked Nexus readiness refuses non-ZIP originals and payloads outside the local scope', async t => {
+  const f = trackedFixture(t);
+  const bytes = zip('unrelated/file.txt');
+  fs.writeFileSync(f.file, bytes);
+  f.record.size = bytes.length;
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness({ ...f.args, size: bytes.length, sha256: sha(bytes) }),
+    /LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED/);
+  const nonZip = Buffer.from('377abcaf271c0000', 'hex');
+  f.record.localPath = 'fixture.7z';
+  fs.writeFileSync(path.join(f.args.downloadPath, f.record.localPath), nonZip);
+  f.record.size = nonZip.length;
+  const args = { ...f.args, size: nonZip.length, sha256: sha(nonZip) };
+  assert.equal((await f.ops.read_tracked_nexus_original(args)).format, '7z');
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(args), /TRACKED_NEXUS_ZIP_REQUIRED/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked readiness excludes non-ZIPs before file access and admits the host before payload reads', async t => {
+  const f = trackedFixture(t, () => { throw Error('HOST_DENIED'); });
+  f.record.localPath = 'absent.7z';
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), /TRACKED_NEXUS_ZIP_REQUIRED/);
+  f.record.localPath = path.basename(f.file);
+  const bytes = fs.readFileSync(f.file);
+  bytes[0] = 0;
+  fs.writeFileSync(f.file, bytes);
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), /HOST_DENIED/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked readiness distinguishes a missing game inventory from an empty one', async t => {
+  const f = trackedFixture(t);
+  delete f.state.persistent.mods[G];
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), /TRACKED_NEXUS_INVENTORY_UNVERIFIED/);
+  f.state.persistent.mods[G] = {};
+  const result = await f.ops.read_tracked_nexus_install_readiness(f.args);
+  assert.equal(result.previousProviderCandidates, 0);
+  assert.equal(result.effectsAllowed, false);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked Nexus ZIP read fails closed on missing or oversized inventories', async t => {
+  const f = trackedFixture(t);
+  const { persistent } = f.state;
+  for (let i = 0; i < 1999; i++) persistent.profiles['fixture' + i] = { gameId: G };
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), /TRACKED_NEXUS_INVENTORY_LIMIT/);
+  delete persistent.mods;
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), /TRACKED_NEXUS_INVENTORY_UNVERIFIED/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked Nexus ZIP read counts a profile once and refuses ambiguous enabled flags', async t => {
+  const f = trackedFixture(t);
+  const { mods, profiles } = f.state.persistent;
+  mods[G].other = { attributes: { newestFileId: String(f.args.nexusFileId) } };
+  mods[G].collection = { type: 'collection', attributes: { modId: f.args.nexusModId } };
+  profiles.other.modState.other = { enabled: true };
+  profiles[P].modState.previous.enabled = true;
+  const result = await f.ops.read_tracked_nexus_install_readiness(f.args);
+  assert.equal(result.previousProviderCandidates, 2);
+  assert.equal(result.otherProfilesUsingPrevious, 1);
+  profiles.other.modState.previous.enabled = 'false';
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), /ENABLED_FLAGS_UNVERIFIED/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked Nexus ZIP read never grants installation even without a prior provider', async t => {
+  const f = trackedFixture(t);
+  delete f.state.persistent.mods[G].previous.attributes;
+  f.state.persistent.mods.othergame.separate.archiveId = f.args.downloadId;
+  const result = await f.ops.read_tracked_nexus_install_readiness(f.args);
+  assert.equal(result.previousProviderCandidates, 0);
+  assert.equal(result.otherProfilesUsingPrevious, 0);
+  assert.equal(result.alreadyAssociated, true);
+  assert.equal(result.nativeInstallSupported, false);
+  assert.equal(result.effectsAllowed, false);
+  f.record.localPath = '../different.zip';
+  await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), /TRACKED_ORIGINAL_ARCHIVE_NAME_UNSUPPORTED/);
+  assert.deepEqual(f.calls, []);
+});
+
 test('completion accepts only the exact stock local download installation link', async t => {
   const link = {gameId: G, modId: ID};
   const accepted = fixture(t, {installedLink: link});

@@ -164,13 +164,18 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_private_collection_dialog', 'respond_private_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
-      'read_mod_record_fingerprints',
+      'read_mod_record_fingerprints', 'read_tracked_nexus_install_readiness',
       'read_private_collection_install_specs',
       'rebind_private_collection_ordering',
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
     const originalTool = list.tools.find(tool => tool.name === 'read_tracked_nexus_original');
+    const readiness = list.tools.find(tool => tool.name === 'read_tracked_nexus_install_readiness');
+    assert.equal(readiness.annotations.readOnlyHint, true);
+    assert.equal(readiness.annotations.destructiveHint, false);
+    assert.deepEqual(readiness.inputSchema.required, originalTool.inputSchema.required);
+    assert.equal(readiness.inputSchema.properties.size.maximum, 64 * 1024 ** 2);
     assert.equal(originalTool.annotations.readOnlyHint, true);
     assert.deepEqual(originalTool.inputSchema.required.sort(), ['gameId','profileId','gamePath','stagingPath','downloadPath',
       'filesystemIds','downloadId','nexusModId','nexusFileId','size','sha256'].sort());

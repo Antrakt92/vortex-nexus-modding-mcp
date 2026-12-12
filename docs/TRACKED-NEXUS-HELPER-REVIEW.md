@@ -314,6 +314,31 @@ has an MD5. Header recognition is archive identity evidence. Payload contents,
 CRC, encryption and installer behavior require separate verification.
 `archivePayloadVerified`, `installSupported` and `nativeEffects` are false.
 
+## Resident ZIP and previous-provider preflight
+
+For an authorized payload inspection, `read_tracked_nexus_install_readiness`
+takes the same active game, profile, path and filesystem pins, download ID,
+Nexus mod and file IDs, size and SHA-256 as `read_tracked_nexus_original`.
+Use it only where the project's source and archive rules permit inspection.
+It requires an admitted stock host and a finished, ordinary Cyberpunk ZIP
+within the [local ZIP limits](STOCK-LOCAL-INSTALL.md), including the 64 MiB
+archive cap. It verifies the original download, member CRCs and payload paths
+without extracting files. Unsupported inputs fail the check.
+
+`alreadyAssociated` covers the download's installation link and archive
+references across games. `previousProviderCandidates` counts non-collection
+owners for this game with a matching Nexus page or newest file ID. Vortex can
+enrich logical names before choosing a previous owner, so a different local
+filename does not rule out a match. `otherProfilesUsingPrevious` counts each
+other profile of this game with at least one such owner enabled.
+
+The read leaves the original download linked to its Nexus IDs and always
+returns `nativeInstallSupported: false` and `effectsAllowed: false` on success.
+Zero candidates cannot predict native selection or authorize an install.
+Stock Vortex can choose replacement automatically with a single profile or
+a remembered choice. `allowAutoEnable: false` does not control that decision.
+Keep the independent decoder and side-by-side qualification gates below.
+
 ## Side-by-side qualification plan for Vortex 2.11.0
 
 1. Bind each exact original with the resident proof. Independently validate the
