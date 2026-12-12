@@ -36,7 +36,7 @@
     },
     {
       "path": "AGENTS.md",
-      "sha256_lf": "0bff7b3ce9ecfc0990362ea77bdbd06d84ac913da787e24ee2e9fa6d02e75b22"
+      "sha256_lf": "da9fb9dc9c5e2096d9c916d94056311f29ec739d0f767c1c38e1b967ac438d0b"
     },
     {
       "path": "CHANGELOG.md",
@@ -196,7 +196,7 @@
     },
     {
       "path": "docs/AGENT-WORKFLOW.md",
-      "sha256_lf": "960b2aa28016bf765c48e7496fb0933309512294867a388eab41aaf55e4000fa"
+      "sha256_lf": "c3b31eac0d9ae128e674145132bcf707c06f5faf4b1938d28890c263b9d3159d"
     },
     {
       "path": "docs/ARCHIVE-TEMP-CUSTODY.md",
@@ -232,7 +232,7 @@
     },
     {
       "path": "docs/CONFIGURATION.md",
-      "sha256_lf": "cbe5b086b14e7183fe52cbe050065e4cde3b7bb591b3c83a03d812050b1ba66e"
+      "sha256_lf": "3cd4c1c81aff084e032f12c145c76cec2894b65c8ea65e23a2ef41b55f6249d2"
     },
     {
       "path": "docs/DEPENDENCY-AUDIT.md",
@@ -612,7 +612,7 @@
     },
     {
       "path": "tools/modding/AGENT-TOOLS.md",
-      "sha256_lf": "c5f5fb18b3719558401b8eee29a95560f16c3e95bb560322f5018795bd02d0fd"
+      "sha256_lf": "851c77334eddd8639e0bb8115b63e07df14bb20ae5ee2c38f4aab78751bfcba9"
     },
     {
       "path": "tools/modding/decompile_pristine.py",

@@ -1,21 +1,27 @@
 # Tool routing
 
-Start with the repository's `AGENTS.md`, [restoration](../../docs/RESTORE.md)
-and [configuration](../../docs/CONFIGURATION.md). Tool availability does not
-authorize a publication, installation or other external effect.
+Read the [repository rules](../../AGENTS.md) and [agent workflow](../../docs/AGENT-WORKFLOW.md).
+Tool availability does not authorize publication, installation or other effects.
+Command paths below are relative to this directory.
 
 | Work | Entry point | Boundary |
 | --- | --- | --- |
-| Public Nexus metadata | `nexus-cli/nexusmods.ps1` | Check status/errors/pagination; partial JSON results may exit 0 |
-| Running Vortex inspection | `vortex-agent/session.mjs inspect` | Curated authenticated reads, no restart |
-| Reviewed enable/deploy queue | `vortex-agent/session.mjs plan FILE` | Offline by default; `--apply` is explicit and receipts must verify |
-| Nexus download-only acquisition | Existing adapter `download_nexus` | Exact file/context pins; no automatic installation |
-| New local/native installation | Separate reviewed workflow | Generic adapter installation remains refused |
-| Nexus release preparation/upload | `nexus-publish/publish.py` | Offline default; explicit publication and persistent uncertainty ledger |
+| Public Nexus metadata | [CLI wrapper](nexus-cli/README.md) `nexus-cli/nexusmods.ps1` | Check status, errors and pagination. Partial JSON results may exit 0. |
+| Running Vortex inspection | `inspect_session` or `node vortex-agent/session.mjs inspect` | Curated authenticated reads without a restart. |
+| Live plan checks | `preflight_mod_plan` | Checks context, request IDs and interlocks without creating a journal or reserving IDs. |
+| [Reviewed plans](../../docs/NO-RESTART-WORKFLOW.md) | `run_mod_plan` or `node vortex-agent/session.mjs plan FILE` | Validates offline by default. For authorized execution set `apply` to `true` or append `--apply`. Keep stable request IDs and verify receipts. |
+| Interrupted plan | `inspect_mod_plan` or `node vortex-agent/session.mjs plan-status FULL_PLAN_ID` | Use the original full plan ID. Existing journals provide historical evidence only. Never replay or resume them. |
+| Nexus downloads | `download_nexus` | Pin the exact file and context. Downloads do not install. |
+| [New own-local Cyberpunk ZIP](../../docs/STOCK-LOCAL-INSTALL.md) | `read_local_install_readiness` then `install_local_archive` | Pin the archive and context. Install disabled without replacement or automatic deploy. General `install_download` remains refused. |
+| [Cyberpunk collection wizard](../../docs/BACKGROUND-COLLECTION-WIZARD.md) | `diagnose_collection_install` for progress, `run_collection_wizard` for Install Now and Done | The wizard validates offline by default. Apply only with authorization. Preserve both original request IDs and verify deployment separately. |
+| Nexus release preparation or upload | `nexus-publish/publish.py` | Offline by default. Publication requires authorization and a persistent uncertainty ledger. |
 
-All paths above are relative to this directory. Runtime paths derive from the
-repository or explicit absolute environment overrides; no personal agent home
-or game directory is required. Credentials remain in local Windows stores.
+For [restoration](../../docs/RESTORE.md) or an existing installation, check the
+actual wrapper target and loaded extension separately from the source checkout.
+Follow [configuration](../../docs/CONFIGURATION.md) for `NEXUS_WORKSPACE` and
+`NEXUS_RUNTIME_WORKSPACE`. Check the latter before adapter builds, collection
+workflows and reuse review. Preserve the existing runtime workspace and its receipts. Credentials remain in local Windows stores.
+Source recovery requires no personal agent home or game directory.
 
 Native host, local package, deployment disk and gameplay checks establish
 different facts. Promise resolution or a unit test is not a gameplay result.

@@ -7,7 +7,7 @@ paths; the tooling rejects relative overrides.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXUS_WORKSPACE` | Repository root | Runtime files under `local-state` |
-| `NEXUS_RUNTIME_WORKSPACE` | Build workspace | Build-only override for the packaged adapter's credential/receipt workspace; use consistently for patch, compile and package |
+| `NEXUS_RUNTIME_WORKSPACE` | Resolved workspace | Selects the packaged adapter's credential and receipt workspace. Also selects the workspace for collection workflows and reuse review. |
 | `NEXUS_CONTEXT_ROOT` | `<workspace>/local-state/upstream-sources` | Pinned external source checkouts |
 | `NEXUS_UPLOAD_ACTION_ROOT` | `<context-root>/nexus-upload-action` | Explicit verified uploader checkout |
 | `NEXUS_STATE_DIR` | `<workspace>/local-state/nexus-publish-setup` | Persistent publication attempts, locks and receipts |
@@ -24,6 +24,12 @@ The recovery helper uses `--workspace` or `NEXUS_WORKSPACE` for source recovery;
 its `sources` command restores into that workspace's default upstream directory.
 Use `NEXUS_CONTEXT_ROOT` when an already verified checkout is intentionally
 elsewhere. Do not point it at a modified checkout to bypass source verification.
+
+Before using `collection-workflow.mjs` or `prepare-reuse-review.mjs`, check
+both workspace variables in the current process. These tools prefer
+`NEXUS_RUNTIME_WORKSPACE` over the workspace resolved from `NEXUS_WORKSPACE`.
+An inherited override can direct journal checks or writes to another tree.
+Keep existing receipts and unresolved operations in their original workspace.
 
 ## Files that stay local
 
