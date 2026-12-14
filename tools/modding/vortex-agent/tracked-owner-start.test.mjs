@@ -344,3 +344,55 @@ test('2.12 dispatch rejects a mixed host or patched launch before package custod
     await assert.rejects(check({}),/TRACKED_WINDOW_PATHS/);
     assert.deepEqual(await fs.readdir(root),['launch.json']);
   });
+test('stock journal inspection blocks replay even with empty or orphaned evidence',async t=>{
+  const {inspectStockJournal,assertFreshStockStart}=await import('./tracked-owner-start.mjs');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'stock-journal-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  await assertFreshStockStart(root);
+  for(const name of ['stock-start-intent.json','stock-start.log','stock-start-spawned.json',
+    'stock-start-observed.json','stock-recovery-review.json','stock-recovery-intent.json',
+    'stock-recovery.log','stock-recovery-observed.json','PERSISTED-READBACK.json','PROTECTED-DEPLOYMENT-READBACK.json']){
+    const dir=path.join(root,name+'-case');
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir,name),'');
+    const report=await inspectStockJournal(dir);
+    assert.deepEqual(report.artifacts,[name]);
+    assert.equal(report.launchAuthorized,false);
+    await assert.rejects(assertFreshStockStart(dir),/TRACKED_STOCK_RECONCILE/);
+  }
+  await fs.writeFile(path.join(root,'stock-start-intent.json'),'partial');
+  await fs.writeFile(path.join(root,'stock-start.log'),'');
+  assert.equal((await inspectStockJournal(root)).phase,'intent_without_observation');
+  await fs.writeFile(path.join(root,'stock-recovery-observed.json'),'');
+  const report=await inspectStockJournal(root);
+  assert.equal(report.phase,'recovery_evidence');
+  assert.equal(report.originalIntentWithoutObservation,true);
+  await assert.rejects(assertFreshStockStart(root),/TRACKED_STOCK_RECONCILE/);
+  await assert.rejects(assertFreshStockStart(path.join(root,'missing')));
+});
+test('pending restore binds the empty log handle, intent and absence of late receipts',async t=>{
+  const {checkPendingStockStart}=await import('./tracked-owner-start.mjs');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'pending-journal-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const logPath=path.join(root,'stock-start.log');
+  const bytes='{"fixture":true}\n';
+  const intent=path.join(root,'stock-start-intent.json');
+  const pin=createHash('sha256').update(bytes).digest('hex');
+  await fs.writeFile(intent,bytes);
+  const log=await fs.open(logPath,'wx');
+  const check=()=>checkPendingStockStart(root,pin,log);
+  try {
+    await check();
+    await log.writeFile('unexpected');
+    await assert.rejects(check(),/STOCK_LOG_CHANGED/);
+    await log.truncate(0);
+    await fs.writeFile(intent,'{}');
+    await assert.rejects(check(),/PROOF_CHANGED/);
+    await fs.writeFile(intent,bytes);
+    await fs.rename(logPath,path.join(root,'moved.log'));
+    await fs.writeFile(logPath,'');
+    await assert.rejects(check(),/STOCK_LOG_CHANGED/);
+    await fs.writeFile(path.join(root,'stock-start-observed.json'),'');
+    await assert.rejects(check(),/STOCK_RECONCILE/);
+  } finally {await log.close();}
+});

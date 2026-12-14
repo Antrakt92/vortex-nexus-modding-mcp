@@ -341,7 +341,7 @@ export async function observeTrackedStartupHost(child,exe,deadline,
   throw Error('TRACKED_START_IDENTITY_UNPROVEN');
 }
 
-async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterlocks) {
+async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterlocks,onSpawn) {
   const log=await fs.open(logFile,'wx');
   let child;
   try {
@@ -349,7 +349,7 @@ async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterloc
     const timeoutMs=censusTimeLeft(deadline,Date.now);
     require(timeoutMs>0,'TRACKED_START_PROOF_EXPIRED');
     require(readTrackedStartupProcesses({timeoutMs}).length===0,'TRACKED_START_COMPETING_PROCESS');
-    await checkInterlocks();
+    await checkInterlocks(log);
     require(Date.now()<deadline,'TRACKED_START_PROOF_EXPIRED');
     // Stock takes a separate custom-persistence branch for --user-data, even
     // for the ordinary path. Preserve the existing default behavior.
@@ -358,6 +358,7 @@ async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterloc
       child.once('spawn',resolve);
       child.once('error',reject);
     });
+    if(onSpawn)await onSpawn(child.pid);
   } finally {
     child?.unref();
     await log.close();
@@ -409,10 +410,60 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
   return result;
 }
 
-async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchStock=false}={}) {
+// Presence is sufficient to stop a launch. Empty, partial and untrusted
+// receipts cannot prove that a previous process did or did not run.
+const stockArtifacts=[
+  'stock-start-intent.json','stock-start.log','stock-start-spawned.json','stock-start-observed.json',
+  'stock-recovery-review.json','stock-recovery-intent.json','stock-recovery.log','stock-recovery-observed.json',
+  'PERSISTED-READBACK.json','PROTECTED-DEPLOYMENT-READBACK.json',
+];
+export async function inspectStockJournal(restore) {
+  const stat=await fs.lstat(restore);
+  require(stat.isDirectory() && !stat.isSymbolicLink() && same(await fs.realpath(restore),restore),
+    'TRACKED_STOCK_JOURNAL_PATH');
+  const artifacts=[];
+  for(const name of stockArtifacts){
+    try { await fs.lstat(path.join(restore,name)); artifacts.push(name); }
+    catch(error){ if(error.code!=='ENOENT')throw error; }
+  }
+  const originalIntentWithoutObservation=artifacts.includes('stock-start-intent.json')
+    && !artifacts.includes('stock-start-observed.json');
+  const phase=artifacts.some(name=>name.startsWith('stock-recovery'))?'recovery_evidence'
+    :artifacts.includes('stock-start-observed.json')?'observation_present'
+    :originalIntentWithoutObservation?'intent_without_observation'
+    :artifacts.length?'orphan_evidence':'no_evidence';
+  return {phase,artifacts,originalIntentWithoutObservation,launchAuthorized:false};
+}
+
+export async function assertFreshStockStart(restore) {
+  const report=await inspectStockJournal(restore);
+  require(!report.artifacts.length,'TRACKED_STOCK_RECONCILE_'+report.phase.toUpperCase());
+}
+
+export async function checkPendingStockStart(restore,intentSHA256,log) {
+  const {artifacts}=await inspectStockJournal(restore);
+  require(artifacts.length===2 && artifacts.includes('stock-start.log')
+    && artifacts.includes('stock-start-intent.json'),'TRACKED_STOCK_RECONCILE_PENDING');
+  await boundJSON(path.join(restore,'stock-start-intent.json'),intentSHA256);
+  const [opened,current]=await Promise.all([
+    log.stat({bigint:true}),fs.lstat(path.join(restore,'stock-start.log'),{bigint:true}),
+  ]);
+  require([opened,current].every(stat=>stat.isFile() && !stat.isSymbolicLink()
+    && stat.size===0n && stat.nlink===1n)
+    && ['dev','ino','birthtimeNs'].every(key=>opened[key]===current[key]),
+    'TRACKED_STOCK_LOG_CHANGED');
+}
+
+async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchStock=false,inspectOnly=false}={}) {
   const {plan,root,stock,receipts}=await readLaunch(launchFile,launchSHA256,closeBindingSHA256);
   const restore=path.join(root,'restore');
   const binding=await boundJSON(path.join(restore,'close-binding.json'),closeBindingSHA256);
+  if(inspectOnly){
+    require(binding.sessionId===plan.sessionId && binding.launchSHA256===launchSHA256
+      && binding.role==='candidate-to-stock','TRACKED_START_RESTORE_SCOPE');
+    return inspectStockJournal(restore);
+  }
+  await assertFreshStockStart(restore);
   const lock=path.join(receipts,'mutation.lock');
   const dialogLock=path.join(receipts,'native-dialog-control','mutation.lock');
   const [started,window,ownedLock,ownedDialogLock]=await Promise.all([
@@ -472,10 +523,13 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
     observedAtUTC:new Date().toISOString(),heldLockSHA256:binding.lockSHA256,
     heldDialogLockSHA256:binding.dialogLockSHA256,stockExecutable:path.join(stock,'Vortex.exe'),
     persistenceVerified:false,approved:false};
+  await assertFreshStockStart(restore);
   if(!launchStock)return result;
   const deadline=Math.min(Date.now()+30000,Date.parse(close.observedAtUTC)+120000,Date.parse(review.expiresAtUTC));
   require(Date.now()<deadline,'TRACKED_START_STOCK_PROOF_EXPIRED');
-  await writeOnce(path.join(restore,'stock-start-intent.json'),{...result,closeBindingSHA256,deadline});
+  const pending={...result,closeBindingSHA256,deadline};
+  const intentSHA256=digest(JSON.stringify(pending)+'\n');
+  await writeOnce(path.join(restore,'stock-start-intent.json'),pending);
   const env=trackedOwnerHostEnv(process.env,plan.runtimeWorkspace);
   const observeHost=await launchObservedHost(result.stockExecutable,path.join(restore,'stock-start.log'),deadline,env,async()=>{
     await assertRestoreLocks();
@@ -484,7 +538,15 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
       && digest(await observe(path.join(stock,'resources','app.asar'),512*1024*1024))===started.stockAppAsarSHA256
       && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
     'TRACKED_START_RESTORE_PINS_CHANGED');
-  },assertRestoreLocks);
+  },async log=>{
+    await assertRestoreLocks();
+    await checkPendingStockStart(restore,intentSHA256,log);
+  },async childPid=>{
+    await writeOnce(path.join(restore,'stock-start-spawned.json'),{
+      schema:'tracked-owner-stock-spawn/1',sessionId:plan.sessionId,intentSHA256,
+      childPid,spawnedAtUTC:new Date().toISOString(),
+    });
+  });
   const startedStock={...result,schema:'tracked-owner-stock-start-observed/1',closeBindingSHA256,...observeHost};
   await writeOnce(path.join(restore,'stock-start-observed.json'),startedStock);
   return startedStock;
@@ -493,9 +555,9 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [mode,file,launchSHA,closeSHA,...extra]=process.argv.slice(2);
-    require(['--apply','--verify-restore','--restore-stock'].includes(mode) && !extra.length,
-      'Usage: tracked-owner-start.mjs --apply|--verify-restore|--restore-stock ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_BINDING_SHA256');
+    require(['--apply','--inspect-restore','--verify-restore','--restore-stock'].includes(mode) && !extra.length,
+      'Usage: tracked-owner-start.mjs --apply|--inspect-restore|--verify-restore|--restore-stock ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_BINDING_SHA256');
     console.log(JSON.stringify(await (mode==='--apply'?start(file,launchSHA,closeSHA)
-      :verifyRestore(file,launchSHA,closeSHA,{launchStock:mode==='--restore-stock'}))));
+      :verifyRestore(file,launchSHA,closeSHA,{launchStock:mode==='--restore-stock',inspectOnly:mode==='--inspect-restore'}))));
   } catch(error) { console.error(error.message); process.exitCode=1; }
 }

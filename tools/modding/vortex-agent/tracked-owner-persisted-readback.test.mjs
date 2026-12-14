@@ -214,3 +214,62 @@ for (const [label,code,change] of [
   await change(fixture);
   await assert.rejects(verifyTrackedOwnerPersistedStaging(fixture),{message:'TRACKED_READBACK_'+code});
 });
+
+function downloadDrift(input) {
+  input.after.stateSHA256=digest(input.after.state);
+  let detail;
+  assert.throws(()=>compareTrackedOwnerPersistedState(input),error=>{
+    assert.equal(error.message,'TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED');
+    detail=error.downloadDrift;
+    return true;
+  });
+  assert.ok(detail);
+  return detail;
+}
+
+test('reports the opaque digest transition without accepting it or assuming its cause',()=>{
+  const {input,native,observation}=fixture();
+  native.persistent.downloads.files.unrelated.size++;
+  input.after=observation(native);
+  const old=input.before.state.raw.downloads.find(row=>row.id==='unrelated');
+  const next=input.after.state.raw.downloads.find(row=>row.id==='unrelated');
+  assert.deepEqual(downloadDrift(input),{count:1,truncated:false,rows:[{
+    downloadId:'unrelated',beforeSHA256:old.recordSHA256,afterSHA256:next.recordSHA256,
+    changedFields:['recordSHA256'],opaqueOnly:true,
+  }]});
+});
+
+test('exposes only field categories for visible changes, including unknown projection data',()=>{
+  const {input}=fixture();
+  const next=input.after.state.raw.downloads.find(row=>row.id==='unrelated');
+  Object.assign(next,{state:'private-state',recordKeys:['private-key'],recordSHA256:digest(1),'private-extra':'sensitive'});
+  const detail=downloadDrift(input);
+  assert.deepEqual(detail.rows[0].changedFields,['state','recordKeys','recordSHA256','other']);
+  assert.equal(detail.rows[0].opaqueOnly,false);
+  assert.doesNotMatch(JSON.stringify(detail),/private|sensitive/);
+});
+
+test('distinguishes missing and replacement rows and redacts unsafe IDs',()=>{
+  const {input}=fixture();
+  input.after.state.raw.downloads.find(row=>row.id==='unrelated').id='D:/private/path';
+  const detail=downloadDrift(input);
+  assert.equal(detail.count,2);
+  assert.deepEqual(detail.rows.map(r=>[r.downloadId,r.changedFields,r.opaqueOnly]),
+    [['unrelated',['removed'],false],[null,['added'],false]]);
+  assert.equal(detail.rows[0].afterSHA256,null);
+  assert.equal(detail.rows[1].beforeSHA256,null);
+  assert.doesNotMatch(JSON.stringify(detail),/private/);
+});
+
+test('large unrelated changes report a bounded sample and exact total',()=>{
+  const {input}=fixture();
+  for(const obs of [input.before,input.after]){
+    for(let i=0;i<35;i++)obs.state.raw.downloads.push({id:'extra-'+i,state:'finished',recordKeys:[],
+      recordSHA256:digest([i,obs===input.after])});
+    obs.stateSHA256=digest(obs.state);
+  }
+  const detail=downloadDrift(input);
+  assert.equal(detail.count,35);
+  assert.equal(detail.rows.length,32);
+  assert.equal(detail.truncated,true);
+});

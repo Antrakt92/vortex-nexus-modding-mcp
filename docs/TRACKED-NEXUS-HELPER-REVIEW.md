@@ -18,7 +18,7 @@ unconditionally by maintained owner modules. Preparation reads those owner bytes
 directly; their runtime pins and copy-map order remain enforced. Other referenced
 source inputs still require their exact catalog hashes.
 
-First review a held plan: 1â€“4 unique exact Nexus mod/file pairs, versions, bytes
+First review a held plan: 1Ã¢â‚¬â€œ4 unique exact Nexus mod/file pairs, versions, bytes
 and SHA-256 values. Actual tracked/provider/type/flag/payload/baseline bindings
 remain null. Pin the plan's raw SHA-256. Then run from the tools repository:
 
@@ -612,3 +612,32 @@ staging and close readiness checks, use a new reverse close binding with
 `tracked-owner-start.mjs --restore-stock`. Compare persisted records, files,
 flags, existing rules and deployment against the baseline. Each phase needs
 its own evidence. Reconcile any uncertain result before proceeding.
+
+
+### Interrupted return to stock
+
+Run the following read-only check from the agent directory. Supply the
+absolute launch plan and the SHA-256 digests of the launch plan and reverse
+close binding. Use the original receipt directory.
+
+```powershell
+node tracked-owner-start.mjs --inspect-restore $launch $launchSha $closeBindingSha
+```
+
+The report lists evidence by filename. It does not authenticate the content
+of each receipt, check whether a process is running or authorize a launch.
+An empty log cannot rule out a previous spawn. Both verification and launch
+refuse previous stock or recovery evidence. Preserve it for reconciliation
+with the process generation, locks and independent persisted readback.
+A new stock launch records the child PID in stock-start-spawned.json after
+the spawn event. Only the subsequent observation identifies the main
+process generation.
+
+When the persisted comparison raises
+`TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED`, inspect `error.downloadDrift`.
+It includes a count and at most 32 rows with safe download IDs, digest
+pairs and changed field categories. A null ID is redacted. An opaque-only
+change means the projection exposes only a digest difference. Verify
+archives, owner bindings, profiles and deployment independently. The
+diagnostic does not establish a metadata lookup as the cause or clear a
+refusal.

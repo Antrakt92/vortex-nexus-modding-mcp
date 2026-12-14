@@ -50,6 +50,41 @@ function unchanged(before,after,expectedChanges,message) {
   need([...before.entries()].every(([id,row])=>expectedChanges.has(id) || same(row,after.get(id))),message);
 }
 
+// Preserve the refusal even when the only visible change is an opaque digest.
+// Never emit state values, record keys, arbitrary property names or unsafe IDs.
+function requireOtherDownloadsUnchanged(before,after,targets) {
+  const rows=[];
+  let count=0;
+  function report(id,prior,current) {
+    count++;
+    if (rows.length >= 32) return;
+    let changedFields;
+    if (!prior || !current) {
+      changedFields=[prior?'removed':'added'];
+    } else {
+      const fields=['state','recordKeys','recordSHA256'];
+      changedFields=fields.filter(key=>Object.hasOwn(prior,key)!==Object.hasOwn(current,key)
+        || !same(prior[key],current[key]));
+      const other=row=>Object.fromEntries(Object.entries(row).filter(([key])=>!fields.includes(key)));
+      if (!same(other(prior),other(current))) changedFields.push('other');
+    }
+    rows.push({downloadId:/^[A-Za-z0-9_-]{1,128}$/.test(id)?id:null,
+      beforeSHA256:prior?.recordSHA256??null,afterSHA256:current?.recordSHA256??null,
+      changedFields,opaqueOnly:same(changedFields,['recordSHA256'])});
+  }
+  for (const [id,row] of before) {
+    if (!targets.has(id) && !same(row,after.get(id))) report(id,row,after.get(id));
+  }
+  for (const [id,row] of after) {
+    if (!targets.has(id) && !before.has(id)) report(id,undefined,row);
+  }
+  if (count) {
+    const error=Error('TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED');
+    error.downloadDrift={count,truncated:count>rows.length,rows};
+    throw error;
+  }
+}
+
 /**
  * Compare the curated stock readback to a pinned, independently captured baseline.
  * The caller supplies the observed stock generation and disk proof outside this comparison.
@@ -86,7 +121,7 @@ export function compareTrackedOwnerPersistedState({plan,before,after,downloadMar
     && persisted.state.raw.gameDownloads === initial.state.raw.gameDownloads,'TRACKED_READBACK_INVENTORY_CHANGED');
   unchanged(initial.mods,persisted.mods,targetOwners,'TRACKED_READBACK_OLD_MOD_CHANGED');
   unchanged(initial.tags,persisted.tags,targetOwners,'TRACKED_READBACK_OLD_TAG_CHANGED');
-  unchanged(initial.downloads,persisted.downloads,targetDownloads,'TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED');
+  requireOtherDownloadsUnchanged(initial.downloads,persisted.downloads,targetDownloads);
 
   need(downloadMarkers?.status === 'ok' && downloadMarkers.observationComplete === true
     && same(downloadMarkers.errors,[]) && downloadMarkers.gameId === gameId
