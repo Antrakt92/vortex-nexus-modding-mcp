@@ -1,0 +1,26 @@
+{
+  "upstream": "a1de492abd5e1a6a93c3ff53fe042023e1537167",
+  "base": "tracked-owner-plain.json",
+  "files": {
+    "src/renderer/src/extensions/mod_management/util/refreshMods.ts": {
+      "before": "e7f55332039b72967138b148584fce562c8f4d171662db6f99806ffc254276a2",
+      "after": "6967ad209038f3f9079a6237c0132e17272ca7f2f21082bb78033095eff2e02a"
+    },
+    "src/renderer/src/extensions/mod_management/eventHandlers.ts": {
+      "before": "41a8bdafda53c1818088f1a04b29b53db53ec2445910a5075fc9ef9d664544d8",
+      "after": "d807fddfb6b9b893dc85d9a80d4cec251abd0f6b7d30d1d1f88f53e4e3b1924f"
+    },
+    "src/renderer/src/tracked-owner-host.mjs": {
+      "before": "f4679dbd98744ce78367d05bcb0e58766f622f4bddf85c2f67c156461253950c",
+      "after": "aec8914ef7fa85c5f72aded97136488b48a6e617f327c75175729c53eab7d8c4"
+    },
+    "src/renderer/src/tracked-startup.mjs": {
+      "after": "d8de964a605ce15333b306137f24654ea5d17514ac503e91b5c8a60d0d34858e"
+    }
+  },
+  "patchSHA256": "e95fd00bd643ce6c04c264809ead230812f602e2304f000a2f3d84524d0e6b1a",
+  "preparedOnly": true,
+  "nativeValidated": false,
+  "installationApproved": false,
+  "candidateAsarSHA256": "c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9"
+}

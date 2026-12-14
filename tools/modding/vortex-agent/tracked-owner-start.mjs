@@ -11,16 +11,23 @@ import { supportsTrackedOwnerHostPlan } from './tracked-owner-host.mjs';
 const require=(condition,code)=>{if(!condition)throw Error(code);};
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
-const candidate212='56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a';
+const refreshBound212='c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9';
+const legacy212='56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a';
 const stock212=hosts.officialLocalInstallHost('2.12.0');
 export function isTrackedOwnerCandidate(plan) {
   if(!supportsTrackedOwnerHostPlan(plan) || !sha(plan.exeSHA256) || !sha(plan.appAsarSHA256)) return false;
   // Preserve the reviewed 2.11 plans, but never let a 2.12 binary use the legacy lane.
   if(plan.appVersion==='2.11.0')
     return ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
-      && plan.exeSHA256!==stock212.provenance.vortexExeSha256 && plan.appAsarSHA256!==candidate212;
+      && plan.exeSHA256!==stock212.provenance.vortexExeSha256 && ![legacy212,refreshBound212].includes(plan.appAsarSHA256);
   return plan.appVersion===stock212.vortexVersion && plan.exeSHA256===stock212.provenance.vortexExeSha256
-    && plan.appAsarSHA256===candidate212;
+    && [legacy212,refreshBound212].includes(plan.appAsarSHA256);
+}
+
+// The old renderer remains identifiable for close and restore only. Its startup
+// snapshot can classify a newly held directory as a manual addition.
+export function isTrackedOwnerLaunchable(plan) {
+  return isTrackedOwnerCandidate(plan) && plan.appAsarSHA256!==legacy212;
 }
 
 export function isTrackedOwnerRuntime(plan,start) {
@@ -361,7 +368,7 @@ async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterloc
 async function start(launchFile,launchSHA256,closeBindingSHA256) {
   const {plan,root,stock,receipts}=await readLaunch(launchFile,launchSHA256,closeBindingSHA256);
   const now=Date.now();
-  require(now<plan.deadline && plan.deadline-now<=120000,'TRACKED_START_NOT_APPROVED');
+  require(isTrackedOwnerLaunchable(plan) && now<plan.deadline && plan.deadline-now<=120000,'TRACKED_START_NOT_APPROVED');
   const [exe,asar]=await Promise.all([observe(path.join(stock,'Vortex.exe'),512*1024*1024),
     observe(path.join(stock,'resources','app.asar'),512*1024*1024)]);
   const closeBinding=await boundJSON(path.join(root,'close-binding.json'),closeBindingSHA256);

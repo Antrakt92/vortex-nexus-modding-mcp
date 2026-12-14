@@ -5,3 +5,5 @@ recovery/accepted-adapter/** -text whitespace=cr-at-eol
 # A unified diff represents an empty context line with one required space.
 # Native patch tests separately reject trailing whitespace in added source lines.
 tools/modding/vortex-agent/native-patches/**/*.patch whitespace=-blank-at-eol
+# Preserve the byte-exact renderer module used for the 2.12 ASAR review.
+tools/modding/vortex-agent/native-patches/vortex-2.12.0/tracked-startup.mjs -text whitespace=cr-at-eol

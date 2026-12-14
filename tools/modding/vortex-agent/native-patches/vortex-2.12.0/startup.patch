@@ -1,0 +1,65 @@
+--- a/src/renderer/src/extensions/mod_management/util/refreshMods.ts
++++ b/src/renderer/src/extensions/mod_management/util/refreshMods.ts
+@@ -1,3 +1,4 @@
++import { trackedStartup } from "../../../tracked-startup.mjs";
+ import * as path from "path";
+ 
+ import { getErrorCode, VortexError } from "@vortex/shared";
+@@ -66,6 +67,7 @@
+         return Promise.resolve();
+       }
+ 
++      trackedStartup.invalidate();
+       if (filtered.length === 0) {
+         log("error", "staging folder read empty, keeping the mod records", {
+           stagingFolder: installPath,
+--- a/src/renderer/src/extensions/mod_management/eventHandlers.ts
++++ b/src/renderer/src/extensions/mod_management/eventHandlers.ts
+@@ -1,3 +1,4 @@
++import { trackedStartup } from "../../tracked-startup.mjs";
+ import * as path from "path";
+ 
+ import {
+@@ -281,6 +282,7 @@
+   let activatorToUse: IDeploymentMethod = getCurrentActivator(state, newGame, true);
+   const profile: IProfile = activeProfile(state);
+   const gameId = profile.gameId;
++  trackedStartup.begin(profile, newGame);
+   if (gameId !== newGame) {
+     // this should never happen
+     api.showErrorNotification(
+@@ -496,6 +498,7 @@
+     )
+     .then(() => {
+       api.events.emit("mods-refreshed");
++      trackedStartup.finish(instPath);
+       return null;
+     })
+     .catch((err: Error) => {
+@@ -527,6 +530,7 @@
+   const profile = activeProfile(state);
+   const gameMode = profile?.gameId;
+   if (gameMode !== undefined && previous[gameMode] !== current[gameMode]) {
++    trackedStartup.invalidate();
+     const knownMods = state.persistent.mods[gameMode] ?? {};
+     refreshMods(
+       api,
+--- a/src/renderer/src/tracked-owner-host.mjs
++++ b/src/renderer/src/tracked-owner-host.mjs
+@@ -1,3 +1,4 @@
++import { trackedStartup } from './tracked-startup.mjs';
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { createHash } from 'node:crypto';
+@@ -81,7 +82,11 @@
+   'TRACKED_HOST_LAUNCH_PLAN');
+   const root=path.dirname(launchFile);
+   assertNativePath(root,true);
++  if (plan.appVersion!=='2.12.0' || plan.schema!=='tracked-owner-launch/1')
++    throw Error('TRACKED_STARTUP_HOST_VERSION');
++  await trackedStartup.wait(plan);
+   const verifyHost=()=>{
++    trackedStartup.check(plan);
+     const identity=actual();
+     require(plan.appVersion===identity.appVersion && same(plan.resources,identity.resources)
+       && same(plan.userData,identity.userData) && same(plan.game,identity.game)

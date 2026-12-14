@@ -18,7 +18,7 @@ unconditionally by maintained owner modules. Preparation reads those owner bytes
 directly; their runtime pins and copy-map order remain enforced. Other referenced
 source inputs still require their exact catalog hashes.
 
-First review a held plan: 1–4 unique exact Nexus mod/file pairs, versions, bytes
+First review a held plan: 1â€“4 unique exact Nexus mod/file pairs, versions, bytes
 and SHA-256 values. Actual tracked/provider/type/flag/payload/baseline bindings
 remain null. Pin the plan's raw SHA-256. Then run from the tools repository:
 
@@ -579,6 +579,30 @@ checks both original sources, exact hunk positions, patched outputs and
 renderer module hashes. An isolated two-archive run verified 88 files and
 both disabled registrations after a normal restart with prior providers
 enabled in two test profiles. The fixture uses a separate bootstrap.
+
+Apply the additional review in `native-patches/vortex-2.12.0/startup.json`
+over that base. Copy its tracked-startup.mjs to src/renderer/src and
+apply startup.patch to the three pinned inputs. Run both source tests with
+`node --test tracked-owner-212.test.mjs tracked-startup.test.mjs` and the
+same source repository. Use only the candidate ASAR pinned in startup.json
+for new launches. The earlier 2.12 renderer remains recognizable for
+close and stock restoration only.
+
+A quiet host can still be building its initial staging inventory.
+Publishing a directory during that scan can cause a manual-change prompt
+after registration. The renderer waits for the active profile's stock
+activation and refreshMods completion on the planned staging path before
+publishing readiness. Disk changes, overlapping activation, path drift
+or an expired deadline block the operation. In an isolated test with a
+two-second setup delay, the refresh event preceded readiness. Both disabled
+registrations and 88 files survived restart. That fixture used a synthetic
+game definition and its own bootstrap.
+
+If a batch stops, preserve the original receipts and reconcile each row.
+Separate released owners, held directories and undispatched inputs. A
+held directory alone cannot prove registration. Do not retry the batch,
+reuse its locks or synthesize completion. Reconcile under exclusive control
+before preparing a fresh plan for outstanding archives.
 
 For an authorized window, capture a fresh preflight with
 `tracked-owner-preflight.mjs PACKAGES PROFILE --include-baseline`. Require

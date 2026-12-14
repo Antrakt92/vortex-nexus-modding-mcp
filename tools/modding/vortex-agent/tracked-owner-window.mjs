@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { withTrackedNativePayload } from './tracked-native-payload.mjs';
 import { assertTrackedOwnerRoots, assertTrackedArchiveGeneration } from './tracked-owner-host.mjs';
 import { withTrackedOwnerCustody } from './tracked-owner-custody.mjs';
-import { isTrackedOwnerCandidate, isTrackedOwnerRuntime, readTrackedStartupProcesses } from './tracked-owner-start.mjs';
+import { isTrackedOwnerLaunchable, isTrackedOwnerRuntime, readTrackedStartupProcesses } from './tracked-owner-start.mjs';
 import { bindTrackedPatchedPayload } from './tracked-owner-patched-bindings.mjs';
 
 const require=(condition,code)=>{if(!condition)throw Error(code);};
@@ -91,7 +91,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
   const root=path.dirname(launchFile);
   const expectedSchema=patched?'tracked-owner-patched-launch/1':'tracked-owner-launch/1';
   require(plan.approved===true && plan.exclusiveWindow===true && plan.schema===expectedSchema
-    && isTrackedOwnerCandidate(plan) && plan.gameId==='cyberpunk2077'
+    && isTrackedOwnerLaunchable(plan) && plan.gameId==='cyberpunk2077'
     && typeof plan.profileId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(plan.profileId)
     && typeof plan.deploymentPending==='boolean'
     && plan.rows.length>0 && plan.rows.length<=8 && plan.rows.every(row=>row.selection.profileId===plan.profileId)

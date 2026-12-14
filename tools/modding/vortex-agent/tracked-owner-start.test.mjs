@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { isTrackedOwnerCandidate,isTrackedOwnerRuntime,observeTrackedStartupHost,parseTrackedStartupCensus,readTrackedStartupProcesses,
+import { isTrackedOwnerLaunchable,isTrackedOwnerCandidate,isTrackedOwnerRuntime,observeTrackedStartupHost,parseTrackedStartupCensus,readTrackedStartupProcesses,
   trackedOwnerHostEnv,validateTrackedOwnerClose } from './tracked-owner-start.mjs';
 
 const hash=value=>value.repeat(64);
@@ -302,7 +302,11 @@ test('tracked runtime binds the launch type and stock generation independently o
   const stock={stockExeSHA256:'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae',
     stockAppAsarSHA256:'3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a'};
   const plan={appVersion:'2.12.0',schema:'tracked-owner-launch/1',exeSHA256:stock.stockExeSHA256,
-    appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a',rows:[{format:'zip'},{format:'zip'}]};
+    appAsarSHA256:'c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9',rows:[{format:'zip'},{format:'zip'}]};
+  assert.equal(isTrackedOwnerLaunchable(plan),true);
+  const old={...plan,appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a'};
+  assert.equal(isTrackedOwnerRuntime(old,stock),true);
+  assert.equal(isTrackedOwnerLaunchable(old),false);
   assert.equal(isTrackedOwnerRuntime(plan,stock),true);
   assert.equal(isTrackedOwnerRuntime(plan),false);
   for(const delta of [
@@ -326,13 +330,14 @@ test('2.12 dispatch rejects a mixed host or patched launch before package custod
       gameId:'cyberpunk2077',profileId:'fixture',deploymentPending:false,deadline:Date.now()+60000,
       exe:path.join(root,'Vortex.exe'),python:path.join(root,'python.exe'),
       exeSHA256:'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae',
-      appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a',rows:[{format:'zip',selection:{profileId:'fixture',nexusFileId:73}}],
+      appAsarSHA256:'c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9',rows:[{format:'zip',selection:{profileId:'fixture',nexusFileId:73}}],
     };
     async function check(delta,patched=false){
       const bytes=JSON.stringify({...plan,...delta});
       await fs.writeFile(file,bytes);
       await stageTrackedOwnerWindow(file,createHash('sha256').update(bytes).digest('hex'),hash('a'),{patched});
     }
+    await assert.rejects(check({appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a'}),/TRACKED_WINDOW_NOT_APPROVED/);
     await assert.rejects(check({appAsarSHA256:hash('e')}),/TRACKED_WINDOW_NOT_APPROVED/);
     await assert.rejects(check({schema:'tracked-owner-patched-launch/1'},true),/TRACKED_WINDOW_NOT_APPROVED/);
     // A valid candidate reaches the separate path guard. No real paths or launch capability are supplied.
