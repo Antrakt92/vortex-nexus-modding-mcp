@@ -210,7 +210,7 @@ async function verifyStream(exe, archive, cwd, files, sink) {
     require(digest.digest('hex') === current.sha256
       && (current.crc32 === null || checksum.toString(16).padStart(8,'0') === current.crc32),
       'TRACKED_PAYLOAD_MEMBER_BYTES_MISMATCH');
-    await sink?.finish();
+    await sink?.finish(current);
     advance();
   }
   advance();
@@ -239,7 +239,7 @@ async function verifyStream(exe, archive, cwd, files, sink) {
   }
 }
 
-async function inspectPayload(source, expected, reviewedEntries, consume) {
+async function inspectPayload(source, expected, reviewedEntries, consume, inputLoader=false) {
   const format=formats.get(expected?.format);
   require(format && typeof source === 'string' && path.isAbsolute(source)
     && path.extname(source).toLowerCase() === format.extension && Number.isSafeInteger(expected.bytes)
@@ -273,6 +273,7 @@ async function inspectPayload(source, expected, reviewedEntries, consume) {
     if (consume) require(manifest.total <= 256 * 1024 ** 2, 'TRACKED_PAYLOAD_TRANSFER_LIMIT');
     const sink=consume && {
       async write(member,chunk) {
+        if(inputLoader && cacheMembers.some(f=>f.path===member.path))return;
         if (!output) {
           const sourceRelative='member-'+String(memberFiles.length).padStart(4,'0');
           output=await fs.open(path.join(cwd,sourceRelative),'wx');
@@ -283,7 +284,8 @@ async function inspectPayload(source, expected, reviewedEntries, consume) {
           require(result.bytesWritten === chunk.length,'TRACKED_PAYLOAD_PRIVATE_COPY_FAILED');
         }
       },
-      async finish() {
+      async finish(member) {
+        if(inputLoader && cacheMembers.some(f=>f.path===member.path))return;
         await output.sync();
         await output.close();
         output=undefined;
@@ -319,4 +321,40 @@ export function proveTrackedNativePayload(source, expected, reviewedEntries) {
 export function withTrackedNativePayload(source, expected, reviewedEntries, consume) {
   require(typeof consume === 'function','TRACKED_PAYLOAD_INVALID_INPUT');
   return inspectPayload(source,expected,reviewedEntries,consume);
+}
+
+
+// Only this reviewed original separates archive verification from custody.
+// The two cache files are still decoded, hashed and CRC checked.
+const inputLoaderArchive='7a0b1a6288c19ccd01d6bf7cb5c3928964f70e9bc4eae5b978c70011f549ff63';
+const cacheMembers=[
+  {path:'r6/cache/inputContexts.xml',bytes:122983,sha256:'f2da0221150f3aeba55b29d9d097613f05dbf3f8c92461f83c0fdf98ecb0a085'},
+  {path:'r6/cache/inputUserMappings.xml',bytes:102828,sha256:'e5fdf9f77b7b33e4a0bd16fc610467e1d4e9c46d6ef48c107566b6be6a11cc47'},
+];
+const stageDigest=files=>createHash('sha256')
+  .update(JSON.stringify(files.map(f=>[f.path,f.bytes,f.sha256]).sort())).digest('hex');
+
+export function inputLoaderProjection(appVersion,row) {
+  const s=row.selection;
+  if(row.archiveSHA256!==inputLoaderArchive && String(s.nexusFileId)!=='191443')return false;
+  require(appVersion==='2.12.0' && row.format==='zip' && row.archiveSHA256===inputLoaderArchive
+    && s.nexusModId===4575 && s.nexusFileId===191443 && s.version==='0.2.7'
+    && s.size===500167 && s.md5==='17f5eb5451d944a10bda2e587ad61767'
+    && Array.isArray(row.files) && row.files.length===5
+    && stageDigest(row.files)==='363103b6351265c45b263e2ce416d265abd1ef0274eb1656c11c4d0b6dfed3f1',
+  'TRACKED_INPUT_LOADER_SCOPE');
+  return true;
+}
+
+export function withTrackedOwnerArchive(source,appVersion,row,consume) {
+  const projected=inputLoaderProjection(appVersion,row);
+  const expected={bytes:row.selection.size,sha256:row.archiveSHA256,format:row.format};
+  if(!projected)return withTrackedNativePayload(source,expected,row.files,consume);
+  require(typeof consume==='function','TRACKED_PAYLOAD_INVALID_INPUT');
+  const stageSHA256=stageDigest(row.files);
+  return inspectPayload(source,expected,[...row.files,...cacheMembers],async payload=>{
+    require(payload.proof.files.length===7 && payload.files.length===5
+      && stageDigest(payload.files)===stageSHA256,'TRACKED_INPUT_LOADER_STAGE');
+    return consume({...payload,verifiedOnly:cacheMembers.map(f=>f.path)});
+  },true);
 }

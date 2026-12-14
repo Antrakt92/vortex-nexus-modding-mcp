@@ -641,3 +641,16 @@ change means the projection exposes only a digest difference. Verify
 archives, owner bindings, profiles and deployment independently. The
 diagnostic does not establish a metadata lookup as the cause or clear a
 refusal.
+
+### Input Loader 0.2.7 on Vortex 2.12.0
+
+For Cyberpunk 2077 Nexus 4575 file 191443, keep the full seven-member
+review and use the exact five managed files in the plain ZIP launch row.
+The decoder binds the archive digest and verifies every member, including
+the two pinned XML files under `r6/cache` that stay outside custody.
+Preserve `red4ext/plugins/input_loader/inputUserMappings.xml` in the
+managed set. The operation's `.archive-proof.json` binds the seven checks
+and five selected paths to the launch and request. Verify the held and
+persisted five-file tree separately and check the unmanaged cache files
+around deployment. Other ordinary ZIPs in the same window retain their
+full manifest checks. This exception does not authorize arbitrary filters.

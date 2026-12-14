@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { withTrackedNativePayload } from './tracked-native-payload.mjs';
+import { inputLoaderProjection, withTrackedOwnerArchive } from './tracked-native-payload.mjs';
 import { assertTrackedOwnerRoots, assertTrackedArchiveGeneration } from './tracked-owner-host.mjs';
 import { withTrackedOwnerCustody } from './tracked-owner-custody.mjs';
 import { isTrackedOwnerLaunchable, isTrackedOwnerRuntime, readTrackedStartupProcesses } from './tracked-owner-start.mjs';
@@ -114,6 +114,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
       && sha(row.requestSHA256) && sha(row.archiveSHA256) && sha(row.archiveGenerationSHA256)
       && Array.isArray(row.files) && row.files.length>0,
     'TRACKED_WINDOW_PACKAGE');
+    if(!patched)inputLoaderProjection(plan.appVersion,row);
     targets.add(ownerId.toLowerCase());
   }
   require(new Set(plan.rows.map(row=>row.requestSHA256)).size===plan.rows.length
@@ -180,7 +181,11 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
     const archive=path.join(plan.downloads,row.selection.fileName);
     assertTrackedArchiveGeneration(archive,row.archiveGenerationSHA256);
     const operationId='op_'+randomBytes(16).toString('hex');
-    const stagePayload=async ({sourceRoot,files})=>{
+    const stagePayload=async ({sourceRoot,files,proof,verifiedOnly})=>{
+      if(verifiedOnly)await writeOnce(path.join(root,operationId+'.archive-proof.json'),{
+        schema:'tracked-input-loader-projection/1',operationId,requestSHA256:row.requestSHA256,
+        launchSHA256,proof,verifiedOnly,stagedPaths:files.map(f=>f.path),
+      });
       const [sourceIdentity,parentIdentity]=JSON.parse(execFileSync(plan.python,
         ['-I','-S','-B','-c',nativePinsScript,sourceRoot,plan.stage],
         {windowsHide:true,timeout:8000,env:{SystemRoot:process.env.SystemRoot}}));
@@ -214,9 +219,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
         return {...witness,nativeReceiptSHA256};
       },{deadline:plan.deadline});
     };
-    const result=patched?await stagePayload(patchedRows[index]):await withTrackedNativePayload(archive,{
-      bytes:row.selection.size,sha256:row.archiveSHA256,format:row.format,
-    },row.files,stagePayload);
+    const result=patched?await stagePayload(patchedRows[index]):await withTrackedOwnerArchive(archive,plan.appVersion,row,stagePayload);
     results.push({fileId:row.selection.nexusFileId,operationId,terminal:result.terminal});
   }
   const receipt={schema:'tracked-owner-window-dispatched/1',sessionId:plan.sessionId,launchSHA256,results,
