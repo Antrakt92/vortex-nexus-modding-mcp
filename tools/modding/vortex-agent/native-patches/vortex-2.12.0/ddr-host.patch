@@ -1,0 +1,29 @@
+--- a/src/renderer/src/tracked-owner-host.mjs
++++ b/src/renderer/src/tracked-owner-host.mjs
+@@ -1,3 +1,4 @@
++import {isPatchedDDR212} from './tracked-ddr-212.mjs';
+ import { trackedStartup } from './tracked-startup.mjs';
+ import fs from 'node:fs';
+ import path from 'node:path';
+@@ -64,11 +65,7 @@
+ }
+ 
+ export function supportsTrackedOwnerHostPlan(plan) {
+-  return plan?.appVersion==='2.11.0' || (plan?.appVersion==='2.12.0'
+-    && plan.schema==='tracked-owner-launch/1'
+-    && !Object.hasOwn(plan,'patchedPayloadFile') && !Object.hasOwn(plan,'patchedPayloadSHA256')
+-    && Array.isArray(plan.rows) && plan.rows.length>0 && plan.rows.length<=8
+-    && plan.rows.every(row=>row?.format==='zip' && !Object.hasOwn(row,'collectionInstallSpec')));
++  return isPatchedDDR212(plan);
+ }
+ 
+ async function runHost({launchFile,launchSHA256,actual,getState,register,readback},schema,bind) {
+@@ -82,7 +79,7 @@
+   'TRACKED_HOST_LAUNCH_PLAN');
+   const root=path.dirname(launchFile);
+   assertNativePath(root,true);
+-  if (plan.appVersion!=='2.12.0' || plan.schema!=='tracked-owner-launch/1')
++  if (plan.appVersion!=='2.12.0' || plan.schema!=='tracked-owner-patched-launch/1')
+     throw Error('TRACKED_STARTUP_HOST_VERSION');
+   await trackedStartup.wait(plan);
+   const verifyHost=()=>{

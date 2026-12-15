@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import {isPatchedDDR212} from './tracked-ddr-212.mjs';
 import hosts from './official-vortex-hosts.cjs';
 import { supportsTrackedOwnerHostPlan } from './tracked-owner-host.mjs';
 
@@ -12,9 +13,12 @@ const require=(condition,code)=>{if(!condition)throw Error(code);};
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const refreshBound212='c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9';
+const patchedDDR212='bdfd114f1a03aabdbf1c1500396d3a48aa63853d0af30a7d8d2c8f4f89335b1f';
 const legacy212='56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a';
 const stock212=hosts.officialLocalInstallHost('2.12.0');
 export function isTrackedOwnerCandidate(plan) {
+  if(plan?.appAsarSHA256===patchedDDR212)
+    return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isPatchedDDR212(plan);
   if(!supportsTrackedOwnerHostPlan(plan) || !sha(plan.exeSHA256) || !sha(plan.appAsarSHA256)) return false;
   // Preserve the reviewed 2.11 plans, but never let a 2.12 binary use the legacy lane.
   if(plan.appVersion==='2.11.0')

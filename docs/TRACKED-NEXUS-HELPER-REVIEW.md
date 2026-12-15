@@ -654,3 +654,23 @@ and five selected paths to the launch and request. Verify the held and
 persisted five-file tree separately and check the unmanaged cache files
 around deployment. Other ordinary ZIPs in the same window retain their
 full manifest checks. This exception does not authorize arbitrary filters.
+
+### Draw Distance Reimagined 1.0.2 on Vortex 2.12.0
+
+The separate renderer in `native-patches/vortex-2.12.0/ddr.json` accepts
+one Cyberpunk 2077 patched ZIP for Nexus 27210 file 191569. Start from the
+plain 2.12 source review plus the startup patch. Apply the additional
+renderer and reducer hunks at the listed offsets and the dedicated host
+patch. Copy the added modules with the exact listed digests. With
+`VORTEX_212_SOURCE_REPO` configured, run
+`node --test tracked-ddr-212.test.mjs` in the agent directory.
+
+Use a separately verified original, native replay and patched payload
+receipt. Check both file hashes, the single script patch CRC and the
+two native file-list entries before closing the ordinary host. Use
+`tracked-owner-patched-launch/1` and the window controller's
+`--apply-patched` mode. Verify the disabled registration, return to stock,
+and compare the complete new record digest and both files after restart.
+Keep the previous owner, profile flags, rules and deployment intact.
+The native isolation test used a distinct bootstrap and synthetic profiles.
+It grants no authority to activate or deploy.

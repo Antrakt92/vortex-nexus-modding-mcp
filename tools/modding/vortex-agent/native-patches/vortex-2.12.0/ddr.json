@@ -1,0 +1,73 @@
+{
+  "base": [
+    "tracked-owner-plain.json",
+    "startup.json"
+  ],
+  "candidateAsarSHA256": "bdfd114f1a03aabdbf1c1500396d3a48aa63853d0af30a7d8d2c8f4f89335b1f",
+  "files": [
+    {
+      "path": "src/renderer/src/reducers/index.ts",
+      "after": "bed54bb9b03239ebc62fdf978abae7d9f055c5736becae5fbc530aa745a37e2a",
+      "before": "f46f1199eec8e60dc5dfe3370dae411babdfdcc3188d5c0d75705a5153283ca4",
+      "patch": "vortex-2.11.0/tracked-patched-side-by-side-registration.patch",
+      "offset": 0,
+      "patchSHA256": "6229c6a8ed49ec3eb83c2875fa2610bf8f3fda43017f01d7a154e5530f61ec37"
+    },
+    {
+      "path": "src/renderer/src/renderer.tsx",
+      "after": "9039ec8d97b51fa0ce818034d10fdabaa0add1b0190092ed83e78e637a3120a6",
+      "before": "cb52f861468106078dfdd87c4bd494789d454aaf4f7cd80981f1b51f166bf5bd",
+      "patch": "vortex-2.11.0/tracked-patched-owner-host-entry.patch",
+      "offset": 5,
+      "patchSHA256": "c354692f05a7642eab19677cab0a67727b8c2b9f5a318437c32d331ae458424b"
+    },
+    {
+      "path": "src/renderer/src/tracked-owner-host.mjs",
+      "after": "29147efe415ba3a3929850211c2a18c8b59ef50e80d93a53c879aee560cc27f7",
+      "before": "aec8914ef7fa85c5f72aded97136488b48a6e617f327c75175729c53eab7d8c4",
+      "patch": "vortex-2.12.0/ddr-host.patch",
+      "offset": 0,
+      "patchSHA256": "1c7ecb50626b47c8574b93727394d32600fa94bed09f78ab3a445cbb44807e4a"
+    },
+    {
+      "path": "src/renderer/src/tracked-owner-mailbox.mjs",
+      "after": "52b940a5865cbffebd1d62f84b3070a69e75bb3075453fdc1fb506053a94b0a2",
+      "before": "52b940a5865cbffebd1d62f84b3070a69e75bb3075453fdc1fb506053a94b0a2"
+    },
+    {
+      "path": "src/renderer/src/extensions/mod_management/util/refreshMods.ts",
+      "after": "6967ad209038f3f9079a6237c0132e17272ca7f2f21082bb78033095eff2e02a",
+      "before": "6967ad209038f3f9079a6237c0132e17272ca7f2f21082bb78033095eff2e02a"
+    },
+    {
+      "path": "src/renderer/src/extensions/mod_management/eventHandlers.ts",
+      "after": "d807fddfb6b9b893dc85d9a80d4cec251abd0f6b7d30d1d1f88f53e4e3b1924f",
+      "before": "d807fddfb6b9b893dc85d9a80d4cec251abd0f6b7d30d1d1f88f53e4e3b1924f"
+    },
+    {
+      "path": "src/renderer/src/tracked-startup.mjs",
+      "after": "d8de964a605ce15333b306137f24654ea5d17514ac503e91b5c8a60d0d34858e",
+      "before": "d8de964a605ce15333b306137f24654ea5d17514ac503e91b5c8a60d0d34858e"
+    },
+    {
+      "path": "src/renderer/src/immutable-records.mjs",
+      "after": "2ded0c033a09469a0eaf3a589e6f0b6c73899a9f3ffce3e030d61004eee15cbc"
+    },
+    {
+      "path": "src/renderer/src/strict-json.cjs",
+      "after": "da505c1dab4681950fba5f0fa0324ac33ee92b79c90656a7ee872686de655922"
+    },
+    {
+      "path": "src/renderer/src/tracked-owner-patched-bindings.mjs",
+      "after": "c715687f15cafc7bd5fbd4e18e559646c474d4c178a29bdc3100c147a309652a"
+    },
+    {
+      "path": "src/renderer/src/tracked-owner-patched-host.mjs",
+      "after": "617feb89e0d627dba8bbcbee8d8b1dc1efabfb468597cd7839d2fa4a0bab0727"
+    },
+    {
+      "path": "src/renderer/src/tracked-ddr-212.mjs",
+      "after": "3f9d3f6407044a9bd80f7a7a01f68576386341f9b3a3e66e5b37599f3020a9dd"
+    }
+  ]
+}
