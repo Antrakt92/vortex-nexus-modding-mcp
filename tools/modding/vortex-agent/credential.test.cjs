@@ -33,6 +33,11 @@ async function fixture(t, env = { SystemRoot: SYSTEM_ROOT, PATH: String.raw`C:\M
   const mockChildProcess = { execFileSync(executable, args, options) {
     commands.push({ executable, args, options });
     const script = Buffer.from(args[3], 'base64').toString('utf16le');
+    if (script.includes('::Unprotect(')) {
+      if (options.input === PROTECTED) return 'a'.repeat(64);
+      if (options.input === 'rotated') return 'b'.repeat(64);
+      throw new Error('Bad fixture');
+    }
     if (script.includes('::Protect(')) {
       assert.equal(aclApplied, true);
       if (failProtect) throw new Error('synthetic protection failure');
@@ -51,6 +56,7 @@ async function fixture(t, env = { SystemRoot: SYSTEM_ROOT, PATH: String.raw`C:\M
     initialize: () => module.exports.initialize(root),
     protect: value => module.exports.protect(value),
     readToken: () => module.exports.readToken(root),
+    replace: data => fs.writeFile(path.join(root, SID + '.dpapi'), data),
     commands,
     setFailure: (protect, sync) => { failProtect = protect; failSync = sync; },
     entries: () => fs.readdir(root),
@@ -107,4 +113,18 @@ test('concurrent credential initializers and repeats leave one intact credential
   await assert.rejects(f.initialize(), { code: 'EEXIST' });
   assert.equal(await f.blob(), PROTECTED);
   assert.deepEqual(await f.entries(), [SID + '.dpapi']);
+});
+
+test('parallel cold reads share one unprotect per generation and recover after errors', async t => {
+  const f = await fixture(t);
+  const calls = () => f.commands.filter(c => Buffer.from(c.args[3], 'base64').toString('utf16le').includes('::Unprotect(')).length;
+  const burst = () => Promise.all(Array.from({length: 8}, () => f.readToken()));
+  await f.initialize();
+  assert.deepEqual(await burst(), Array(8).fill('a'.repeat(64)));
+  assert.equal(calls(), 1);
+  await f.replace('broken');
+  await assert.rejects(f.readToken(), /CREDENTIAL_NOT_INITIALIZED/);
+  await f.replace('rotated');
+  assert.deepEqual(await burst(), Array(8).fill('b'.repeat(64)));
+  assert.equal(calls(), 3);
 });

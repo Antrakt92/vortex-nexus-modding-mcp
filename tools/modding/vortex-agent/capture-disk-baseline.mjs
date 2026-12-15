@@ -63,11 +63,11 @@ function checkObservation(observation) {
   checkParents(observation.parents);
   need(stamp(fs.lstatSync(observation.file, {bigint: true})) === observation.generation, 'DISK_BASELINE_FILE_CHANGED');
 }
-function hashObservedFile(observation) {
+function hashObservedFile(observation, buffer) {
   const fd = fs.openSync(observation.file, 'r');
   try {
     need(stamp(fs.fstatSync(fd, {bigint: true})) === observation.generation, 'DISK_BASELINE_FD_CHANGED');
-    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(LIMITS.chunkBytes);
+    const hash = crypto.createHash('sha256');
     let bytes = 0;
     for (let count; (count = fs.readSync(fd, buffer, 0, buffer.length, null)) !== 0;) {
       bytes += count;
@@ -239,8 +239,9 @@ export function proveCurrentDeployment(health, records) {
   }
   // Older disk checkpoints have an identity and digest but no generation.
   // Rehash those files once per physical identity before trusting the proof.
+  let buffer;
   for (const {observation,sha256,needsHash} of files.values())
-    if (needsHash) need(hashObservedFile(observation) === sha256, 'DISK_BASELINE_FILE_CHANGED');
+    if (needsHash) need(hashObservedFile(observation, buffer ??= Buffer.alloc(LIMITS.chunkBytes)) === sha256, 'DISK_BASELINE_FILE_CHANGED');
   const verify = () => {
     for (const root of observedRoots) checkObservation(root);
     for (const [left,right] of pairs) { checkObservation(left); checkObservation(right); }
@@ -311,7 +312,9 @@ export function captureDiskBaseline({input, inputSHA256, output, apply = false})
     uniquePhysicalFiles: unique.size, plannedBytesHashed: plannedBytes, output: output ?? null,
     nativeContextVerified: false, sourceAdmissionVerified: false, effectsAllowed: false, noManagedWrites: true};
   if (!apply) {assertCurrent(); return summary;}
-  const physical = physicalProof.createPhysicalReader({fs, hash: file => hashObservedFile(sampleFile(file))});
+  // Synchronous hashes consume each slice before the next read. Never share across captures.
+  const buffer = Buffer.alloc(LIMITS.chunkBytes);
+  const physical = physicalProof.createPhysicalReader({fs, hash: file => hashObservedFile(sampleFile(file), buffer)});
   const project = file => {const proof = physical(file); return {...proof, bytes: Number(proof.bytes)};};
   const records = pairs.map(({game, stage}) => {
     const a = project(game), b = project(stage);

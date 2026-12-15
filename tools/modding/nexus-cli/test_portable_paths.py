@@ -448,7 +448,12 @@ exit $nativeExit
             start = source.index("$runtimePins = [ordered]@{")
             end = source.index("\n$runtimeRoot = ", start)
             wrapper = root / "nexusmods.ps1"
-            wrapper.write_text(source[:start] + f"$runtimePins = [ordered]@{{ 'nexusmods.exe' = '{pin}' }}" + source[end:],
+            support = exe.parent / "de" / "resources.dll"
+            support.parent.mkdir()
+            support.write_bytes(b"fixture")
+            resource_pin = hashlib.sha256(support.read_bytes()).hexdigest()
+            wrapper.write_text(source[:start] + f"$runtimePins = [ordered]@{{ 'nexusmods.exe' = '{pin}'; "
+                               f"'de/resources.dll' = '{resource_pin}' }}" + source[end:],
                                encoding="utf-8")
             env = {**os.environ, "NEXUS_TEST_WRAPPER": str(wrapper), "NEXUS_WORKSPACE": str(root),
                    "PYTHONHOME": sys.base_prefix,
@@ -468,6 +473,22 @@ exit $nativeExit
                 self.assertNotEqual(invalid.returncode, 17)
                 self.assertEqual(invalid.stdout, '')
                 self.assertIn('Nexus CLI arguments cannot contain NUL', invalid.stderr)
+                # Revalidate the last pin on every call, even for equal-length changes.
+                for state in ("changed", "missing", "directory"):
+                    with self.subTest(executable=executable, support=state):
+                        if state == "changed":
+                            support.write_bytes(b"changed")
+                        elif state == "missing":
+                            support.unlink()
+                        else:
+                            support.mkdir()
+                        refused = subprocess.run(command, cwd=root, env={**env, "NEXUS_TEST_ARGUMENTS": "[]"},
+                                                 capture_output=True, text=True, timeout=15)
+                        self.assertNotEqual(refused.returncode, 17)
+                        self.assertEqual(refused.stdout, "")
+                        self.assertIn("Nexus CLI runtime differs", refused.stderr)
+                support.rmdir()
+                support.write_bytes(b"fixture")
 
 
 if __name__ == "__main__":

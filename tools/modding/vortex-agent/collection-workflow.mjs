@@ -189,8 +189,7 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
   });
   const lifecycle = [];
   const oldIds = [...new Set(plan.dialogApprovals.map(row => row.oldModId))];
-  for (let offset = 0; offset < oldIds.length; offset += 20) {
-    const modIds = oldIds.slice(offset,offset + 20);
+  async function observeOwners(modIds) {
     try {
       const observed = await call('read_mod_lifecycle',{gameId:context.gameId,modIds});
       need(observed?.gameId === context.gameId && observed.profileId === context.profileId
@@ -198,12 +197,19 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
         && observed.mods.length === modIds.length && new Set(observed.mods.map(row => row.id)).size === modIds.length
         && observed.mods.every(row => modIds.includes(row.id) && Array.isArray(row.incomingRequires)
           && Array.isArray(row.profiles)), 'COLLECTION_WORKFLOW_LIFECYCLE_INVALID');
-      lifecycle.push(...observed.mods.map(row => ({modId:row.id,status:'observed',
-        incomingRequires:row.incomingRequires,profiles:row.profiles})));
+      return observed.mods.map(row => ({modId:row.id,status:'observed',
+        incomingRequires:row.incomingRequires,profiles:row.profiles}));
     } catch (error) {
       const code = /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '') ? error.message : 'LIFECYCLE_UNAVAILABLE';
-      lifecycle.push(...modIds.map(modId => ({modId,status:'unavailable',code})));
+      return modIds.map(modId => ({modId,status:'unavailable',code}));
     }
+  }
+  // Overlap transport only for independent observations, never a native mutation.
+  // Wait for each pair (including failures) before the next pair and final health check.
+  for (let offset = 0; offset < oldIds.length; offset += 40) {
+    const reads = [observeOwners(oldIds.slice(offset, offset + 20))];
+    if (offset + 20 < oldIds.length) reads.push(observeOwners(oldIds.slice(offset + 20, offset + 40)));
+    for (const rows of await Promise.all(reads)) lifecycle.push(...rows);
   }
   let patchedOwners = [];
   if (review.patches.length) {

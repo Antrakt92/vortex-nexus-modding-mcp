@@ -60,6 +60,26 @@ class RunnerTests(unittest.TestCase):
             return p.execute(self.m, publish=True, state=self.root, credential=lambda: "mock-secret-never-log",
                              invoke=lambda *a: report, read=self.read)
 
+    def test_dry_run_does_not_load_network_stack(self):
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps(self.m), encoding="utf-8")
+        probe = """
+import runpy, sys
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+except SystemExit as result:
+    if result.code != 0:
+        raise
+if 'urllib.request' in sys.modules:
+    raise RuntimeError("offline publication loaded the HTTP client")
+"""
+        child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe,
+                                str(HERE / "publish.py"), str(manifest), "--state-dir", str(self.root)],
+                               capture_output=True, text=True, timeout=15)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(json.loads(child.stdout)["outcome"], "dry-run")
+
     def test_dry_run_never_reads_key_or_invokes_action_network(self):
         with patch.object(p, "verify_action", side_effect=AssertionError), patch.object(p, "api_read", side_effect=AssertionError):
             result = p.execute(self.m, state=self.root, credential=lambda: self.fail("key read"),
@@ -357,11 +377,12 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.execute({"ok": True, "version_id": "987"})["outcome"], "done")
 
     def test_readback_errors_are_sanitized_and_redirects_refused(self):
-        with patch.object(p, "build_opener", side_effect=RuntimeError("mock-secret https://signed.invalid")):
+        with patch("urllib.request.build_opener", side_effect=RuntimeError("mock-secret https://signed.invalid")) as opener:
             with self.assertRaises(p.Blocked) as error: p.api_read("/mod-files/123", "mock-secret")
         self.assertNotIn("mock-secret", str(error.exception))
         self.assertNotIn("https://", str(error.exception))
-        with self.assertRaises(p.Blocked): p.NoRedirect().redirect_request(None, None, 302, "x", {}, "https://other")
+        with self.assertRaisesRegex(p.Blocked, "redirect refused"):
+            opener.call_args.args[0].redirect_request(None, None, 302, "x", {}, "https://other")
 
     def test_wrong_target_and_duplicate_block_before_attempt(self):
         self.mod["id"] = "other"

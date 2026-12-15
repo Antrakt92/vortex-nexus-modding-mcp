@@ -219,3 +219,36 @@ to retry. The [API cache helper](PRISTINE-API-CACHE.md) now implements that stat
 and reconstruction boundary. The [keeper](KEEPER-RETENTION.md) retains declared
 consumer artifacts and proves an isolated byte/archive restore. It grants no
 deletion actions and does not establish native installation or exhaustive consumers.
+
+## Update preparation measurements — 15 December 2026
+
+Windows comparisons against 0.23.0. Except for the two live samples, times
+are medians from alternating baseline and candidate runs after warm-up.
+These are independent workloads. Do not sum them to estimate install time.
+
+| Workload | Pairs | Before | After |
+| --- | ---: | ---: | ---: |
+| Eight concurrent first reads with synthetic data and real Windows PowerShell process startup, excluding DPAPI work | 6 | 2485 ms | 534 ms |
+| Validate matching text and structured tool replies from one saved collection snapshot | 16 | 11.32 ms | 8.09 ms |
+| Verify 1,365 synthetic hardlink pairs with 4 KiB files and legacy records requiring hashing | 6 | 944 ms | 727 ms |
+| Preflight 245 distinct previous owners with injected 10 ms timers per lifecycle response | 6 | 214 ms | 122 ms |
+| Offline publisher dry run with 50 compressed entries of 8 KiB each | 24 | 99.46 ms | 82.92 ms |
+
+Cold credential reads now use two child processes in the model (SID and
+one unprotect) instead of nine. Rotation invalidates the generation. Disk
+hashing reuses a synchronous buffer within one capture. Lifecycle preflight
+allows two outstanding read batches of up to 20 owners each, retaining
+request order, per-batch errors and the final context check. Real renderer
+work may serialize. Neither mutations nor deployment checks run in parallel.
+
+Four fresh local client processes per version each made three simultaneous
+health reads against the same running Vortex 2.12.0. In ABBA ABBA order,
+medians were 1,430 ms and 800 ms from the first request to the last reply.
+These short samples include authentication and transport, excluding Node
+startup and module imports. They do not measure serialized requests.
+
+A single live public comparison of the same eight Nexus projects took
+1.272 s across eight requests and 0.300 s in one batch, with identical
+results. Network latency varies. The [offline scale test](../tools/modding/nexus-cli/test_check_updates.py)
+checks 238 unique projects in 30 batches. No uploads, installation, game
+launch or end-to-end update timing were involved.

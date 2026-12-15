@@ -398,3 +398,23 @@ test('pinned log link retarget, disappearance and generation drift during payloa
     assert.equal(fs.existsSync(f.output),false);
   }
 });
+
+test('one capture reuses a bounded hash buffer without hashing stale bytes after short reads', t => {
+  const f = fixture(t);
+  const contents = Buffer.alloc(LIMITS.chunkBytes + 97, 0x71);
+  fs.writeFileSync(f.staged, contents);
+  fs.writeFileSync(f.red, '');
+  const buffers = new Set(), original = fs.readSync;
+  let result;
+  try {
+    fs.readSync = (fd, buffer, ...args) => {
+      if (buffer?.length === LIMITS.chunkBytes) buffers.add(buffer);
+      return original(fd, buffer, ...args);
+    };
+    result = captureDiskBaseline({...f.options, apply: true});
+  } finally { fs.readSync = original; }
+  const ledger = JSON.parse(fs.readFileSync(result.file));
+  assert.equal(ledger.records[0].sha256, hash(contents));
+  for (const row of ledger.settings) assert.equal(row.sha256, hash(fs.readFileSync(row.path)));
+  assert.equal(buffers.size, 1);
+});

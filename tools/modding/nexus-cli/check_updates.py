@@ -1,0 +1,177 @@
+"""Plan or explicitly read public Cyberpunk Nexus file metadata. No installation."""
+import argparse
+from http.client import HTTPException
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.request
+
+
+URL = "https://api.nexusmods.com/v2/graphql"
+FIELDS = "fileId name version date category groupId sizeInBytes"
+BATCH = 8
+MAX_RESPONSE = 4 * 1024 * 1024
+# Reserve 256 KiB for envelope and bounded diagnostics (at most 500 pairs).
+MAX_RESULTS = 8 * 1024 * 1024 - 256 * 1024
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def unique_object(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate key")
+    return result
+
+
+def decode(data):
+    return json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object)
+
+
+def valid_id(value):
+    return type(value) is int and 0 < value < 2**53
+
+
+def pairs_from(request):
+    if (not isinstance(request, dict) or set(request) != {"gameId", "files"}
+            or request["gameId"] != "cyberpunk2077" or not isinstance(request["files"], list)
+            or not 1 <= len(request["files"]) <= 500):
+        raise ValueError("invalid request")
+    pairs = {}
+    for item in request["files"]:
+        if (not isinstance(item, dict) or set(item) != {"nexusModId", "nexusFileId"}
+                or not all(map(valid_id, item.values()))):
+            raise ValueError("invalid pair")
+        pairs[item["nexusModId"], item["nexusFileId"]] = None
+    return list(pairs)
+
+
+def fetch(batch):
+    query = "{ " + " ".join(
+        f'm{i}:modFiles(modId:"{i}",gameId:"3333"){{{FIELDS}}}' for i in batch
+    ) + " }"
+    request = urllib.request.Request(URL, data=json.dumps({"query": query}).encode(),
+                                     headers={"Content-Type": "application/json",
+                                              "User-Agent": "Nexus-Modding-Tools-update-check"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(request, timeout=18) as response:
+        if response.status != 200 or response.geturl() != URL:
+            raise ValueError("unexpected response")
+        raw = response.read(MAX_RESPONSE + 1)
+    if len(raw) > MAX_RESPONSE:
+        raise ValueError("response too large")
+    return decode(raw)
+
+
+def valid_size(size):
+    # Some public file listings lack a size. Never convert unknown to zero.
+    return size is None or (isinstance(size, str) and 1 <= len(size) <= 20
+                            and size.isascii() and size.isdigit())
+
+
+def index_files(rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 5000:
+        return None
+    files = {}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != set(FIELDS.split())
+                or not valid_id(row["fileId"]) or row["fileId"] in files
+                or not valid_id(row["date"])
+                or (row["groupId"] is not None and not valid_id(row["groupId"]))
+                or not all(isinstance(row[k], str) and 0 < len(row[k]) <= 512
+                           for k in ("name", "version", "category"))
+                or not valid_size(row["sizeInBytes"])):
+            return None
+        files[row["fileId"]] = row
+    return files
+
+
+def check(request, *, apply_read=False):
+    pairs = pairs_from(request)
+    ids = list(dict.fromkeys(mod for mod, _ in pairs))
+    batches = [ids[i:i+BATCH] for i in range(0, len(ids), BATCH)]
+    report = dict(status="planned", requestedCount=len(request["files"]), uniqueCount=len(pairs),
+                  modCount=len(ids), batchCount=len(batches), requestsMade=0)
+    if not apply_read:
+        return report
+    results, issues = [], []
+    byte_budget = MAX_RESULTS
+    requested = {}
+    for mod, file_id in pairs:
+        requested.setdefault(mod, []).append(file_id)
+    report.update(startedAtUTC=datetime.now(timezone.utc).isoformat(), results=results, issues=issues)
+    for batch in batches:
+        if not byte_budget:
+            issues.append(dict(modIds=ids[report["requestsMade"] * BATCH:], reason="not_requested"))
+            break
+        report["requestsMade"] += 1
+        try:
+            envelope = fetch(batch)
+        except urllib.error.HTTPError as error:
+            error.close()
+            issues.append(dict(modIds=batch, reason="http", status=error.code))
+            if error.code in (401, 403, 429):
+                remaining = ids[report["requestsMade"] * BATCH:]
+                if remaining:
+                    issues.append(dict(modIds=remaining, reason="not_requested"))
+                break
+            continue
+        except (ValueError, RecursionError, OSError, HTTPException):
+            issues.append(dict(modIds=batch, reason="invalid_response_or_transport"))
+            continue
+        if (not isinstance(envelope, dict) or envelope.get("errors", []) != []
+                or not isinstance(envelope.get("data"), dict)
+                or set(envelope["data"]) - {f"m{i}" for i in batch}):
+            issues.append(dict(modIds=batch, reason="graphql_or_unexpected_response"))
+            continue
+        for mod in batch:
+            files = index_files(envelope["data"].get(f"m{mod}"))
+            if not files:
+                issues.append(dict(modIds=[mod], reason="missing_or_invalid_files"))
+                continue
+            for file_id in requested[mod]:
+                current = files.get(file_id)
+                if not current:
+                    issues.append(dict(modIds=[mod], fileId=file_id, reason="current_file_missing"))
+                    continue
+                if not byte_budget:
+                    issues.append(dict(modIds=[mod], fileId=file_id, reason="result_limit"))
+                    continue
+                newer = [row for row in files.values() if row["date"] > current["date"]]
+                item = dict(nexusModId=mod, current=current, newerUploads=newer)
+                # Same ASCII serialization as stdout. Include the array delimiter.
+                size = len(json.dumps(item, separators=(",", ":"))) + 1
+                if size <= byte_budget:
+                    byte_budget -= size
+                    results.append(item)
+                    continue
+                byte_budget = 0
+                issues.append(dict(modIds=[mod], fileId=file_id, reason="result_limit"))
+    report["status"] = "partial" if issues else "complete"
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("request", type=Path)
+    parser.add_argument("--apply-read", action="store_true", help="send only public mod IDs to Nexus")
+    args = parser.parse_args()
+    try:
+        with args.request.open("rb") as stream:
+            raw = stream.read(131073)
+        if len(raw) > 131072:
+            raise ValueError("request too large")
+        report = check(decode(raw), apply_read=args.apply_read)
+    except (ValueError, RecursionError, OSError):
+        parser.error("Expected a bounded Cyberpunk request with 1-500 exact positive Nexus ID pairs.")
+    print(json.dumps(report, separators=(",", ":")))
+    return 2 if report["status"] == "partial" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

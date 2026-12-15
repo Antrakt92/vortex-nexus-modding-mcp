@@ -6,6 +6,7 @@ Command paths below are relative to this directory.
 
 | Work | Entry point | Boundary |
 | --- | --- | --- |
+| Cyberpunk update scan | [Batch metadata](nexus-cli/README.md#scan-a-cyberpunk-collection-for-later-uploads) `nexus-cli/check_updates.py` | Offline plan by default. Later uploads need separate dependency and branch checks. |
 | Public Nexus metadata | [CLI wrapper](nexus-cli/README.md) `nexus-cli/nexusmods.ps1` | Check status, errors and pagination. Partial JSON results may exit 0. |
 | Running Vortex inspection | `inspect_session` or `node vortex-agent/session.mjs inspect` | Curated authenticated reads without a restart. |
 | Live plan checks | `preflight_mod_plan` | Checks context, request IDs and interlocks without creating a journal or reserving IDs. |

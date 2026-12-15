@@ -730,3 +730,13 @@ test('stdio EOF or a closed output cancels future effects while settling the in-
     else assert.ok(error);
   }
 });
+
+test('large dual responses keep JSON number equivalence and detect late contradictions', async () => {
+  const rows = Array.from({length: 598}, (_, id) => ({id, active: false}));
+  const structuredContent = {rows};
+  const text = JSON.stringify(structuredContent).replace('"id":0', '"id":-0');
+  const read = createToolCaller(async () => ({structuredContent, content:[{type:'text', text}]}));
+  assert.equal(await read('health'), structuredContent);
+  rows.at(-1).active = true;
+  await assert.rejects(read('health'), /CONTRADICTORY_TOOL_RESPONSE/);
+});

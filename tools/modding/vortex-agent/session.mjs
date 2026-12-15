@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MAX_RESPONSE_BYTES, readStableInputFile, remote } from './bridge.mjs';
@@ -51,7 +52,10 @@ export function createToolCaller(transport = remote) {
       insist(object(response.structuredContent), 'INVALID_TOOL_RESPONSE');
       if (texts?.length) {
         insist(texts.length === 1, 'INVALID_TOOL_RESPONSE');
-        insist(same(response.structuredContent, parseToolText(texts[0].text)), 'CONTRADICTORY_TOOL_RESPONSE');
+        const parsed = parseToolText(texts[0].text);
+        // Keep canonical JSON fallback for equivalent encodings (e.g. -0 and 0).
+        insist(isDeepStrictEqual(response.structuredContent, parsed) || same(response.structuredContent, parsed),
+          'CONTRADICTORY_TOOL_RESPONSE');
       }
       return response.structuredContent;
     }

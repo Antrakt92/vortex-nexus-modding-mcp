@@ -48,14 +48,21 @@ async function initialize(root = ROOT) {
 }
 let cachedSid;
 const cache = new Map();
+function fileStamp(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
 async function readToken(root = ROOT) {
   try {
     cachedSid ||= sid();
-    const file = path.join(root, cachedSid + '.dpapi'), stat = await fs.stat(file);
-    const stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    const file = path.join(root, cachedSid + '.dpapi'), stat = await fs.stat(file, {bigint: true});
+    const stamp = fileStamp(stat);
     if (cache.get(file)?.stamp === stamp) return cache.get(file).token;
     if (stat.size > 4096) throw new Error();
     const blob = await fs.readFile(file, 'utf8');
+    if (fileStamp(await fs.stat(file, {bigint: true})) !== stamp) throw new Error();
+    // Another cold reader may have finished the synchronous DPAPI call during I/O.
+    const current = cache.get(file);
+    if (current?.stamp === stamp) return current.token;
     const token = unprotect(blob);
     if (!/^[a-f0-9]{64}$/.test(token)) throw new Error();
     cache.set(file, { stamp, token }); return token;

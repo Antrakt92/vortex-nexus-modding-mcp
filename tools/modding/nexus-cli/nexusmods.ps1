@@ -39,20 +39,29 @@ while ($ancestors.Count) {
         throw 'Nexus CLI runtime differs: reparse path refused.'
     }
 }
+# Keep every pin fresh. One attribute lookup covers existence, directory
+# and reparse checks for each file. Refuse linked parents before touching it.
+$modernHash = [Environment]::Version.Major -ge 7
 foreach ($name in $runtimePins.Keys) {
     $file = [IO.Path]::Combine($runtimeRoot, $name)
     $parent = [IO.Path]::GetDirectoryName($file)
-    if (-not [IO.File]::Exists($file) -or
-        ([IO.File]::GetAttributes($parent) -band [IO.FileAttributes]::ReparsePoint) -or
-        ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint)) {
+    try {
+        $invalid = ([IO.File]::GetAttributes($parent) -band [IO.FileAttributes]::ReparsePoint) -or
+            ([IO.File]::GetAttributes($file) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))
+    } catch { $invalid = $true }
+    if ($invalid) {
         throw "Nexus CLI runtime differs: $name. Restore the pinned release before running it."
     }
-    $hasher = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($file)
     try {
-        $stream = [IO.File]::OpenRead($file)
-        try { $actual = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '') }
-        finally { $stream.Dispose() }
-    } finally { $hasher.Dispose() }
+        if ($modernHash) {
+            $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+        } else {
+            $hasher = [Security.Cryptography.SHA256]::Create()
+            try { $actual = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-', '') }
+            finally { $hasher.Dispose() }
+        }
+    } finally { $stream.Dispose() }
     if ($actual -ne $runtimePins[$name]) {
         throw "Nexus CLI runtime differs: $name. Restore the pinned release before running it."
     }

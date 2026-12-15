@@ -265,3 +265,39 @@ test('a replaced expected deployment pin does not allocate or dispatch an approv
   }}), /RELEASE_CAPTURE_FILE_CHANGED/);
   assert.equal(fs.existsSync(path.join(f.journal(workflowId),'archive-0.intent.json')),false);
 });
+
+test('preflight overlaps at most two lifecycle reads and preserves order, partial errors and final context', async t => {
+  const f = fixture(t);
+  const dialogApprovals = Array.from({length: 62}, (_, i) => ({
+    ...f.approval, memberKey: String(i).padStart(3, '0'), downloadId: 'd' + i, oldModId: 'owner' + Math.min(i,60),
+  }));
+  const {workflowId} = await f.registration({...f.plan, dialogApprovals});
+  const run = async drift => {
+    let calls = 0, pending = 0, peak = 0, health = 0;
+    const call = async (name, args) => {
+      if (name === 'health') {
+        assert.equal(pending, 0);
+        return ++health === 2 && drift ? {...f.health, profileId:'other'} : f.health;
+      }
+      if (name === 'list_downloads') return [];
+      assert.equal(name, 'read_mod_lifecycle');
+      const index = calls++;
+      peak = Math.max(peak, ++pending);
+      if (index % 2 === 0) await new Promise(resolve => setImmediate(resolve));
+      pending--;
+      if (index === 1) throw Error('LIFECYCLE_READ_LIMIT');
+      return {gameId:f.context.gameId, profileId:f.context.profileId, effectsAllowed:false,
+        mods:args.modIds.map(id => ({id, incomingRequires:[], profiles:[]}))};
+    };
+    const result = await preflightCollectionWorkflow({workflowId,workspace:f.workspace,call});
+    assert.equal(peak, 2);
+    assert.equal(calls, 4);
+    assert.equal(health, 2);
+    assert.deepEqual(result.lifecycle.map(row => row.modId), dialogApprovals.slice(0,61).map(row => row.oldModId));
+    assert.deepEqual(result.lifecycle.map(row => row.status), Array.from({length:61},(_,i) =>
+      i >= 20 && i < 40 ? 'unavailable' : 'observed'));
+    assert.equal(result.nativeEffects, false);
+  };
+  await run(false);
+  await assert.rejects(run(true), /COLLECTION_WORKFLOW_CONTEXT_DIFFERS/);
+});

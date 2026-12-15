@@ -18,7 +18,6 @@ import zipfile
 import zlib
 from datetime import datetime, timezone
 from contextlib import contextmanager, ExitStack
-from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from workspace_paths import workspace_root, context_root, configured_path
@@ -286,12 +285,14 @@ def invoke_action(manifest, key, action, node):
         return {"ok": False, "version_id": None}
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise Blocked("Readback redirect refused.")
-
-
 def api_read(route, key):
+    # Keep HTTP, TLS and email imports off the default offline path.
+    from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise Blocked("Readback redirect refused.")
+
     # Only GET readback; upload protocol is exclusively owned by the official action.
     try:
         legacy_account = route == "/v1/users/validate.json"

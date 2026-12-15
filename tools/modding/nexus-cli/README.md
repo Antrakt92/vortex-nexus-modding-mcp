@@ -42,6 +42,35 @@ Then check the installed version and run a public search:
 & "tools/modding/nexus-cli/nexusmods.ps1" search --game cyberpunk2077 --query "SPLAT" --field name-stemmed --limit 3
 ```
 
+## Scan a Cyberpunk collection for later uploads
+
+Use [check_updates.py](check_updates.py) from a maintained checkout with Python 3.
+Input is a UTF-8 JSON object with 1–500 positive game-scoped integer pairs,
+for example `{"gameId":"cyberpunk2077","files":[{"nexusModId":32312,"nexusFileId":191797}]}`.
+The default only plans the requests. For an authorized public metadata check:
+
+```powershell
+python -B tools/modding/nexus-cli/check_updates.py REQUEST.json
+python -B tools/modding/nexus-cli/check_updates.py REQUEST.json --apply-read
+```
+
+The reader groups distinct projects into serial batches of eight. Each call
+sends public mod IDs and the game number to Nexus GraphQL v2 without account
+credentials. Current file IDs stay local. It does not follow redirects, retry
+failed requests or download files. Each response is capped at 4 MiB. The
+results array has a separate serialized budget below 8 MiB.
+
+- `planned` performs no network access. `complete` means every requested pair
+  was found in the returned listings. It makes no claim about hidden files.
+- `partial` exits 2. Check `issues` and preserve successful rows. Resolve only
+  the missing pairs before deciding on an update. HTTP 401, 403 and 429 stop
+  later batches. Never interpret a missing result as up to date.
+- `newerUploads` compares upload timestamps strictly. Equal timestamps are
+  excluded. Later uploads can be optional files, other branches or older
+  versions. Check group, category and version, then inspect candidate
+  requirements and file dependencies through the wrapper. A null size is
+  unknown. Verify original bytes through Vortex before installation.
+
 ## Read the result, not just the exit code
 
 Basic public research works without authentication. Inspect JSON `status`, `data`,
