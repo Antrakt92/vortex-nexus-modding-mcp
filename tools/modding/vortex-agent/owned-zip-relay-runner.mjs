@@ -1,14 +1,12 @@
 // Fixed child entry. SDK import happens only after the ready/start handshake.
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import strict from './strict-json.cjs';
 import dispatch from './native-dispatch-contract.cjs';
 import paths from './paths.cjs';
 import terminal from './child-terminal-observer.cjs';
 import { readRelaySourceClosure, verifyRelayNode, validateRelaySDKStatus, validateRelayPreparedReceipt, copyRelayAnchor } from './owned-zip-relay-client.mjs';
-const HERE = path.dirname(fileURLToPath(import.meta.url)), MAX_START = 2 * 1024 * 1024 + 32768, MAX_STATUS = 65536, MAX_PROOF = 4 * 1024 * 1024 + 16384;
+const MAX_START = 2 * 1024 * 1024 + 32768, MAX_STATUS = 65536, MAX_PROOF = 4 * 1024 * 1024 + 16384;
 const exact = (v, k) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === k.length && k.every(n => Object.hasOwn(v, n));
 const need = (v, c) => {
     if (!v)
@@ -124,7 +122,7 @@ function run(fn) {
         publish(true);
     });
 }
-async function start(v, raw) {
+async function start(v) {
     need(started && startPending && !released && owner === null, 'START_REFUSED');
     try {
         need(equal(readRelaySourceClosure(), initialSources), 'SOURCE_CHANGED');
@@ -252,7 +250,7 @@ function receive(raw) {
         mode = value.mode;
         startSHA256 = sha(raw);
         startPending = true;
-        run(() => start(value, raw));
+        run(() => start(value));
         return;
     }
     run(() => command(value));

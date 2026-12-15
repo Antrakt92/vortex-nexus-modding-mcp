@@ -265,7 +265,10 @@ class RepairTests(unittest.TestCase):
         from contextlib import closing
         from types import SimpleNamespace
         account = {"user_id": 42, "key": "never-escape", "name": "private", "email": "private"}
-        with patch("urllib.request.build_opener", return_value=SimpleNamespace(open=lambda *a, **kw: closing(io.BytesIO(json.dumps(account).encode())))):
+        response = io.BytesIO(json.dumps(account).encode())
+        response.status = 200
+        response.geturl = lambda: "https://api.nexusmods.com/v1/users/validate.json"
+        with patch("urllib.request.build_opener", return_value=SimpleNamespace(open=lambda *a, **kw: closing(response))):
             self.assertEqual(p.api_read("/v1/users/validate.json", "synthetic"), {"user_id": 42})
 
     def test_atomic_replace_failure_preserves_original_receipt(self):

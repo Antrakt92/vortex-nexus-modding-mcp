@@ -492,3 +492,16 @@ test('aggregates timing before rounding repeated short calls',async t=>{
   assert.equal(result.report.operations.health.elapsedMs,1);
   assert.equal(result.report.elapsedMs,2);
 });
+test('a missing dialog intent cannot hide a retained terminal or a later intent on resume', async t => {
+  const f = fixture(t);
+  const approvals = [f.approval,{...f.approval,memberKey:'other',downloadId:'different'}];
+  for (const [index,file] of ['dialog-0.terminal.json','dialog-1.intent.json'].entries()) {
+    const {workflowId} = await f.registration({...f.plan,dialogApprovals:approvals.slice(0,index+1)});
+    fs.mkdirSync(f.journal(workflowId));
+    fs.writeFileSync(path.join(f.journal(workflowId),file),'{}');
+    const options = {workflowId,workspace:f.workspace,call:async () => f.health,
+      inspect:async () => assert.fail('unexpected inspection'),run:async () => assert.fail('unexpected advance')};
+    await assert.rejects(runCollectionWorkflow(options),/DIALOG_INTENT_INVALID/);
+    await assert.rejects(collectionWorkflowStatus(options),/DIALOG_INTENT_INVALID/);
+  }
+});

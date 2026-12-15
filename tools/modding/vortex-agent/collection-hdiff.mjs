@@ -155,7 +155,7 @@ function verifyPatchHeader(filename, expectedBytes) {
       need(count > 0, 'PATCH_HEADER');
       offset += count;
     }
-    need(header.subarray(0, 8).toString('ascii') === 'BSDIFF40', 'PATCH_FORMAT');
+    need(header.subarray(0, 8).equals(Buffer.from('BSDIFF40')), 'PATCH_FORMAT');
     // BSDIFF40 encodes signed magnitudes. These three header fields are nonnegative.
     const control = header.readBigInt64LE(8);
     const difference = header.readBigInt64LE(16);
@@ -250,10 +250,20 @@ async function invokeWorker({ module, directory, action }) {
   parentPort.close();
 }
 
+function receiptBytes(value) {
+  return Buffer.from(JSON.stringify(value, null, 2) + '\n');
+}
+
+// Bind the exact bytes retained by the payload compiler to this run's result.
+export function verifiedHdiffReceiptSHA256(result, bytes) {
+  need(Buffer.isBuffer(bytes) && bytes.equals(receiptBytes(result)), 'RECEIPT_CHANGED');
+  return hash(bytes);
+}
+
 function responseFile(output, name, value, revalidateOutput) {
   revalidateOutput();
   const ancestry = receiptIO.ancestry(output);
-  const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  const bytes = receiptBytes(value);
   receiptIO.publish(output, name, bytes, ancestry, revalidateOutput);
 }
 

@@ -9,7 +9,7 @@ import { crc32 } from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reviewedCodec, COLLECTION_HDIFF_PROVENANCE, patchFitsNativeCap, runOfflineCollectionHdiff } from './collection-hdiff.mjs';
+import { reviewedCodec, COLLECTION_HDIFF_PROVENANCE, patchFitsNativeCap, runOfflineCollectionHdiff, verifiedHdiffReceiptSHA256 } from './collection-hdiff.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const installed = fs.existsSync('C:/Program Files/Vortex/resources/app.asar');
@@ -68,6 +68,19 @@ test('plan digest, task boundary, traversal and duplicate IDs fail before writes
   for (const name of ['no-effects','outside','duplicates']) assert.equal(fs.existsSync(path.join(f.task, name)), false);
 });
 
+test('high-bit aliases of BSDIFF40 fail before native replay', {skip:!installed}, async t => {
+  const f = fixture(t);
+  const bytes = Buffer.alloc(32);
+  bytes.write('BSDIFF40');
+  bytes[0] |= 0x80;
+  bytes.writeBigInt64LE(BigInt(f.next.length),24);
+  fs.writeFileSync(path.join(f.task,'alias.diff'),bytes);
+  const apply = {id:'alias', action:'apply', original:f.original, target:{sha256:sha(f.next),bytes:f.next.length},
+    patch:{path:'alias.diff',sha256:sha(bytes)}};
+  await assert.rejects(runOfflineCollectionHdiff(f.make('alias',[apply])), /COLLECTION_HDIFF_PATCH_FORMAT/);
+  assert.deepEqual(fs.readdirSync(path.join(f.task,'alias')), [FAILURE_RECEIPT]);
+});
+
 test('installed stock WASI creates BSDIFF40 and applies exact bytes', { skip:!installed }, async t => {
   const f = fixture(t);
   const create = f.make('generated', [f.create]);
@@ -86,7 +99,11 @@ test('installed stock WASI creates BSDIFF40 and applies exact bytes', { skip:!in
   assert.equal(replay.operations[0].replaySHA256Matched, true);
   assert.deepEqual(fs.readFileSync(path.join(f.task, 'replayed/verify.patched')), f.next);
   assert.deepEqual(fs.readdirSync(path.join(f.task, 'generated')).sort(), ['NATIVE-HDIFF.json','base.diff']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.task, 'replayed/NATIVE-HDIFF.json'))), replay);
+  const receipt = fs.readFileSync(path.join(f.task, 'replayed/NATIVE-HDIFF.json'));
+  assert.deepEqual(JSON.parse(receipt), replay);
+  assert.equal(verifiedHdiffReceiptSHA256(replay,receipt),sha(receipt));
+  assert.throws(() => verifiedHdiffReceiptSHA256(replay,
+    fs.readFileSync(path.join(f.task,'generated/NATIVE-HDIFF.json'))), /COLLECTION_HDIFF_RECEIPT_CHANGED/);
   await assert.rejects(runOfflineCollectionHdiff(create), { code:'EEXIST' });
   assert.equal(sha(fs.readFileSync(path.join(f.task, 'generated/base.diff'))), sha(patch));
   await assert.rejects(runOfflineCollectionHdiff(f.make('wrong-target', [

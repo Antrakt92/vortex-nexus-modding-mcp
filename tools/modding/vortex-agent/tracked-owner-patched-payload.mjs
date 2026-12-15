@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { reviewedCodec, runOfflineCollectionHdiff } from './collection-hdiff.mjs';
+import { reviewedCodec, runOfflineCollectionHdiff, verifiedHdiffReceiptSHA256 } from './collection-hdiff.mjs';
 import { generation, identity } from './immutable-records.mjs';
 import ownZip from './own-zip.cjs';
 import strictJSON from './strict-json.cjs';
@@ -297,7 +297,8 @@ export async function compileTrackedPatchedPayload({evidencePath,evidenceSHA256,
   await checkOutput();
   const nativeReplay = await ordinaryFile(path.join(output,'replay','NATIVE-HDIFF.json'),1024 * 1024);
   const receipt = {schema:'tracked-owner-patched-payload/1',evidenceSHA256,patchArchiveSHA256,
-    nativeReplaySHA256:digest(nativeReplay),packages,nativeEffects:false};
+    nativeReplaySHA256:verifiedHdiffReceiptSHA256(result,nativeReplay),packages,nativeEffects:false};
+  await checkOutput();
   await writeOnce(path.join(output,'PATCHED-PAYLOAD.json'),JSON.stringify(receipt)+'\n');
   return receipt;
 }

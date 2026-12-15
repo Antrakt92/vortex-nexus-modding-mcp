@@ -174,3 +174,20 @@ test('only opt-in native disabled Install Now has a pending identity, never an a
   assert.equal(observe().disabledStart, undefined);
   assert.equal(observe().candidate.element, f.buttons[1]);
 });
+test('inherited disabled controls are neither clickable nor transient start candidates', () => {
+  for (const phase of ['start', 'finish']) {
+    for (const blocked of ['aria', 'fieldset']) {
+      const f = fixture(phase);
+      if (blocked === 'aria') f.footer.attrs['aria-disabled'] = 'TRUE';
+      else {
+        const fieldset = f.footer.add(new Element('fieldset', {disabled:''}));
+        f.footer.children = [fieldset];
+        for (const button of f.buttons) fieldset.add(button);
+      }
+      const observe = () => inspect(f.doc, {...options, observeDisabledStart:true});
+      assert.equal(observe().candidate === null, true);
+      f.buttons.at(-1).disabled = true;
+      assert.equal(observe().disabledStart === undefined, true);
+    }
+  }
+});

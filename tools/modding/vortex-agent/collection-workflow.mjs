@@ -363,7 +363,16 @@ async function observeDialogJournal({workflowId, workflow, directory, pins, cont
   for (let slot = 0; slot < workflow.plan.dialogApprovals.length; slot++) {
     io.sameAncestry(directory,pins);
     const intent = optionalRecord(path.join(directory,journalName(slot,'intent')));
-    if (intent === undefined) return {slot,used};
+    if (intent === undefined) {
+      // A partial journal restore can leave later responses without the preceding intent.
+      const gap = fs.readdirSync(directory).some(name => {
+        const match = /^dialog-(\d+)\.(intent|terminal)\.json$/i.exec(name);
+        return match && Number(match[1]) >= slot;
+      });
+      io.sameAncestry(directory,pins);
+      need(!gap,'COLLECTION_WORKFLOW_DIALOG_INTENT_INVALID');
+      return {slot,used};
+    }
     const index = validateDialogArgs(intent?.args,workflow,workflowId,context,continuation);
     need(intent?.schema === 'collection-workflow-dialog-intent/1' && intent.slot === slot && index >= 0
       && !used.has(index), 'COLLECTION_WORKFLOW_DIALOG_INTENT_INVALID');

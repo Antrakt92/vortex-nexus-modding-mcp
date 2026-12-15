@@ -20,6 +20,15 @@ function visible(element, doc) {
   return typeof element.getClientRects === 'function' && element.getClientRects().length > 0;
 }
 
+function blocked(element) {
+  if (element.closest('[inert]')) return true;
+  for (let node = element; node && node !== element.ownerDocument; node = node.parentElement) {
+    if (node.getAttribute('aria-disabled')?.trim().toLowerCase() === 'true'
+      || (node.matches('fieldset') && node.getAttribute('disabled') !== null)) return true;
+  }
+  return false;
+}
+
 function inspect(doc, { t, profileLabel, terminalIncomplete = false, observeDisabledStart = false } = {}) {
   const refuse = reason => ({ status: 'ambiguous', reason, candidate: null });
   try {
@@ -63,8 +72,7 @@ function inspect(doc, { t, profileLabel, terminalIncomplete = false, observeDisa
       if (matches.length !== 1 || element.closest('.modal-footer') !== footers[0]
         || !visible(element, doc)) return refuse('unknown_or_hidden_footer_button');
       buttons.push({ action: matches[0][0], enabled: element.disabled === false
-        && element.getAttribute('disabled') === null && element.getAttribute('aria-disabled') !== 'true'
-        && !element.closest('[inert]') });
+        && element.getAttribute('disabled') === null && !blocked(element) });
     }
     const actions = buttons.map(button => button.action).join(',');
     const accepted = phase === 'start' ? ['later,install_now'] : ['view_failed,close',
@@ -92,8 +100,7 @@ function inspect(doc, { t, profileLabel, terminalIncomplete = false, observeDisa
     // Opt-in identity for the initial native disabled state only. It must
     // never become a clickable candidate until a fresh enabled observation.
     const disabled = observeDisabledStart === true && phase === 'start'
-      && elements[1].disabled === true && elements[1].getAttribute('aria-disabled') !== 'true'
-      && !elements[1].closest('[inert]');
+      && elements[1].disabled === true && !blocked(elements[1]);
     return { status: 'observed', phase, name: text(names[0]), revisionLabel: text(revisions[0]),
       ...(disabled && {disabledStart:{element:elements[1], modal}}),
       selectedProfileLabel, buttons, candidate: index < 0 ? null : { element: elements[index], modal } };

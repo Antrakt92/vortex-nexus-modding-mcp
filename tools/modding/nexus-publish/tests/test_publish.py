@@ -387,6 +387,17 @@ if 'urllib.request' in sys.modules:
         self.version["version"] = "2.0.0"
         self.assertEqual(self.execute({"ok": True, "version_id": "987"})["outcome"], "done")
 
+    def test_ambiguous_or_partial_readback_never_approves_account(self):
+        for status, body in [(206, b'{"user_id":42}'), (200, b'{"user_id":41,"user_id":42}'),
+                             (200, b'{"user_id":42,"bad":NaN}')]:
+            with self.subTest(status=status, body=body), patch("urllib.request.build_opener") as opener:
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.status = status
+                response.geturl.return_value = "https://api.nexusmods.com/v1/users/validate.json"
+                response.read.return_value = body
+                with self.assertRaises(p.Blocked):
+                    p.api_read("/v1/users/validate.json", "synthetic")
+
     def test_readback_errors_are_sanitized_and_redirects_refused(self):
         with patch("urllib.request.build_opener", side_effect=RuntimeError("mock-secret https://signed.invalid")) as opener:
             with self.assertRaises(p.Blocked) as error: p.api_read("/mod-files/123", "mock-secret")

@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.24.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.24.0) | 2026-12-15 | Resumable collection updates, faster patch preparation and stricter publication checks |
 | [0.23.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.23.0) | 2026-12-15 | Tracked ZIP checks and side-by-side installation on Vortex 2.12, faster verification and recovery for large catalogs |
 | [0.22.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.22.0) | 2026-12-11 | Official Vortex 2.12.0 support and reliable early collection pauses |
 | [0.21.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.1) | 2026-12-10 | More reliable Vortex startup, private collection checks, and Nexus CLI installation verification |
@@ -37,6 +38,38 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.24.0 — 2026-12-15
+
+### Added
+
+- Register and run a reviewed collection update in one command with
+  `--execute-plan`. Inspect the saved workflow before resuming an interrupted
+  operation. Missing dialog records now stop the workflow for reconciliation.
+- Compare two reviews with `--changes`, inspect affected dependencies and
+  request timing reports with `--report` without changing operation receipts.
+
+### Improved
+
+- Batch Nexus update checks and run independent patch jobs in pairs when
+  their inputs fit the memory limit. Reuse verified results within a run
+  while rechecking files before accepting them.
+- Wait briefly for a verified Install Now button to become available. An
+  unavailable source now has its own diagnostic instead of a restart prompt.
+
+### Fixed
+
+- Reject ambiguous or partial API responses during publication checks.
+  Spell out `--publish` and `--from-clipboard` in scripts.
+- Respect disabled parent controls, reject malformed BSDIFF40 headers and
+  check the saved patch replay receipt against the actual result.
+
+### Compatibility
+
+- This source release targets Vortex 2.12.0. The suite version is 0.24.0.
+  The embedded adapter retains its 1.1.0 compatibility label.
+
+Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.24.0/docs/RESTORE.md) to update an installed adapter.
 
 ## 0.23.0 — 2026-12-15
 

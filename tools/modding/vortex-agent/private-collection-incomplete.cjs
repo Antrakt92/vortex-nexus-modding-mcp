@@ -34,7 +34,6 @@ async function dismissIncompletePrivateCollection(api, selectors, util, args, bi
     && normalized.statuses.pending === 0 && normalized.statuses.ignored === 0
     && failed.length > 0 && failed.length <= 32 && same(failed, [...args.failedMemberKeys].sort()),
   'FAILED_MEMBERS_CHANGED');
-  const owner = state.persistent.mods[gameId][modId];
   const flags = state.persistent.profiles[profileId].modState;
   need(flags?.[modId]?.enabled === true && normalized.memberIdentity.every(([, ,status,id]) =>
     status !== 'installed' || (id && flags[id]?.enabled === true

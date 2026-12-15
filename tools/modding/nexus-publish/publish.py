@@ -306,10 +306,12 @@ def api_read(route, key):
                                                "Application-Name": "Nexus-Agent-Publication",
                                                "Application-Version": "1.0"})
         with build_opener(NoRedirect()).open(request, timeout=30) as response:
+            if response.status != 200 or response.geturl() != url:
+                raise Blocked("Expected a complete readback from the official API endpoint.")
             raw = response.read(2_000_001)
         if len(raw) > 2_000_000:
             raise Blocked("Readback response exceeded limit.")
-        parsed = json.loads(raw)
+        parsed = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
         if legacy_account:
             # Validation responses include a key and personal information. Project ONLY this field.
             return {"user_id": parsed["user_id"]}

@@ -1,12 +1,26 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+import contextlib
+import io
 
 spec = importlib.util.spec_from_file_location('credential_setup', Path(__file__).with_name('credential_setup.py'))
 setup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(setup)
 
 class CredentialsTests(unittest.TestCase):
+    def test_clipboard_requires_full_explicit_switch(self):
+        with patch.object(setup, 'setup', return_value={}) as configure, \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            for option in ('--f', '--from', '--from-clip'):
+                with self.assertRaises(SystemExit) as error:
+                    setup.main([option])
+                self.assertEqual(error.exception.code, 2)
+            configure.assert_not_called()
+            setup.main(['--from-clipboard'])
+            configure.assert_called_once_with()
+
     def test_validation_before_storage_and_safe_output(self):
         synthetic = 'synthetic-test-not-a-real-key-' + 'A' * 40
         calls = []

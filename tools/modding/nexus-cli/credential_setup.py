@@ -121,11 +121,11 @@ def setup(reader=clipboard_key, validator=validate_key, writer=store_key):
     writer(key)
     return {'configured': True, 'source': 'windows-credential-manager', **status}
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--from-clipboard', action='store_true', required=True,
                         help='Read only the key intentionally copied into the Windows clipboard')
-    parser.parse_args()
+    parser.parse_args(argv)
     try:
         print(json.dumps(setup()))
     except SetupError as error:
@@ -134,3 +134,6 @@ if __name__ == '__main__':
     except Exception:
         print(json.dumps({'configured': False, 'error': 'CREDENTIAL_SETUP_FAILED'}))
         raise SystemExit(2)
+
+if __name__ == '__main__':
+    main()
