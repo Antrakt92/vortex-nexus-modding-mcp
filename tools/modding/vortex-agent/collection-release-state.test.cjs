@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {readCollectionReleaseState} = require('./collection-release-state.cjs');
+const {readCollectionReleaseState, releaseRulesSHA256} = require('./collection-release-state.cjs');
 const {safe} = require('./serialization.cjs');
 const {verifyReleaseBaseline} = require('./private-collection-stage.cjs');
 const {createHash} = require('node:crypto');
@@ -82,4 +82,54 @@ test('stage validates the exact archive, manifest and native state together', ()
     /BASELINE_DIFFERS/);
   state.persistent.profiles.active.modState.mod.enabled = false;
   assert.throws(() => verifyReleaseBaseline(baseline,baseline.candidateSHA256,manifest,read),/BASELINE_DIFFERS/);
+});
+
+test('large release capture preserves canonical record and rule hashes across mutable snapshots', () => {
+  const {state,api} = fixture();
+  const native = state.persistent;
+  const item = native.mods.cyberpunk2077.mod;
+  // Prior serialization is the compatibility oracle for persisted review hashes.
+  function original(value) {
+    if (value instanceof Date) return value.toISOString();
+    if (Array.isArray(value)) return value.map(original);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key,original(value[key])]));
+  }
+  const digest = value => createHash('sha256').update(JSON.stringify(original(value))).digest('hex');
+  item.rules = Array.from({length:245},(_,i) => ({
+    type:'requires', reference:{tag:'mod-'+i, nested:[null,undefined,new Date(1000+i)]},
+  }));
+  const weird = JSON.parse('{"__proto__":{"secret":123},"constructor":false,"toString":42,"10":1,"2":3}');
+  item.rules[0].reference.extra = weird;
+  item.fileOverrides = [];
+  native.downloads.files.dl.metadata = weird;
+  function verify() {
+    const {raw} = readCollectionReleaseState(api,selectors,args);
+    assert.equal(raw.mods[0].recordSHA256,digest(item));
+    assert.equal(raw.mods[0].ruleHash,digest(item.rules));
+    assert.equal(releaseRulesSHA256(item.rules),digest(item.rules));
+    assert.equal(raw.mods[0].fileOverridesSHA256,digest(item.fileOverrides));
+    assert.equal(raw.downloads[0].recordSHA256,digest(native.downloads.files.dl));
+    assert.equal(raw.profiles[0].recordSHA256,digest(native.profiles.active));
+    return raw.mods[0].ruleHash;
+  }
+  const first = verify();
+  weird.__proto__.secret = 999;
+  item.fileOverrides.push('new-file');
+  assert.notEqual(verify(),first);
+  Object.defineProperty(item,'rules',{enumerable:false});
+  verify();
+  item.rules.length = 0;
+  verify();
+});
+
+test('accessor-backed rule projections preserve the digest of the actual projected list', () => {
+  const {state,api} = fixture();
+  const item = state.persistent.mods.cyberpunk2077.mod;
+  const first = item.rules;
+  let reads = 0;
+  Object.defineProperty(item,'rules',{enumerable:true,get:() => ++reads === 1 ? first : [{type:'requires'}]});
+  const [mod] = readCollectionReleaseState(api,selectors,args).raw.mods;
+  assert.deepEqual(mod.rules,first);
+  assert.equal(mod.ruleHash,releaseRulesSHA256(first));
 });

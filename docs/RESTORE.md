@@ -10,7 +10,7 @@ files that differ are refused; recovery never resets or cleans a checkout.
 Use Python 3.11+, Git and a compatible Node installation. The publisher requires
 Node 24 with built-in Undici 7.18.2+ in the 7.x line. The adapter build's current
 requirements are in the
-[development toolchain audit](DEPENDENCY-AUDIT.md#16-november-2026-development-toolchain-refresh).
+[development toolchain audit](DEPENDENCY-AUDIT.md#15-december-2026-adapter-refresh).
 Install Vortex separately. Commands below run from this repository's root.
 
 ## 1. Verify the source snapshot
@@ -79,7 +79,7 @@ python scripts/bootstrap_pnpm.py --apply
 The bootstrap checks the size, SHA-512 and archive inventory recorded in
 `dependencies/vortex-mcp/PNPM-BOOTSTRAP.json`. It installs no global package and
 runs no package scripts. The default plan checks the pins and output path
-offline. With `--archive 'C:/RecoveryBundles/pnpm-10.34.9.tgz'` it also reads and
+offline. With `--archive 'C:/RecoveryBundles/pnpm-10.34.10.tgz'` it also reads and
 verifies that archive without writing files. Apply with the same argument to
 unpack or verify an existing local copy offline. Without `--archive`, apply
 retrieves the pinned tarball from the registry for verification.
@@ -89,7 +89,7 @@ disabled, then compile and package:
 
 ```powershell
 node tools/modding/vortex-agent/build.mjs --prepare
-node dependencies/vortex-mcp/.tooling/pnpm-10.34.9/bin/pnpm.cjs --dir "$env:NEXUS_WORKSPACE/local-state/vortex-agent-build/upstream" install --ignore-scripts --frozen-lockfile
+node dependencies/vortex-mcp/.tooling/pnpm-10.34.10/bin/pnpm.cjs --dir "$env:NEXUS_WORKSPACE/local-state/vortex-agent-build/upstream" install --ignore-scripts --frozen-lockfile
 node tools/modding/vortex-agent/build.mjs --patch
 node tools/modding/vortex-agent/build.mjs --compile
 node tools/modding/vortex-agent/build.mjs --package

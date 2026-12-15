@@ -8,11 +8,11 @@ license = "GPL-3.0-only"
 description = "Isolated read-only Windows process snapshot experiment"
 
 [dependencies]
-serde = { version = "=1.0.229", default-features = false, features = ["std"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", default-features = false, features = ["std"] }
+serde_json = "=1.0.157"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
 
 [profile.release]
 panic = "abort"

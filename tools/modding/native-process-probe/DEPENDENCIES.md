@@ -1,6 +1,6 @@
 # Prototype build dependency review
 
-Reviewed 31 October 2026 for this isolated process-only experiment. This is build
+Crates rechecked 15 December 2026 for this isolated process-only experiment. This is build
 admission, not a general safety claim or production/native acceptance.
 
 ## Toolchain
@@ -25,17 +25,21 @@ or update is part of the runtime protocol.
 
 | Direct dependency | Exact version | Source | License |
 | --- | --- | --- | --- |
-| windows-sys | 0.61.2 | [Microsoft windows-rs](https://github.com/microsoft/windows-rs) | MIT OR Apache-2.0 |
-| serde | 1.0.229 | [serde-rs/serde](https://github.com/serde-rs/serde) | MIT OR Apache-2.0 |
-| serde_json | 1.0.154 | [serde-rs/json](https://github.com/serde-rs/json) | MIT OR Apache-2.0 |
+| windows-sys | 0.101.0 | [Microsoft windows-rs](https://github.com/microsoft/windows-rs) | MIT OR Apache-2.0 |
+| serde | 1.0.230 | [serde-rs/serde](https://github.com/serde-rs/serde) | MIT OR Apache-2.0 |
+| serde_json | 1.0.157 | [serde-rs/json](https://github.com/serde-rs/json) | MIT OR Apache-2.0 |
 
 Windows bindings enable only Foundation and Diagnostics/ToolHelp. Serde derive
 is disabled; the two-field request uses a typed visitor with duplicate/unknown
 field rejection. No custom JSON parser or manual Windows structure layout is used.
 
+Nine existing locks changed, including the yanked 1.0.229 Serde family.
+The Windows bindings and windows-link both moved to 0.101.0. No new
+registry packages or additional Windows features were needed.
+
 All 13 registry archive checksums matched `Cargo.lock` and the official crates.io
 version records; none were yanked at review. The extracted source matched all
-739 archived files. The selected build compiled eight dependency crates:
+740 archived files. The selected build compiled eight dependency crates:
 serde/core/json, itoa, memchr, zmij and windows-sys/link. Five proc-macro-related
 packages appear in the lock through an unselected `cfg(any())`/derive edge; the
 actual build did not compile that chain.
@@ -65,3 +69,8 @@ lists kernel32, ntdll and the Windows core-synch API set. That is PE-import
 evidence on the maintained host, not proof of all runtime loading behavior or
 clean-machine compatibility. The old dynamic artifact remains retained for
 its original benchmark evidence. No binary is distributed by this source change.
+
+The 15 December rebuild used the same compiler, MSVC and SDK. Six Rust tests
+and both independent native Node tests passed with the updated locked crates.
+PE imports stayed within the three system libraries above. Local verification
+does not authenticate future downloads.

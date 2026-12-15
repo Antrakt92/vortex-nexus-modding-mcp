@@ -227,7 +227,7 @@ import sys
 
 if os.name != 'nt' or sys.version_info < (3, 12):
     raise ValueError('Windows file IDs unavailable')
-paths = json.load(sys.stdin)
+paths = json.load(sys.stdin.buffer)
 cache = {}
 for entry in paths:
     target = Path(entry)
@@ -294,11 +294,8 @@ function prepareStageTree(stage, row, held) {
   return {ownerId,nodes,bytes,parentId:destination.parentIdentity};
 }
 
-async function observeStageTree({stage,python,pythonStamp,tree}) {
-  const {ownerId,nodes,parentId} = tree;
-  const entries = [{path:stage,directory:true,id:parentId},...nodes.values()];
-  const paths = entries.map(node=>node.path);
-  const before = await nativePins(python,pythonStamp,paths);
+async function observeStageTree(tree,entries,before) {
+  const {ownerId,nodes} = tree;
   for (const [index,node] of entries.entries()) {
     const stat = await ordinary(node.path,node.directory);
     need((!node.id || same(before[index],node.id)) && sameNodeIdentity(stat,before[index]),
@@ -320,14 +317,32 @@ async function observeStageTree({stage,python,pythonStamp,tree}) {
     }
   }
   need(observed === nodes.size-1,'TRACKED_READBACK_STAGE_UNEXPECTED_ENTRY');
+  return {ownerId,files:[...nodes.values()].filter(node=>!node.directory).length,bytes:tree.bytes,
+    destinationIdentity:before[1]};
+}
+
+// Keep each native query within the existing per-tree bounds. The two
+// observations bracket the entire batch, including enumeration of every tree.
+async function observeBatch(stage,python,pythonStamp,trees) {
+  const entries = trees.flatMap(tree=>[
+    {path:stage,directory:true,id:tree.parentId},...tree.nodes.values(),
+  ]);
+  const paths = entries.map(node=>node.path);
+  const before = await nativePins(python,pythonStamp,paths);
+  let offset = 0;
+  const owners = [];
+  for (const tree of trees) {
+    const end = offset + 1 + tree.nodes.size;
+    owners.push(await observeStageTree(tree,entries.slice(offset,end),before.slice(offset,end)));
+    offset = end;
+  }
   const after = await nativePins(python,pythonStamp,paths);
   for (const [index,node] of entries.entries()) {
     const stat = await ordinary(node.path,node.directory);
     need(same(before[index],after[index]) && sameNodeIdentity(stat,after[index]) && stamp(stat) === node.generation,
       'TRACKED_READBACK_STAGE_GENERATION');
   }
-  return {ownerId,files:[...nodes.values()].filter(node=>!node.directory).length,bytes:tree.bytes,
-    destinationIdentity:before[1]};
+  return owners;
 }
 
 /**
@@ -354,7 +369,17 @@ export async function verifyTrackedOwnerPersistedStaging({plan,heldReceipts}) {
   need(await hashOrdinaryFile(python,stat,64 * 1024 ** 2) === pythonSHA256,'TRACKED_READBACK_PYTHON_CHANGED');
   const pythonStamp = stamp(stat);
   const owners = [];
-  for (const tree of trees) owners.push(await observeStageTree({stage,python,pythonStamp,tree}));
+  let batch = [], size = 0;
+  for (const tree of trees) {
+    if (size + tree.nodes.size + 1 > MAX_TREE_ENTRIES + 1) {
+      owners.push(...await observeBatch(stage,python,pythonStamp,batch));
+      batch = [];
+      size = 0;
+    }
+    batch.push(tree);
+    size += 1 + tree.nodes.size;
+  }
+  owners.push(...await observeBatch(stage,python,pythonStamp,batch));
   return {schema:'tracked-owner-staging-readback/1',nativeIdentityDomain:identitySchema,
     nodeVolumeDomain:'win32-volume-dword',owners,stagedPayloadsVerified:true,nativeEffects:false};
 }

@@ -296,3 +296,29 @@ with lifecycle scripts disabled passed typecheck, lint, formatting, all 144
 upstream tests and the upstream build. The production and full registry audits
 returned zero known advisories across seven and 222 entries respectively. The
 existing lint and Vite configuration warnings remained visible.
+
+## 15 December 2026 adapter refresh
+
+The adapter now uses MCP server/core 2.5.0, Hono 4.13.27 and its Node adapter
+2.1.13. The server adds OpenTelemetry API 1.9.1. The runtime notices include
+its Apache-2.0 terms. Vortex API declarations advance to 2.12.0, Node 24
+declarations to 24.19.5, Oxfmt to 0.83.0, Oxlint to 1.98.0, Vite to 8.4.4
+and the project-local pnpm bootstrap to 10.34.10.
+
+The [MCP Node transport](https://registry.npmjs.org/@modelcontextprotocol%2fnode/2.1.2)
+requires Hono ^4.11.4. [Vortex API 2.12.0](https://registry.npmjs.org/@nexusmods%2fvortex-api/2.12.0)
+requires Redux 4.2.1. Keep both constraints. Node types follow runtime major
+24 and pnpm stays on the supported 10.x build line. The selector now returns
+a branded game ID. Typecheck caught 48 incompatible test calls. A fixture
+helper types the three existing literals at the mock boundary and retains
+the empty-string cases. Production TypeScript and compiler checks are unchanged.
+
+All 67 added or changed lock entries matched npm registry SHA-512 metadata.
+The registry returned signature metadata for all 67 and attestation links
+for 66. These counts describe metadata availability only. No changed package
+declares install hooks. The frozen install with scripts disabled on Node
+24.22.3 passed typecheck, lint, formatting, 144 upstream tests and the build.
+The existing lint and Vite config warnings remain visible. Production and
+full pnpm audits reported zero advisories across 8 and 223 entries respectively.
+The guarded adapter compiled and packaged with the updated runtime. Checks
+of the installed Vortex host remain separate.

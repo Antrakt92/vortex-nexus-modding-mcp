@@ -16,11 +16,24 @@ Use the pinned Rust 1.99.1 toolchain and rustfmt with existing MSVC/Windows SDK.
 Review [dependency admission](DEPENDENCIES.md) before explicitly fetching crates.
 No installer runs at application startup and end users must not need Rust.
 
-From this directory, with the pinned compiler available in a developer shell:
+Use the existing project-local toolchain and crate cache in a developer shell.
+Set both home paths to their actual locations before even running formatting
+checks. Cargo can resolve a rustup proxy for a subcommand even when the pinned
+compiler is first on PATH. Fail closed if a component is missing.
+
+From this directory:
 
 ```powershell
+$env:RUSTUP_HOME = 'F:/YourWorkspace/local-state/toolchain/rustup-home'
+$env:CARGO_HOME = 'F:/YourWorkspace/local-state/toolchain/cargo-home'
+$env:RUSTUP_AUTO_INSTALL = '0'
+$bin = Join-Path $env:RUSTUP_HOME 'toolchains/1.99.1-x86_64-pc-windows-msvc/bin'
+foreach ($name in 'cargo','cargo-fmt','rustc','rustfmt') {
+    if (-not (Test-Path -LiteralPath (Join-Path $bin "$name.exe") -PathType Leaf)) { throw "Missing pinned $name" }
+}
+$env:PATH = "$bin;$env:PATH"
 $env:CARGO_TARGET_DIR = 'F:/YourWorkspace/local-state/native-process-probe-target'
-Remove-Item -LiteralPath Env:RUSTFLAGS, Env:CARGO_ENCODED_RUSTFLAGS, Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath Env:RUSTC, Env:RUSTC_WRAPPER, Env:RUSTC_WORKSPACE_WRAPPER, Env:RUSTFLAGS, Env:CARGO_ENCODED_RUSTFLAGS, Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue
 cargo fetch --locked
 cargo fmt --check
 cargo test --locked --offline --target x86_64-pc-windows-msvc --config static-crt.toml

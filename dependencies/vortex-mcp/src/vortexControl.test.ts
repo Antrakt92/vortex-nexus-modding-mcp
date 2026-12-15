@@ -90,6 +90,13 @@ import {
   switchProfile,
 } from "./vortexControl";
 
+// Vortex 2.12 brands game IDs. Keep the invalid empty-ID cases at the mock boundary.
+function mockActiveGame(id: "skyrimse" | "someOtherGame" | "") {
+  vi.mocked(selectors.activeGameId).mockReturnValue(
+    id as ReturnType<typeof selectors.activeGameId>,
+  );
+}
+
 function fakeApi(
   overrides: Partial<{
     dispatch: (a: unknown) => void;
@@ -385,7 +392,7 @@ describe("vortexControl: resolveGameId (via listMods)", () => {
 
 describe("vortexControl: mods", () => {
   it("listMods reads the active game's mods and marks enabled state from the active profile", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       id: "p1",
       name: "First",
@@ -421,13 +428,13 @@ describe("vortexControl: mods", () => {
   });
 
   it("listMods throws when there is no active game and none was provided", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("");
+    mockActiveGame("");
 
     expect(() => listMods(fakeApi())).toThrow(/No active game/);
   });
 
   it("listMods filters by enabledOnly, nameFilter, and limit", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       id: "p1",
       name: "First",
@@ -520,7 +527,7 @@ describe("vortexControl: listLoadOrder", () => {
 
 describe("vortexControl: getPluginDetails", () => {
   it("merges load order, the cached base record, and the real LOOT lookup result into one summary", async () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const emit = vi.fn((name: string, ...rest: unknown[]) => {
       if (name === "plugin-details") {
         // Regression: plugin-details' real callback is (result) => void, a single
@@ -569,7 +576,7 @@ describe("vortexControl: getPluginDetails", () => {
   });
 
   it("falls back to index -1 and undefined fields for a plugin missing from every source", async () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const emit = vi.fn((name: string, ...rest: unknown[]) => {
       if (name === "plugin-details") {
         const cb = rest[rest.length - 1] as (result: unknown) => void;
@@ -603,7 +610,7 @@ describe("vortexControl: getPluginDetails", () => {
 
 describe("vortexControl: listCategories", () => {
   it("sorts by order and joins mod counts per category", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -636,13 +643,13 @@ describe("vortexControl: listCategories", () => {
   });
 
   it("throws when there is no active game and none was provided", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("");
+    mockActiveGame("");
 
     expect(() => listCategories(fakeApi())).toThrow(/No active game/);
   });
 
   it("returns an empty list when the game has no categories", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: { categories: {}, mods: {} },
@@ -654,7 +661,7 @@ describe("vortexControl: listCategories", () => {
 
 describe("vortexControl: games", () => {
   it("launchGame resolves the primary tool via settings.interface/gameMode.discovered and runs it", async () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       settings: {
@@ -705,7 +712,7 @@ describe("vortexControl: games", () => {
   });
 
   it("launchGame rejects when expectedActiveGameId no longer matches, without touching runExecutable", async () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("someOtherGame");
+    mockActiveGame("someOtherGame");
     const api = fakeApi();
     const runExecutable = vi.fn(async () => undefined);
     (api as unknown as { runExecutable: typeof runExecutable }).runExecutable = runExecutable;
@@ -1178,7 +1185,7 @@ describe("vortexControl: dispatchAction", () => {
   });
 
   it("rejects when expectedActiveGameId no longer matches, without dispatching anything", async () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("someOtherGame");
+    mockActiveGame("someOtherGame");
     const dispatch = vi.fn();
 
     await expect(
@@ -1220,7 +1227,7 @@ describe("vortexControl: backupState", () => {
 
 describe("vortexControl: listDownloads", () => {
   it("filters downloads by game and computes progress percent", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1271,13 +1278,13 @@ describe("vortexControl: listDownloads", () => {
   });
 
   it("throws when there is no active game and none was provided", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("");
+    mockActiveGame("");
 
     expect(() => listDownloads(fakeApi())).toThrow(/No active game/);
   });
 
   it("treats a missing `received` as 0 progress instead of NaN (seen live on some entries)", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1302,7 +1309,7 @@ describe("vortexControl: listDownloads", () => {
   });
 
   it("excludes 'finished' downloads by default (a real history can run hundreds deep)", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1319,7 +1326,7 @@ describe("vortexControl: listDownloads", () => {
   });
 
   it("includes 'finished' when explicitly requested via states", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1338,7 +1345,7 @@ describe("vortexControl: listDownloads", () => {
   });
 
   it("sorts most-recently-started first and applies limit", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1356,7 +1363,7 @@ describe("vortexControl: listDownloads", () => {
   });
 
   it("falls back to the Redux map key for id when the record's own id field is undefined (seen live on 'failed' downloads)", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1378,7 +1385,7 @@ describe("vortexControl: listDownloads", () => {
   });
 
   it("surfaces installedModId from download.installed.modId as the download-to-mod join key", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1508,7 +1515,7 @@ describe("vortexControl: listExternalChanges", () => {
 
 describe("vortexControl: listModRules", () => {
   it("resolves rule references to friendly names when the target mod is installed", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1536,7 +1543,7 @@ describe("vortexControl: listModRules", () => {
   });
 
   it("throws for an unknown mod id", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: { mods: { skyrimse: {} } },
@@ -1546,7 +1553,7 @@ describe("vortexControl: listModRules", () => {
   });
 
   it("surfaces logicalFileName/comment instead of a fake targetId for a rule with no id/idHint (seen live: a same-file-version-guard 'conflicts' rule)", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -1587,7 +1594,7 @@ describe("vortexControl: listModRules", () => {
 
 describe("vortexControl: findModDependents", () => {
   it("finds every OTHER mod whose rules reference the target, ignoring its own rules", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       gameId: "skyrimse",
       modState: { modB: { enabled: true }, modC: { enabled: false } },
@@ -1634,7 +1641,7 @@ describe("vortexControl: findModDependents", () => {
   });
 
   it("returns an empty array for a mod nothing depends on", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: { mods: { skyrimse: { modA: { id: "modA", type: "", installationPath: "" } } } },
@@ -1644,7 +1651,7 @@ describe("vortexControl: findModDependents", () => {
   });
 
   it("throws for an unknown mod id", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: { mods: { skyrimse: {} } },
@@ -1675,7 +1682,7 @@ describe("vortexControl: findModByFile / listFileConflicts", () => {
     mods: Record<string, unknown>,
     modState: Record<string, { enabled: boolean }>,
   ) {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({ gameId: "skyrimse", modState } as never);
     vi.mocked(selectors.installPathForGame).mockReturnValue(tempRoot);
     const api = fakeApi();
@@ -1816,7 +1823,7 @@ describe("vortexControl: findMissingMasters", () => {
   }
 
   function apiWithLoadOrder(loadOrder: Record<string, { loadOrder: number; enabled: boolean }>) {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       settings: { gameMode: { discovered: { skyrimse: { path: tempRoot } } } },
@@ -1850,7 +1857,7 @@ describe("vortexControl: findMissingMasters", () => {
   });
 
   it("throws when the game isn't discovered", async () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       settings: { gameMode: { discovered: {} } },
@@ -1866,7 +1873,7 @@ describe("vortexControl: listRuntimeErrors", () => {
 
   beforeEach(async () => {
     tempRoot = await mkdtemp(path.join(os.tmpdir(), "vortex-mcp-test-docs-"));
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(util.getVortexPath).mockReturnValue(tempRoot);
   });
 
@@ -1955,7 +1962,7 @@ describe("vortexControl: listDuplicateMods", () => {
     mods: Record<string, unknown>,
     modState: Record<string, { enabled: boolean }>,
   ) {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({ gameId: "skyrimse", modState } as never);
     vi.mocked(selectors.installPathForGame).mockReturnValue(tempRoot);
     const api = fakeApi();
@@ -2062,7 +2069,7 @@ describe("vortexControl: listDuplicateMods", () => {
 
 describe("vortexControl: listKnownModConflicts", () => {
   it("surfaces a real 'conflicts' rule between two enabled mods", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       gameId: "skyrimse",
       modState: { modA: { enabled: true }, modB: { enabled: true } },
@@ -2090,7 +2097,7 @@ describe("vortexControl: listKnownModConflicts", () => {
   });
 
   it("reports targetEnabled: false when the conflicting mod is installed but disabled", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       gameId: "skyrimse",
       modState: { modA: { enabled: true }, modB: { enabled: false } },
@@ -2124,7 +2131,7 @@ describe("vortexControl: listKnownModConflicts", () => {
   });
 
   it("ignores non-conflicts rule types and disabled source mods", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       gameId: "skyrimse",
       modState: { modA: { enabled: false }, modB: { enabled: true } },
@@ -2155,7 +2162,7 @@ describe("vortexControl: listKnownModConflicts", () => {
   });
 
   it("surfaces logicalFileName/comment for a same-file-version-guard rule with no target modId", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       gameId: "skyrimse",
       modState: { modA: { enabled: true } },
@@ -2198,7 +2205,7 @@ describe("vortexControl: listKnownModConflicts", () => {
   it("surfaces versionMatch to distinguish two same-file-version-guard rules that would otherwise look identical", () => {
     // Found live: a mod can carry two "conflicts" rules against its own logicalFileName,
     // one per incompatible version range, distinguishable only by reference.versionMatch.
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       gameId: "skyrimse",
       modState: { modA: { enabled: true } },
@@ -2241,7 +2248,7 @@ describe("vortexControl: listUnsolvedConflicts", () => {
     mods: Record<string, { rules?: unknown[] }>,
     conflicts: Record<string, unknown[]>,
   ) {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: { mods: { skyrimse: mods } },
@@ -2314,7 +2321,7 @@ describe("vortexControl: listUnsolvedConflicts", () => {
   });
 
   it("throws when there is no active game", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("");
+    mockActiveGame("");
 
     expect(() => listUnsolvedConflicts(fakeApi())).toThrow(/No active game/);
   });
@@ -2328,7 +2335,7 @@ describe("vortexControl: findMissingDeployedFiles", () => {
     gameRoot = await mkdtemp(path.join(os.tmpdir(), "vortex-mcp-test-game-"));
     docsRoot = await mkdtemp(path.join(os.tmpdir(), "vortex-mcp-test-docs2-"));
     await mkdir(path.join(gameRoot, "Data"), { recursive: true });
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(util.getVortexPath).mockReturnValue(docsRoot);
   });
 
@@ -2424,7 +2431,7 @@ describe("vortexControl: findOrphanedFiles", () => {
   beforeEach(async () => {
     gameRoot = await mkdtemp(path.join(os.tmpdir(), "vortex-mcp-test-orphan-"));
     await mkdir(path.join(gameRoot, "Data"), { recursive: true });
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
   });
 
   afterEach(async () => {
@@ -2482,7 +2489,7 @@ describe("vortexControl: findOrphanedFiles", () => {
 
 describe("vortexControl: checkNexusModUpdates", () => {
   it("checkNexusModUpdates only checks installed mods sourced from nexus", async () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const nexusCheckModsVersion = vi.fn(async () => ["modA"]);
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
@@ -2511,7 +2518,7 @@ describe("vortexControl: checkNexusModUpdates", () => {
     // Regression test: the unscoped form was found live to reliably exceed a 300s MCP
     // call timeout even on a modest modlist -- the fix caps what it attempts by default
     // instead of letting the caller discover the timeout.
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const nexusCheckModsVersion = vi.fn(
       async (_gameId: string, _mods: unknown[], _forceFull: boolean) => [] as string[],
     );
@@ -2536,7 +2543,7 @@ describe("vortexControl: checkNexusModUpdates", () => {
   });
 
   it("applies limit to an explicit modIds list too (same timeout risk either way)", async () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const nexusCheckModsVersion = vi.fn(
       async (_gameId: string, _mods: unknown[], _forceFull: boolean) => [] as string[],
     );
@@ -2563,7 +2570,7 @@ describe("vortexControl: checkNexusModUpdates", () => {
 
 describe("vortexControl: findStaleDownloads", () => {
   it("groups downloads sharing the same Nexus mod id, flagging the installed one", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -2624,7 +2631,7 @@ describe("vortexControl: findStaleDownloads", () => {
   });
 
   it("omits downloads with only one entry for their Nexus mod id", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -2645,7 +2652,7 @@ describe("vortexControl: findStaleDownloads", () => {
   });
 
   it("ignores downloads for a different game", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
       persistent: {
@@ -2674,7 +2681,7 @@ describe("vortexControl: findStaleDownloads", () => {
 
 describe("vortexControl: findStaleMods", () => {
   it("lists disabled mods sorted oldest-disabled first, with install time when known", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       gameId: "skyrimse",
       modState: {
@@ -2713,7 +2720,7 @@ describe("vortexControl: findStaleMods", () => {
   });
 
   it("throws for an unknown explicit profileId", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.profiles).mockReturnValue({});
     const api = fakeApi();
     (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
@@ -2724,7 +2731,7 @@ describe("vortexControl: findStaleMods", () => {
   });
 
   it("respects limit", () => {
-    vi.mocked(selectors.activeGameId).mockReturnValue("skyrimse");
+    mockActiveGame("skyrimse");
     vi.mocked(selectors.activeProfile).mockReturnValue({
       gameId: "skyrimse",
       modState: {

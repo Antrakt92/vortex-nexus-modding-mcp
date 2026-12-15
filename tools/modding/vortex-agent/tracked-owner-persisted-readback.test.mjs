@@ -120,6 +120,7 @@ const pythonPins = 'import json,sys; from pathlib import Path; print(json.dumps(
   +' for s in (Path(x).stat() for x in sys.argv[1:])]))';
 
 async function stagingFixture(t) {
+  const siblings = [];
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'tracked-owner-readback-')));
   const stage = path.join(root,'stage'), ownerId = 'Fixture Owner', owner = path.join(stage,ownerId);
   const nested = path.join(owner,'nested'), target = path.join(nested,'module.bin'), empty = path.join(owner,'empty.bin');
@@ -127,7 +128,9 @@ async function stagingFixture(t) {
   t.after(async()=>{
     for (const file of [target,empty,extra,previous])
       await fs.unlink(file).catch(error=>{if(error.code!=='ENOENT')throw error;});
-    for (const directory of [nested,owner,stage,root]) await fs.rmdir(directory);
+    for (const directory of [nested,owner]) await fs.rmdir(directory);
+    for (const cleanup of siblings) await cleanup();
+    for (const directory of [stage,root]) await fs.rmdir(directory);
   });
   for (const directory of [stage,owner,nested]) await fs.mkdir(directory);
   const bytes = Buffer.from('staged exact bytes\n');
@@ -143,10 +146,41 @@ async function stagingFixture(t) {
   const heldReceipts = [{phase:'held',operationId:'op_'+'1'.repeat(32),requestSHA256,
     destination:{parent:stage,leaf:ownerId,parentIdentity,directoryIdentity},
     files:files.map((file,i)=>({...file,destinationIdentity:[targetIdentity,emptyIdentity][i]}))}];
-  return {bytes,target,previous,extra,heldReceipts,plan:{schema:'tracked-owner-launch/1', gameId,
+  return {siblings,bytes,target,previous,extra,heldReceipts,plan:{schema:'tracked-owner-launch/1', gameId,
     stage,python,pythonSHA256:hashBytes(await fs.readFile(python)),approved:true,exclusiveWindow:true,
     rows:[{selection:{ownerId},requestSHA256,files}]}};
 }
+
+async function multiOwnerFixture(t,count) {
+  const data = await stagingFixture(t);
+  const {plan,heldReceipts} = data;
+  for (let i=1;i<count;i++) {
+    const ownerId = 'Fixture Owner '+i, folder = path.join(plan.stage,ownerId);
+    await fs.mkdir(folder);
+    const target = path.join(folder,'data.bin');
+    data.siblings.push(async()=>{ await fs.unlink(target); await fs.rmdir(folder); });
+    await fs.writeFile(target,data.bytes,{flag:'wx'});
+    const [directoryIdentity,destinationIdentity] = JSON.parse(execFileSync(plan.python,
+      ['-I','-S','-B','-c',pythonPins,folder,target],{encoding:'utf8'}));
+    const file = {path:'data.bin',bytes:data.bytes.length,sha256:hashBytes(data.bytes)};
+    const requestSHA256 = digest(i);
+    plan.rows.push({selection:{ownerId},requestSHA256,files:[file]});
+    heldReceipts.push({phase:'held',operationId:'op_'+String(i+1).repeat(32),requestSHA256,
+      destination:{parent:plan.stage,leaf:ownerId,parentIdentity:heldReceipts[0].destination.parentIdentity,directoryIdentity},
+      files:[{...file,destinationIdentity}]});
+  }
+  return data;
+}
+
+test('batch staging binds all owner identities and refuses a swapped final file pin',
+  {skip:process.platform!=='win32'},async t=>{
+    const data=await multiOwnerFixture(t,8);
+    const result=await verifyTrackedOwnerPersistedStaging(data);
+    assert.deepEqual(result.owners.map(o=>o.destinationIdentity),
+      data.heldReceipts.map(h=>h.destination.directoryIdentity));
+    data.heldReceipts[7].files[0].destinationIdentity=data.heldReceipts[6].files[0].destinationIdentity;
+    await assert.rejects(verifyTrackedOwnerPersistedStaging(data),/STAGE_GENERATION/);
+  });
 
 test('reads exact staged tree and both Windows serial domains without writes',
   {skip:process.platform!=='win32'},async t=>{

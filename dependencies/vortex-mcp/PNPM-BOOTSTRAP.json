@@ -1,15 +1,15 @@
 {
   "package": "pnpm",
-  "version": "10.34.9",
-  "registryMetadata": "https://registry.npmjs.org/pnpm/10.34.9",
-  "tarball": "https://registry.npmjs.org/pnpm/-/pnpm-10.34.9.tgz",
-  "integrity": "sha512-9JtajqD97bRLs8DB1ldQkqU8KVDZW3rRXfEfF5dId6LeOgHAfpNOmyjOcW5RwJqUlixzBtCb4uHksYqMh2L9Mg==",
-  "archiveBytes": 4895615,
-  "unpackedBytes": 19969472,
-  "fileCount": 1065,
+  "version": "10.34.10",
+  "registryMetadata": "https://registry.npmjs.org/pnpm/10.34.10",
+  "tarball": "https://registry.npmjs.org/pnpm/-/pnpm-10.34.10.tgz",
+  "integrity": "sha512-0/VP2B0ZRYbSINWus5ieYnqjzQrYomFiuuKkpuCkF41emQVtjTP2MDSwYz2pQsf1n4Q7q6Nxapg3qCbJqqAeSg==",
+  "archiveBytes": 4913888,
+  "unpackedBytes": 20020974,
+  "fileCount": 1064,
   "license": "MIT",
   "installedGlobally": false,
   "installScriptsExecuted": false,
   "buildToolOnly": true,
-  "retainedUnderIgnored": ".tooling/pnpm-10.34.9"
+  "retainedUnderIgnored": ".tooling/pnpm-10.34.10"
 }

@@ -42,7 +42,7 @@ extension is not the installed product.
 - Build tools require Node 24.11 or later in the 24.x line, or Node 26+. The
   plugin's compilation target remains Node 20; runtime SDK packages declare
   Node 20+. Native host verification remains separate from these build checks.
-- pnpm 10.34.9 is bootstrapped locally using the official tarball and verified
+- pnpm 10.34.10 is bootstrapped locally using the official tarball and verified
   SHA-512 metadata in `PNPM-BOOTSTRAP.json`. Its files, node_modules, build outputs
   and audit logs remain ignored. Package install scripts are disabled.
 - The `ci` script invokes the local check tools directly. Nested `pnpm` commands
@@ -51,6 +51,13 @@ extension is not the installed product.
 - The 30 November refresh sets Hono 4.13.23, its Node adapter 2.1.11,
   Vortex declarations 2.11.0, Node 24 declarations 24.19.4, Oxfmt 0.80.0,
   Oxlint 1.95.0, Vite 8.4.0 and Vitest 5.1.2.
+
+- The 15 December refresh pins MCP server/core 2.5.0, OpenTelemetry API
+  1.9.1 (transitive), Hono 4.13.27, its Node adapter 2.1.13 and pnpm
+  10.34.10. Vortex API declarations advance to 2.12.0, Node declarations
+  to 24.19.5, Oxfmt to 0.83.0, Oxlint to 1.98.0 and Vite to 8.4.4.
+  The active-game mock types the three existing fixture literals against
+  the branded selector return type, preserving empty-ID tests.
 
 `LICENSE.md` preserves GPL-3.0-only for the upstream work. Runtime dependency
 licenses are retained in `THIRD-PARTY-NOTICES.md`, including the newer MCP

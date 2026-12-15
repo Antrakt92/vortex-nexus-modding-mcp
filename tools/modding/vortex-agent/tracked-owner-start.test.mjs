@@ -298,6 +298,27 @@ test('Windows census script refuses changed metadata under the same process gene
     assert.equal(runs,1);
   });
 
+test('2.11 binds both reviewed renderers to their own schema and exact stock pair',()=>{
+  const stock={stockExeSHA256:'de0d6e37fed4ddf81f6e09090cc3e5cd30eb662a454e8a11cca9d85f7a567efb',
+    stockAppAsarSHA256:'5b9e9d725775e1c7f507680fc89840cbad7e8a4c83e410b7be22ef66009c7e4d'};
+  const plain='3feccd1c0d9dc91e18e28ab5b9cb39abc0425a2430b3b7e7c678ff6df88d838f';
+  const patched='641ce0c0836246cf57f934dda0c4ab916addaa7b3139915deca66c4820dd829b';
+  for(const [schema,appAsarSHA256,other] of [
+    ['tracked-owner-launch/1',plain,patched],['tracked-owner-patched-launch/1',patched,plain],
+  ]) {
+    const plan={schema,appVersion:'2.11.0',rows:[{format:'zip'}],exeSHA256:stock.stockExeSHA256,appAsarSHA256};
+    assert.equal(isTrackedOwnerLaunchable(plan),true);
+    assert.equal(isTrackedOwnerRuntime(plan,stock),true);
+    for(const delta of [{appAsarSHA256:other},{appAsarSHA256:stock.stockAppAsarSHA256},
+      {appAsarSHA256:hash('a')},{exeSHA256:hash('e')},{appVersion:'2.12.0'},{schema:'other'}]){
+      assert.equal(isTrackedOwnerLaunchable({...plan,...delta}),false);
+      assert.equal(isTrackedOwnerRuntime({...plan,...delta},stock),false);
+    }
+    for(const key of Object.keys(stock))
+      assert.equal(isTrackedOwnerRuntime(plan,{...stock,[key]:hash('f')}),false);
+  }
+});
+
 test('tracked runtime binds the launch type and stock generation independently of the approved plan',()=>{
   const stock={stockExeSHA256:'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae',
     stockAppAsarSHA256:'3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a'};

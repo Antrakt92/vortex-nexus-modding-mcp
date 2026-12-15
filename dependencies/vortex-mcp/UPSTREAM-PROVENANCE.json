@@ -62,6 +62,10 @@
     {
       "path": "scripts/check-source.mjs",
       "reason": "Pass reviewed files explicitly so parent Git ignores cannot skip isolated build checks."
+    },
+    {
+      "path": "src/vortexControl.test.ts",
+      "reason": "Type the three existing active-game fixture values against the branded Vortex 2.12 selector, including invalid input coverage."
     }
   ],
   "purpose": "Source dependency for guarded adapter; no direct installation of upstream unrestricted extension",
@@ -87,14 +91,14 @@
     ".releaserc.json": "07080d1c204b83d925980f26c4388f2e6d96668b9da6ce16cc07426f1ffa952c",
     "ARCHITECTURE.md": "467b6353492c6d404d69ea31314e4513a8885b2590e61104912cd0a97a736603",
     "LICENSE.md": "3c61a4b99007718626612c474991852b9428a3d4ed27a77e46b42fdfb80f896f",
-    "LOCAL-CHANGES.md": "9941461ae014e205d689b1ad44c036c1d1a0d4b67b61b4c113f2c9425f20f48b",
+    "LOCAL-CHANGES.md": "b8736c3c882c3512ab36152adb1b20731a914e7fd2784afab6487c788a56cbd4",
     "NEXUS_DESCRIPTION.bbcode": "caddcb4c08e56f90105b137eaa67ba4d626702f7a949c278ee47d218c3ede318",
-    "PNPM-BOOTSTRAP.json": "4a2d8f2bb0fb70755b4f0ff8e684c6a108da526177a45e6b3f5aa7c19e8c1205",
+    "PNPM-BOOTSTRAP.json": "13d4c726614e5f1efbe342002fad3669f93d94aab9794f29e9054fd8c88df833",
     "README.md": "85cd1d093053bdc2d87310ddbbb2654c1ea1e4d97a42be43e2e5ec4861276e38",
-    "THIRD-PARTY-NOTICES.md": "2360461d29b9631efd1671e75204839c94ee0223b42115f5554cb2c1ba07e2b7",
+    "THIRD-PARTY-NOTICES.md": "171ada64ed3817f5b5c7fe85839a4e4947a25dfab2a48d9432979ac1bc847590",
     "info.json": "1f5248540d472cab8a5db09b00b7b8f727b737c9401e3c9fbcb2e45206611441",
-    "package.json": "10a691f8926a2e441fb054139e0602cca1b316a90870265a26b289b53598fa7f",
-    "pnpm-lock.yaml": "7aff93e98ed86afbae6e598f1cde69982677c114211144961e0fdcb46529997e",
+    "package.json": "453f4879ba5ecadd406b56e61284d49ef81a92023f63977f9a1b1d630bbc0026",
+    "pnpm-lock.yaml": "68e6c455973a058af3c6c6085f9ca5af84e5aa9e2789736c5d2caaf2f3025eb2",
     "scripts/generate-readme-tools-table.mjs": "5b21e96b2e1a7f075df71efb5e90d17e6745175f4f4e394ba7120d65bc638c18",
     "scripts/install-local.mjs": "8f22ee0d9f55c7f4c526149a9ff9a6ec5594554612e3313d5c8af0e43955e634",
     "src/index.ts": "1fe71d6b654b7fb2da70052ba73998e157be219874fb2fe1c3a7257962fc10e7",
@@ -102,7 +106,7 @@
     "src/mcpServer.token.test.ts": "9c34ca1c9444abc98befe3c8258ecc5fccbb10ec418e9824035a29e459f7305f",
     "src/mcpServer.ts": "0c6ec74e703dc72681c2261d945ea7a80ee3b46a40bcd0ee0aed42e11fb2b934",
     "src/test/vortex-api.stub.ts": "552f5b1fdf76a58c781ea1c7628f309a9495a7b14644354eff7f9eb549601cb0",
-    "src/vortexControl.test.ts": "f634ee1e6633152d8d612184fcc529508839faf5b323995c8f06865158f81867",
+    "src/vortexControl.test.ts": "8cf440bc056635aff432879f9959b6f4f7c5d9f4c455f6386f9558368464ff69",
     "src/vortexControl.ts": "8dbbd475899c356c073a949b099603543ab900713310ee7018f3dc96a4e2d731",
     "tsconfig.json": "647f7e338322223ed1955a9a8025fead482a6be8a245eaf5f0c7489f0577ae7c",
     "tsup.config.ts": "8b4755f27ffbe2dfa39c29198234368930908c7f41b40371c36d4ad1f841b67c",
@@ -144,14 +148,15 @@
     "vitest.config.ts",
     "scripts/check-source.mjs"
   ],
-  "acceptedSourceTreeSHA256": "0a8ea12c6ca5839ff83cbbcdcb0a6a6aa4efb933a04593383928118bed153951",
+  "acceptedSourceTreeSHA256": "36c85112bf8a89c7d8da300321fcfebd0be2bb9ec25e6e27dfdddc952af4c90a",
   "runtimeLicenses": {
     "zod@4.6.7": "MIT",
-    "@modelcontextprotocol/server@2.4.0": "Apache-2.0",
-    "@modelcontextprotocol/core@2.4.0": "Apache-2.0",
+    "@modelcontextprotocol/server@2.5.0": "Apache-2.0",
+    "@modelcontextprotocol/core@2.5.0": "Apache-2.0",
     "@modelcontextprotocol/node@2.1.2": "Apache-2.0",
-    "hono@4.13.23": "MIT",
-    "@hono/node-server@2.1.11": "MIT"
+    "hono@4.13.27": "MIT",
+    "@hono/node-server@2.1.13": "MIT",
+    "@opentelemetry/api@1.9.1": "Apache-2.0"
   },
   "packageInstallScriptsExecuted": false,
   "liveVortexChanged": false

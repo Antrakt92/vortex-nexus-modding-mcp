@@ -10,6 +10,8 @@ const MAX_ROWS = 12000;
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const sha = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+const EMPTY_LIST_SHA256 = sha([]);
+
 function requireData(ok, code = 'COLLECTION_RELEASE_STATE_UNAVAILABLE') {
   if (!ok) throw Error(code);
 }
@@ -17,11 +19,20 @@ function requireData(ok, code = 'COLLECTION_RELEASE_STATE_UNAVAILABLE') {
 function canonical(item) {
   if (item instanceof Date) return item.toISOString();
   if (Array.isArray(item)) return item.map(canonical);
-  if (item && typeof item === 'object')
-    return Object.fromEntries(Object.keys(item).sort().map(key => [key, canonical(item[key])]));
+  if (item && typeof item === 'object') {
+    // Preserve arbitrary own keys (including __proto__) without allocating
+    // an intermediate pair for every nested field in large collections.
+    const sorted = {};
+    for (const key of Object.keys(item).sort()) {
+      if (key in sorted) Object.defineProperty(sorted,key,{value:canonical(item[key]), enumerable:true});
+      else sorted[key] = canonical(item[key]);
+    }
+    return sorted;
+  }
   return item;
 }
-const releaseRulesSHA256 = rules => sha(canonical(rules));
+const releaseRulesSHA256 = rules => Array.isArray(rules) && rules.length === 0
+  ? EMPTY_LIST_SHA256 : sha(canonical(rules));
 
 function entries(value) {
   requireData(value && typeof value === 'object' && !Array.isArray(value));
@@ -74,11 +85,16 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId}) {
       && fileOverrides.every(value => typeof value === 'string'));
     const selected = ATTRIBUTES.filter(key => attributes[key] !== undefined);
     requireData(selected.every(key => ['string', 'number'].includes(typeof attributes[key])));
+    const record = canonical(item);
+    // Reuse only an enumerable data property, never a second read of an accessor.
+    const ruleHash = rules.length && Object.hasOwn(record,'rules')
+      && Object.getOwnPropertyDescriptor(item,'rules')?.value === rules
+      ? sha(record.rules) : releaseRulesSHA256(rules);
     return {id, state:item.state, type:item.type ?? '', archiveId:item.archiveId ?? null,
       installationPath:item.installationPath ?? id, enabled:activeFlags[id]?.enabled === true,
       attributes:Object.fromEntries(selected.map(key => [key, attributes[key]])),
-      recordSHA256:sha(canonical(item)), rules:projectedRules(rules), ruleHash:releaseRulesSHA256(rules),
-      fileOverrides:[...fileOverrides], fileOverridesSHA256:sha(canonical(fileOverrides))};
+      recordSHA256:sha(record), rules:projectedRules(rules), ruleHash,
+      fileOverrides:[...fileOverrides], fileOverridesSHA256:fileOverrides.length === 0 ? EMPTY_LIST_SHA256 : sha(canonical(fileOverrides))};
   });
   const downloads = entries(native.downloads?.files);
   const result = {

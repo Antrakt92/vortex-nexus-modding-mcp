@@ -16,6 +16,9 @@ const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const refreshBound212='c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9';
 const patchedDDR212='bdfd114f1a03aabdbf1c1500396d3a48aa63853d0af30a7d8d2c8f4f89335b1f';
 const legacy212='56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a';
+const plain211='3feccd1c0d9dc91e18e28ab5b9cb39abc0425a2430b3b7e7c678ff6df88d838f';
+const patched211='641ce0c0836246cf57f934dda0c4ab916addaa7b3139915deca66c4820dd829b';
+const stock211=hosts.officialLocalInstallHost('2.11.0');
 const stock212=hosts.officialLocalInstallHost('2.12.0');
 export function isTrackedOwnerCandidate(plan) {
   if(plan?.appAsarSHA256==='b523c58c151ecb3cee1790787b851a9a357c1e3daa6d7af7998d67af4b63a4c5')
@@ -23,10 +26,10 @@ export function isTrackedOwnerCandidate(plan) {
   if(plan?.appAsarSHA256===patchedDDR212)
     return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isPatchedDDR212(plan);
   if(!supportsTrackedOwnerHostPlan(plan) || !sha(plan.exeSHA256) || !sha(plan.appAsarSHA256)) return false;
-  // Preserve the reviewed 2.11 plans, but never let a 2.12 binary use the legacy lane.
-  if(plan.appVersion==='2.11.0')
-    return ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
-      && plan.exeSHA256!==stock212.provenance.vortexExeSha256 && ![legacy212,refreshBound212].includes(plan.appAsarSHA256);
+  if(plan.appVersion===stock211.vortexVersion)
+    return plan.exeSHA256===stock211.provenance.vortexExeSha256
+      && ((plan.schema==='tracked-owner-launch/1' && plan.appAsarSHA256===plain211)
+        || (plan.schema==='tracked-owner-patched-launch/1' && plan.appAsarSHA256===patched211));
   return plan.appVersion===stock212.vortexVersion && plan.exeSHA256===stock212.provenance.vortexExeSha256
     && [legacy212,refreshBound212].includes(plan.appAsarSHA256);
 }
@@ -39,10 +42,8 @@ export function isTrackedOwnerLaunchable(plan) {
 
 export function isTrackedOwnerRuntime(plan,start) {
   if(!isTrackedOwnerCandidate(plan) || !sha(start?.stockExeSHA256) || !sha(start.stockAppAsarSHA256)) return false;
-  if(plan.appVersion==='2.11.0')
-    return start.stockExeSHA256!==stock212.provenance.vortexExeSha256
-      && start.stockAppAsarSHA256!==stock212.appAsarSha256;
-  return start.stockExeSHA256===plan.exeSHA256 && start.stockAppAsarSHA256===stock212.appAsarSha256;
+  const stock=plan.appVersion===stock211.vortexVersion?stock211:stock212;
+  return start.stockExeSHA256===plan.exeSHA256 && start.stockAppAsarSHA256===stock.appAsarSha256;
 }
 
 const pid=value=>Number.isSafeInteger(value) && value>0 && value<=0xffffffff;
