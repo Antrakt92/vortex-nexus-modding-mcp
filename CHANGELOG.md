@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.23.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.23.0) | 2026-12-15 | Tracked ZIP checks and side-by-side installation on Vortex 2.12, faster verification and recovery for large catalogs |
 | [0.22.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.22.0) | 2026-12-11 | Official Vortex 2.12.0 support and reliable early collection pauses |
 | [0.21.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.1) | 2026-12-10 | More reliable Vortex startup, private collection checks, and Nexus CLI installation verification |
 | [0.21.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.0) | 2026-12-09 | Guarded side-by-side installation, private collection recovery, and stronger runtime checks |
@@ -36,6 +37,42 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.23.0 — 2026-12-15
+
+### Added
+
+- Check a tracked Cyberpunk 2077 Nexus ZIP before installation with
+  `read_tracked_nexus_install_readiness`. The result includes archive checks,
+  counts of potential previous versions and other profiles using them.
+- Use the reviewed side-by-side installer on Vortex 2.12.0 to register
+  supported ZIPs disabled while preserving existing versions. Separate
+  checks cover Input Loader 0.2.7 and the reviewed patches for Draw
+  Distance Reimagined 1.0.2 and New Game Plus 1.5.0.
+
+### Fixed
+
+- Wait for the staging refresh before registering a new version. Stop
+  repeated start attempts when a previous return to stock was interrupted.
+- Verify selected downloads in catalogs larger than 500 using the original
+  download receipts, full inventory and visible installation markers.
+  Missing markers still require review.
+- Report which downloads changed during recovery. Check the exact reviewed
+  executable and renderer pair on Vortex 2.11.0.
+
+### Performance and dependencies
+
+- Reduce repeated hashing when collecting release state and check Windows
+  file identities in batches before and after staging verification.
+- Update the MCP server to 2.5.0, Vortex API types to 2.12.0 and compatible
+  build dependencies. Refresh the optional Rust process probe's locked crates.
+
+### Compatibility
+
+- The readiness tool is read-only. Installation still requires a reviewed
+  native helper. General archive installation remains disabled.
+- The suite version is 0.23.0. The embedded adapter retains its 1.1.0
+  compatibility label.
 
 ## 0.22.0 — 2026-12-11
 

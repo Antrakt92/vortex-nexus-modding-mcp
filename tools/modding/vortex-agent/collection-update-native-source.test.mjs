@@ -18,12 +18,29 @@ const commits = [
 ];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function loadPinnedSource(ts, file, expectedHash, imports) {
-  let source;
-  for (const commit of commits) {
-    source = execFileSync('git', ['-C', repo, 'show', `${commit}:${collectionRoot}${file}`]);
-    assert.equal(digest(source), expectedHash, `${commit}:${file}`);
+// One Git process per file. Check each original blob independently before
+// reusing the compiled text across the two isolated dialog models.
+const compiled = new Map();
+function compilePinnedSource(ts, file, expectedHash) {
+  const keys = commits.map(commit => `${commit}:${collectionRoot}${file}`);
+  const data = execFileSync('git', ['-C', repo, 'cat-file', '--batch'], {
+    input: keys.join('\n') + '\n',
+  });
+  let offset = 0, source;
+  for (const key of keys) {
+    const end = data.indexOf(10, offset);
+    assert(end > offset);
+    const header = /^([a-f0-9]{40}) blob (\d+)$/.exec(data.toString('ascii', offset, end));
+    assert(header, key);
+    const size = Number(header[2]);
+    offset = end + 1;
+    source = data.subarray(offset, offset + size);
+    assert.equal(source.length, size);
+    assert.equal(digest(source), expectedHash, key);
+    offset += size;
+    assert.equal(data[offset++], 10);
   }
+  assert.equal(offset, data.length);
   const { outputText } = ts.transpileModule(source.toString('utf8'), {
     fileName: file,
     compilerOptions: {
@@ -33,6 +50,13 @@ function loadPinnedSource(ts, file, expectedHash, imports) {
       esModuleInterop: true,
     },
   });
+  return outputText;
+}
+
+function loadPinnedSource(ts, file, expectedHash, imports) {
+  const key = file + ':' + expectedHash;
+  if (!compiled.has(key)) compiled.set(key, compilePinnedSource(ts, file, expectedHash));
+  const outputText = compiled.get(key);
   const exports = {};
   runInNewContext(outputText, {
     exports,

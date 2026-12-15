@@ -40,7 +40,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "26e82c725be1cc19b22bedcc51206f69453d495774ceaa3e8a429d2017385f3e"
+      "sha256_lf": "3d4e7c7019a0d438e55f7fcc9e64cc728d31becfaea391de65cc2e6fc79d810d"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -60,7 +60,7 @@
     },
     {
       "path": "VERSION",
-      "sha256_lf": "464863ee696ca862f6ae2bfee9728ebbd84463597825442efc62838d945b00fb"
+      "sha256_lf": "d1994e4942b06ec398ed7d9fa91ecce4079cd3f85ffe9e04588866291263149c"
     },
     {
       "path": "dependencies/vortex-mcp/.gitattributes",
@@ -880,7 +880,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/collection-update-native-source.test.mjs",
-      "sha256_lf": "f361d7365161011af8f0be4287c772bd6a4e0a49e52aa8b9ed4859735dda1209"
+      "sha256_lf": "f4367b64ce15155958f5893bd9d5e6d0e99269e1a37fcc5ab0010b9af7eb780b"
     },
     {
       "path": "tools/modding/vortex-agent/collection-update-prompt.cjs",
