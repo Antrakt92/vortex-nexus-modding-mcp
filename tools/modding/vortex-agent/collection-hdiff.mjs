@@ -114,8 +114,8 @@ function readBounded(file, limit) {
   });
 }
 
-function measure(file, destination) {
-  return consume(file, MAX_INPUT_BYTES, (fd, size) => {
+function measure(file, destination, limit = MAX_INPUT_BYTES) {
+  return consume(file, limit, (fd, size) => {
     const buffer = Buffer.allocUnsafe(1024 * 1024);
     const digest = createHash('sha256');
     const copy = destination === undefined ? undefined : fs.openSync(destination, 'wx', 0o600);
@@ -257,7 +257,18 @@ function responseFile(output, name, value, revalidateOutput) {
   receiptIO.publish(output, name, bytes, ancestry, revalidateOutput);
 }
 
-async function processOperation({ row, output, revalidateOutput, module, timeoutMs, diagnostics }) {
+// A large input can consume most of a WASM instance's memory on its own.
+// Probe without copying. Unknown sizes and references to prior outputs stay serial.
+const PAIR_LIMIT = 8 * 1024 * 1024;
+function canOverlap(row, output) {
+  if (row.target.bytes > PAIR_LIMIT) return false;
+  try {
+    return [row.originalPath, row.secondPath].every(file =>
+      !contains(output, file) && consume(file, PAIR_LIMIT, () => true));
+  } catch { return false; }
+}
+
+async function processOperation({ row, output, revalidateOutput, module, timeoutMs, diagnostics, previous, paired }) {
   revalidateOutput();
   const directory = fs.mkdtempSync(path.join(output, '.operation-'));
   const revalidateDirectory = stableDirectory(directory);
@@ -269,12 +280,14 @@ async function processOperation({ row, output, revalidateOutput, module, timeout
     return file;
   }
   try {
-    const original = measure(row.originalPath, local('original'));
+    // Enforce the probe limit on open, before reading or copying either file.
+    const inputLimit = paired ? PAIR_LIMIT : MAX_INPUT_BYTES;
+    const original = measure(row.originalPath, local('original'), inputLimit);
     diagnostics.originalBytes = original.bytes;
     diagnostics.nativeMaximumPatchBytes = Math.floor(original.bytes * 0.2 + 130);
     need(original.sha256 === row.original.sha256 && original.crc32 === row.original.crc32, 'ORIGINAL_PIN_CHANGED');
     const create = row.action === 'create';
-    const second = measure(row.secondPath, local(create ? 'target' : 'patch'));
+    const second = measure(row.secondPath, local(create ? 'target' : 'patch'), inputLimit);
     const expectedBytes = create ? second.bytes : row.target.bytes;
     diagnostics.targetBytes = expectedBytes;
     if (!create) diagnostics.patchBytes = second.bytes;
@@ -289,6 +302,8 @@ async function processOperation({ row, output, revalidateOutput, module, timeout
     await wasiWorker(module, directory, 'apply', timeoutMs);
     const postimage = measure(postimagePath);
     need(postimage.sha256 === row.target.sha256 && postimage.bytes === expectedBytes, 'PATCH_REPLAY_MISMATCH');
+    // No export until the preceding operation has published and cleaned up.
+    if (previous) await previous;
     revalidateOutput();
     revalidateDirectory();
     const filename = row.id + (create ? '.diff' : '.patched');
@@ -315,7 +330,8 @@ export async function runOfflineCollectionHdiff({ planPath, planSHA256,
   allowedRoots = ['D:/Modding/Nexus/local-state',
     'F:/GitHub/Nexus-Modding-Tools/local-state',
     fileURLToPath(new URL('../../../local-state/', import.meta.url))],
-  appAsar = HOST.appAsar, timeoutMs = 120000 } = {}) {
+  appAsar = HOST.appAsar, timeoutMs = 120000, concurrency = 2 } = {}) {
+  need(concurrency === 1 || concurrency === 2, 'CONCURRENCY');
   need(typeof planPath === 'string' && path.isAbsolute(planPath) && ordinaryName(path.basename(planPath))
     && typeof planSHA256 === 'string' && SHA.test(planSHA256) && typeof zlib.crc32 === 'function'
     && Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 120000, 'INPUT_ARGUMENTS_OR_NODE_VERSION');
@@ -334,18 +350,31 @@ export async function runOfflineCollectionHdiff({ planPath, planSHA256,
   const revalidateOutput = stableDirectory(output);
   const evidence = { planSHA256, appAsarSHA256, wasmSHA256:HOST.wasmSHA256, nativeEffects:false };
   const results = [];
-  for (const row of operations) {
-    const diagnostics = { id:row.id, action:row.action, originalBytes:null, targetBytes:null,
-      patchBytes:null, nativeMaximumPatchBytes:null };
-    try {
-      results.push(await processOperation({ row, output, revalidateOutput, module, timeoutMs, diagnostics }));
-    } catch (error) {
+  for (let i = 0; i < operations.length;) {
+    const paired = concurrency === 2 && i + 1 < operations.length
+      && canOverlap(operations[i], output) && canOverlap(operations[i + 1], output);
+    const jobs = [], diagnostics = [];
+    for (const row of operations.slice(i, i + (paired ? 2 : 1))) {
+      const details = { id:row.id, action:row.action, originalBytes:null, targetBytes:null,
+        patchBytes:null, nativeMaximumPatchBytes:null };
+      diagnostics.push(details);
+      jobs.push(processOperation({row, output, revalidateOutput, module, timeoutMs,
+        diagnostics:details, previous:jobs[0], paired}));
+    }
+    // Drain both workers before returning or emitting a failure receipt, even on timeout.
+    const settled = await Promise.allSettled(jobs);
+    for (const [index, outcome] of settled.entries()) {
+      if (outcome.status === 'fulfilled') {
+        results.push(outcome.value);
+        continue;
+      }
       responseFile(output, 'NATIVE-HDIFF-FAILED.json', {
         schema:'collection-hdiff-failure/1', ...evidence, batchCompleted:false,
-        failedOperation:{ ...diagnostics, errorCode:failureCode(error) }, completedOperations:results,
+        failedOperation:{ ...diagnostics[index], errorCode:failureCode(outcome.reason) }, completedOperations:results,
       }, revalidateOutput);
-      throw error;
+      throw outcome.reason;
     }
+    i += jobs.length;
   }
   const result = { schema:'collection-hdiff-result/1', ...evidence, operations:results };
   responseFile(output, 'NATIVE-HDIFF.json', result, revalidateOutput);
@@ -356,10 +385,12 @@ if (!isMainThread) {
   await invokeWorker(workerData);
 } else if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    const [option, planPath, digestOption, planSHA256] = process.argv.slice(2);
-    need(process.argv.length === 6 && option === '--plan' && digestOption === '--sha256', 'USAGE_PLAN_AND_SHA256');
+    const [option, planPath, digestOption, planSHA256, flag] = process.argv.slice(2);
+    const started = performance.now();
+    need((process.argv.length === 6 || (process.argv.length === 7 && flag === '--report')) && option === '--plan' && digestOption === '--sha256', 'USAGE_PLAN_AND_SHA256');
     const result = await runOfflineCollectionHdiff({ planPath, planSHA256 });
-    console.log(JSON.stringify({ status:'completed', operations:result.operations.length, nativeEffects:false }));
+    console.log(JSON.stringify({ status:'completed', operations:result.operations.length, nativeEffects:false,
+      ...(flag && {report:{elapsedMs:Math.round(performance.now()-started)}}) }));
   } catch (error) {
     console.error(failureCode(error));
     process.exitCode = 1;

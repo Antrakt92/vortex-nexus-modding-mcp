@@ -360,11 +360,13 @@ async function captureDeploymentCheckpoint({before, initial, physical, phase, ca
   const parents = receiptIO.ancestry(dir);
   need(parents, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
   const checkpoint = path.join(dir,`RELEASE-${phase}.json`);
-  try {
-    const stored = receiptIO.readJSON(checkpoint);
+  let stored;
+  try { stored = receiptIO.readJSON(checkpoint); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (stored !== undefined) {
     need(stored.phase === phase && same(stored.before,before), 'RELEASE_INSTALL_CHECKPOINT_DIFFERS');
-    return stored.snapshot;
-  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return {ref:stored.snapshot,verified:await validate(stored.snapshot)};
+  }
   const source = await readPinned({path:physical.sourceProof,sha256:physical.sourceProofSHA256},LIMITS.inputBytes);
   const context = initial.context;
   need(source.schema === 'read-capture-disk-input/1' && same(validateContext(source.health),context),
@@ -388,10 +390,15 @@ async function captureDeploymentCheckpoint({before, initial, physical, phase, ca
   const proof = await takeSnapshot({input:packet.file,inputSHA256:packet.sha256,output:path.join(attempt,'capture'),
     candidate:initial.candidate,call});
   const snapshot = {path:proof.file,sha256:proof.sha256};
-  await validate(snapshot);
+  const verified = await validate(snapshot);
   receiptIO.sameAncestry(dir,parents);
   saveReceipt(checkpoint,{phase,before,snapshot});
-  return snapshot;
+  // Publication may race with changes. Reopen and hash both files again, but
+  // reuse their parsed contents and the reviewed joins only within this call.
+  await verifyFile(snapshot.path,snapshot.sha256,receiptLimit);
+  const disk = verified.snapshot.disk;
+  await verifyFile(disk.path,disk.sha256,64 * 1024 * 1024);
+  return {ref:snapshot,verified};
 }
 
 export async function reviewApprovedDownloadBaseline({before,workflowId,createdDownloadIds,apply = false,
@@ -418,6 +425,7 @@ export async function reviewApprovedDownloadBaseline({before,workflowId,createdD
       && same({...current,raw:{...current.raw,gameDownloads:old.raw.gameDownloads,
         downloads:current.raw.downloads.filter(item => !created.has(item.id))}},old),
     'RELEASE_DOWNLOAD_BASELINE_COLLATERAL_CHANGED');
+    return {snapshot};
   };
   if (!apply) {
     let stored;
@@ -427,8 +435,7 @@ export async function reviewApprovedDownloadBaseline({before,workflowId,createdD
     await validate(stored.snapshot);
     return stored.snapshot;
   }
-  const ref = await captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
-  await validate(ref);
+  const {ref} = await captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
   return ref;
 }
 
@@ -484,9 +491,11 @@ export async function runReleaseInstallation({before, requests, root, deployment
       const validate = async ref => {
         const {snapshot} = await checkReviewedDeployment(ref,initial,expected,Date.parse(observed.conflicts.completion.at));
         need(snapshot.disk.manifestSHA256 === observed.conflicts.completion.manifestSHA256, 'RELEASE_CAPTURE_CHAIN_DIFFERS');
+        return {snapshot};
       };
-      const final = after ?? await capture('AFTER-CONFLICTS',validate);
-      await validate(final);
+      let final = after;
+      if (final == null) final = (await capture('AFTER-CONFLICTS',validate)).ref;
+      else await validate(final);
       return {...result('native_chain_ready',observed,next),
         chain:await finalizeReleaseCapture({before,after:final,requests,finishRecovery,startFallback,call})};
     }
@@ -513,20 +522,18 @@ export async function runReleaseInstallation({before, requests, root, deployment
         try { readiness = await call('read_private_collection_start',request); }
         catch (error) {
           if (error?.message !== 'REMOTE_TOOL_FAILED') throw error;
-          restartRequired = true;
+          return result('start_source_unavailable',observed,next);
         }
+        need(readiness?.nativeEffects === false && Object.keys(request).every(key => readiness[key] === request[key]),
+          'RELEASE_INSTALL_START_READINESS_DIFFERS');
+        if (readiness.status === 'pending') return result('waiting_for_start_query',observed,next);
+        if (readiness.status === 'dialog_pending') return result('dialog_pending',observed,next);
+        if (['source_unavailable','unavailable'].includes(readiness.status)) return result('start_source_unavailable',observed,next);
+        need(['ready','restart_required'].includes(readiness.status), 'RELEASE_INSTALL_START_READINESS_INVALID');
+        restartRequired = readiness.status !== 'ready';
         if (!restartRequired) {
-          need(readiness?.nativeEffects === false && Object.keys(request).every(key => readiness[key] === request[key]),
-            'RELEASE_INSTALL_START_READINESS_DIFFERS');
-          if (readiness.status === 'pending') return result('waiting_for_start_query',observed,next);
-          if (readiness.status === 'dialog_pending') return result('dialog_pending',observed,next);
-          if (readiness.status === 'source_unavailable') return result('start_source_unavailable',observed,next);
-          need(['ready','restart_required','unavailable'].includes(readiness.status), 'RELEASE_INSTALL_START_READINESS_INVALID');
-          restartRequired = readiness.status !== 'ready';
-          if (!restartRequired) {
-            pins.stageRequestId = request.stageRequestId;
-            intent.stageRequestId = request.stageRequestId;
-          }
+          pins.stageRequestId = request.stageRequestId;
+          intent.stageRequestId = request.stageRequestId;
         }
       }
     }
@@ -597,8 +604,8 @@ export async function runReleaseInstallation({before, requests, root, deployment
     if (next === 'deploy') pins = {};
     if (next === 'conflicts') {
       const validate = ref => checkReviewedDeployment(ref,initial,expected,Date.parse(observed.deploy.completion.at));
-      const checkpoint = deployment.snapshot ?? await capture('DEPLOYED',validate);
-      const {snapshot, physical:deployed} = await validate(checkpoint);
+      const {snapshot, physical:deployed} = deployment.snapshot == null
+        ? (await capture('DEPLOYED',validate)).verified : await validate(deployment.snapshot);
       pins = {...pins,manifestSHA256:snapshot.disk.manifestSHA256};
       try { revalidateDeployment = proveCurrentDeployment(context, deployed.records); }
       catch { throw Error('RELEASE_INSTALL_DEPLOYMENT_FILE_CHANGED'); }

@@ -1,5 +1,6 @@
 """Plan or explicitly read public Cyberpunk Nexus file metadata. No installation."""
 import argparse
+from time import perf_counter
 from http.client import HTTPException
 from datetime import datetime, timezone
 import json
@@ -160,7 +161,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("request", type=Path)
     parser.add_argument("--apply-read", action="store_true", help="send only public mod IDs to Nexus")
+    parser.add_argument("--report", action="store_true", help="Include elapsed milliseconds in stdout only")
     args = parser.parse_args()
+    started = perf_counter()
     try:
         with args.request.open("rb") as stream:
             raw = stream.read(131073)
@@ -169,6 +172,8 @@ def main():
         report = check(decode(raw), apply_read=args.apply_read)
     except (ValueError, RecursionError, OSError):
         parser.error("Expected a bounded Cyberpunk request with 1-500 exact positive Nexus ID pairs.")
+    if args.report:
+        report["report"] = {"elapsedMs": round((perf_counter() - started) * 1000)}
     print(json.dumps(report, separators=(",", ":")))
     return 2 if report["status"] == "partial" else 0
 

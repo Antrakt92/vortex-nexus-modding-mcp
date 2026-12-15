@@ -642,3 +642,72 @@ test('patch variant admission requires one exact canonical owner, rollback profi
   fs.writeFileSync(path.join(stagingPath,'owner','a'),'changed');
   assert.throws(admission.verifyRetained,/TRACKED_REVIEW_STAGED_CHANGED/);
 });
+
+function disabledStage(t) {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  const f = stageQueryFixture();
+  f.emit(); f.commit(); f.show();
+  const view = f.nativeView;
+  const control = view.candidate;
+  const disable = () => {
+    view.disabledStart = control;
+    view.candidate = null;
+    view.buttons[1].enabled = false;
+  };
+  disable();
+  return {f, disable, advance(ms) {elapsed += ms;}, enable() {
+    delete view.disabledStart;
+    view.candidate = control;
+    view.buttons[1].enabled = true;
+  }};
+}
+
+test('disabled Install Now waits without dispatch until the exact control is enabled', async t => {
+  const {f, enable, advance} = disabledStage(t);
+  t.after(f.releaseStart);
+  assert.equal(f.readiness(), 'pending');
+  await assert.rejects(f.start(undefined, f.startArgs), /STAGED_CONTROL_UNVERIFIED/);
+  assert.equal(f.clicks, 0);
+  advance(4999);
+  enable();
+  assert.equal(f.readiness(), 'ready');
+  await f.start(undefined, f.startArgs);
+  assert.equal(f.clicks, 1);
+  assert.equal(f.resumeCalls, 0);
+});
+
+for (const [label, change] of [
+  ['expired disabled control', ({advance}) => advance(5000)],
+  ['expiry during DOM validation', ({f, advance}) => {
+    Object.defineProperty(f.nativeView,'name',{get(){advance(5000); return 'Private Collection';}});
+  }],
+  ['changed modal', ({f}) => {f.nativeView.candidate.modal = {};}],
+  ['changed element', ({f}) => {f.nativeView.candidate.element = {click(){}};}],
+  ['foreign collection event', ({f}) => f.events.emit('did-download-collection','foreign')],
+  ['profile changed', ({f}) => {f.nativeView.selectedProfileLabel = 'Wrong';}],
+  ['disabled again after ready', ({f,disable}) => {assert.equal(f.readiness(), 'ready'); disable();}],
+]) test('waiting for Install Now invalidates on ' + label, async t => {
+  const entry = disabledStage(t), {f, enable} = entry;
+  assert.equal(f.readiness(), 'pending');
+  enable();
+  change(entry);
+  assert.equal(f.readiness(), 'restart_required');
+  await assert.rejects(f.start(undefined,f.startArgs), /STAGED_CONTROL_UNVERIFIED/);
+  assert.equal(f.clicks, 0);
+});
+
+test('disabled Install Now never retains an ambiguous card or an unbound button', t => {
+  for (const change of [
+    f => {f.nativeView.name = 'Wrong';},
+    f => {delete f.nativeView.disabledStart;},
+    f => {f.state.persistent.mods[f.args.gameId].collision =
+      {state:'installed',type:'collection',attributes:{name:'Private Collection'}};},
+  ]) {
+    const {f, enable} = disabledStage(t);
+    change(f);
+    assert.equal(f.readiness(), 'restart_required');
+    enable();
+    assert.equal(f.readiness(), 'restart_required');
+  }
+});

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from time import perf_counter
 import getpass
 import hashlib
 import json
@@ -719,7 +720,7 @@ def workflow_secret():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("manifest", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--publish", action="store_true", help="External effect; future explicit publication only")
@@ -728,7 +729,9 @@ def main():
     parser.add_argument("--credential", choices=["prompt", "windows-cli", "github-secret"], help="Memory-only credential source")
     parser.add_argument("--action-dir", type=Path, default=DEFAULT_ACTION)
     parser.add_argument("--state-dir", type=Path, default=STATE, help="Persistent ledger; do not change to bypass a receipt")
+    parser.add_argument("--report", action="store_true", help="Include elapsed milliseconds in stdout only")
     args = parser.parse_args()
+    started = perf_counter()
     if args.version_id is not None and not args.reconcile:
         parser.error("--version-id requires --reconcile")
     try:
@@ -741,6 +744,8 @@ def main():
         else:
             result = execute(manifest, publish=args.publish, action=args.action_dir, state=args.state_dir,
                              credential=credential)
+        if args.report:
+            result = {**result, "report": {"elapsedMs": round((perf_counter() - started) * 1000)}}
         print(json.dumps(result, indent=2))
         return 2 if result["outcome"] == "unknown" else 0
     except Blocked as error:

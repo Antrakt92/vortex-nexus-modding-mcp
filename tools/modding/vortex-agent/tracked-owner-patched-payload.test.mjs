@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import test from 'node:test';
-import { validatePatchedOwnerEvidence } from './tracked-owner-patched-payload.mjs';
+import fs from 'node:fs/promises';
+import fixtureDirectories from './test-fixture-directory.cjs';
+import { COLLECTION_HDIFF_PROVENANCE } from './collection-hdiff.mjs';
+import { validatePatchedOwnerEvidence, verifyPriorReplays } from './tracked-owner-patched-payload.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const md5 = value => createHash('md5').update(value).digest('hex');
@@ -162,4 +165,58 @@ test('rejects case-aliased parent directories and file-directory collisions', ()
   const fileAsDirectory = reviewed(), collisionTree = fileAsDirectory.packages[0].originalAndFinalFullTree;
   collisionTree.at(-1).path = collisionTree.at(-2).path + '/child.reds';
   assert.throws(() => validatePatchedOwnerEvidence(fileAsDirectory));
+});
+
+async function priorFixture(t) {
+  const root = fixtureDirectories.fixtureDirectory(t,path.dirname(fixtureRoot),'offline-replay-');
+  const deltas = reviewed().packages.flatMap(pkg => pkg.binaryPatches);
+  const paths = [];
+  for (let i=0; i<deltas.length; i+=2) {
+    const pair = deltas.slice(i,i+2);
+    const operations = pair.map(d => ({
+      original:{sha256:d.originalSHA256,crc32:d.originalCRC32,bytes:d.originalBytes},
+      patch:{sha256:d.assetSHA256}, postimage:{sha256:d.targetSHA256,bytes:d.postimageBytes},
+      nativeSizeValidatorPassed:true, replaySHA256Matched:true,
+    }));
+    const data = JSON.stringify({schema:'collection-hdiff-result/1',nativeEffects:false,
+      ...COLLECTION_HDIFF_PROVENANCE,operations});
+    const file = path.join(root,i+'.json');
+    await fs.writeFile(file,data);
+    paths.push(file);
+    for (const delta of pair) Object.assign(delta,{nativeReplayReport:file,nativeReplayReportSHA256:digest(data)});
+  }
+  return {deltas,paths};
+}
+
+for (const mode of ['success','race','pin']) test('bounded prior replay validation: '+mode, async t => {
+  const {deltas,paths} = await priorFixture(t);
+  const open = fs.open, opened = [];
+  let active=0, peak=0;
+  const bothOpen = Promise.withResolvers();
+  if (mode === 'pin') deltas[1].nativeReplayReportSHA256 = 'f'.repeat(64);
+  t.mock.method(fs,'open',async (file,...args) => {
+    const fd = await open(file,...args);
+    opened.push(file);
+    peak = Math.max(peak,++active);
+    const close = fd.close.bind(fd);
+    fd.close = async () => { await close(); active--; };
+    if (opened.length === 2) bothOpen.resolve();
+    if (opened.length === 1) {
+      // The first reader must still be active when its peer opens.
+      const timeout = setTimeout(bothOpen.resolve,2000);
+      try { await bothOpen.promise; } finally { clearTimeout(timeout); }
+    }
+    if (mode === 'race' && file === paths[0]) await fs.appendFile(file,' ');
+    if (file === paths[1]) await new Promise(resolve => setTimeout(resolve,20));
+    return fd;
+  });
+  if (mode === 'success') {
+    await verifyPriorReplays(deltas);
+    assert.deepEqual(opened.sort(),paths.sort());
+  } else {
+    await assert.rejects(verifyPriorReplays(deltas),mode === 'pin' ? /PRIOR_REPLAY/ : /FILE_CHANGED/);
+    assert.deepEqual(opened.sort(),paths.slice(0,2).sort());
+  }
+  assert.equal(active,0);
+  assert.equal(peak,2);
 });

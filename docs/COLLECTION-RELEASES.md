@@ -94,6 +94,60 @@ node tools/modding/vortex-agent/collection-workflow.mjs --run WORKFLOW_ID
 node tools/modding/vortex-agent/collection-workflow.mjs --status WORKFLOW_ID
 ```
 
+For an already reviewed and explicitly authorized full operation, register and
+advance with one command. It uses the same canonical workflow ID, journal,
+host checks, patch checks and deployment proof as the two-step route.
+
+```powershell
+node tools/modding/vortex-agent/collection-workflow.mjs --execute-plan ABSOLUTE_PLAN PLAN_SHA256 --apply
+```
+
+This command can perform real downloads, installation, approved dialog answers,
+deployment and conflict refresh. It cannot authorize itself or publish on Nexus.
+It runs until completion, the wait bound or a review boundary. For a fresh
+client after interruption, inspect `--status WORKFLOW_ID --report` first. If
+the registration response was lost, `--register` with the **same file and
+digest** recovers the ID without applying anything. Keep any continuation ID
+on status and subsequent runs. Use `--run` with the same IDs to advance only
+after reconciliation. An intent without a matching terminal receipt blocks
+resending that operation. Never change the plan or request IDs to bypass it.
+
+### Compare reviewed members before another update
+
+```powershell
+node tools/modding/vortex-agent/collection-workflow.mjs --changes WORKFLOW_ID PREVIOUS_REVIEW_SHA256
+node tools/modding/vortex-agent/collection-workflow.mjs --changes WORKFLOW_ID PREVIOUS_REVIEW_SHA256 --inspect --report
+```
+
+The first command reads two local, hash-bound tracked reviews. It compares
+members by tag, including original archive pins, file lists and patch rows.
+It reports ZIP, recipe and reuse/variant policy changes separately. Position
+changes alone do not trigger metadata queries. Each item in `metadataRequests`
+is input to the [public metadata checker](../tools/modding/nexus-cli/README.md#scan-a-cyberpunk-collection-for-later-uploads).
+This is a recipe delta. Use the full list to discover new upstream uploads.
+
+`--inspect` additionally reads current Vortex lifecycle data for explicitly
+approved old owners associated with changed projects, including removals.
+Policy changes select all approved owners. Check `unobservedProjects`,
+`unavailableOwners`, and the reported profiles and incoming dependencies.
+Unlisted owners, changed root rules and unrelated profile changes still need
+full preflight. This comparison never authorizes reuse, writes or skipped
+installation checks.
+
+### Timings and recovery
+
+Append `--report` last to get wall time and per-tool calls, thrown errors
+and cumulative elapsed milliseconds. The one-command path includes it by
+default. Concurrent calls overlap. Counts of transport errors cannot tell
+whether Vortex performed an action. Use `report.nextCheck` and the original
+request ID, where present. Check the workflow status if execution fails.
+A recommendation to inspect a restart never closes Vortex. A missing or
+unavailable Start response is a source check, not proof of a restart need.
+A temporarily disabled Install Now can wait within the original five-second
+Stage window for the same verified modal, control and profile. The workflow
+caps each pending Start wait at 250 ms because the progress cursor may stay
+unchanged when the button becomes enabled.
+
 Registration and status are separate from applying the plan. Preflight joins
 the exact reviewed Nexus pairs against one bounded observed download inventory.
 An unobserved row is inconclusive, and shown archive records still need disk

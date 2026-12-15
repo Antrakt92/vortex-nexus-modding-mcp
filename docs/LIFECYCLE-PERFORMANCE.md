@@ -252,3 +252,29 @@ A single live public comparison of the same eight Nexus projects took
 results. Network latency varies. The [offline scale test](../tools/modding/nexus-cli/test_check_updates.py)
 checks 238 unique projects in 30 batches. No uploads, installation, game
 launch or end-to-end update timing were involved.
+
+## Collection preparation and recovery — 15 December 2026
+
+Independent Windows measurements against the previous serial paths. Each
+number is a median of alternating runs on the same inputs after warm-up.
+
+| Operation | Pairs | Serial | Updated |
+| --- | ---: | ---: | ---: |
+| 16 independent create and replay jobs with 8 KiB originals, installed Vortex 2.12 WASM | 6 | 1,460 ms | 942 ms |
+| Offline payload compilation phase checking 96 synthetic deltas against 48 prior reports | 16 | 37.50 ms | 22.83 ms |
+| Validate a newly captured download baseline with 435 mods, 598 existing downloads, one new download and 1,365 disk rows | 12 | 31.1 ms | 25.6 ms |
+
+HDiff output hashes matched across serial and paired runs. Previous reports
+are grouped by exact path, with each delta checked independently. Checkpoint
+reuse lasts one invocation and requires fresh descriptor and SHA checks of
+both files after publication. Stored checkpoints still require validation.
+The last two samples model specific verification phases, excluding native
+installation and actual collection throughput.
+
+For comparable local measurements append `--report` to `check_updates.py`,
+`publish.py`, `collection-hdiff.mjs`, `tracked-owner-patched-payload.mjs`
+or [collection workflow commands](COLLECTION-RELEASES.md#timings-and-recovery).
+Read `report.elapsedMs` on stdout. It excludes process startup and module
+imports. The flag does not change effect permissions. Keep the publisher
+in its default dry-run mode for benchmarks. No timing data is written to
+installation, publication or patch receipts.

@@ -346,6 +346,7 @@ function createPrivateCollectionStart(api, selectors, voteGuard, {
     if (!voteGuard || !sameStage(args)) return {status:'restart_required'};
     const waitingForPrompt = () => staged.committedAt === undefined || performance.now() - staged.committedAt < 5000;
     const refuse = () => { staged = undefined; return {status:'restart_required'}; };
+    if (staged.waitingForEnable && !waitingForPrompt()) return refuse();
     if (!staged.committed || !staged.observed) return waitingForPrompt() ? {status:'pending'} : refuse();
     const state = api.getState();
     if (!profileMatches(state, args) || !matchesPrivateOrigin(state, selectors, args)
@@ -368,14 +369,19 @@ function createPrivateCollectionStart(api, selectors, voteGuard, {
       id !== args.profileId && profile?.gameId === args.gameId && normalize(profile.name) === profileLabel))
       return refuse();
 
-    const view = inspectDOM(getDocument(), {t, profileLabel});
+    const ticket = staged;
+    const view = inspectDOM(getDocument(), {t, profileLabel, observeDisabledStart:true});
+    if (ticket !== staged) return refuse();
     if (view.status === 'idle' || view.reason === 'wizard_not_visible')
       return waitingForPrompt() && !staged.control ? {status:'pending'} : refuse();
     if (view.status !== 'observed' || view.phase !== 'start' || view.selectedProfileLabel !== profileLabel
       || view.buttons?.length !== 2 || view.buttons[0].action !== 'later'
-      || view.buttons[1].action !== 'install_now' || view.buttons[1].enabled !== true
-      || !view.candidate?.modal || typeof view.candidate?.element?.click !== 'function')
-      return refuse();
+      || view.buttons[1].action !== 'install_now') return refuse();
+    const disabled = view.buttons[1].enabled === false && view.candidate === null
+      && (!staged.control || staged.waitingForEnable) && waitingForPrompt();
+    const control = disabled ? view.disabledStart : view.candidate;
+    if ((!disabled && view.buttons[1].enabled !== true)
+      || !control?.modal || typeof control?.element?.click !== 'function') return refuse();
     const matchCard = owner => normalize(util.renderModName(owner, {version:false})) === view.name
       && normalize(t('Revision {{number}}{{forceRevision}}', {
         replace:{number:owner.attributes?.version ?? '0',forceRevision:''},
@@ -384,8 +390,11 @@ function createPrivateCollectionStart(api, selectors, voteGuard, {
     if (!matchCard(owners[args.modId]) || Object.entries(owners).some(([id, owner]) =>
       id !== args.modId && owner?.type === 'collection' && owner.state === 'installed' && matchCard(owner)))
       return refuse();
-    if (staged.control && (staged.control.element !== view.candidate.element || staged.control.modal !== view.candidate.modal)) return refuse();
-    staged.control = {element:view.candidate.element,modal:view.candidate.modal};
+    if (ticket !== staged || ((disabled || ticket.waitingForEnable) && !waitingForPrompt())) return refuse();
+    if (staged.control && (staged.control.element !== control.element || staged.control.modal !== control.modal)) return refuse();
+    staged.control = {element:control.element, modal:control.modal};
+    staged.waitingForEnable = disabled;
+    if (disabled) return {status:'pending'};
     return {status:'ready',control:staged.control};
   }
 

@@ -141,13 +141,7 @@ async function guardDirectory(directory) {
   return async () => need(await read() === expected,'OUTPUT_CHANGED');
 }
 
-async function checkPriorReplay(delta, cache) {
-  const reportPath = delta.nativeReplayReport;
-  if (!cache.has(reportPath)) {
-    const raw = await ordinaryFile(reportPath,1024 * 1024);
-    cache.set(reportPath,{sha256:digest(raw),report:parse(raw)});
-  }
-  const {sha256,report} = cache.get(reportPath);
+function checkPriorReplay(delta, sha256, report) {
   need(sha256 === delta.nativeReplayReportSHA256 && report.schema === 'collection-hdiff-result/1'
     && report.nativeEffects === false && reviewedCodec(report.appAsarSHA256, report.wasmSHA256)
     && Array.isArray(report.operations),'PRIOR_REPLAY');
@@ -157,6 +151,29 @@ async function checkPriorReplay(delta, cache) {
     && row.postimage?.bytes === delta.postimageBytes && row.nativeSizeValidatorPassed === true
     && row.replaySHA256Matched === true);
   need(matches.length === 1,'PRIOR_REPLAY_ROW');
+}
+
+// Verify each report once, including every delta's independent pin and row.
+// Only a pair of parsed reports is resident, even for many distinct paths.
+export async function verifyPriorReplays(deltas) {
+  need(Array.isArray(deltas) && deltas.length > 0 && deltas.length <= 8 * maxNativePatchEntries,'DELTA');
+  const groups = new Map();
+  for (const delta of deltas) {
+    const file = delta.nativeReplayReport;
+    if (!groups.has(file)) groups.set(file,[]);
+    groups.get(file).push(delta);
+  }
+  async function verify([file, rows]) {
+    const raw = await ordinaryFile(file,1024 * 1024);
+    const sha256 = digest(raw), report = parse(raw);
+    for (const delta of rows) checkPriorReplay(delta,sha256,report);
+  }
+  const entries = [...groups];
+  for (let i=0; i<entries.length; i+=2) {
+    // Drain both readers before raising the first failure in report order.
+    const pair = await Promise.allSettled(entries.slice(i,i+2).map(verify));
+    for (const result of pair) if (result.status === 'rejected') throw result.reason;
+  }
 }
 
 function archiveFormat(data) {
@@ -195,8 +212,7 @@ export async function compileTrackedPatchedPayload({evidencePath,evidenceSHA256,
       }
     });
   need(patchBytes.size === reviewedAssets.size,'PATCH_INVENTORY');
-  const priorReports = new Map();
-  for (const delta of deltas) await checkPriorReplay(delta,priorReports);
+  await verifyPriorReplays(deltas);
   await checkScratch();
   await fs.mkdir(output);
   const checkOutput = await guardDirectory(output);
@@ -289,10 +305,13 @@ export async function compileTrackedPatchedPayload({evidencePath,evidenceSHA256,
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
     const [mode,evidencePath,evidenceSHA256,patchArchivePath,patchArchiveSHA256,output,...extra] = process.argv.slice(2);
-    need(mode === '--compile-offline' && !extra.length,'USAGE');
+    const timed = extra.length === 1 && extra[0] === '--report';
+    need(mode === '--compile-offline' && (timed || !extra.length),'USAGE');
+    const started = performance.now();
     const result = await compileTrackedPatchedPayload({evidencePath,evidenceSHA256,patchArchivePath,patchArchiveSHA256,output});
     console.log(JSON.stringify({packages:result.packages.map(row => ({nexusFileId:row.nexusFileId,files:row.files.length})),
-      nativeReplaySHA256:result.nativeReplaySHA256,nativeEffects:false}));
+      nativeReplaySHA256:result.nativeReplaySHA256,nativeEffects:false,
+      ...(timed && {report:{elapsedMs:Math.round(performance.now()-started)}})}));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

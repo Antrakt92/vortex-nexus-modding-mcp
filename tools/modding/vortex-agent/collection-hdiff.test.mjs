@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import fixtures from './test-fixture-directory.cjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
+import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { reviewedCodec, COLLECTION_HDIFF_PROVENANCE, patchFitsNativeCap, runOfflineCollectionHdiff } from './collection-hdiff.mjs';
@@ -51,6 +55,9 @@ test('size cap follows the Vortex 2.11 strict greater-than test', () => {
 test('plan digest, task boundary, traversal and duplicate IDs fail before writes', async t => {
   const f = fixture(t);
   const plan = f.make('no-effects', [f.create]);
+  for (const concurrency of [0,3,1.5,'2']) {
+    await assert.rejects(runOfflineCollectionHdiff({...plan,concurrency}), /COLLECTION_HDIFF_CONCURRENCY/);
+  }
   await assert.rejects(runOfflineCollectionHdiff({ ...plan, planSHA256:'0'.repeat(64) }), /PLAN_DIGEST_CHANGED/);
   await assert.rejects(runOfflineCollectionHdiff({ ...plan, allowedRoots:[f.task] }), /TASK_OUTSIDE_LOCAL_STATE/);
   await assert.rejects(runOfflineCollectionHdiff(f.make('outside', [
@@ -138,4 +145,105 @@ test('a later cap refusal retains completed outputs and a separate failure recei
   assert.equal(failure.completedOperations[0].patch.sha256, sha(fs.readFileSync(path.join(output, 'base.diff'))));
   await assert.rejects(runOfflineCollectionHdiff(plan), { code:'EEXIST' });
   assert.deepEqual(fs.readFileSync(receiptPath), originalReceipt);
+});
+
+test('paired workers finish in plan order and a failed first row never publishes its peer', {skip:!installed}, async t => {
+  const f = fixture(t);
+  const rows = ['z','y','x','w','v'].map(id => ({...f.create,id}));
+  let peak = 0;
+  const scratch = new Set();
+  const make = fs.mkdtempSync, remove = fs.rmdirSync;
+  t.mock.method(fs, 'mkdtempSync', (prefix, ...args) => {
+    const dir = make(prefix, ...args);
+    if (path.basename(prefix) === '.operation-') scratch.add(dir);
+    peak = Math.max(peak, scratch.size);
+    return dir;
+  });
+  t.mock.method(fs, 'rmdirSync', (dir, ...args) => {
+    remove(dir, ...args);
+    scratch.delete(dir);
+  });
+  const result = await runOfflineCollectionHdiff(f.make('parallel', rows));
+  assert.equal(peak, 2);
+  assert.equal(scratch.size, 0);
+  assert.deepEqual(result.operations.map(row => row.id), rows.map(row => row.id));
+  peak = 0;
+  const serial = await runOfflineCollectionHdiff({...f.make('serial',rows), concurrency:1});
+  assert.equal(peak, 1);
+  assert.deepEqual(result.operations, serial.operations);
+
+  const patch = fs.readFileSync(path.join(f.task, 'serial/z.diff'));
+  const invalid = {id:'mismatch', action:'apply', original:f.original,
+    target:{sha256:sha(f.old),bytes:f.next.length},patch:{path:'serial/z.diff',sha256:sha(patch)}};
+  await assert.rejects(runOfflineCollectionHdiff(f.make('abort',[invalid,...rows])), /PATCH_REPLAY_MISMATCH/);
+  assert.equal(scratch.size, 0);
+  assert.deepEqual(fs.readdirSync(path.join(f.task,'abort')), [FAILURE_RECEIPT]);
+  const failure = JSON.parse(fs.readFileSync(path.join(f.task,'abort', FAILURE_RECEIPT)));
+  assert.equal(failure.failedOperation.id, 'mismatch');
+  assert.deepEqual(failure.completedOperations, []);
+
+  const dependent = {...invalid,id:'replay',target:{sha256:sha(f.next),bytes:f.next.length},
+    patch:{...invalid.patch,path:'dependent/z.diff'}};
+  peak = 0;
+  const replay = await runOfflineCollectionHdiff(f.make('dependent',[rows[0],dependent]));
+  assert.equal(peak, 1);
+  assert.equal(replay.operations[1].replaySHA256Matched,true);
+
+  // The oversized row reaches the second input check under the serial limit.
+  // Stop there to avoid running a high-memory suffix sort as part of this test.
+  peak = 0;
+  const data = Buffer.alloc(8 * 1024 * 1024 + 1, 0x61);
+  fs.writeFileSync(path.join(f.task, 'large.bin'), data);
+  const large = {...f.create, id:'large',
+    original:{path:'large.bin', sha256:sha(data), crc32:crc32(data).toString(16).toUpperCase().padStart(8,'0')},
+    target:{...f.create.target, sha256:sha(f.old)}};
+  await assert.rejects(runOfflineCollectionHdiff(f.make('oversize-serial',[rows[0],large])), /SECOND_INPUT_PIN_CHANGED/);
+  assert.equal(peak, 1);
+  assert.equal(scratch.size, 0);
+  const held = JSON.parse(fs.readFileSync(path.join(f.task, 'oversize-serial', FAILURE_RECEIPT)));
+  assert.equal(held.failedOperation.originalBytes, data.length);
+  assert.deepEqual(held.completedOperations.map(row => row.id), ['z']);
+});
+
+test('paired timeout drains both WASI workers before reporting the earliest failure', {skip:!installed}, async t => {
+  const f = fixture(t);
+  const plan = f.make('timeout', ['first','second','third'].map(id => ({...f.create,id})));
+  const terminated = [];
+  const terminate = Worker.prototype.terminate;
+  t.mock.method(Worker.prototype, 'terminate', async function () {
+    await terminate.call(this);
+    terminated.push(this.threadId);
+  });
+  t.mock.timers.enable({apis:['setTimeout']});
+  const pending = runOfflineCollectionHdiff({...plan,timeoutMs:1000});
+  // Advance both worker deadlines before the event loop can dispatch any exits.
+  t.mock.timers.tick(1000);
+  await assert.rejects(pending, /COLLECTION_HDIFF_NATIVE_TIMEOUT/);
+  assert.deepEqual(terminated, [-1,-1]);
+  const output = path.join(f.task,'timeout');
+  assert.deepEqual(fs.readdirSync(output), [FAILURE_RECEIPT]);
+  const held = JSON.parse(fs.readFileSync(path.join(output, FAILURE_RECEIPT)));
+  assert.equal(held.failedOperation.id, 'first');
+  assert.equal(held.failedOperation.errorCode, 'COLLECTION_HDIFF_NATIVE_TIMEOUT');
+  assert.deepEqual(held.completedOperations, []);
+});
+
+test('CLI reports elapsed time separately from the durable patch receipt', {skip:!installed}, t => {
+  const local = fileURLToPath(new URL('../../../local-state/',import.meta.url));
+  const task = fixtures.fixtureDirectory(t,local,'hdiff-time-');
+  const f = fixture(t);
+  const input = f.make('measured',[f.create]);
+  for (const leaf of ['original.bin','target.bin','measured.json'])
+    fs.copyFileSync(path.join(f.task,leaf),path.join(task,leaf));
+  const entry = fileURLToPath(new URL('./collection-hdiff.mjs',import.meta.url));
+  const run = flag => spawnSync(process.execPath,[entry,'--plan',path.join(task,'measured.json'),
+    '--sha256',input.planSHA256,flag],{encoding:'utf8',windowsHide:true,timeout:30000});
+  assert.equal(run('--unknown').status,1);
+  assert(!fs.existsSync(path.join(task,'measured')));
+  const result = run('--report');
+  assert.equal(result.status,0,result.stderr);
+  assert(JSON.parse(result.stdout).report.elapsedMs >= 0);
+  const receipt = JSON.parse(fs.readFileSync(path.join(task,'measured','NATIVE-HDIFF.json')));
+  assert.equal(Object.hasOwn(receipt,'report'),false);
+  assert.equal(receipt.operations[0].replaySHA256Matched,true);
 });

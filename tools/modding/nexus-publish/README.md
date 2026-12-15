@@ -10,6 +10,11 @@ The original test-only acceptance did not include a live upload or target-owners
 check. The later dated transport section below records a separate completed upload;
 neither historical result establishes current account or target access.
 
+Use full option names. The runner rejects abbreviations such as `--pub`.
+For a timed offline check run `python -B publish.py MANIFEST --report` from
+this directory with the usual state path. Only stdout gains
+`report.elapsedMs`. The durable receipt format stays unchanged.
+
 ## Files and prerequisites
 
 Defaults are independent of the current working directory. `NEXUS_WORKSPACE`

@@ -400,8 +400,16 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     assert.equal(first.status,'waiting_for_start_query');
     startReadiness = 'dialog_pending';
     assert.equal((await runReleaseInstallation(options)).status,'dialog_pending');
-    startReadiness = 'source_unavailable';
-    assert.equal((await runReleaseInstallation(options)).status,'start_source_unavailable');
+    for (startReadiness of ['source_unavailable','unavailable','REMOTE_TOOL_FAILED']) {
+      const probe = async (name, args) => {
+        if (name === 'read_private_collection_start' && startReadiness === 'REMOTE_TOOL_FAILED')
+          throw Error('REMOTE_TOOL_FAILED');
+        return call(name,args);
+      };
+      assert.equal((await runReleaseInstallation({...options,call:probe})).status,'start_source_unavailable');
+      assert.deepEqual(writes,['stage']);
+      assert.equal(patchReads,0);
+    }
     startReadiness = 'ready';
     const refused = await runReleaseInstallation(options);
     assert.equal(refused.status,'start_query_refused');
@@ -616,4 +624,38 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     assert.deepEqual(await runReleaseInstallation({...qualified,after}),final);
     assert.deepEqual(writes,['stage','start','finish','deploy','conflicts']);
   }
+});
+
+for (const mode of ['stable','state changed','disk changed']) test(
+  'fresh checkpoint rechecks both proofs and reuses the parsed successor only on matching hashes: ' + mode, async t => {
+  const {args} = await fixture(t);
+  const proof = await collectReleaseState(args);
+  const original = JSON.parse(await fs.readFile(proof.file,'utf8'));
+  const state = {...original.state,raw:{...original.state.raw,downloads:[{id:'added',state:'finished'}],gameDownloads:1}};
+  const data = JSON.stringify({...original,state,stateSHA256:sha(JSON.stringify(state))});
+  const read = fs.open, parse = JSON.parse;
+  let successor, parses = 0, reads = 0, diskReads = 0;
+  t.mock.method(JSON, 'parse', (bytes,...rest) => {
+    if (Buffer.isBuffer(bytes) && bytes.toString() === data) parses++;
+    return parse(bytes,...rest);
+  });
+  t.mock.method(fs, 'open', async (file,...rest) => {
+    if (file === successor && ++reads === 2 && mode === 'state changed') await fs.appendFile(file,' ');
+    if (successor && file === original.disk.path && ++diskReads === 2 && mode === 'disk changed') await fs.appendFile(file,' ');
+    return read(file,...rest);
+  });
+  const result = reviewApprovedDownloadBaseline({
+    before:{path:proof.file,sha256:proof.sha256},workflowId:sha(mode),createdDownloadIds:['added'],call:args.call,apply:true,
+    async takeSnapshot({output}) {
+      await fs.mkdir(output);
+      successor = path.join(output,'RELEASE-STATE-AND-DISK.json');
+      await fs.writeFile(successor,data);
+      return {file:successor,sha256:sha(data)};
+    },
+  });
+  if (mode !== 'stable') return assert.rejects(result,/RELEASE_CAPTURE_FILE_CHANGED/);
+  assert.equal((await result).path,successor);
+  assert.equal(reads,2);
+  assert.equal(diskReads,2);
+  assert.equal(parses,1);
 });

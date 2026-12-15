@@ -60,6 +60,20 @@ $pin = (Get-FileHash -LiteralPath $plan -Algorithm SHA256).Hash.ToLowerInvariant
 node tools/modding/vortex-agent/collection-hdiff.mjs --plan $plan --sha256 $pin
 ```
 
+Independent rows run by default in pairs with at most two WASI workers.
+Each row creates its patch and verifies the replay sequentially. Original,
+patch input or target sizes above 8 MiB, unknown sizes and inputs from this
+batch's output directory use the serial path. The module API also accepts
+`concurrency: 1` for fully serial runs. Existing plans and commands remain valid.
+Append `--report` for elapsed milliseconds in the CLI summary. The timing
+stays out of the signed-off replay evidence.
+
+Outputs are published in plan order. If a row fails, its peer may have
+performed work in private scratch. Both workers settle before the runner
+reports the first failure in plan order. No later row can publish after a
+prior failure. Retain the directory after any error, including copy or
+cleanup failures that may leave unverified files.
+
 Creation emits `<id>.diff`. Replay emits `<id>.patched`. Completion is
 `NATIVE-HDIFF.json`, which records the exact plan, ASAR, codec and per-operation
 SHA-256, CRC and byte counts. An operation failure instead writes

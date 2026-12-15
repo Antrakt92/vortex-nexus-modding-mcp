@@ -118,10 +118,11 @@ class UpdateChecks(unittest.TestCase):
             data = Path(root) / "request.json"
             data.write_text(json.dumps(request(238)), encoding="utf-8")
             error = HTTPError(checker.URL, 429, "private detail", {}, None)
-            with patch.object(sys, "argv", ["check_updates.py", str(data), "--apply-read"]), \
+            with patch.object(sys, "argv", ["check_updates.py", str(data), "--apply-read", "--report"]), \
                  patch.object(checker, "fetch", side_effect=error) as fetch, redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(checker.main(), 2)
                 fetch.assert_called_once()
             result = json.loads(out.getvalue())
             self.assertNotIn("private detail", out.getvalue())
+            self.assertGreaterEqual(result["report"]["elapsedMs"], 0)
             self.assertEqual(len(result["issues"][-1]["modIds"]), 230)

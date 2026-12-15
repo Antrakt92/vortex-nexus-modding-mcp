@@ -20,7 +20,7 @@ function visible(element, doc) {
   return typeof element.getClientRects === 'function' && element.getClientRects().length > 0;
 }
 
-function inspect(doc, { t, profileLabel, terminalIncomplete = false } = {}) {
+function inspect(doc, { t, profileLabel, terminalIncomplete = false, observeDisabledStart = false } = {}) {
   const refuse = reason => ({ status: 'ambiguous', reason, candidate: null });
   try {
     if (!doc || typeof doc.querySelectorAll !== 'function' || typeof t !== 'function') return refuse('document_or_translation_unavailable');
@@ -89,7 +89,13 @@ function inspect(doc, { t, profileLabel, terminalIncomplete = false } = {}) {
     const action = phase === 'start' ? 'install_now' : actions === 'done' ? 'done'
       : actions === 'no_thanks,view_optionals,install_optionals' ? 'no_thanks' : null;
     const index = buttons.findIndex(button => button.action === action && button.enabled);
+    // Opt-in identity for the initial native disabled state only. It must
+    // never become a clickable candidate until a fresh enabled observation.
+    const disabled = observeDisabledStart === true && phase === 'start'
+      && elements[1].disabled === true && elements[1].getAttribute('aria-disabled') !== 'true'
+      && !elements[1].closest('[inert]');
     return { status: 'observed', phase, name: text(names[0]), revisionLabel: text(revisions[0]),
+      ...(disabled && {disabledStart:{element:elements[1], modal}}),
       selectedProfileLabel, buttons, candidate: index < 0 ? null : { element: elements[index], modal } };
   } catch (_) { return refuse('dom_read_failed'); }
 }

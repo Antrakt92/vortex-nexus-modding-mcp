@@ -154,3 +154,23 @@ test('terminal incomplete mode recognizes residual Done without a failure panel'
   assert.equal(inspect(f.doc,{...options,terminalIncomplete:true}).phase,'incomplete_followup');
   assert.equal(read(f).phase,'finish');
 });
+
+test('only opt-in native disabled Install Now has a pending identity, never an action', () => {
+  const f = fixture();
+  const observe = () => inspect(f.doc, {...options, observeDisabledStart:true});
+  f.buttons[1].disabled = true;
+  assert.equal(read(f).disabledStart, undefined);
+  const pending = observe();
+  assert.equal(pending.candidate, null);
+  assert.equal(pending.disabledStart.element, f.buttons[1]);
+  assert.equal(pending.disabledStart.modal, f.modal);
+  f.modal.attrs.inert = '';
+  assert.equal(observe().disabledStart, undefined);
+  delete f.modal.attrs.inert;
+  f.buttons[1].attrs['aria-disabled'] = 'true';
+  assert.equal(observe().disabledStart, undefined);
+  delete f.buttons[1].attrs['aria-disabled'];
+  f.buttons[1].disabled = false;
+  assert.equal(observe().disabledStart, undefined);
+  assert.equal(observe().candidate.element, f.buttons[1]);
+});

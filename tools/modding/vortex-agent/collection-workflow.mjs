@@ -164,6 +164,33 @@ function scopeFrom(state) {
   return context;
 }
 
+async function observeLifecycle(call,context,oldIds) {
+  const lifecycle = [];
+  async function observeOwners(modIds) {
+    try {
+      const observed = await call('read_mod_lifecycle',{gameId:context.gameId,modIds});
+      need(observed?.gameId === context.gameId && observed.profileId === context.profileId
+        && observed.effectsAllowed === false && Array.isArray(observed.mods)
+        && observed.mods.length === modIds.length && new Set(observed.mods.map(row => row.id)).size === modIds.length
+        && observed.mods.every(row => modIds.includes(row.id) && Array.isArray(row.incomingRequires)
+          && Array.isArray(row.profiles)), 'COLLECTION_WORKFLOW_LIFECYCLE_INVALID');
+      return observed.mods.map(row => ({modId:row.id,status:'observed',
+        incomingRequires:row.incomingRequires,profiles:row.profiles}));
+    } catch (error) {
+      const code = /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '') ? error.message : 'LIFECYCLE_UNAVAILABLE';
+      return modIds.map(modId => ({modId,status:'unavailable',code}));
+    }
+  }
+  // Overlap transport only for independent observations, never a native mutation.
+  // Wait for each pair (including failures) before the next pair and final health check.
+  for (let offset = 0; offset < oldIds.length; offset += 40) {
+    const reads = [observeOwners(oldIds.slice(offset, offset + 20))];
+    if (offset + 20 < oldIds.length) reads.push(observeOwners(oldIds.slice(offset + 20, offset + 40)));
+    for (const rows of await Promise.all(reads)) lifecycle.push(...rows);
+  }
+  return lifecycle;
+}
+
 export async function preflightCollectionWorkflow({workflowId, workspace = defaultWorkspace(), call = createToolCaller()}) {
   const workflow = openWorkflow(workflowId,workspace), {plan,verify} = workflow;
   const context = await readContext(workflow,call);
@@ -187,30 +214,8 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
       observation:candidates.length > 1 ? 'ambiguous' : candidates.length === 0 ? 'not_observed' : candidates[0].state,
       candidates};
   });
-  const lifecycle = [];
   const oldIds = [...new Set(plan.dialogApprovals.map(row => row.oldModId))];
-  async function observeOwners(modIds) {
-    try {
-      const observed = await call('read_mod_lifecycle',{gameId:context.gameId,modIds});
-      need(observed?.gameId === context.gameId && observed.profileId === context.profileId
-        && observed.effectsAllowed === false && Array.isArray(observed.mods)
-        && observed.mods.length === modIds.length && new Set(observed.mods.map(row => row.id)).size === modIds.length
-        && observed.mods.every(row => modIds.includes(row.id) && Array.isArray(row.incomingRequires)
-          && Array.isArray(row.profiles)), 'COLLECTION_WORKFLOW_LIFECYCLE_INVALID');
-      return observed.mods.map(row => ({modId:row.id,status:'observed',
-        incomingRequires:row.incomingRequires,profiles:row.profiles}));
-    } catch (error) {
-      const code = /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '') ? error.message : 'LIFECYCLE_UNAVAILABLE';
-      return modIds.map(modId => ({modId,status:'unavailable',code}));
-    }
-  }
-  // Overlap transport only for independent observations, never a native mutation.
-  // Wait for each pair (including failures) before the next pair and final health check.
-  for (let offset = 0; offset < oldIds.length; offset += 40) {
-    const reads = [observeOwners(oldIds.slice(offset, offset + 20))];
-    if (offset + 20 < oldIds.length) reads.push(observeOwners(oldIds.slice(offset + 20, offset + 40)));
-    for (const rows of await Promise.all(reads)) lifecycle.push(...rows);
-  }
+  const lifecycle = await observeLifecycle(call,context,oldIds);
   let patchedOwners = [];
   if (review.patches.length) {
     const state = await call('read_collection_release_state',{gameId:context.gameId,profileId:context.profileId});
@@ -451,7 +456,7 @@ export async function runCollectionWorkflow({workflowId, continuationId, restart
     const remaining = Math.floor(deadline - performance.now());
     if (waitingStates.has(release.status) && remaining > 0 && waits++ < 36) {
       const progress = await call('wait_for_collection_activity',{gameId:context.gameId,profileId:context.profileId,
-        ...(cursor && {afterCursor:cursor}), timeoutMs:Math.min(remaining,2500)});
+        ...(cursor && {afterCursor:cursor}), timeoutMs:Math.min(remaining,release.status === 'waiting_for_start_query' ? 250 : 2500)});
       need(progress?.nativeEffects === false && digest(progress.cursor)
         && ['snapshot','changed','timeout'].includes(progress.status),'COLLECTION_WORKFLOW_ACTIVITY_INVALID');
       cursor = progress.cursor;
@@ -496,28 +501,177 @@ export async function runCollectionWorkflow({workflowId, continuationId, restart
   }
 }
 
-async function main(args) {
+// Recipe-level change detection is advisory. It never grants download or install authority.
+function memberIndex(review) {
+  const members = new Map(), assets = new Set();
+  for (const row of review.required) {
+    need(id(row?.tag) && positive(row.modId) && positive(row.fileId) && positive(row.archiveBytes)
+      && digest(row.originalSHA256) && !members.has(row.tag),'COLLECTION_WORKFLOW_REVIEW_MEMBER_INVALID');
+    const {index, ...identity} = row;
+    members.set(row.tag,{row:identity,index,position:members.size,patches:[]});
+  }
+  for (const patch of review.patches) {
+    const member = members.get(patch?.tag);
+    need(member && member.row.modId === patch.modId && member.row.fileId === patch.fileId
+      && digest(patch.targetSHA256) && digest(patch.assetSHA256) && typeof patch.assetPath === 'string'
+      && patch.assetPath.startsWith('patches/') && !assets.has(patch.assetPath)
+      && review.stagedRootFiles[patch.assetPath] === patch.assetSHA256,'COLLECTION_WORKFLOW_PATCH_INVALID');
+    assets.add(patch.assetPath);
+    member.patches.push(patch);
+  }
+  need(assets.size + 1 === Object.keys(review.stagedRootFiles).length,'COLLECTION_WORKFLOW_PATCH_INVALID');
+  return members;
+}
+
+export function collectionChanges({workflowId, previous, workspace = defaultWorkspace()}) {
+  const workflow = openWorkflow(workflowId,workspace);
+  const prior = workflowReview(workspace,{root:{trackedReviewSHA256:previous}});
+  const current = workflowReview(workspace,workflow.plan);
+  const old = memberIndex(prior), next = memberIndex(current);
+  const changes = [], files = new Map();
+  for (const tag of new Set([...old.keys(),...next.keys()])) {
+    const a = old.get(tag), b = next.get(tag);
+    if (same(a,b)) continue;
+    const reason = !a ? 'added' : !b ? 'removed' : !same(a.row,b.row) ? 'member_changed' : !same(a.patches,b.patches) ? 'patch_changed' : 'position_changed';
+    const pair = member => member ? {nexusModId:member.row.modId,nexusFileId:member.row.fileId} : null;
+    changes.push({tag,reason,from:pair(a),to:pair(b)});
+    if (b && reason !== 'position_changed') files.set(b.row.modId + ':' + b.row.fileId,pair(b));
+  }
+  const pairs = [...files.values()], metadataRequests = [];
+  for (let i=0; i<pairs.length; i+=500)
+    metadataRequests.push({gameId:'cyberpunk2077',files:pairs.slice(i,i+500)});
+  workflow.verify();
+  return {workflowId,status:'compared',previous,current:workflow.plan.root.trackedReviewSHA256,
+    archiveChanged:prior.candidateArchiveSHA256 !== current.candidateArchiveSHA256
+      || prior.candidateArchiveBytes !== current.candidateArchiveBytes,
+    recipeChanged:prior.recipeSHA256 !== current.recipeSHA256,
+    policyChanged:!same(pick(prior,['variantMigration','reusedOwners']),pick(current,['variantMigration','reusedOwners'])),
+    changes,metadataRequests,
+    nativeEffects:false, effectsAllowed:false, dependencyVerificationRequired:true};
+}
+
+async function inspectChanges({workflowId,previous,workspace,call}) {
+  const compared = collectionChanges({workflowId,previous,workspace});
+  const workflow = openWorkflow(workflowId,workspace);
+  const projects = new Set();
+  for (const change of compared.changes) {
+    if (change.reason === 'position_changed') continue;
+    if (change.from) projects.add(change.from.nexusModId);
+    if (change.to) projects.add(change.to.nexusModId);
+  }
+  // Selection is restricted to explicitly named owners. A policy change can
+  // affect any of them even if the corresponding Nexus IDs have not changed.
+  const approvals = workflow.plan.dialogApprovals;
+  const owners = [...new Set(approvals.filter(row => compared.policyChanged || projects.has(row.nexusModId))
+    .map(row => row.oldModId))];
+  const context = await readContext(workflow,call);
+  const lifecycle = await observeLifecycle(call,context,owners);
+  const after = await call('health');
+  need(after?.protocol === 'vortex-agent/1' && compare(scopeFrom(after),context),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
+  workflow.verify();
+  workflowReview(workspace,{root:{trackedReviewSHA256:previous}});
+  workflowReview(workspace,workflow.plan);
+  const observed = new Set(lifecycle.filter(row => row.status === 'observed').map(row => row.modId));
+  return {...compared,lifecycle,scope:'changed_approved_owners_only',approvedOwnerCount:new Set(approvals.map(row=>row.oldModId)).size,
+    unobservedProjects:[...projects].filter(id => !approvals.some(row => row.nexusModId === id && observed.has(row.oldModId))),
+    unavailableOwners:lifecycle.filter(row => row.status !== 'observed').length};
+}
+
+function nextCheck(result) {
+  const status = result.status;
+  if (waitingStates.has(status)) return 'wait_for_collection_activity';
+  if (status.endsWith('_reconciliation_required') || status === 'reconciliation_required') return 'reconcile_original_request';
+  if (status.endsWith('_refused_before_effect')) return 'review_refusal';
+  switch (status) {
+    case 'compared': return result.unavailableOwners ? 'read_mod_lifecycle' : 'verify_candidate_dependencies';
+    case 'inspect_workflow_status': return 'inspect_workflow_status';
+    case 'native_chain_ready': return 'verify_release_evidence';
+    case 'start_source_unavailable': return 'read_private_collection_start';
+    case 'restart_required': return 'review_normal_restart';
+    case 'start_query_refused': return 'review_start_refusal';
+    case 'patch_targets_held': case 'start_patch_check_unavailable': return 'read_private_collection_patch_readiness';
+    case 'dialog_pending': return result.next?.step === 'finish' ? 'read_private_collection_dialog' : 'list_dialogs';
+    case 'dialog_needs_review': return 'read_private_collection_dialog';
+    case 'collection_members_need_review': case 'collection_session_stalled':
+    case 'finish_observation_unavailable': return 'diagnose_collection_install';
+    case 'reuse_review_required': return 'verify_original_archives_and_reused_owners';
+    case 'unresolved_conflicts': return 'inspect_conflicts';
+    case 'awaiting_receipt': return 'inspect_next_step';
+    case 'receipts_complete': return 'verify_disk_checkpoint';
+    default: return 'review_status';
+  }
+}
+
+// No request arguments, paths or tool responses are copied into metrics.
+export async function workflowCommand(args,{workspace = defaultWorkspace(),call = createToolCaller(),
+    run,inspect,now = () => performance.now()} = {}) {
   const [mode,value,...extra] = args;
+  const timed = extra.at(-1) === '--report';
+  if (timed) extra.pop();
+  const started = now(), operations = new Map();
+  const measured = async (name,...rest) => {
+    const row = operations.get(name) ?? {calls:0,errors:0,elapsedMs:0};
+    operations.set(name,row);
+    const start = now();
+    row.calls++;
+    try { return await call(name,...rest); }
+    catch (error) { row.errors++; throw error; }
+    finally { row.elapsedMs += now() - start; }
+  };
+  const report = result => {
+    if (!timed && mode !== '--execute-plan') return result;
+    const totals = Object.fromEntries([...operations].map(([name,row]) =>
+      [name,{...row,elapsedMs:Math.round(row.elapsedMs)}]));
+    return {...result,report:{nextCheck:nextCheck(result),requestId:result.requestId ?? result.next?.requestId ?? null,
+      elapsedMs:Math.round(now()-started),operations:totals}};
+  };
   if ((mode === '--register' || mode === '--register-continuation') && extra.length === 1) {
     const register = mode === '--register' ? registerCollectionWorkflow : registerWorkflowContinuation;
-    return register({file:value,sha256:extra[0]});
+    return report(await register({file:value,sha256:extra[0],workspace}));
   }
-  if (mode === '--preflight' && extra.length === 0) return preflightCollectionWorkflow({workflowId:value});
-  if (mode === '--status' || mode === '--run') {
-    const options = {workflowId:value};
+  if (mode === '--changes') {
+    const params = {workflowId:value,previous:extra[0],workspace};
+    if (extra.length === 1) return report(collectionChanges(params));
+    if (extra.length === 2 && extra[1] === '--inspect') return report(await inspectChanges({...params,call:measured}));
+    throw Error('COLLECTION_WORKFLOW_USAGE');
+  }
+  const options = {workflowId:value,workspace,call:measured,run,inspect};
+  if (mode === '--preflight' && extra.length === 0) return report(await preflightCollectionWorkflow(options));
+  const execute = mode === '--execute-plan';
+  if (mode === '--status' || mode === '--run' || execute) {
+    let sha256;
+    if (execute) {
+      sha256 = extra.shift();
+      need(digest(sha256) && extra.shift() === '--apply','COLLECTION_WORKFLOW_USAGE');
+    }
     if (extra[0] === '--continuation' && digest(extra[1])) options.continuationId = extra.splice(0,2)[1];
     if (mode === '--run' && extra[0] === '--after-restart') { options.restartConfirmed = true; extra.shift(); }
-    if (mode === '--run' && extra[0] === '--wait-ms' && /^\d{1,5}$/.test(extra[1] ?? ''))
+    if (mode !== '--status' && extra[0] === '--wait-ms' && /^\d{1,5}$/.test(extra[1] ?? ''))
       options.waitMs = Number(extra.splice(0,2)[1]);
-    need(extra.length === 0,'COLLECTION_WORKFLOW_USAGE');
-    return (mode === '--run' ? runCollectionWorkflow : collectionWorkflowStatus)(options);
+    need(extra.length === 0 && (options.waitMs ?? 0) <= 45000,'COLLECTION_WORKFLOW_USAGE');
+    if (execute) {
+      const registered = await registerCollectionWorkflow({file:value,sha256,workspace});
+      options.workflowId = registered.workflowId;
+    }
+    try {
+      return report(await (mode === '--status' ? collectionWorkflowStatus : runCollectionWorkflow)(options));
+    } catch (error) {
+      if ((!timed && !execute) || !digest(options.workflowId)) throw error;
+      return report({workflowId:options.workflowId,status:'inspect_workflow_status',error:safeCode(error),replayAllowed:false});
+    }
   }
   throw Error('COLLECTION_WORKFLOW_USAGE');
 }
 
+function safeCode(error) {
+  return /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '') ? error.message : 'COLLECTION_WORKFLOW_REFUSED';
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  main(process.argv.slice(2)).then(result => console.log(JSON.stringify(result))).catch(error => {
-    console.error(JSON.stringify({error:/^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '')
-      ? error.message : 'COLLECTION_WORKFLOW_REFUSED'}));
+  workflowCommand(process.argv.slice(2)).then(result => {
+    if (result.error) process.exitCode = 1;
+    console.log(JSON.stringify(result));
+  }).catch(error => {
+    console.error(JSON.stringify({error:safeCode(error)}));
     process.exitCode = 1;
   });

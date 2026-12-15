@@ -6,7 +6,7 @@ import test from 'node:test';
 import paths from './paths.cjs';
 import receipts from './receipts.cjs';
 import fixtures from './test-fixture-directory.cjs';
-import {collectionWorkflowStatus, preflightCollectionWorkflow, registerCollectionWorkflow,
+import {workflowCommand, collectionWorkflowStatus, preflightCollectionWorkflow, registerCollectionWorkflow,
   registerWorkflowContinuation, runCollectionWorkflow} from './collection-workflow.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -300,4 +300,195 @@ test('preflight overlaps at most two lifecycle reads and preserves order, partia
   };
   await run(false);
   await assert.rejects(run(true), /COLLECTION_WORKFLOW_CONTEXT_DIFFERS/);
+});
+
+test('pending start observes disabled to enabled transitions before the five second ticket expires', async t => {
+  const f = fixture(t);
+  const {workflowId} = await f.registration();
+  let runs = 0;
+  const timeouts = [];
+  const result = await runCollectionWorkflow({workflowId,workspace:f.workspace,waitMs:45000,
+    run:async () => ({status: ['waiting_for_start_query','waiting_for_start_query','waiting_for_members','native_chain_ready'][runs++]}),
+    call:async (name,args) => {
+      if (name === 'health') return f.health;
+      assert.equal(name,'wait_for_collection_activity');
+      timeouts.push(args.timeoutMs);
+      return {nativeEffects:false,status:'snapshot',cursor:sha('unchanged')};
+    }});
+  assert.equal(result.status,'native_chain_ready');
+  assert.deepEqual(timeouts,[250,250,2500]);
+});
+
+test('one-command plan reopens the same journal after an interrupted response and reports only timings', async t => {
+  const f = fixture(t);
+  const file = f.write('execute.json', f.plan);
+  const args = ['--execute-plan',file.path,file.sha256,'--apply','--wait-ms','0'];
+  let calls = 0, clock = 0;
+  const options = {workspace:f.workspace,now:()=>clock,call:async name=>{
+    assert.equal(name,'health');
+    clock += 7;
+    return f.health;
+  },run:async ({requests,restartConfirmed}) => {
+    assert.equal(restartConfirmed,false);
+    calls++;
+    if (calls === 1) throw Error('private data from transport');
+    return {status:'reconciliation_required',next:{step:'stage',requestId:requests.stage}};
+  }};
+  for (const bad of [args.slice(0,3),[...args,'--invalid'],[...args.slice(0,4),'--after-restart'],
+    [...args.slice(0,4),'--wait-ms','45001']]) await assert.rejects(workflowCommand(bad,options),/USAGE/);
+  assert.equal(calls,0);
+  const lost = await workflowCommand(args,options);
+  assert.equal(lost.error,'COLLECTION_WORKFLOW_REFUSED');
+  assert.equal(lost.report.nextCheck,'inspect_workflow_status');
+  assert.equal(lost.replayAllowed,false);
+  assert(!JSON.stringify(lost).includes('private data'));
+  const stopped = await workflowCommand(args,options);
+  assert.equal(stopped.workflowId,lost.workflowId);
+  assert.equal(stopped.report.requestId,'cw_'+lost.workflowId+'_stage');
+  assert.equal(stopped.report.nextCheck,'reconcile_original_request');
+  assert.deepEqual(stopped.report.operations,{health:{calls:1,errors:0,elapsedMs:7}});
+  assert(!JSON.stringify(stopped.report).includes(f.workspace));
+  assert.equal(calls,2);
+  fs.appendFileSync(file.path,' ');
+  await assert.rejects(workflowCommand(args,options),/PLAN_SHA_DIFFERS/);
+  assert.equal(calls,2);
+});
+
+test('read-only report distinguishes unavailable sources from a verified restart and preserves legacy responses',async t=>{
+  const f=fixture(t);
+  const {workflowId}=await f.registration();
+  for (const [status,nextCheck] of [['start_source_unavailable','read_private_collection_start'],
+    ['restart_required','review_normal_restart'],['collection_session_stalled','diagnose_collection_install']]) {
+    const options={workspace:f.workspace,call:async()=>assert.fail('unexpected native operation'),inspect:async()=>({status})};
+    assert.deepEqual(await workflowCommand(['--status',workflowId],options),{status,workflowId});
+    const result=await workflowCommand(['--status',workflowId,'--report'],options);
+    assert.equal(result.report.nextCheck,nextCheck);
+    assert.deepEqual(result.report.operations,{});
+  }
+});
+
+test('compare exact member and patch identities offline, including changed assets with unchanged Nexus IDs', async t=>{
+  const f=fixture(t);
+  const directory=path.join(f.workspace,'local-state','vortex-agent-build','collection-review');
+  const template=JSON.parse(fs.readFileSync(path.join(directory,f.plan.root.trackedReviewSHA256+'.json')));
+  const member=(tag,n)=>({tag,modId:n,fileId:n*2,originalSHA256:sha(tag),archiveBytes:100});
+  function review(change,required) {
+    const patch={tag:'changed',modId:2,fileId:4,assetPath:'patches/own.diff',assetSHA256:sha(change),targetSHA256:sha('target')};
+    const data=JSON.stringify({...template,required,patches:[patch],stagedRootFiles:{...template.stagedRootFiles,[patch.assetPath]:patch.assetSHA256}});
+    fs.writeFileSync(path.join(directory,sha(data)+'.json'),data);
+    return sha(data);
+  }
+  const both=[member('keep',1),member('changed',2)];
+  const previous=review('before',[...both,member('removed',3),member('new-version',4)]);
+  const current=review('after',[...both,member('added',5),member('new-version',6)]);
+  const register=async hash=>(await f.registration({...f.plan,root:{...f.plan.root,trackedReviewSHA256:hash}})).workflowId;
+  const options={workspace:f.workspace,call:async()=>assert.fail('comparison must stay offline')};
+  const workflowId=await register(current);
+  const result=await workflowCommand(['--changes',workflowId,previous],options);
+  assert.equal(result.effectsAllowed,false);
+  assert.equal(result.dependencyVerificationRequired,true);
+  assert.deepEqual(result.changes.map(c=>c.reason),['patch_changed','removed','member_changed','added']);
+  assert.deepEqual(result.metadataRequests[0].files.map(m=>m.nexusModId),[2,6,5]);
+  assert.deepEqual((await workflowCommand(['--changes',workflowId,current],options)).changes,[]);
+  const moved=review('after',[member('added',5),...both,member('new-version',6)]);
+  const reordered=await workflowCommand(['--changes',workflowId,moved],options);
+  assert.deepEqual(reordered.changes.map(c=>c.reason),Array(3).fill('position_changed'));
+  assert.deepEqual(reordered.metadataRequests,[]);
+  const dialogApprovals=[1,2,3,7].map(n=>({...f.approval,memberKey:'m'+n,oldModId:'owner'+n,
+    downloadId:'d'+n,nexusModId:n,nexusFileId:n*2}));
+  const observed=await f.registration({...f.plan,root:{...f.plan.root,trackedReviewSHA256:current},dialogApprovals});
+  const calls=[];
+  const selected=await workflowCommand(['--changes',observed.workflowId,previous,'--inspect','--report'],{
+    workspace:f.workspace,call:async(name,args)=>{
+      calls.push(name);
+      if(name==='health')return f.health;
+      assert.deepEqual(args.modIds,['owner2','owner3']);
+      return {gameId:f.context.gameId,profileId:f.context.profileId,effectsAllowed:false,
+        mods:args.modIds.map(id=>({id,incomingRequires:[],profiles:[]}))};
+    }});
+  assert.deepEqual(calls,['health','read_mod_lifecycle','health']);
+  assert.deepEqual(selected.lifecycle.map(row=>row.modId),['owner2','owner3']);
+  assert.deepEqual(selected.unobservedProjects,[4,6,5]);
+  assert.equal(selected.approvedOwnerCount,4);
+  assert.equal(selected.unavailableOwners,0);
+  assert.equal(selected.report.operations.read_mod_lifecycle.calls,1);
+  const previousBytes=JSON.parse(fs.readFileSync(path.join(directory,current+'.json')));
+  const repacked=JSON.stringify({...previousBytes,candidateArchiveSHA256:sha('repacked')});
+  fs.writeFileSync(path.join(directory,sha(repacked)+'.json'),repacked);
+  const repack=await workflowCommand(['--changes',workflowId,sha(repacked)],options);
+  assert.equal(repack.archiveChanged,true);
+  assert.equal(repack.recipeChanged,false);
+  assert.deepEqual(repack.changes,[]);
+  const policy=JSON.stringify({...previousBytes,reusedOwners:[{tag:'keep'}]});
+  fs.writeFileSync(path.join(directory,sha(policy)+'.json'),policy);
+  let reads=0;
+  const policyArgs=['--changes',observed.workflowId,sha(policy),'--inspect','--report'];
+  const missing=await workflowCommand(policyArgs,{workspace:f.workspace,call:async(name,args)=>{
+    if(name==='health')return f.health;
+    assert.equal(name,'read_mod_lifecycle');
+    reads++;
+    assert.deepEqual(args.modIds,['owner1','owner2','owner3','owner7']);
+    throw Error('LIFECYCLE_READ_LIMIT');
+  }});
+  assert.equal(reads,1);
+  assert.equal(missing.policyChanged,true);
+  assert.equal(missing.unavailableOwners,4);
+  assert.equal(missing.report.nextCheck,'read_mod_lifecycle');
+  assert.equal(missing.report.operations.read_mod_lifecycle.errors,1);
+  let count=0;
+  await assert.rejects(workflowCommand(policyArgs,{workspace:f.workspace,call:async name=>{
+    if(name==='health')return count++ ? {...f.health,profileId:'changed'} : f.health;
+    throw Error('LIFECYCLE_READ_LIMIT');
+  }}),/CONTEXT_DIFFERS/);
+  await assert.rejects(workflowCommand(policyArgs,{workspace:f.workspace,call:async name=>{
+    if(name==='health')return f.health;
+    fs.appendFileSync(path.join(directory,sha(policy)+'.json'),' ');
+    throw Error('LIFECYCLE_READ_LIMIT');
+  }}),/REVIEW_CHANGED/);
+  const duplicate=review('duplicate',[...both,member('keep',8)]);
+  await assert.rejects(workflowCommand(['--changes',workflowId,duplicate],options),/MEMBER_INVALID/);
+  fs.appendFileSync(path.join(directory,previous+'.json'),' ');
+  await assert.rejects(workflowCommand(['--changes',workflowId,previous],options),/REVIEW_CHANGED/);
+});
+
+test('interrupted one-command download keeps its durable intent and never resends an unknown effect',async t=>{
+  const f=fixture(t);
+  const plan=f.write('approved.json',{...f.plan,downloadApprovals:['tag']});
+  let writes=0, requestId;
+  const opts={workspace:f.workspace,call:async (name,args)=>{
+    if(name==='health')return f.health;
+    if(name==='reconcile_operation')return empty;
+    if(name!=='download_nexus')throw Error('UNEXPECTED_OPERATION');
+    requestId=args.requestId;
+    writes++;
+    throw Error('CONNECTION_LOST');
+  },run:async()=>assert.fail('install must remain held')};
+  const command=['--execute-plan',plan.path,plan.sha256,'--apply'];
+  const first=await workflowCommand(command,opts);
+  assert.equal(first.status,'download_reconciliation_required');
+  assert.equal(first.report.requestId,requestId);
+  assert.equal(first.report.operations.download_nexus.errors,1);
+  assert.equal(first.report.nextCheck,'reconcile_original_request');
+  for(const args of [command,['--status',first.workflowId,'--report'],['--run',first.workflowId,'--report']]){
+    const next=await workflowCommand(args,opts);
+    assert.equal(next.status,first.status);
+    assert.equal(next.report.requestId,requestId);
+    assert.equal(next.report.operations.download_nexus,undefined);
+  }
+  assert.equal(writes,1);
+});
+
+test('aggregates timing before rounding repeated short calls',async t=>{
+  const f=fixture(t);
+  const {workflowId}=await f.registration();
+  let elapsed=0;
+  const result=await workflowCommand(['--preflight',workflowId,'--report'],{
+    workspace:f.workspace,now:()=>elapsed,call:async name=>{
+      elapsed+=0.4;
+      if(name==='health')return f.health;
+      if(name==='list_downloads')return [];
+      throw Error('LIFECYCLE_READ_LIMIT');
+    }});
+  assert.equal(result.report.operations.health.elapsedMs,1);
+  assert.equal(result.report.elapsedMs,2);
 });

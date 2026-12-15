@@ -60,6 +60,16 @@ class RunnerTests(unittest.TestCase):
             return p.execute(self.m, publish=True, state=self.root, credential=lambda: "mock-secret-never-log",
                              invoke=lambda *a: report, read=self.read)
 
+    def test_abbreviated_flags_cannot_select_an_effect_or_read_a_manifest(self):
+        for flag in ("--p", "--pub", "--re", "--recon", "--rep"):
+            with self.subTest(flag=flag), patch.object(sys, "argv", ["publish.py", "unused.json", flag]), \
+                    patch.object(p, "load_manifest") as load, contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(p, "execute"), patch.object(p, "reconcile"):
+                with self.assertRaises(SystemExit) as stopped:
+                    p.main()
+                self.assertEqual(stopped.exception.code, 2)
+                load.assert_not_called()
+
     def test_dry_run_does_not_load_network_stack(self):
         manifest = self.root / "manifest.json"
         manifest.write_text(json.dumps(self.m), encoding="utf-8")
@@ -75,10 +85,11 @@ if 'urllib.request' in sys.modules:
     raise RuntimeError("offline publication loaded the HTTP client")
 """
         child = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe,
-                                str(HERE / "publish.py"), str(manifest), "--state-dir", str(self.root)],
+                                str(HERE / "publish.py"), str(manifest), "--state-dir", str(self.root), "--report"],
                                capture_output=True, text=True, timeout=15)
         self.assertEqual(child.returncode, 0, child.stderr)
         self.assertEqual(json.loads(child.stdout)["outcome"], "dry-run")
+        self.assertGreaterEqual(json.loads(child.stdout)["report"]["elapsedMs"], 0)
 
     def test_dry_run_never_reads_key_or_invokes_action_network(self):
         with patch.object(p, "verify_action", side_effect=AssertionError), patch.object(p, "api_read", side_effect=AssertionError):
