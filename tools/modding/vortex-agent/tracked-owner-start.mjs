@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import {isPatchedNG212} from './tracked-ng-212.mjs';
 import {isPatchedDDR212} from './tracked-ddr-212.mjs';
 import hosts from './official-vortex-hosts.cjs';
 import { supportsTrackedOwnerHostPlan } from './tracked-owner-host.mjs';
@@ -17,6 +18,8 @@ const patchedDDR212='bdfd114f1a03aabdbf1c1500396d3a48aa63853d0af30a7d8d2c8f4f893
 const legacy212='56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a';
 const stock212=hosts.officialLocalInstallHost('2.12.0');
 export function isTrackedOwnerCandidate(plan) {
+  if(plan?.appAsarSHA256==='b523c58c151ecb3cee1790787b851a9a357c1e3daa6d7af7998d67af4b63a4c5')
+    return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isPatchedNG212(plan);
   if(plan?.appAsarSHA256===patchedDDR212)
     return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isPatchedDDR212(plan);
   if(!supportsTrackedOwnerHostPlan(plan) || !sha(plan.exeSHA256) || !sha(plan.appAsarSHA256)) return false;

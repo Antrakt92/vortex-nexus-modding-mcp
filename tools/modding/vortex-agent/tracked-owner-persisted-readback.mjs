@@ -128,6 +128,11 @@ export function compareTrackedOwnerPersistedState({plan,before,after,downloadMar
     && downloadMarkers.context?.profileId === plan.profileId
     && Object.keys(initial.context).every(key=>same(downloadMarkers.context[key],persisted.context[key])),
     'TRACKED_READBACK_DOWNLOAD_OBSERVATION');
+  if (Object.hasOwn(downloadMarkers,'inventorySHA256') || Object.hasOwn(downloadMarkers,'inventoryCount')
+    || downloadMarkers.source === 'release-state+reconcile_operation+tracked-original+installed-markers') {
+    need(downloadMarkers.inventorySHA256 === after.stateSHA256
+      && downloadMarkers.inventoryCount === persisted.downloads.size,'TRACKED_READBACK_MARKER_SNAPSHOT');
+  }
   const markers = inventory(downloadMarkers.files,row=>row.nexusModId+':'+row.nexusFileId,
     row=>positive(row?.nexusModId) && positive(row.nexusFileId));
   need(markers.size === rows.length,'TRACKED_READBACK_DOWNLOAD_OBSERVATION');

@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "dbdbc374c82fdec63852bb28b06b5ed02eca12089d36592b2dc49b848fcba0f1"
+      "sha256_lf": "7675cd7388cb4f9c4acc33a99aeed014cd724887b0c91b1f41e79fcbc1a6f459"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -3608,7 +3608,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-ddr-212.test.mjs",
-      "sha256_lf": "dc429375e602fbec71dd1388eea9fe5f52d0a5b38473e961f854c914f9304ae3"
+      "sha256_lf": "9c8dc8a6e42a0e1172581eddebf006004a6f4f888051a2cd03504f51bb7c1022"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-input-loader.test.mjs",
@@ -3633,6 +3633,14 @@
     {
       "path": "tools/modding/vortex-agent/tracked-nexus.test.mjs",
       "sha256_lf": "a38752e9577b8e263c64b04f6b176f4ae5abfa2d14f775d6a7baebfc424efdd0"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-ng-212.mjs",
+      "sha256_lf": "7f1e25be62e0678b3ae68b86cb1422fbc1f6c051c7112855eb3e912c54a01047"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-ng-212.test.mjs",
+      "sha256_lf": "0f6c3c4b8ea87d5f5a1e850ee1352d8aede503b367b92190b9d7eb5c8864d79a"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-original-read.test.cjs",
@@ -3679,6 +3687,10 @@
       "sha256_lf": "9cbfa10f03f5bc785c718570cf7805efbe1830a0300b152865ed5950b0babac6"
     },
     {
+      "path": "tools/modding/vortex-agent/tracked-owner-markers.mjs",
+      "sha256_lf": "3dc72c47f5ce9f07cc855867dc5b202df66bae86a8bea3650897b3a6c4e38f36"
+    },
+    {
       "path": "tools/modding/vortex-agent/tracked-owner-patched-bindings.mjs",
       "sha256_lf": "c715687f15cafc7bd5fbd4e18e559646c474d4c178a29bdc3100c147a309652a"
     },
@@ -3704,11 +3716,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-persisted-readback.mjs",
-      "sha256_lf": "5750c6e9eabb1db5a31c8597d5ba98dc2e416c66835777d111e15e7cfccc26dd"
+      "sha256_lf": "d89623cc0a6eb3dc4cd9fd04b9b5937c76e111b1e9d9f304549f446e3ffe5040"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-persisted-readback.test.mjs",
-      "sha256_lf": "5b21692bf902d745d903529a177e341e353f390675514c1a24e51d96a0f0559c"
+      "sha256_lf": "45c3dbda642713d253fc44dee18f7bf6faf7438a53eac24d603f8655a563dd95"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-preflight.mjs",
@@ -3720,7 +3732,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-start.mjs",
-      "sha256_lf": "5842ff7956aadf7dbf4e853f9e4dced31999c1921fc2e1e495ccd7813fed79d5"
+      "sha256_lf": "cc1be05837a9a6960554841be29c3b5caf4796aca1eab96a22a494051ca892ca"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-start.test.mjs",

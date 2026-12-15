@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import {isDeepStrictEqual as same} from 'node:util';
+import {createHash} from 'node:crypto';
+import {validateContext} from './plan-contract.mjs';
+
+const digest=value=>createHash('sha256').update(value).digest('hex');
+const hash=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+const unique=values=>new Set(values).size===values.length;
+
+// The list is only a positive marker witness. Full-pair uniqueness comes from
+// reconciliation of each original download request, never from the capped list.
+export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
+ const {gameId,profileId}=plan,context=validateContext(baseline.context);
+ assert.equal(gameId,context.gameId);
+ assert.equal(profileId,context.profileId);
+ assert(Array.isArray(plan.rows) && plan.rows.length>=1 && plan.rows.length<=8);
+ assert(Array.isArray(requestIds) && requestIds.length===plan.rows.length && unique(requestIds));
+ assert(requestIds.every(id=>typeof id==='string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id)));
+ for(const key of ['downloadId','ownerId','nexusFileId']) assert(unique(plan.rows.map(r=>r.selection[key])));
+ const scope={gameId,profileId};
+ const snapshot=()=>read('read_collection_release_state',scope);
+ const health=async()=>{
+  const h=await read('health',{});
+  assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
+    'TRACKED_MARKER_CONTEXT_CHANGED');
+ };
+ await health();
+ const inventory=await snapshot(),raw=inventory.raw;
+ assert(inventory.gameId===gameId && inventory.profileId===profileId && inventory.nativeEffects===false,
+   'TRACKED_MARKER_SNAPSHOT_SCOPE');
+ assert.equal(raw.gameDownloads,baseline.state.raw.gameDownloads);
+ assert.equal(raw.mods.length,baseline.state.raw.mods.length+plan.rows.length);
+ const ids=raw.downloads.map(d=>d.id);
+ assert(ids.every(id=>typeof id==='string' && id.length>0) && unique(ids));
+ assert(same(ids.slice().sort(),baseline.state.raw.downloads.map(d=>d.id).sort()),
+   'TRACKED_MARKER_INVENTORY_CHANGED');
+ const list=await read('list_downloads',{gameId,limit:500});
+ assert(Array.isArray(list) && list.length<=500 && new Set(list.map(x=>x.id)).size===list.length);
+ const states=new Map(raw.downloads.map(d=>[d.id,d.state]));
+ assert(list.every(x=>states.has(x.id) && states.get(x.id)===x.state));
+ const files=[];
+ for(const [index,row] of plan.rows.entries()){
+  const {downloadId,nexusModId,nexusFileId,ownerId,size,fileName,md5}=row.selection;
+  const requestId=requestIds[index];
+  assert.equal(row.selection.profileId,profileId);
+  assert(hash(row.archiveGenerationSHA256) && hash(row.archiveSHA256));
+  assert([nexusModId,nexusFileId,size].every(n=>Number.isSafeInteger(n) && n>0));
+  assert([ownerId,downloadId,fileName].every(v=>typeof v==='string' && v.length>0));
+  assert(typeof md5==='string' && /^[0-9a-f]{32}$/.test(md5));
+  assert(['zip','rar4','rar5','7z'].includes(row.format));
+  const rec=await read('reconcile_operation',{requestId});
+  assert(rec.terminalOperationVerified===true &&
+    rec.adapterTerminalReceiptObserved===true &&
+    rec.incompleteCompletionObserved===false);
+  assert.deepEqual(rec.receiptIssues,[]);assert.equal(rec.failure,null);assert.equal(rec.interlock,null);
+  assert.equal(rec.attempt.operation,'download_nexus');assert.equal(rec.attempt.requestId,requestId);
+  assert(same(rec.attempt.parameters,{...context,requestId,size,sha256:row.archiveSHA256,
+    nexusModId,nexusFileId,reuseOnly:false}),'TRACKED_MARKER_REQUEST_CHANGED');
+  assert.equal(rec.completion.operation,'download_nexus');
+  assert(rec.completion.operationCompleted===true &&
+    rec.completion.downloadId===downloadId &&
+    rec.completion.requestId===requestId &&
+    rec.completion.archiveSha256Verified===true &&
+    rec.completion.autoInstall===false);
+  // guard.cjs resolves the original download_nexus pair over the full persistent inventory.
+  assert.deepEqual(rec.download,[{id:downloadId,state:'finished',terminalObserved:true}]);
+  const proof=await read('read_tracked_nexus_original',{...context,downloadId,nexusModId,nexusFileId,size,sha256:row.archiveSHA256});
+  assert(proof.archiveSha256Verified===true &&
+    proof.archiveGenerationSHA256===row.archiveGenerationSHA256 &&
+    proof.archiveFilenameSHA256===digest(fileName));
+  assert(proof.gameId===gameId &&
+    proof.profileId===profileId &&
+    proof.nexusFileId===nexusFileId &&
+    proof.nexusModId===nexusModId &&
+    proof.downloadId===downloadId &&
+    proof.sha256===row.archiveSHA256 &&
+    proof.size===size &&
+    proof.format===row.format &&
+    proof.md5===md5);
+  const owners=raw.mods.filter(m=>m.id===ownerId || m.archiveId===downloadId ||
+    (Number(m.attributes?.modId)===nexusModId && Number(m.attributes?.fileId)===nexusFileId));
+  assert.equal(owners.length,1);
+  const [owner]=owners;
+  assert(owner.id===ownerId && owner.archiveId===downloadId && owner.state==='installed' &&
+    owner.attributes?.modId===nexusModId && owner.attributes.fileId===nexusFileId,
+    'TRACKED_MARKER_OWNER_CHANGED');
+  const matched=list.filter(x=>x.id===downloadId||x.nexusModId===nexusModId &&
+    x.nexusFileId===nexusFileId);
+  assert.equal(matched.length,1,'TRACKED_VISIBLE_MARKER_REQUIRED');
+  const x=matched[0];
+  assert(x.id===downloadId &&
+    x.gameId===gameId &&
+    x.identityVerified===true &&
+    x.identityAmbiguous===false &&
+    x.nexusModId===nexusModId &&
+    x.nexusFileId===nexusFileId &&
+    x.size===size &&
+    x.state==='finished' &&
+    x.installedModId===ownerId);
+  files.push({nexusModId,nexusFileId,availability:x.state,duplicateCandidates:false,
+    candidates:[{downloadId:x.id,state:x.state,size:x.size,installedModId:x.installedModId}]});
+ }
+ assert(same(await snapshot(),inventory),'TRACKED_MARKER_STATE_CHANGED');
+ await health();
+ return {status:'ok',observationComplete:true,errors:[],gameId,context,files,
+   inventorySHA256:digest(JSON.stringify(inventory)),inventoryCount:ids.length,
+   source:'release-state+reconcile_operation+tracked-original+installed-markers'};
+}

@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { readTrackedOwnerMarkers } from './tracked-owner-markers.mjs';
 import release from './collection-release-state.cjs';
 import { compareTrackedOwnerPersistedState, verifyTrackedOwnerPersistedStaging } from './tracked-owner-persisted-readback.mjs';
 
@@ -22,7 +23,7 @@ const plan = {schema:'tracked-owner-launch/1',gameId,profileId,rows,deploymentMa
   game:context.gamePath,stage:context.stagingPath,downloads:context.downloadPath};
 const profiles = [profileId,'dev','rollback'];
 
-function fixture() {
+function fixture(count=6) {
   const mod = {id:'Old Mod',state:'installed',type:'',installationPath:'Old Mod',
     attributes:{modId:100,fileId:150,fileMD5:'a'.repeat(32),version:'1.0.0',source:'nexus',downloadGame:gameId}};
   const collection = {id:'Collection',type:'collection',state:'installed',
@@ -39,6 +40,7 @@ function fixture() {
     const state = release.readCollectionReleaseState({getState:()=>current},selectors,scope);
     return {context:structuredClone(context),state,stateSHA256:digest(state),deploymentManifestSHA256};
   }
+  for(let i=6;i<count;i++) native.persistent.downloads.files['extra-'+i]={state:'finished',game:[gameId],size:i};
   const before = observation(native);
   const files = rows.map(({selection:s})=>{
     native.persistent.mods[gameId][s.ownerId] = {id:s.ownerId,state:'installed',archiveId:s.downloadId,type:'',
@@ -272,4 +274,90 @@ test('large unrelated changes report a bounded sample and exact total',()=>{
   assert.equal(detail.count,35);
   assert.equal(detail.rows.length,32);
   assert.equal(detail.truncated,true);
+});
+
+function largeCatalog(count) {
+  const {input}=fixture(count);
+  const requests=[], receipts=new Map(), proofs=new Map(), visible=[];
+  for(const [i,row] of input.plan.rows.entries()){
+    const requestId='test-download-'+i;
+    requests.push(requestId);
+    const {downloadId,ownerId,nexusModId,nexusFileId,size,fileName,md5}=row.selection;
+    const sha256=digest(fileName);
+    Object.assign(row,{archiveSHA256:sha256,archiveGenerationSHA256:digest(i),format:'zip'});
+    const original={...context,nexusModId,nexusFileId,size,sha256};
+    receipts.set(requestId,{
+      terminalOperationVerified:true,adapterTerminalReceiptObserved:true,incompleteCompletionObserved:false,
+      receiptIssues:[],failure:null,interlock:null,
+      attempt:{operation:'download_nexus',requestId,parameters:{...original,requestId,reuseOnly:false}},
+      completion:{operation:'download_nexus',operationCompleted:true,downloadId,requestId,archiveSha256Verified:true,autoInstall:false},
+      download:[{id:downloadId,state:'finished',terminalObserved:true}],
+    });
+    proofs.set(downloadId,{...original,downloadId,archiveSha256Verified:true,md5,format:'zip',
+      archiveGenerationSHA256:digest(i),archiveFilenameSHA256:createHash('sha256').update(fileName).digest('hex')});
+    visible.push({id:downloadId,gameId,nexusModId,nexusFileId,size,identityVerified:true,
+      identityAmbiguous:false,state:'finished',installedModId:ownerId});
+  }
+  for(let i=6;i<count;i++) visible.push({id:'extra-'+i,state:'finished'});
+  let snapshots=0;
+  const state=input.after.state;
+  const data={visible,receipt:receipts.get(requests[0]),proof:proofs.values().next().value,
+    state,second:structuredClone(state),requests,input};
+  async function read(tool,args){
+    switch(tool){
+      case 'health':return context;
+      case 'read_collection_release_state':return snapshots++ ? data.second : state;
+      case 'list_downloads':return visible.slice(0,args.limit);
+      case 'reconcile_operation':return receipts.get(args.requestId);
+      case 'read_tracked_nexus_original':return proofs.get(args.downloadId);
+      default:throw Error('unexpected tool '+tool);
+    }
+  }
+  data.run=()=>readTrackedOwnerMarkers(read,input.plan,input.before,requests);
+  return data;
+}
+
+for(const count of [499,500,501,502,598]){
+  test('full receipt join, one unrelated game, '+count+' total downloads',async()=>{
+    const {input,run}=largeCatalog(count);
+    const markers=await run();
+    assert.equal(markers.inventoryCount,count);
+    assert.equal(markers.inventorySHA256,input.after.stateSHA256);
+    assert.deepEqual(markers.files,input.downloadMarkers.files);
+    assert.equal(compareTrackedOwnerPersistedState({...input,downloadMarkers:markers}).installed.length,5);
+  });
+}
+for(const [reason,change] of Object.entries({
+  invisible:d=>d.visible.push(d.visible.shift()),
+  duplicateBeyondList:d=>d.receipt.download.push({id:'extra-597',state:'finished',terminalObserved:true}),
+  missingOwner:d=>delete d.visible[0].installedModId,
+  switchedOwner:d=>d.visible[0].installedModId='other',
+  wrongRequest:d=>d.requests.reverse(),
+  repeatedRequest:d=>d.requests[1]=d.requests[0],
+  staleGeneration:d=>d.proof.archiveGenerationSHA256=digest('other'),
+  missingInventoryRow:d=>d.state.raw.downloads.pop(),
+  changedBetweenReads:d=>d.second.raw.downloads.at(-1).recordSHA256=digest('changed'),
+  ambiguous:d=>d.visible[0].identityAmbiguous=true,
+  incomplete:d=>d.receipt.incompleteCompletionObserved=true,
+  interlock:d=>d.receipt.interlock={active:true},
+  profile:d=>d.input.plan.profileId='other',
+  operation:d=>d.receipt.completion.operation='other',
+  wrongSelectionProfile:d=>d.input.plan.rows[0].selection.profileId='other',
+  wrongMod:d=>d.state.raw.mods.find(m=>m.archiveId===d.visible[0].id).attributes.modId++,
+  autoInstall:d=>d.receipt.completion.autoInstall=true,
+})){
+  test('large catalog refuses '+reason,async()=>{
+    const data=largeCatalog(598);
+    change(data);
+    await assert.rejects(data.run(),assert.AssertionError);
+  });
+}
+
+test('full inventory marker evidence cannot cross snapshots',async()=>{
+  const {input,run}=largeCatalog(598);
+  const markers=await run();
+  for(const delta of [{inventoryCount:500},{inventorySHA256:digest('other')}]){
+    assert.throws(()=>compareTrackedOwnerPersistedState({...input,downloadMarkers:{...markers,...delta}}),
+      /TRACKED_READBACK_MARKER_SNAPSHOT/);
+  }
 });

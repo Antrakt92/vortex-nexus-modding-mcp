@@ -94,5 +94,9 @@ test('exact DDR renderer closure matches reviewed startup and stock sources',{sk
     if(p.before)assert.equal(sha(src),p.before,file);
     if(p.patch)src=apply(src,p,file);
     assert.equal(sha(src),p.after,file);
+    if(file.endsWith('/tracked-owner-host.mjs')){
+      const ngHost=src.replaceAll('tracked-ddr','tracked-ng').replaceAll('isPatchedDDR212','isPatchedNG212');
+      assert.equal(sha(ngHost),'d96e939cf6e324a3b091fa6e065cfcc6e31f56c8b608480f0503f0edda229118');
+    }
   }
 });

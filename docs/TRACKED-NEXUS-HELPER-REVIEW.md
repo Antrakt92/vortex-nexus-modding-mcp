@@ -18,7 +18,7 @@ unconditionally by maintained owner modules. Preparation reads those owner bytes
 directly; their runtime pins and copy-map order remain enforced. Other referenced
 source inputs still require their exact catalog hashes.
 
-First review a held plan: 1Ã¢â‚¬â€œ4 unique exact Nexus mod/file pairs, versions, bytes
+First review a held plan: 1 to 4 unique exact Nexus mod/file pairs, versions, bytes
 and SHA-256 values. Actual tracked/provider/type/flag/payload/baseline bindings
 remain null. Pin the plan's raw SHA-256. Then run from the tools repository:
 
@@ -674,3 +674,33 @@ and compare the complete new record digest and both files after restart.
 Keep the previous owner, profile flags, rules and deployment intact.
 The native isolation test used a distinct bootstrap and synthetic profiles.
 It grants no authority to activate or deploy.
+
+### Selected archive markers in large inventories
+
+Before closing the ordinary host, check visibility of each finished, uninstalled
+download in the current game's 500-row list. Retain the original download-only
+Nexus request IDs in launch order. After registration use
+`readTrackedOwnerMarkers(read, plan, baseline, requestIds)` from
+`tracked-owner-markers.mjs` with the authenticated tool caller and the original
+preflight baseline. Pass its result as `downloadMarkers` to
+`compareTrackedOwnerPersistedState` for the same release-state snapshot.
+
+The list supplies positive installed markers only. Reconciliation checks the
+original request against the full inventory for duplicate Nexus identities.
+The reader compares the download ID set with the baseline, verifies each
+archive generation and owner, and brackets reads with matching snapshots and
+context. A missing visible marker, missing receipt or unrelated drift still
+requires review. Never clear a lock or replay an operation based on this
+reader alone. Check staged files, profile flags, rules and deployment separately.
+
+### New Game Plus 1.5.0 on Vortex 2.12.0
+
+Only the reviewed single patched ZIP for Cyberpunk 2077 Nexus 15043 file
+191786 is admitted by the NG+ renderer. Its host uses the DDR source chain
+with the dedicated NG+ predicate. Run `tracked-ddr-212.test.mjs` with
+`VORTEX_212_SOURCE_REPO` and `tracked-ng-212.test.mjs` for the two changed
+source digests and the exact binary admission. Keep the 42 original MD5
+entries and verify all 42 staged hashes after native replay of the single
+NGPlusModSettings.reds patch. Require matching owner and release-state digests
+across the return to stock before settlement. Activation and deployment
+require their own checks.
