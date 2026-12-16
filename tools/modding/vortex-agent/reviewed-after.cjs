@@ -4,6 +4,7 @@ const path = require('node:path');
 const {createHash} = require('node:crypto');
 const {isDeepStrictEqual:same} = require('node:util');
 const {readDeploymentAutomation} = require('./deployment-automation.cjs');
+const {readNativeHostActivity} = require('./native-preflight.cjs');
 const {releaseRulesSHA256} = require('./collection-release-state.cjs');
 const {TERMINAL} = require('./download-identity.cjs');
 const {packageProof,verifyStagedPayload,noNexus} = require('./local-archive-install.cjs');
@@ -105,14 +106,23 @@ async function reviewedAfterRule(api,actions,selectors,util,args,original,admit,
       other.installationPath?.toUpperCase()===mod.installationPath.toUpperCase()).length===1,'SHARED_STAGE');
   }
   need(Object.values(mods).filter(m=>m.archiveId===owner.archiveId).length===1,'SHARED_ARCHIVE');
-  const quiet=()=>{
+  const quiet=(allowConflicts=false)=>{
     checkTime();
     admit.revalidate(host);
     const status=readDeploymentAutomation(api,selectors,util,args);
-    need(status.idle && !status.enabled && api.getState().settings.profiles.nextProfileId===profileId,'BUSY_OR_AUTOMATION');
-    return status.pendingDeployment;
+    const current=api.getState();
+    need(!status.enabled && current.settings.profiles.nextProfileId===profileId,'BUSY_OR_AUTOMATION');
+    if (!status.idle) {
+      need(allowConflicts,'BUSY_OR_AUTOMATION');
+      const {activity}=readNativeHostActivity(api,selectors,util,args);
+      need(activity.available && activity.runningToolCount===0 && activity.otherActivityCount===0
+        && activity.modActivityCount===1 && current.session.base.activity.mods?.[0]==='conflicts'
+        && current.session.collections?.activeSession===undefined
+        && current.session.notifications?.dialogs?.length===0,'BUSY_OR_AUTOMATION');
+    }
+    return status;
   };
-  const pending=quiet();
+  const pending=quiet().pendingDeployment;
   need(Object.values(downloads.files).every(d=>TERMINAL.has(d.state)),'DOWNLOAD_BUSY');
   const baseline=structuredClone(protectedView(state,gameId)), previous=structuredClone(allMods);
   const zip=localProof(args,original,owner,downloads,checkTime);
@@ -123,14 +133,15 @@ async function reviewedAfterRule(api,actions,selectors,util,args,original,admit,
     (mod,ref)=>util.testModReference(mod,structuredClone(ref)),metadata);
   const reviewSHA256=sha(['reviewed-after/1',gameId,profileId,priorId,ruleOwnerId,targetId,conflictPath,original.attempt,original.completion,
     previous,baseline.profiles,downloads.files[owner.archiveId],pending,files.proof,metadata,rule]);
-  const verify=(expected,after)=>{
-    const currentPending=quiet(), current=api.getState();
+  const verify=(expected,after,allowConflicts=false)=>{
+    const {pendingDeployment:currentPending,idle}=quiet(allowConflicts), current=api.getState();
     need(currentPending===pending || (after && currentPending),'DEPLOYMENT_CHANGED');
     need(same(protectedView(current,gameId),baseline),'PROTECTED_STATE_CHANGED');
     need(same(current.persistent.mods,expected),'MOD_STATE_CHANGED');
     zip.verify();
     files.verify();
     checkTime();
+    return idle;
   };
   const before=()=>verify(previous,false);
   before();
@@ -143,8 +154,23 @@ async function reviewedAfterRule(api,actions,selectors,util,args,original,admit,
   need(action?.type==='ADD_MOD_RULE' && same(action.payload,{gameId,modId:ruleOwnerId,rule}),'ACTION');
   await effect(()=>api.store.dispatch(action),before);
   const after=()=>verify(expected,true);
-  after();
-  beforeCompletion(after);
+  // The rules listener can start computing conflicts during the pending receipt fsync.
+  // Share one wait budget across both boundaries. Never repeat the dispatch.
+  let waitUntil;
+  const settle=async (checkContext)=>{
+    checkContext();
+    if (quiet(true).idle) return;
+    waitUntil ??= Math.min(deadline,performance.now()+2000);
+    for (;;) {
+      checkContext();
+      const idle=verify(expected,true,true);
+      const left=waitUntil-performance.now();
+      need(left>0,'CONFLICTS_TIMEOUT');
+      if (idle) return;
+      await new Promise(resolve=>setTimeout(resolve,Math.min(50,left)));
+    }
+  };
+  beforeCompletion(after,settle);
   return {ruleOwnerId,reviewSHA256,rulesSHA256,manifestSHA256:files.proof.manifestSHA256,
     profilesPreserved:true,enabled:false,addedCount:1};
 }

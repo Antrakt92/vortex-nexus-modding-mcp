@@ -1128,7 +1128,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/guard.cjs",
-      "sha256_lf": "94a29a3d84e7a4e9282265fd1f1c7232291f4e3c38539c15413de28b34442aae"
+      "sha256_lf": "2d0dff5f370aaa29983f2213c226ddd0574983ef430742fb62347bad635a3faa"
     },
     {
       "path": "tools/modding/vortex-agent/helper-source-proof.cjs",
@@ -1260,7 +1260,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/local-archive-install.test.mjs",
-      "sha256_lf": "d2c7a402b7220865a1e5e1dc15f91633449759036f1b6e72e788ef2d49d1871b"
+      "sha256_lf": "051e81a3d953b5019ed5d413a993851a9cbce284e5275f23b468542c8113fa6f"
     },
     {
       "path": "tools/modding/vortex-agent/local-archive-policy.cjs",
@@ -3664,7 +3664,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/reviewed-after.cjs",
-      "sha256_lf": "f0332f7dd97d6d0e215dc47a405ee532277f093fd59d988aefbf25c798dbe455"
+      "sha256_lf": "e8f6a43c5b4929a71eda3aeca884e5a488af9173ca939b2fd50fbd190c4ffa55"
     },
     {
       "path": "tools/modding/vortex-agent/serialization.cjs",

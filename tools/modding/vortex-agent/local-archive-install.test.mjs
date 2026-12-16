@@ -867,6 +867,89 @@ async function localAfterFixture(t, { failAfterDispatch = false } = {}) {
   return { ...f, ops, dispatched, rule, requestId, write, manifest, gameFile, readArgs };
 }
 
+function atAfterRuleSync(t, f, change) {
+  const open = fsPromises.open;
+  t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (String(file).includes(f.requestId + '.completion.json.pending-')) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => { await sync(); change(file); };
+    }
+    return handle;
+  });
+}
+
+for (const timing of ['dispatch', 'pending sync']) {
+  test('reviewed rule waits for conflicts at ' + timing + ' without redispatch', async t => {
+    const f = await localAfterFixture(t);
+    const activity = f.state.session.base.activity;
+    const start = () => {
+      activity.mods = ['conflicts'];
+      setTimeout(() => { activity.mods = []; }, 30);
+    };
+    if (timing === 'dispatch') {
+      const dispatch = f.api.store.dispatch;
+      f.api.store.dispatch = action => { dispatch(action); start(); };
+    } else atAfterRuleSync(t, f, start);
+    assert.equal((await f.write()).addedCount, 1);
+    assert.deepEqual(activity.mods, []);
+    assert.equal(f.dispatched.length, 1);
+    const result = await f.ops.reconcile_operation({requestId:f.requestId});
+    assert.equal(result.terminalOperationVerified, true);
+    assert.equal(result.interlock, null);
+  });
+}
+
+for (const [label, change, error] of [
+  ['persistent conflicts', () => {}, /CONFLICTS_TIMEOUT/],
+  ['unrelated task', f => { f.state.session.base.activity.other = ['busy']; }, /BUSY_OR_AUTOMATION/],
+  ['competing tool', f => { f.state.session.base.toolsRunning.tool = {}; }, /BUSY_OR_AUTOMATION/],
+  ['competing collection', f => { f.state.session.collections.activeSession = {}; }, /BUSY_OR_AUTOMATION/],
+  ['duplicate activity', f => { f.state.session.base.activity.mods.push('conflicts'); }, /BUSY_OR_AUTOMATION/],
+  ['other activity', f => { f.state.session.base.activity.mods.push('deployment'); }, /BUSY_OR_AUTOMATION/],
+  ['auto deploy', f => { f.state.settings.automation.deploy = true; }, /BUSY_OR_AUTOMATION/],
+  ['dialog', f => { f.state.session.notifications.dialogs.push({}); }, /BUSY_OR_AUTOMATION/],
+  ['profile', f => { f.state.settings.profiles.nextProfileId = 'other'; }, /PROFILE_TRANSITION_PENDING/],
+  ['drift during wait', f => setTimeout(() => {
+    f.state.persistent.mods[G][ID].rules = [];
+    f.state.session.base.activity.mods = [];
+  }, 10), /MOD_STATE_CHANGED/],
+]) {
+  test('reviewed rule holds after pending sync on ' + label, async t => {
+    const f = await localAfterFixture(t);
+    atAfterRuleSync(t, f, () => {
+      f.state.session.base.activity.mods = ['conflicts'];
+      change(f);
+    });
+    await assert.rejects(f.write(), error);
+    assert.equal(f.dispatched.length, 1);
+    assert(fs.existsSync(path.join(f.dir, 'unresolved.json')));
+    assert(!fs.existsSync(path.join(f.dir, f.requestId + '.completion.json')));
+  });
+}
+
+test('conflicts before dispatch do not authorize a wait or a write', async t => {
+  const f = await localAfterFixture(t);
+  f.state.session.base.activity.mods = ['conflicts'];
+  await assert.rejects(f.write(), /BUSY_OR_AUTOMATION/);
+  assert.equal(f.dispatched.length, 0);
+});
+
+test('pending receipt changed during conflict settlement remains unresolved', async t => {
+  const f = await localAfterFixture(t);
+  atAfterRuleSync(t, f, file => {
+    f.state.session.base.activity.mods = ['conflicts'];
+    setTimeout(() => {
+      fs.appendFileSync(file, ' ');
+      f.state.session.base.activity.mods = [];
+    }, 15);
+  });
+  await assert.rejects(f.write(), /PENDING_RECEIPT_CHANGED/);
+  assert.equal(f.dispatched.length, 1);
+  assert(fs.existsSync(path.join(f.dir, 'unresolved.json')));
+  assert(!fs.existsSync(path.join(f.dir, f.requestId + '.completion.json')));
+});
+
 test('local ZIP receipt authorizes only one after rule on the disabled replacement', async t => {
   const f = await localAfterFixture(t);
   const expected = structuredClone(f.state.persistent);

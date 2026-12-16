@@ -271,14 +271,24 @@ async function durable(file, value) {
   try { await handle.writeFile(JSON.stringify(value)); await handle.sync(); }
   finally { await handle.close(); }
 }
-async function commitCompletion(file, value, verify, published = () => {}) {
+async function commitCompletion(file, value, verify, published = () => {}, settle) {
   // A final name is never visible before the bytes are fsynced. Linking provides
   // atomic no-overwrite publication (rename() could overwrite an old request).
   const pending = file + '.pending-' + crypto.randomUUID();
   await durable(pending, value);
+  let pendingStamp;
+  if (settle) {
+    pendingStamp = fileStamp(disk.lstatSync(pending, { bigint: true }));
+    await settle();
+    const stat = disk.lstatSync(pending, { bigint: true });
+    const expected = Buffer.from(JSON.stringify(value));
+    insist(stat.isFile() && stat.nlink === 1n && fileStamp(stat) === pendingStamp
+      && stat.size === BigInt(expected.length) && disk.readFileSync(pending).equals(expected), 'PENDING_RECEIPT_CHANGED');
+  }
   // Revalidate after fsync and publish in the same renderer turn, without a
   // Redux change running in between. This does not lock files against other processes.
   if (verify) verify();
+  if (settle) insist(fileStamp(disk.lstatSync(pending, { bigint: true })) === pendingStamp, 'PENDING_RECEIPT_CHANGED');
   disk.linkSync(pending, file);
   published();
   await fs.unlink(pending);
@@ -462,9 +472,13 @@ function createOperations(api, actions, selectors, options = {}) {
       };
       try {
         diagnostics?.assertWork();
-        let verifyCompletion;
-        const result = await run(effect, verify => { verifyCompletion = verify; }, diagnostics, measuredCheck, measuredContextCheck,
+        let verifyCompletion, settle;
+        const result = await run(effect, (verify, wait) => {
+          verifyCompletion = verify;
+          if (name === 'add_reviewed_after_rule' && wait) settle = () => wait(measuredCheck);
+        }, diagnostics, measuredCheck, measuredContextCheck,
           cleanup => { release = cleanup; });
+        if (settle) await settle();
         if (diagnostics) measuredContextCheck(); else measuredCheck();
         if (verifyCompletion) verifyCompletion();
         const status = { protocol: PROTOCOL, requestId: args.requestId, operation: name,
@@ -477,7 +491,7 @@ function createOperations(api, actions, selectors, options = {}) {
         const commit = async () => {
           await commitCompletion(path.join(dir, args.requestId + '.completion.json'), completion,
             verifyCompletion || diagnostics ? () => { measuredCheck(); verifyCompletion?.(); } : undefined,
-            () => { completionPublished = true; });
+            () => { completionPublished = true; }, settle);
           // Hold the original interlock if controller cleanup fails after a
           // valid completion. A client must reconcile that exact receipt.
           if (release) await releaseResources();
