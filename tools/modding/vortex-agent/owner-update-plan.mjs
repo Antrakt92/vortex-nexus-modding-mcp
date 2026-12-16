@@ -155,6 +155,14 @@ export function previewOwnerRollback({before, pairs, requestPrefix, reviewed, co
   return rollback;
 }
 
+// Final state must satisfy the original selection, even if a previously
+// absent flag now exists and is explicitly disabled.
+export function verifyRestoredSelection(deployed, restored, pairs) {
+  need(same(deployed.context,restored.context), 'DRIFT');
+  inspect(restored,pairs);
+  verifyDelta(deployed,restored,pairs.map(({priorId,nextId})=>({priorId:nextId,nextId:priorId})),true);
+}
+
 function verifyDelta(before, after, pairs, switched) {
   const state = structuredClone(before.state);
   const profile = state.raw.profiles.find(row => row.id === state.profileId);

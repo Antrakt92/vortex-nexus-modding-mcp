@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import strictJSON from './strict-json.cjs';
+import {safeComponent} from './owner-context.mjs';
 import physicalProof from './physical-proof.cjs';
 
 const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
@@ -166,13 +167,7 @@ function discover(game, excludedLogLinks) {
   need(new Set(normalized).size === normalized.length, 'DISK_BASELINE_DISCOVERY_ALIAS');
   return {files, directories, proof: {schema: 'read-capture-preference-discovery/1', roots: scanRoots, extensions: [...extensions], files: normalized, excludedLogLinks}};
 }
-function validateInput(value, at) {
-  need(exact(value, ['schema','observedAtUTC','health','manifestSHA256','preferenceCandidates', ...(Object.hasOwn(value ?? {}, 'excludedLogLinks') ? ['excludedLogLinks'] : [])])
-    && value.schema === 'read-capture-disk-input/1' && digest(value.manifestSHA256), 'DISK_BASELINE_INVALID_INPUT');
-  const observed = typeof value.observedAtUTC === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$/.test(value.observedAtUTC)
-    ? Date.parse(value.observedAtUTC) : NaN;
-  need(Number.isFinite(observed) && at - observed >= 0 && at - observed <= LIMITS.freshnessMs, 'DISK_BASELINE_INPUT_STALE');
-  const h = value.health;
+function validateHealth(h) {
   need(exact(h, ['gameId','profileId',...roots,'filesystemIds']) && h.gameId === 'cyberpunk2077'
     && typeof h.profileId === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(h.profileId)
     && exact(h.filesystemIds, roots), 'DISK_BASELINE_INVALID_CONTEXT');
@@ -183,6 +178,15 @@ function validateInput(value, at) {
     need(norm(h[roots[a]]) !== norm(h[roots[b]]) && !inside(h[roots[a]], h[roots[b]]) && !inside(h[roots[b]], h[roots[a]])
       && h.filesystemIds[roots[a]] !== h.filesystemIds[roots[b]], 'DISK_BASELINE_ROOT_ALIAS');
   }
+}
+function validateInput(value, at) {
+  need(exact(value, ['schema','observedAtUTC','health','manifestSHA256','preferenceCandidates', ...(Object.hasOwn(value ?? {}, 'excludedLogLinks') ? ['excludedLogLinks'] : [])])
+    && value.schema === 'read-capture-disk-input/1' && digest(value.manifestSHA256), 'DISK_BASELINE_INVALID_INPUT');
+  const observed = typeof value.observedAtUTC === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$/.test(value.observedAtUTC)
+    ? Date.parse(value.observedAtUTC) : NaN;
+  need(Number.isFinite(observed) && at - observed >= 0 && at - observed <= LIMITS.freshnessMs, 'DISK_BASELINE_INPUT_STALE');
+  const h = value.health;
+  validateHealth(h);
   need(Array.isArray(value.preferenceCandidates) && value.preferenceCandidates.length > 0
     && value.preferenceCandidates.length <= LIMITS.candidates, 'DISK_BASELINE_INVALID_CANDIDATES');
   const local = process.env.LOCALAPPDATA;
@@ -196,6 +200,12 @@ function validateInput(value, at) {
     need(inside(h.gamePath, candidate) || inside(h.stagingPath, candidate) || known.includes(key), 'DISK_BASELINE_PREFERENCE_SCOPE_REFUSED');
   }
   return h;
+}
+// Reuse the capture contract when replaying an archived input. Validate
+// historical shape only. Never infer freshness or read the supplied paths.
+export function reviewedDiskSource(value) {
+  const health=validateInput(value,Date.parse(value?.observedAtUTC));
+  return validateLogLinks(Object.hasOwn(value,'excludedLogLinks') ? value.excludedLogLinks : [],health.gamePath);
 }
 function rootPins(health) {
   return roots.map(key => {
@@ -248,6 +258,58 @@ export function proveCurrentDeployment(health, records) {
   };
   verify();
   return verify;
+}
+
+// Explicitly selected, already reviewed staging directories only. Both enabled
+// and disabled versions are hashed. No path is taken from a deployment file.
+export function captureOwnerTrees(health, directories, manifestSHA256) {
+  validateHealth(health);
+  need(Array.isArray(directories) && directories.length >= 2 && directories.length <= 20
+    && directories.every(safeComponent)
+    && new Set(directories.map(name=>name.normalize('NFC').toUpperCase())).size === directories.length
+    && directories.every(name=>relative(name).length === 1 && !/\.installing$/i.test(name))
+    && digest(manifestSHA256), 'DISK_BASELINE_OWNER_SELECTION');
+  const observed = rootPins(health), seen = new Set(), buffer = Buffer.alloc(LIMITS.chunkBytes);
+  const manifest = sampleFile(path.join(health.gamePath,'vortex.deployment.json'),LIMITS.manifestBytes);
+  need(hashObservedFile(manifest,buffer) === manifestSHA256,'DISK_BASELINE_MANIFEST_SHA_DIFFERS');
+  observed.push(manifest);
+  seen.add(node(manifest.stat));
+  let entries=0, total=0;
+  function walk(dir,parts,files) {
+    const parents=ancestry(path.join(dir,'__leaf__'));
+    const stat=fs.lstatSync(dir,{bigint:true});
+    need(stat.isDirectory() && !stat.isSymbolicLink() && parts.length < LIMITS.depth
+      && !seen.has(node(stat)), 'DISK_BASELINE_OWNER_DIRECTORY');
+    seen.add(node(stat));
+    observed.push({file:dir,parents,generation:stamp(stat)});
+    const names=fs.readdirSync(dir).sort();
+    entries+=names.length;
+    need(names.length>0 && entries<=LIMITS.entries
+      && new Set(names.map(s=>s.normalize('NFC').toUpperCase())).size===names.length,'DISK_BASELINE_OWNER_ENTRIES');
+    for(const name of names) {
+      need(safeComponent(name) && relative(name).length===1,'DISK_BASELINE_OWNER_NAME');
+      const file=path.join(dir,name), next=[...parts,name];
+      const child=fs.lstatSync(file,{bigint:true});
+      if(child.isDirectory() && !child.isSymbolicLink()) {walk(file,next,files);continue;}
+      const obs=sampleFile(file);
+      total+=Number(obs.stat.size);
+      need(total<=LIMITS.totalBytes && !seen.has(node(obs.stat)) && [1n,2n].includes(obs.stat.nlink),
+        'DISK_BASELINE_OWNER_ALIAS');
+      seen.add(node(obs.stat));
+      observed.push(obs);
+      files.push({relativePath:next.join('/'),nodeId:node(obs.stat),links:Number(obs.stat.nlink),
+        bytes:Number(obs.stat.size),sha256:hashObservedFile(obs,buffer),generation:obs.generation});
+    }
+    return node(stat);
+  }
+  const owners=directories.map(directory=>{
+    const files=[];
+    const nodeId=walk(path.join(health.stagingPath,directory),[],files);
+    return {directory,nodeId,files};
+  });
+  for (const obs of observed) checkObservation(obs);
+  return {schema:'owner-staging-trees/1',health:structuredClone(health),manifestSHA256,
+    atUTC:new Date().toISOString(),owners,noManagedWrites:true};
 }
 
 export function captureDiskBaseline({input, inputSHA256, output, apply = false}) {

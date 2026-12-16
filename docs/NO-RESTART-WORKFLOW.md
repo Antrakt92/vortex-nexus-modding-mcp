@@ -377,6 +377,26 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   plan. Confirm exclusive access, current receipts for both IDs, disk contents
   and conflict checks independently before any action. A missing reply or an
   uncertain intent must be reconciled separately.
+- `conflicts` takes the rollback inputs plus an unfiltered `list_file_conflicts`
+  result in `scan` from the same exclusive window before Deploy. Check overlapping
+  providers by index in the private scan. The response lacks scope, filter and
+  winner evidence. Projected order can include ignored rules. Treat a cycle as
+  a reason to review native rules. Even empty results grant no deploy permission.
+- `deployed` takes the rollback inputs including the actual pre-deploy `after`,
+  plus `deployed` (same snapshot format taken after Deploy), `priorProof`,
+  `currentProof` and `receipts`. Preserve the original flag plan and both
+  snapshots. Do not replace a historical manifest digest. Take the prior proof
+  before the first flag change and the current proof after the completed deploy.
+  Save the full three `reconcile_operation` replies in order for disable, enable
+  and a separately reviewed Deploy with ID `<requestPrefix>-deploy`. A successful
+  comparison proposes inverse flags only. Independently check conflicts and
+  current disk state before any operation.
+- `restored` verifies an already completed reversal. Supply the entire deployed
+  input as `forward`, its exact result as `proposal`, final snapshot `restored`,
+  final `restoredProof` and the three reversal `receipts` in the same order
+  with deploy ID `<requestPrefix>-undo-deploy`. The output `evidence_matched`
+  covers recorded bytes, links, projected state and receipts. Check native
+  conflicts again. These inputs cannot attest to gameplay or current disk state.
 - `removal` takes `before` with lifecycle for a single disabled mod, `modId`,
   and `archive` from read_tracked_nexus_original. This metadata review cannot
   remove a mod. The result lists outstanding checks. Stock removal can delete
@@ -390,5 +410,21 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   The join checks ownership and metadata lookup observations. Opaque changes
   remain held. No retry or interlock release is authorized.
 
-Exit code 0 indicates a preview, 2 a matched but held diagnostic and 1 invalid
+For each deployment proof use the same capture inputs and scope.
+
+1. Save `disk` from [capture-disk-baseline.mjs](../tools/modding/vortex-agent/capture-disk-baseline.mjs)
+   and the exact UTF-8 input and deployment manifest as `sourceText` and
+   `manifestText`. Keep source and receipt hashes independently.
+2. In that same stable window use its exported read-only
+   `captureOwnerTrees(context, directories, disk.manifestSHA256)` for `trees`.
+   Use the reviewed installationPath values in prior/next order for each pair,
+   including disabled owners. Validate paths and the archive inventory before
+   calling. Preserve the proof locally. This is a separate filesystem read.
+3. Require the exact same staged identities, sizes and hashes across the switch.
+   Every selected file must have two links while enabled and one while disabled.
+   Extra staged files, shared winners, changed preferences and unrelated file
+   changes hold the review. The evidence comparison is offline. Retain the
+   original packets even when a check fails.
+
+Exit code 0 indicates a preview or matched evidence, 2 a held diagnostic and 1 invalid
 or incomplete evidence. No mode issues a Vortex request or edits a journal.

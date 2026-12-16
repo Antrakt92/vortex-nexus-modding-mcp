@@ -268,3 +268,142 @@ test('lifecycle rejects an incorrect release digest on the same Redux root',()=>
     {gameId,modIds:['old'],expectedStateSHA256:'a'.repeat(64)}),/LIFECYCLE_STATE_CHANGED/);
   assert.equal(reads,1);
 });
+
+test('deployed recovery joins two real ledgers, archived manifest bytes, staged versions and three receipts', {skip:process.platform!=='win32'}, async t=>{
+  const {default:fs}=await import('node:fs');
+  const {default:path}=await import('node:path');
+  const {fileURLToPath}=await import('node:url');
+  const {default:fixtures}=await import('./test-fixture-directory.cjs');
+  const {default:schema}=await import('./receipts.cjs');
+  const {captureOwnerTrees,captureDiskBaseline}=await import('./capture-disk-baseline.mjs');
+  const {previewDeployedRollback}=await import('./owner-deployed-rollback.mjs');
+  const {reviewOwnerInput}=await import('./owner-review.mjs');
+  const root=fixtures.fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'owner-flip-');
+  function addExternal({mods,modState}) {
+    mods.Shared={id:'Shared',type:'',state:'installed',installationPath:'Shared'};
+    modState.Shared={enabled:true};
+  }
+  const x=fixture(1,addExternal);
+  const c=x.before.context;
+  const hash=s=>createHash('sha256').update(s).digest('hex');
+  for(const key of Object.keys(c.filesystemIds)) {
+    c[key]=path.join(root,key);
+    fs.mkdirSync(c[key]);
+    const stat=fs.statSync(c[key],{bigint:true});
+    c.filesystemIds[key]=stat.dev+':'+stat.ino;
+  }
+  x.after.context=structuredClone(c);
+  const dirs=['Old 0','New 0'];
+  const rel='payload.archive',game=path.join(c.gamePath,rel);
+  for(const name of ['bin/x64/plugins/cyber_engine_tweaks/mods','red4ext/plugins'])
+    fs.mkdirSync(path.join(c.gamePath,name),{recursive:true});
+  const setting=path.join(c.gamePath,'red4ext/plugins/custom.ini');
+  fs.writeFileSync(setting,'keep');
+  for(const dir of dirs) {
+    fs.mkdirSync(path.join(c.stagingPath,dir));
+    fs.writeFileSync(path.join(c.stagingPath,dir,rel),dir);
+  }
+  fs.mkdirSync(path.join(c.stagingPath,'Shared'));
+  const other=path.join(c.stagingPath,'Shared','other.archive');
+  fs.writeFileSync(other,'protected');
+  fs.linkSync(other,path.join(c.gamePath,'other.archive'));
+  function capture(index) {
+    const source=dirs[index%2];
+    fs.linkSync(path.join(c.stagingPath,source,rel),game);
+    const manifestText=JSON.stringify({gameId,deploymentMethod:'hardlink_activator',targetPath:c.gamePath,
+      stagingPath:c.stagingPath,files:[{relPath:rel,source},{relPath:"other.archive",source:"Shared"}]});
+    fs.writeFileSync(path.join(c.gamePath,'vortex.deployment.json'),manifestText);
+    const manifestSHA256=hash(manifestText);
+    const text=JSON.stringify({schema:'read-capture-disk-input/1',health:c,manifestSHA256,
+      observedAtUTC:new Date().toISOString().replace('Z','0000Z'),preferenceCandidates:[setting]});
+    const input=path.join(root,'proof'+index+'.json');
+    fs.writeFileSync(input,text);
+    const result=captureDiskBaseline({input,inputSHA256:hash(text),output:path.join(root,'out'+index),apply:true});
+    return {sourceText:text,disk:JSON.parse(fs.readFileSync(result.file)),manifestText,trees:captureOwnerTrees(c,dirs,manifestSHA256)};
+  }
+  x.priorProof=capture(0);
+  x.before.deploymentManifestSHA256=x.after.deploymentManifestSHA256=x.priorProof.disk.manifestSHA256;
+  x.reviewed=previewOwnerUpdate(x);
+  x.completion=completed(1).completion;
+  x.completion.planId=x.reviewed.planId;
+  const makeReceipts=(plan,prefix)=>planQueue({...plan,deploy:{requestId:prefix+'-deploy'}}).map(({operation,args})=>{
+    const {enabled,modIds,requestId}=args;
+    const protocol='vortex-agent/1';
+    const common={operation,requestId,gameId,profileId,protocol,receiptVersion:schema.VERSION,at:new Date().toISOString()};
+    const result=modIds?{modIds,enabled,enabledFlagsVerified:true}:{deploymentPromiseResolved:true};
+    return {protocol,attempt:{...common,parameters:args},completion:{...common,...result,operationCompleted:true,
+      diskDeploymentVerified:false,verificationRequired:schema.VERIFICATION},failure:null,interlock:null,interlockCleared:false,receiptIssues:[],
+      terminalOperationVerified:true,adapterTerminalReceiptObserved:true,incompleteCompletionObserved:false,
+      enabledFlags:modIds?.map(modId=>({modId,installed:true,requested:enabled,enabled,requestedFlagObserved:true}))??[],
+      deployment:modIds?null:{needToDeploy:false,diskDeploymentVerified:false}};
+  });
+  x.receipts=makeReceipts(x.reviewed.plan,x.requestPrefix);
+  fs.unlinkSync(game);
+  x.currentProof=capture(1);
+  x.deployed={...structuredClone(x.after),deploymentManifestSHA256:x.currentProof.disk.manifestSHA256};
+  const proposed=previewDeployedRollback(x);
+  assert.equal(proposed.deploymentAuthorized,false);
+  assert.equal(proposed.plan.deploy,null);
+  assert.equal(proposed.deploymentManifestSHA256,x.deployed.deploymentManifestSHA256);
+  assert.deepEqual(proposed.plan.steps.map(s=>s.modIds),[['New 0'],['Old 0']]);
+  assert.deepEqual(await reviewOwnerInput(['deployed',digest(x)],[Buffer.from(JSON.stringify(x))]),proposed);
+  const receipts=makeReceipts(proposed.plan,x.requestPrefix+'-undo');
+  fs.unlinkSync(game);
+  const restoredProof=capture(2);
+  const restored=fixture(1,z=>{addExternal(z);z.modState['New 0']={enabled:false};}).before;
+  restored.context=c;
+  restored.deploymentManifestSHA256=restoredProof.disk.manifestSHA256;
+  const check={forward:x,proposal:proposed,restored,restoredProof,receipts};
+  const read=y=>reviewOwnerInput(['restored',digest(y)],[Buffer.from(JSON.stringify(y))]);
+  assert.equal((await read(check)).status,'evidence_matched');
+  for(const mutate of [
+    y=>y.receipts=y.forward.receipts,
+    y=>y.restoredProof.disk.records[0].links=1,
+    y=>y.restoredProof.trees.owners[1].files[0].sha256=digest('other'),
+    y=>y.restored.state.raw.profiles[1].recordSHA256=digest('other'),
+    y=>y.proposal.plan.steps[0].enabled=true,
+  ]) {
+    const bad=structuredClone(check); mutate(bad);
+    await assert.rejects(read(bad),/OWNER_/);
+  }
+  for(const edit of [
+    y=>y.currentProof.trees.owners[0].files[0].sha256=digest('other'),
+    y=>y.currentProof.trees.owners[1].files[0].links=1,
+    y=>y.currentProof.disk.settings=[],
+    y=>y.receipts[0].interlockCleared=true,
+    y=>y.currentProof.sourceText+=' ',
+    y=>{
+      const proof=y.currentProof;
+      const source=JSON.parse(proof.sourceText);
+      source.preferenceCandidates.push(source.preferenceCandidates[0]);
+      proof.sourceText=JSON.stringify(source);proof.disk.sourceProofSHA256=hash(proof.sourceText);
+    },
+    y=>{
+      const proof=y.currentProof;
+      proof.manifestText=proof.manifestText.replace('Shared','Absent');
+      proof.disk.records[1].stage=proof.disk.records[1].stage.replace('Shared','Absent');
+      proof.disk.manifestSHA256=proof.trees.manifestSHA256=y.deployed.deploymentManifestSHA256=hash(proof.manifestText);
+      proof.sourceText=JSON.stringify({...JSON.parse(proof.sourceText),manifestSHA256:proof.disk.manifestSHA256});
+      proof.disk.sourceProofSHA256=hash(proof.sourceText);
+    },
+    y=>y.currentProof.trees.atUTC='2099-01-01T00:00:00.000Z',
+    y=>{y.priorProof.disk.preferenceDiscovery.files=[];y.currentProof.disk.preferenceDiscovery.files=[];},
+    y=>{
+      const proof=y.currentProof;
+      proof.sourceText=JSON.stringify({...JSON.parse(proof.sourceText),excludedLogLinks:[{path:'x'}]});
+      proof.disk.sourceProofSHA256=hash(proof.sourceText);
+    },
+    y=>{y.currentProof.disk.settings=[];y.priorProof.disk.settings=[];},
+    y=>y.currentProof.disk.records[0].stage=y.priorProof.disk.records[0].stage,
+    y=>y.currentProof.manifestText+=' ',
+    y=>y.receipts[0].enabledFlags[0].enabled=true,
+    y=>y.receipts[2].deployment.needToDeploy=true,
+    y=>y.receipts[1].attempt.parameters.modIds=['Other'],
+    y=>y.receipts[0].interlock={},
+    y=>y.currentProof.disk.observedAtUTC='2000-01-01T00:00:00.000Z',
+    y=>y.deployed.state.profileId='other',
+  ]) {
+    const bad=structuredClone(x);edit(bad);
+    assert.throws(()=>previewDeployedRollback(bad),/OWNER_DEPLOY/);
+  }
+});

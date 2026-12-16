@@ -1,0 +1,192 @@
+// An offline comparison of two reviewed evidence packets. Never deploys or
+// infers conflict resolution from the presence of a hardlink.
+import {createHash} from 'node:crypto';
+import {win32} from 'node:path';
+import {isDeepStrictEqual as same} from 'node:util';
+import schema from './receipts.cjs';
+import {planQueue} from './plan-contract.mjs';
+import {ownerKey,safeComponent} from './owner-context.mjs';
+import {previewOwnerRollback,verifyRestoredSelection} from './owner-update-plan.mjs';
+import {reviewedDiskSource} from './capture-disk-baseline.mjs';
+import {parseStrictJSON} from './strict-json.cjs';
+
+const need=(ok,code)=>{if(!ok) throw Error('OWNER_DEPLOY_'+code);};
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const digest=s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
+const identity=s=>typeof s==='string' && /^(?:0|[1-9]\d*):[1-9]\d*$/.test(s);
+const norm=p=>win32.resolve(p).replaceAll('\\','/').toLowerCase();
+function clock(value) {
+  const ms=Date.parse(value);
+  need(typeof value==='string' && Number.isFinite(ms) && ms<=Date.now()
+    && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?Z$/.test(value)
+    && new Date(ms).toISOString().slice(0,19)===value.slice(0,19),'TIME');
+  return ms;
+}
+function parts(s) {
+  need(typeof s==='string' && s.length<=4096,'PATH');
+  const result=s.split(/[\\/]/);
+  need(result.length<=32 && result.every(safeComponent),'PATH');
+  return result;
+}
+function checkFile(row,links) {
+  need(identity(row.nodeId) && digest(row.sha256) && row.links===links
+    && Number.isSafeInteger(row.bytes) && row.bytes>=0 && typeof row.generation==='string'
+    && row.generation.startsWith([row.nodeId,row.bytes,links,''].join(':'))
+    && /^\d+:\d+:\d+:\d+:-?\d+:-?\d+$/.test(row.generation),'FILE');
+}
+function packet(view,proof,pairs) {
+  const {context,state,deploymentManifestSHA256}=view;
+  const {disk,trees,manifestText}=proof;
+  need(disk?.schema==='root-current-physical-ledger/1' && disk.noManagedWrites===true
+    && disk.effectsAllowed===false && digest(disk.sourceProofSHA256)
+    && trees?.schema==='owner-staging-trees/1' && trees.noManagedWrites===true
+    && same(disk.health,context) && same(trees.health,context)
+    && disk.manifestSHA256===deploymentManifestSHA256 && trees.manifestSHA256===deploymentManifestSHA256
+    && typeof manifestText==='string' && hash(manifestText)===deploymentManifestSHA256,'PACKET');
+  need(typeof proof.sourceText==='string' && hash(proof.sourceText)===disk.sourceProofSHA256,'SOURCE');
+  const source=parseStrictJSON(Buffer.from(proof.sourceText));
+  let excluded;
+  try { excluded=reviewedDiskSource(source); }
+  catch { throw Error('OWNER_DEPLOY_SOURCE'); }
+  const discovery=disk.preferenceDiscovery;
+  need(source.schema==='read-capture-disk-input/1' && source.manifestSHA256===deploymentManifestSHA256
+    && source.observedAtUTC===disk.observedAtUTC && same(source.health,context)
+    && Array.isArray(source.preferenceCandidates) && source.preferenceCandidates.length>0
+    && discovery?.schema==='read-capture-preference-discovery/1' && Array.isArray(discovery.files)
+    && same(discovery.roots,[win32.join(context.gamePath,'bin/x64/plugins/cyber_engine_tweaks/mods'),
+      win32.join(context.gamePath,'red4ext/plugins')])
+    && same(discovery.extensions,['.db','.ini','.json','.sqlite3'])
+    && Array.isArray(discovery.excludedLogLinks)
+    && same(discovery.excludedLogLinks,excluded)
+    && Array.isArray(disk.settings),'DISCOVERY');
+  const required=new Set([...source.preferenceCandidates,...discovery.files].map(norm));
+  for (const setting of disk.settings) {
+    need(required.delete(norm(setting.path)) && identity(setting.nodeId) && digest(setting.sha256)
+      && Number.isSafeInteger(setting.bytes) && setting.bytes>=0
+      && Number.isSafeInteger(setting.links) && setting.links>0,'PREFERENCE');
+  }
+  const roots=discovery.roots.map(p=>norm(p)+'/');
+  const expectedFiles=disk.settings.map(row=>norm(row.path))
+    .filter(p=>roots.some(root=>p.startsWith(root)) && discovery.extensions.includes(win32.extname(p))).sort();
+  need(!required.size && same(expectedFiles,discovery.files),'PREFERENCE');
+  const manifest=parseStrictJSON(Buffer.from(manifestText),{maxBytes:32*1024*1024,maxTokens:2000000,maxDepth:64});
+  need(manifest.gameId===context.gameId && manifest.deploymentMethod==='hardlink_activator'
+    && norm(manifest.targetPath)===norm(context.gamePath)
+    && norm(manifest.stagingPath)===norm(context.stagingPath)
+    && Array.isArray(manifest.files) && manifest.files.length>0 && manifest.files.length<=50000
+    && Array.isArray(disk.records) && disk.records.length===manifest.files.length, 'MANIFEST');
+  const mods=new Map(state.raw.mods.map(row=>[row.id,row]));
+  const providers=new Map();
+  for(const mod of mods.values()) {
+    const key=ownerKey(mod.installationPath);
+    providers.set(key,providers.has(key)?null:mod);
+  }
+  const dirs=pairs.flatMap(p=>[p.priorId,p.nextId]).map(id=>mods.get(id));
+  need(Array.isArray(trees.owners) && trees.owners.length===dirs.length,'OWNERS');
+  const selected=new Set(), nodes=new Set(Object.values(context.filesystemIds));
+  const active=new Map(), stable=[];
+  for(const [index,owner] of trees.owners.entries()) {
+    const mod=dirs[index];
+    need(owner.directory===mod.installationPath && identity(owner.nodeId) && !nodes.has(owner.nodeId)
+      && Array.isArray(owner.files) && owner.files.length>0,'TREE');
+    nodes.add(owner.nodeId);
+    selected.add(ownerKey(owner.directory));
+    const paths=new Set();
+    stable.push({directory:owner.directory,nodeId:owner.nodeId});
+    for(const file of owner.files) {
+      const rel=parts(file.relativePath).join('/');
+      const key=ownerKey(rel);
+      checkFile(file,mod.enabled?2:1);
+      need(rel===file.relativePath && !paths.has(key) && !nodes.has(file.nodeId),'ALIAS');
+      paths.add(key);nodes.add(file.nodeId);
+      stable.push({rel,nodeId:file.nodeId,bytes:file.bytes,sha256:file.sha256,mtime:file.generation.split(':')[4]});
+      if(mod.enabled) {
+        need(!active.has(key),'OVERLAP');
+        active.set(key,{directory:owner.directory,file});
+      }
+    }
+  }
+  const external=new Map(),seen=new Set();
+  for(const [i,entry] of manifest.files.entries()) {
+    const rel=parts(entry.relPath), dir=parts(entry.source), row=disk.records[i];
+    const key=ownerKey(rel.join('/'));
+    need(dir.length===1 && !seen.has(key) && (entry.target===undefined || entry.target==='')
+      && row.game===win32.join(context.gamePath,...rel) && row.stage===win32.join(context.stagingPath,...dir,...rel),'PATH_BINDING');
+    seen.add(key);
+    const provider=providers.get(ownerKey(entry.source));
+    need(provider?.enabled===true && provider.state==='installed'
+      && provider.installationPath===entry.source,'PROVIDER');
+    checkFile(row,2);
+    if(selected.has(ownerKey(entry.source))) {
+      const chosen=active.get(key);
+      need(chosen && chosen.directory===entry.source && chosen.file.relativePath===rel.join('/')
+        && ['nodeId','bytes','sha256','generation'].every(k=>chosen.file[k]===row[k]),'WINNER');
+      active.delete(key);
+    } else {
+      need(!nodes.has(row.nodeId),'ALIAS');
+      nodes.add(row.nodeId);
+      external.set(key,row);
+    }
+  }
+  need(!active.size,'MISSING');
+  return {stable,external,settings:disk.settings,discovery:disk.preferenceDiscovery};
+}
+
+function terminal(response,item,last) {
+  const {attempt,completion}=response;
+  need(response.protocol==='vortex-agent/1' && response.terminalOperationVerified===true
+    && response.adapterTerminalReceiptObserved===true && response.incompleteCompletionObserved===false
+    && response.interlockCleared===false && response.failure===null && response.interlock===null && same(response.receiptIssues,[])
+    && attempt?.operation===item.operation && same(attempt.parameters,item.args)
+    && schema.validCompletion(completion,attempt) && clock(attempt.at)>=last,'RECEIPT');
+  if(item.operation==='deploy_mods') {
+    need(response.deployment?.needToDeploy===false && response.deployment.diskDeploymentVerified===false,'PENDING');
+  } else {
+    const {enabled,modIds}=item.args;
+    need(same(response.enabledFlags,modIds.map(modId=>({modId,enabled,installed:true,requested:enabled,
+      requestedFlagObserved:true}))),'FLAGS');
+  }
+  return clock(completion.at);
+}
+
+// "after" is the actual post-flag/pre-deploy snapshot, never a synthesized
+// baseline. Require an independent post-deploy observation of the same state.
+export function previewDeployedRollback(input) {
+  const {before,after,deployed,pairs,requestPrefix,reviewed,priorProof,currentProof,receipts}=input;
+  const inverse=previewOwnerRollback(input);
+  need(['context','state','stateSHA256','lifecycle'].every(k=>same(after[k],deployed[k]))
+    && digest(deployed.deploymentManifestSHA256)
+    && deployed.deploymentManifestSHA256!==before.deploymentManifestSHA256,'STATE');
+  const first=packet(before,priorProof,pairs);
+  const last=packet(deployed,currentProof,pairs);
+  need(same(first,last),'DRIFT');
+  verifySequence(reviewed.plan,requestPrefix,priorProof,currentProof,receipts);
+  return {...inverse,deploymentManifestSHA256:deployed.deploymentManifestSHA256,
+    originalPlanId:reviewed.planId,proofSHA256:hash(JSON.stringify({priorProof,currentProof,receipts})),
+    deploymentAuthorized:false,currentDiskVerified:false,conflictRefreshRequired:true,
+    independentRedeployRequired:true};
+}
+
+function verifySequence(plan,requestPrefix,priorProof,currentProof,receipts) {
+  let at=Math.max(clock(priorProof.disk.atUTC),clock(priorProof.trees.atUTC));
+  const queue=planQueue({...plan,deploy:{requestId:requestPrefix+'-deploy'}});
+  need(Array.isArray(receipts) && receipts.length===queue.length,'RECEIPTS');
+  for(const [i,item] of queue.entries()) at=terminal(receipts[i],item,at);
+  need(Math.min(clock(currentProof.disk.observedAtUTC),clock(currentProof.trees.atUTC))>=at
+    && clock(currentProof.disk.atUTC)>=clock(currentProof.disk.observedAtUTC)
+    && clock(priorProof.disk.atUTC)>=clock(priorProof.disk.observedAtUTC),'CHRONOLOGY');
+}
+
+export function verifyOwnerRestoration({forward,proposal,restored,restoredProof,receipts}) {
+  const inverse=previewDeployedRollback(forward);
+  need(same(proposal,inverse),'PROPOSAL');
+  const {pairs,requestPrefix,currentProof,deployed}=forward;
+  verifyRestoredSelection(deployed,restored,pairs);
+  need(digest(restored.deploymentManifestSHA256) && restored.deploymentManifestSHA256!==deployed.deploymentManifestSHA256,
+    'RESTORE_MANIFEST');
+  need(same(packet(deployed,currentProof,pairs),packet(restored,restoredProof,pairs)),'RESTORE_DRIFT');
+  verifySequence(inverse.plan,requestPrefix+'-undo',currentProof,restoredProof,receipts);
+  return {status:'evidence_matched',planId:inverse.planId,stateSHA256:restored.stateSHA256,
+    manifestSHA256:restored.deploymentManifestSHA256,proofSHA256:hash(JSON.stringify({restoredProof,receipts})),
+    nativeEffects:false,currentDiskVerified:false,conflictRefreshRequired:true};
+}

@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
-import {captureDiskBaseline, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
+import {captureDiskBaseline, captureOwnerTrees, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
 import fixtureDirectories from './test-fixture-directory.cjs';
 
 const scratch = fileURLToPath(new URL('../../../local-state/', import.meta.url));
@@ -47,6 +47,76 @@ function duringRead(f, effect, fn) {
     fn(); assert.equal(done, true, 'must reach the actual payload FD');
   } finally {fs.openSync = originalOpen; fs.readSync = originalRead;}
 }
+
+function ownerFixture(t) {
+  const f = fixture(t), relative = f.manifest.files[0].relPath;
+  const replacement = path.join(f.stage, 'Replacement', relative);
+  write(replacement, 'new payload');
+  const sample = (owners = ['Owner', 'Replacement']) =>
+    captureOwnerTrees(f.value.health, owners, f.value.manifestSHA256);
+  return {...f, replacement, relative, sample};
+}
+
+test('owner sampler preserves both byte identities across a real deployment link flip', t => {
+  const f = ownerFixture(t);
+  function verify(active, links) {
+    const proof = f.sample();
+    assert.equal(proof.manifestSHA256, hash(fs.readFileSync(f.manifestPath)));
+    assert.equal(proof.noManagedWrites, true);
+    assert.deepEqual(proof.owners.map(owner => owner.directory), ['Owner', 'Replacement']);
+    assert.deepEqual(proof.owners.map(owner => owner.files.length), [2, 1]);
+    const rows = proof.owners.map(owner => owner.files.find(row => row.relativePath === f.relative));
+    assert.deepEqual(rows.map(row => row.nodeId), [node(f.staged), node(f.replacement)]);
+    assert.deepEqual(rows.map(row => row.sha256), [hash(f.payload), hash('new payload')]);
+    assert.deepEqual(rows.map(row => row.links), links);
+    assert.equal(rows[active].nodeId, node(f.deployed));
+  }
+  verify(0, [2, 1]);
+  fs.unlinkSync(f.deployed);
+  fs.linkSync(f.replacement, f.deployed);
+  f.manifest.files[0].source = 'Replacement';
+  f.refresh();
+  verify(1, [1, 2]);
+});
+
+test('owner sampler rejects duplicate selections, Windows aliases and stale manifest pins', t => {
+  const f = ownerFixture(t);
+  for (const name of [null, 'Owner', 'owner', 'OWNER~1', 'Owner.installing', 'Owner/sub']) {
+    assert.throws(() => f.sample(['Owner', name]), /DISK_BASELINE_OWNER_SELECTION/);
+  }
+  fs.symlinkSync(f.downloads, path.join(f.stage, 'Redirect'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => f.sample(['Owner', 'Redirect']), /DISK_BASELINE_REPARSE_OR_PARENT/);
+  fs.appendFileSync(f.manifestPath, ' ');
+  assert.throws(() => f.sample(), /DISK_BASELINE_MANIFEST_SHA_DIFFERS/);
+});
+
+test('owner sampler validates context and rejects overlapping roots even with correct physical IDs', t => {
+  const f = ownerFixture(t), h = f.value.health;
+  for (const change of [{profileId: ''}, {gameId: 'other'}]) {
+    assert.throws(() => captureOwnerTrees({...h, ...change}, ['Owner', 'Replacement'], f.value.manifestSHA256),
+      /DISK_BASELINE_INVALID_CONTEXT/);
+  }
+  h.downloadPath = path.join(f.stage, 'Owner');
+  h.filesystemIds.downloadPath = node(h.downloadPath);
+  assert.throws(() => f.sample(), /DISK_BASELINE_ROOT_ALIAS/);
+});
+
+test('owner sampler refuses shared physical inputs, manifest aliases and third links', t => {
+  for (const source of ['explicit', 'manifestPath', 'staged']) {
+    const f = ownerFixture(t);
+    fs.linkSync(f[source], path.join(f.stage, 'Replacement', 'alias.bin'));
+    assert.throws(() => f.sample(), /DISK_BASELINE_OWNER_ALIAS/, source);
+  }
+});
+
+test('owner sampler detects mutation of current and previously hashed files', t => {
+  for (const current of [true, false]) {
+    const f = ownerFixture(t);
+    duringRead({deployed: f.replacement}, () => fs.appendFileSync(current ? f.replacement : f.staged, 'drift'), () => {
+      assert.throws(() => f.sample(), current ? /DISK_BASELINE_FD_CHANGED/ : /DISK_BASELINE_FILE_CHANGED/);
+    });
+  }
+});
 
 test('dry plan performs metadata validation without payload reads or output', t => {
   const f = fixture(t), original = fs.openSync;
