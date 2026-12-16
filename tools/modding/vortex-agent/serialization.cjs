@@ -375,6 +375,10 @@ function operational(kind, trail) {
       if (trail[0] === 'download' && trail[2] === 'id') return 'downloadId';
     }
   }
+  if (kind === 'read_tracked_nexus_install_readiness' && trail.length === 1) {
+    if (trail[0] === 'downloadId') return 'downloadId';
+    if (trail[0] === 'sha256' || trail[0] === 'archiveGenerationSHA256') return 'sha256';
+  }
   if (kind === 'read_tracked_nexus_original' && trail.length === 1) {
     if (['gameId','profileId','downloadId','sha256'].includes(trail[0])) return trail[0];
     if (trail[0] === 'format') return 'trackedOriginalFormat';

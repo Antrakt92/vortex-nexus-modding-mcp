@@ -320,10 +320,22 @@ For an authorized payload inspection, `read_tracked_nexus_install_readiness`
 takes the same active game, profile, path and filesystem pins, download ID,
 Nexus mod and file IDs, size and SHA-256 as `read_tracked_nexus_original`.
 Use it only where the project's source and archive rules permit inspection.
-It requires an admitted stock host and a finished, ordinary Cyberpunk ZIP
+It requires an admitted stock host and a finished download. For Cyberpunk ZIPs stay
 within the [local ZIP limits](STOCK-LOCAL-INSTALL.md), including the 64 MiB
 archive cap. It verifies the original download, member CRCs and payload paths
 without extracting files. Unsupported inputs fail the check.
+
+The one RAR5 exception is the exact Jinguji 8318/139622 original on stock
+2.12.0. Use the maintained Windows bridge. A direct adapter response with
+`clientPayloadCheckRequired: true` only confirms the original and the
+provider checks. The bridge verifies the same host observations and archive
+generation on both sides of decoding. It uses a private temporary copy and
+the pinned 2.12 decoder, streaming both files without installing them.
+Require `clientPayloadCheckRequired: false`, `archivePayloadVerified: true`
+and `payloadFilesVerified: 2` together. Each file must match its expected
+path, length and SHA-256. A missing CRC is never counted as verified.
+Cancellation stops the private decoder and prevents the next phase.
+Cleanup waits for the decoder to close.
 
 `alreadyAssociated` covers the download's installation link and archive
 references across games. `previousProviderCandidates` counts non-collection
@@ -863,7 +875,8 @@ Mixed batches, other RAR files, patched payloads and collection specs are exclud
 3. Run the read-only `--review-route` command above with one `rar5` row.
    Require both decoded members and their exact hashes. The command calls
    `read_tracked_nexus_original`. The separate
-   `read_tracked_nexus_install_readiness` tool remains ZIP-only.
+   `read_tracked_nexus_install_readiness` tool can also verify the Jinguji
+   payload through the bridge. It does not replace the route review.
    Verify the exact download generation, original download receipt, unused
    owner ID, quiet host, disabled automatic deployment and protected baseline.
    Require a fresh approved `tracked-owner-launch/1` plan and close binding.

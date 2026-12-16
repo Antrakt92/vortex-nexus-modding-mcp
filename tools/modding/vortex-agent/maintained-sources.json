@@ -3,6 +3,7 @@
     "paths.cjs",
     "paths-core.cjs",
     "guard.cjs",
+    "tracked-jinguji.cjs",
     "extension.cjs",
     "native-install-specs.cjs",
     "private-order-rebind.cjs",
@@ -63,6 +64,7 @@
   "provenanceOnly": [
     "build.mjs",
     "bridge.mjs",
+    "tracked-native-payload.mjs",
     "collection-wizard-runner.mjs",
     "plan-tool.mjs",
     "manage-install.py"

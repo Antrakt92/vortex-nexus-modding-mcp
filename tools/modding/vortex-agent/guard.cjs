@@ -9,6 +9,7 @@ const { safe } = require('./serialization.cjs');
 const downloads = require('./download-identity.cjs');
 const receipts = require('./receipts.cjs');
 const { installLocalArchive, packageProof } = require('./local-archive-install.cjs');
+const jinguji = require('./tracked-jinguji.cjs');
 const { LIMITS: ZIP_LIMITS } = require('./own-zip.cjs');
 const { privateRootDownloadProjection } = require('./private-collection-activation.cjs');
 const { createInstallDiagnostics, validInstallDiagnostics } = require('./install-diagnostics.cjs');
@@ -200,7 +201,8 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
       && /^[^ .<>:"/\\|?*\x00-\x1f][^<>:"/\\|?*\x00-\x1f]{0,192}\.(?:zip|7z|rar)$/i.test(pinned.localPath)
       && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$)/i.test(pinned.localPath),
     'TRACKED_ORIGINAL_ARCHIVE_NAME_UNSUPPORTED');
-    if (original.admitZip) insist(/\.zip$/i.test(pinned.localPath), 'TRACKED_NEXUS_ZIP_REQUIRED');
+    if (original.admitZip) insist(jinguji.matches(args) ? pinned.localPath === jinguji.filename
+      : /\.zip$/i.test(pinned.localPath), 'TRACKED_NEXUS_ZIP_REQUIRED');
     original.filenameSHA256 = crypto.createHash('sha256').update(pinned.localPath).digest('hex');
   }
   const recordPin = JSON.stringify(pinned);
@@ -747,15 +749,27 @@ function createOperations(api, actions, selectors, options = {}) {
         insist(state.persistent?.downloads?.files?.[args.downloadId] === record, 'TRACKED_NEXUS_DOWNLOAD_CHANGED');
         return state;
       };
+      const rar = jinguji.matches(args);
       const { original, recheck } = await trackedProof(args, signal, async () => {
         current();
-        await options.admitLocalInstallHost();
+        const host = await options.admitLocalInstallHost();
+        if (rar) insist(host?.hostVersion === '2.12.0', 'TRACKED_NEXUS_RAR5_HOST');
         current();
         assertContext(api, selectors, args, () => {});
         insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
       });
       recheck();
       current();
+      if (rar) {
+        insist(original.format === 'rar5' && original.md5 === jinguji.md5, 'TRACKED_NEXUS_RAR5_CHANGED');
+        const providers = trackedProviders(current(), args, record);
+        recheck();
+        current();
+        return { downloadId:args.downloadId, sha256:args.sha256, archiveGenerationSHA256:original.generationSHA256,
+          archiveSha256Verified:true, archiveCRCVerified:false, payloadFilesVerified:0, archivePayloadVerified:false,
+          clientPayloadCheckRequired:true, ...providers, stockHostVerified:true, nativeInstallSupported:false,
+          effectsAllowed:false };
+      }
       const pkg = packageProof({ archivePath: original.archivePath, size: args.size, sha256: args.sha256 });
       try {
         const providers = trackedProviders(current(), args, record);

@@ -962,3 +962,127 @@ test('after review bounds stuck metadata and a late response cannot write', {tim
   assert.equal(f.dispatched.length,0);
   assert.equal(fs.existsSync(path.join(f.dir,'unresolved.json')),false);
 });
+
+test('Jinguji RAR5 readiness checks provider profiles, authenticates both host reads and hashes both members',
+  {skip:process.platform!=='win32'||!process.env.VORTEX_JINGUJI_RAR5_FIXTURE},async t=>{
+    const {row}=await import('./jinguji-test-fixture.mjs');
+    const {clientRemote}=await import('./bridge.mjs');
+    const {selection:s}=row;
+    const f=trackedFixture(t);
+    const args={...f.args,nexusModId:s.nexusModId,nexusFileId:s.nexusFileId,size:s.size,sha256:row.archiveSHA256};
+    const file=path.join(args.downloadPath,s.fileName);
+    fs.copyFileSync(process.env.VORTEX_JINGUJI_RAR5_FIXTURE,file,fs.constants.COPYFILE_EXCL);
+    Object.assign(f.record,{localPath:s.fileName,size:s.size,fileMD5:s.md5});
+    Object.assign(f.record.modInfo.nexus.ids,{modId:s.nexusModId,fileId:s.nexusFileId});
+    f.state.persistent.mods[G].previous.attributes.modId=s.nexusModId;
+    const name='read_tracked_nexus_install_readiness';
+    const host=hostVersion=>guard.createOperations(f.api,{},f.selectors,{
+      admitLocalInstallHost:async()=>({hostVersion})})[name];
+    const current=host('2.12.0');
+    const before=structuredClone(f.state);
+    const raw=await current(args);
+    assert.equal(raw.payloadFilesVerified,0);
+    assert.equal(raw.archiveCRCVerified,false);
+    assert.equal(raw.clientPayloadCheckRequired,true);
+    assert.equal(raw.nativeInstallSupported,false);
+    assert.equal(raw.effectsAllowed,false);
+    await assert.rejects(host('2.11.0')(args),/TRACKED_NEXUS_RAR5_HOST/);
+    await assert.rejects(current({...args,sha256:'0'.repeat(64)}),/ZIP_REQUIRED/);
+    const invoke=async(edit=()=>{})=>{
+      let calls=0;
+      const result=await clientRemote('tools/call',{name,arguments:args},async(method,params)=>{
+        assert.equal(method,'tools/call');
+        assert.equal(params.name,name);
+        assert.deepEqual(params.arguments,args);
+        const value=guard.safe(await current(params.arguments),f.api,name);
+        edit(value,++calls);
+        return {content:[{type:'text',text:JSON.stringify(value)}]};
+      });
+      return {result,calls};
+    };
+    const {result,calls}=await invoke();
+    assert.equal(calls,2);
+    assert.equal(result.isError,undefined);
+    const proof=JSON.parse(result.content[0].text);
+    assert.equal(proof.payloadFilesVerified,2);
+    assert.equal(proof.archivePayloadVerified,true);
+    assert.equal(proof.clientPayloadCheckRequired,false);
+    assert.equal(proof.otherProfilesUsingPrevious,1);
+    assert.equal(proof.previousProviderCandidates,1);
+    assert.equal(proof.nativeInstallSupported,false);
+    assert.equal(proof.effectsAllowed,false);
+    assert.equal(proof.alreadyAssociated,false);
+    assert.ok(!JSON.stringify(result).includes(args.downloadPath));
+    for(const edit of [
+      (r,i)=>{if(i===2)r.alreadyAssociated=true;},
+      r=>r.archiveGenerationSHA256='0'.repeat(64),
+      r=>r.stockHostVerified=false,
+      r=>r.payloadFilesVerified=2,
+      r=>r.downloadId='wrong',
+      r=>r.effectsAllowed=true,
+    ])assert.equal((await invoke(edit)).result.isError,true);
+    assert.deepEqual(f.state,before);
+    assert.deepEqual(f.calls,[]);
+  });
+
+test('Jinguji review pins, host refusals and cancellation require no private archive',async()=>{
+  const {row}=await import('./jinguji-test-fixture.mjs');
+  const {default:pins}=await import('./tracked-jinguji.cjs');
+  const {clientRemote}=await import('./bridge.mjs');
+  const {proveTrackedPayload212}=await import('./tracked-native-payload.mjs');
+  assert.deepEqual(pins.members,row.files);
+  assert.equal(pins.filename,row.selection.fileName);
+  assert.equal(pins.md5,row.selection.md5);
+  const args={...row.selection,gameId:'cyberpunk2077',sha256:row.archiveSHA256,downloadId:'fixture',downloadPath:'C:\\test'};
+  assert.ok(pins.matches(args));
+  const read=(transport,readSignal)=>clientRemote('tools/call',
+    {name:'read_tracked_nexus_install_readiness',arguments:args},transport,{readSignal});
+  const cancelled=AbortSignal.abort(new Error('cancelled'));
+  await assert.rejects(proveTrackedPayload212('unused.rar',{format:'rar5',sha256:row.archiveSHA256},row.files,cancelled),/cancelled/);
+  if(process.platform!=='win32')return;
+  let calls=0;
+  await assert.rejects(read(()=>calls++,cancelled),/cancelled/);
+  assert.equal(calls,0);
+  for(const code of ['STALE_ACTIVE_CONTEXT','TRACKED_NEXUS_RAR5_HOST','TRACKED_NEXUS_ZIP_REQUIRED','PRIVATE_HOST_MESSAGE']){
+    const result=await read(async()=>({isError:true,content:[{type:'text',text:JSON.stringify({error:code})}]}));
+    assert.equal(result.isError,true);
+    assert.deepEqual(JSON.parse(result.content[0].text),{error:code.startsWith('PRIVATE')?'TRACKED_RAR5_REVIEW_HOST':code});
+  }
+  const bad=await read(async()=>({structuredContent:{effectsAllowed:true}}));
+  assert.deepEqual(JSON.parse(bad.content[0].text),{error:'TRACKED_RAR5_REVIEW_RESPONSE'});
+});
+
+test('cancellation stops only the private decoder and waits for close before cleanup',
+  {skip:process.platform!=='win32'||!process.env.VORTEX_JINGUJI_RAR5_FIXTURE},async t=>{
+    const {ChildProcess}=await import('node:child_process');
+    const {row}=await import('./jinguji-test-fixture.mjs');
+    const {proveTrackedPayload212}=await import('./tracked-native-payload.mjs');
+    const original=ChildProcess.prototype.spawn;
+    let active;
+    t.mock.method(ChildProcess.prototype,'spawn',function(options){
+      const result=original.call(this,options);
+      if(path.basename(options.file)==='7z.exe' && options.cwd && path.basename(options.cwd).startsWith('vortex-tracked-payload-')){
+        const record={cwd:options.cwd,closed:false,proc:this};
+        active.list.push(record);
+        if(active.refused) t.mock.method(this,'kill',function(){
+          this.emit('error',new Error('synthetic stop refused'));
+          return false;
+        });
+        else t.mock.method(this,'kill');
+        this.once('close',()=>{record.closed=true;});
+        if(active.list.length===active.stop)queueMicrotask(()=>active.abort.abort(new Error('cancelled')));
+      }
+      return result;
+    });
+    for(const [stop,refused] of [[1,false],[2,false],[1,true]]){
+      active={stop,refused,list:[],abort:new AbortController()};
+      await assert.rejects(proveTrackedPayload212(process.env.VORTEX_JINGUJI_RAR5_FIXTURE,
+        {format:'rar5',bytes:row.selection.size,sha256:row.archiveSHA256},row.files,active.abort.signal),/cancelled/);
+      assert.equal(active.list.length,stop);
+      assert.ok(active.list.at(-1).proc.kill.mock.callCount()>0);
+      for(const item of active.list){
+        assert.ok(item.closed);
+        assert.equal(fs.existsSync(item.cwd),false);
+      }
+    }
+  });

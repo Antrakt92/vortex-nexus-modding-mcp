@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import jinguji from './tracked-jinguji.cjs';
+import {proveTrackedPayload212} from './tracked-native-payload.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -390,6 +393,67 @@ async function cancellableRead(transport, method, params, signal) {
   } finally { signal.removeEventListener('abort', abort); }
 }
 
+// RAR5 decoding belongs in the maintained Windows client. The renderer
+// verifies Vortex state and the original archive before and after the read.
+let checkingRar = false;
+async function jingujiReadiness(input, read, signal) {
+  const failed = error => ({isError:true,content:[{type:'text',text:JSON.stringify({error})}]});
+  if (checkingRar) return failed('TRACKED_RAR5_REVIEW_BUSY');
+  checkingRar = true;
+  let phase = 'INPUT';
+  try {
+    const args = structuredClone(input);
+    const insist = value => { if (!value) throw Error('TRACKED_RAR5_REVIEW_FAILED'); };
+    const root = args.downloadPath;
+    insist(process.platform === 'win32' && jinguji.matches(args) && typeof root === 'string'
+      && /^[A-Za-z]:\\/.test(root) && path.resolve(root) === root
+      && typeof args.downloadId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(args.downloadId));
+    const source = path.join(root,jinguji.filename);
+    const call = createToolCaller(read);
+    const observe = async () => {
+      signal?.throwIfAborted();
+      phase = 'HOST';
+      const host = structuredClone(await call('read_tracked_nexus_install_readiness',structuredClone(args)));
+      phase = 'RESPONSE';
+      insist(host.clientPayloadCheckRequired === true && host.archiveSha256Verified === true
+        && host.archivePayloadVerified === false && host.payloadFilesVerified === 0 && host.archiveCRCVerified === false
+        && host.stockHostVerified === true && host.nativeInstallSupported === false && host.effectsAllowed === false
+        && host.downloadId === args.downloadId && host.sha256 === args.sha256
+        && typeof host.alreadyAssociated === 'boolean'
+        && Number.isSafeInteger(host.previousProviderCandidates) && host.previousProviderCandidates >= 0
+        && Number.isSafeInteger(host.otherProfilesUsingPrevious) && host.otherProfilesUsingPrevious >= 0);
+      phase = 'GENERATION';
+      const dir = await fs.lstat(root,{bigint:true});
+      insist(dir.isDirectory() && !dir.isSymbolicLink() && path.relative(root,await fs.realpath(root)) === ''
+        && dir.dev+':'+dir.ino === args.filesystemIds.downloadPath);
+      const file = await fs.lstat(source,{bigint:true});
+      insist(file.isFile() && file.nlink === 1n && file.ino > 0n && file.size === BigInt(args.size)
+        && createHash('sha256').update([file.dev,file.ino,file.size,file.mtimeNs,file.ctimeNs].join(':')).digest('hex')
+          === host.archiveGenerationSHA256);
+      signal?.throwIfAborted();
+      return host;
+    };
+    const first = await observe();
+    phase = 'DECODER';
+    const proof = await proveTrackedPayload212(source,{format:'rar5',bytes:args.size,sha256:args.sha256},jinguji.members,signal);
+    insist(proof.archivePayloadVerified === true && proof.files.length === 2);
+    const last = await observe();
+    phase = 'STATE_CHANGED';
+    insist(isDeepStrictEqual(first,last));
+    return localToolResult({archiveSha256Verified:true,archivePayloadVerified:true,
+      archiveCRCVerified:proof.files.every(file=>file.crc32!==null),payloadFilesVerified:proof.files.length,
+      previousProviderCandidates:first.previousProviderCandidates,otherProfilesUsingPrevious:first.otherProfilesUsingPrevious,
+      alreadyAssociated:first.alreadyAssociated,stockHostVerified:true,clientPayloadCheckRequired:false,
+      nativeInstallSupported:false,effectsAllowed:false});
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (phase === 'HOST' && ['TRACKED_NEXUS_RAR5_HOST','TRACKED_NEXUS_RAR5_CHANGED','TRACKED_NEXUS_ZIP_REQUIRED',
+      'STALE_ACTIVE_CONTEXT','PROFILE_TRANSITION_PENDING','PATH_PIN_MISMATCH','PACKAGE_PIN_MISMATCH',
+      'TRACKED_NEXUS_DOWNLOAD_CHANGED'].includes(error?.message)) return failed(error.message);
+    return failed('TRACKED_RAR5_REVIEW_' + phase);
+  } finally { checkingRar = false; }
+}
+
 // Compose existing guarded operations; their native eligibility/receipt guards remain authoritative.
 export async function clientRemote(method, params = {}, transport = remote, {signal, readSignal, journal} = {}) {
   if (method === 'tools/call' && ['inspect_session','find_collection_downloads'].includes(params?.name)) {
@@ -458,6 +522,8 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_ID', diskDeploymentVerified: false});
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
   }
+  if (method === 'tools/call' && params.name === 'read_tracked_nexus_install_readiness' && jinguji.matches(params.arguments))
+    return jingujiReadiness(params.arguments,read,readSignal);
   if (method === 'tools/call' && CANCELLABLE_READS.has(params.name)) return read(method, params);
   return transport(method, params);
 }

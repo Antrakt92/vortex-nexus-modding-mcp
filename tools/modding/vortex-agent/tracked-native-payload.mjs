@@ -195,13 +195,27 @@ async function copyOriginal(source, target, expected, format) {
   } finally { await input.close(); }
 }
 
-async function verifyStream(exe, archive, cwd, files, sink) {
+// Stop just this private child. Keep awaiting its normal close before
+// removing the copied executable and archive on Windows.
+function watchCancellation(child,signal) {
+  if (!signal) return;
+  const stop=()=>child.kill();
+  if (signal.aborted) stop();
+  else {
+    signal.addEventListener('abort',stop,{once:true});
+    child.once('close',()=>signal.removeEventListener('abort',stop));
+  }
+}
+
+async function verifyStream(exe, archive, cwd, files, sink, signal) {
   const proc = spawn(exe,['x','-so','-bd','-bb0','-sccUTF-8','-pNexusTrackedPayloadNoPassword','--',archive],
     {cwd,windowsHide:true,stdio:['ignore','pipe','ignore']});
   const exit = new Promise(resolve => {
-    proc.once('error', () => resolve(false));
-    proc.once('close', (code,signal) => resolve(code === 0 && signal === null));
+    let failed=false;
+    proc.on('error', () => { failed=true; });
+    proc.once('close', (code,signal) => resolve(!failed && code === 0 && signal === null));
   });
+  watchCancellation(proc,signal);
   const timer = setTimeout(() => proc.kill(),limits.milliseconds);
   let index = 0, current, remaining = 0, checksum = 0, digest;
   function advance() {
@@ -241,7 +255,8 @@ async function verifyStream(exe, archive, cwd, files, sink) {
   }
 }
 
-async function inspectPayload(source, expected, reviewedEntries, consume, inputLoader=false, requiredDecoder) {
+async function inspectPayload(source, expected, reviewedEntries, consume, inputLoader=false, requiredDecoder, signal) {
+  signal?.throwIfAborted();
   const format=formats.get(expected?.format);
   require(format && typeof source === 'string' && path.isAbsolute(source)
     && path.extname(source).toLowerCase() === format.extension && Number.isSafeInteger(expected.bytes)
@@ -267,9 +282,16 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
     const {exe,verify,decoderSHA256}=await prepareDecoder(cwd,expected.format,expected.sha256);
     require(requiredDecoder===undefined || decoderSHA256===requiredDecoder,'TRACKED_PAYLOAD_DECODER_CHANGED');
     await verify();
-    const {stdout,stderr}=await exec(exe,['l','-slt','-sccUTF-8','-bd','-pNexusTrackedPayloadNoPassword','--',archive],
-      {cwd,windowsHide:true,maxBuffer:limits.listing,timeout:limits.milliseconds,encoding:'buffer'})
-      .catch(()=>{throw Error('TRACKED_PAYLOAD_NATIVE_LIST_FAILED');});
+    signal?.throwIfAborted();
+    const listing=exec(exe,['l','-slt','-sccUTF-8','-bd','-pNexusTrackedPayloadNoPassword','--',archive],
+      {cwd,windowsHide:true,maxBuffer:limits.listing,timeout:limits.milliseconds,encoding:'buffer'});
+    const closed=new Promise(resolve=>listing.child.once('close',resolve));
+    watchCancellation(listing.child,signal);
+    const {stdout,stderr}=await listing.finally(()=>closed).catch(()=>{
+      signal?.throwIfAborted();
+      throw Error('TRACKED_PAYLOAD_NATIVE_LIST_FAILED');
+    });
+    signal?.throwIfAborted();
     require(stderr.length === 0,'TRACKED_PAYLOAD_NATIVE_DECODER_FAILED');
     const manifest=parseTrackedPayloadListing(new TextDecoder('utf-8',{fatal:true}).decode(stdout),
       expected.format,expected.bytes,reviewed);
@@ -295,7 +317,10 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
       },
     };
     await verify();
-    await verifyStream(exe,archive,cwd,manifest.files,sink);
+    signal?.throwIfAborted();
+    try { await verifyStream(exe,archive,cwd,manifest.files,sink,signal); }
+    catch (error) { signal?.throwIfAborted(); throw error; }
+    signal?.throwIfAborted();
     await verify();
     require(stamp(await ordinary(source)) === originalStamp && stamp(await ordinary(archive)) === copyStamp,
       'TRACKED_PAYLOAD_ORIGINAL_CHANGED');
@@ -321,11 +346,11 @@ export function proveTrackedNativePayload(source, expected, reviewedEntries) {
 }
 
 // Route reviews target only 2.12 and must reject the legacy binary before execution.
-export function proveTrackedPayload212(source,expected,files) {
+export function proveTrackedPayload212(source,expected,files,signal) {
   expected={format:expected?.format,bytes:expected?.bytes,sha256:expected?.sha256};
   require(expected?.format==='zip' || (expected?.format==='rar5' && expected.sha256===jingujiSHA),
     'TRACKED_PAYLOAD_INVALID_INPUT');
-  return inspectPayload(source,expected,files,undefined,false,decoder212);
+  return inspectPayload(source,expected,files,undefined,false,decoder212,signal);
 }
 
 /** Internal custody handoff. The consumer must independently acquire and verify the source files. */
