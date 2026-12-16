@@ -369,7 +369,14 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   IDs in the same order with expectedStateSHA256 set to stateSHA256). The
   adapter compares the digest on the same Redux state used for reference
   matching. Older responses without this binding cannot qualify. Only a pre-deploy reversal of enabled flags is planned.
-  A partial switch requires separate reconciliation. Disabled entries may remain.
+  Disabled entries may remain. A partial switch requires separate reconciliation.
+- `interrupted` takes the rollback inputs plus `history` from inspect_mod_plan.
+  Only PLAN_CANCELLED with a stopped, stable journal, verified disable and no
+  recorded enable intent can produce a preview. Both sets must now be disabled.
+  The only proposed step enables the original owners. Never replay the original
+  plan. Confirm exclusive access, current receipts for both IDs, disk contents
+  and conflict checks independently before any action. A missing reply or an
+  uncertain intent must be reconciled separately.
 - `removal` takes `before` with lifecycle for a single disabled mod, `modId`,
   and `archive` from read_tracked_nexus_original. This metadata review cannot
   remove a mod. The result lists outstanding checks. Stock removal can delete

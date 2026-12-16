@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON} from './strict-json.cjs';
-import {previewOwnerUpdate,previewOwnerRollback} from './owner-update-plan.mjs';
+import {previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from './owner-update-plan.mjs';
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
 import {previewOwnerRemoval} from './owner-removal-review.mjs';
@@ -10,6 +10,7 @@ import {previewOwnerRemoval} from './owner-removal-review.mjs';
 const modes = new Map([
   ['removal',['before','modId','archive']],
   ['update',['before','pairs','requestPrefix']],
+  ['interrupted',['before','pairs','requestPrefix','reviewed','completion','history','after']],
   ['rollback',['before','pairs','requestPrefix','reviewed','completion','after']],
   ['drift',['plan','before','after','archiveProofText','archiveProofSHA256','rendererLog']],
 ]);
@@ -32,6 +33,7 @@ export async function reviewOwnerInput(argv,stream) {
     throw Error('OWNER_REVIEW_FIELDS');
   if (mode==='removal') return previewOwnerRemoval(input);
   if (mode==='update') return previewOwnerUpdate(input);
+  if (mode==='interrupted') return previewInterruptedUpdate(input);
   if (mode==='rollback') return previewOwnerRollback(input);
   if(typeof input.archiveProofText!=='string') throw Error('OWNER_REVIEW_PROOF');
   return diagnoseTrackedDownloadDrift({...input,archiveProof:Buffer.from(input.archiveProofText)});

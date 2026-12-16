@@ -24,7 +24,7 @@ function index(rows) {
   return new Map(rows.map(row => [row.id, row]));
 }
 
-function inspect(snapshot, pairs) {
+function inspect(snapshot, pairs, priorEnabled = true) {
   const {context, state, stateSHA256, deploymentManifestSHA256, lifecycle} = snapshot;
   const {profileId} = reviewContext(context,'OWNER_UPDATE_CONTEXT');
   need(context.gameId === gameId && state?.gameId === gameId && state.profileId === profileId
@@ -106,7 +106,7 @@ function inspect(snapshot, pairs) {
 
   for (const pair of pairs) {
     need(pair && same(Object.keys(pair).sort(), ['nextId','priorId']), 'PAIR');
-    const prior = owner(pair.priorId, true), next = owner(pair.nextId, false);
+    const prior = owner(pair.priorId, priorEnabled), next = owner(pair.nextId, false);
     const project = prior.attributes.modId;
     need(!projects.has(project) && project === next.attributes.modId && prior.attributes.fileId !== next.attributes.fileId
       && prior.type === next.type && prior.archiveId !== next.archiveId, 'LINEAGE');
@@ -151,12 +151,18 @@ export function previewOwnerRollback({before, pairs, requestPrefix, reviewed, co
   need(same(before.context, after.context) && before.deploymentManifestSHA256 === after.deploymentManifestSHA256, 'DRIFT');
   const reverse = pairs.map(({priorId,nextId}) => ({priorId:nextId, nextId:priorId}));
   const rollback = preview(after, reverse, requestPrefix + '-undo');
+  verifyDelta(before, after, pairs, true);
+  return rollback;
+}
+
+function verifyDelta(before, after, pairs, switched) {
   const state = structuredClone(before.state);
   const profile = state.raw.profiles.find(row => row.id === state.profileId);
   const current = after.state.raw.profiles.find(row => row.id === state.profileId);
   need(profile.recordSHA256 !== current.recordSHA256, 'PROFILE_DIGEST');
   profile.recordSHA256 = current.recordSHA256;
-  const flags = new Map(pairs.flatMap(({priorId,nextId}) => [[priorId,false],[nextId,true]]));
+  const flags = new Map(pairs.map(({priorId}) => [priorId,false]));
+  if (switched) for (const {nextId} of pairs) flags.set(nextId,true);
   for (const mod of state.raw.mods) {
     if (!flags.has(mod.id)) continue;
     mod.enabled = flags.get(mod.id);
@@ -166,11 +172,45 @@ export function previewOwnerRollback({before, pairs, requestPrefix, reviewed, co
   const lifecycle = structuredClone(before.lifecycle);
   lifecycle.stateSHA256 = after.stateSHA256;
   for (const row of lifecycle.mods) {
+    if (!flags.has(row.id)) continue;
     row.activeEnabled = flags.get(row.id);
     const active = row.profiles.find(p => p.id === state.profileId);
     active.present = true;
     active.enabled = row.activeEnabled;
   }
   need(same(lifecycle, after.lifecycle), 'LIFECYCLE_DRIFT');
-  return rollback;
+}
+
+// Only a durable stop between operations can qualify. Never infer a stopped
+// executor from a missing response, or reissue the interrupted forward plan.
+export function previewInterruptedUpdate({before, pairs, requestPrefix, reviewed, completion, history, after}) {
+  const original = previewOwnerUpdate({before,pairs,requestPrefix});
+  need(same(original,reviewed), 'REVIEW');
+  const [first,second] = original.plan.steps;
+  const {planId} = original;
+  need(completion?.status === 'stopped' && completion.code === 'PLAN_CANCELLED' && completion.planId === planId
+    && completion.diskDeploymentVerified === false && !Object.hasOwn(completion,'journalIssue')
+    && !Object.hasOwn(completion,'reconciliation')
+    && same(completion.completed,[{operation:first.operation,requestId:first.requestId,adapterReceiptVerified:true}]),
+    'RECEIPTS');
+  const dispatched = ['requestId','operation','invocationAttempted'].some(k=>Object.hasOwn(completion,k));
+  need(!dispatched || (completion.invocationAttempted === false && completion.requestId === second.requestId
+    && completion.operation === second.operation), 'DISPATCH');
+  need(history?.status === 'partial' && history.planId === planId && history.journalObserved === true
+    && history.retryAllowed === false && history.resumeSupported === false && history.diskDeploymentVerified === false
+    && history.currentStateVerified === false && history.snapshotAtomic === false && history.executionLiveness === 'unknown'
+    && !Object.hasOwn(history,'journalUsable') && !Object.hasOwn(history,'code')
+    && history.journalState === 'stopped' && history.journalAdvanced === false && !Object.hasOwn(history,'journalIssue')
+    && same(history.steps,[
+      {index:0,operation:first.operation,requestId:first.requestId,state:'adapter_completed',remoteChecked:true},
+      {index:1,operation:second.operation,requestId:second.requestId,state:'intent_not_recorded',remoteChecked:false},
+    ]), 'HISTORY');
+  need(same(before.context,after.context) && before.deploymentManifestSHA256 === after.deploymentManifestSHA256,'DRIFT');
+  inspect(after,pairs,false);
+  verifyDelta(before,after,pairs,false);
+  const step = {...first,enabled:true,requestId:requestPrefix+'-restore'};
+  const plan = validatePlan({version:1,context:after.context,steps:[step],deploy:null});
+  return {status:'review_required',nativeEffects:false,plan,planId:canonicalPlanId(plan),
+    stateSHA256:after.stateSHA256,lifecycleSHA256:digest(after.lifecycle),
+    deploymentManifestSHA256:after.deploymentManifestSHA256};
 }

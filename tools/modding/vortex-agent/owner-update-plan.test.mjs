@@ -4,14 +4,14 @@ import {createHash} from 'node:crypto';
 import lifecycle from './lifecycle-inspection.cjs';
 import release from './collection-release-state.cjs';
 import {planQueue} from './plan-contract.mjs';
-import {previewOwnerUpdate, previewOwnerRollback} from './owner-update-plan.mjs';
+import {previewOwnerUpdate, previewOwnerRollback, previewInterruptedUpdate} from './owner-update-plan.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const gameId = 'cyberpunk2077', profileId = 'active';
 const context = {gameId, profileId, gamePath:'F:\\Game', stagingPath:'F:\\Mods', downloadPath:'D:\\Downloads',
   filesystemIds:{gamePath:'1:2', stagingPath:'1:3', downloadPath:'2:4'}};
 
-function fixture(count=2, edit=()=>{}) {
+function fixture(count=2, edit=()=>{}, interrupted=false) {
   const pairs = Array.from({length:count}, (_,i) => ({priorId:'Old '+i, nextId:'New '+i}));
   const mods = {}, files = {}, modState = {}, modIds = [];
   for (const [i,{priorId,nextId}] of pairs.entries()) {
@@ -39,10 +39,74 @@ function fixture(count=2, edit=()=>{}) {
   const before = snapshot();
   for (const {priorId,nextId} of pairs) {
     modState[priorId].enabled = false;
-    modState[nextId] = {enabled:true};
+    if (!interrupted) modState[nextId] = {enabled:true};
   }
   return {before, pairs, requestPrefix:'request-01', after:snapshot()};
 }
+
+test('durable stop after disable only permits a new review of restoring original flags', async () => {
+  const x = fixture(10,undefined,true);
+  x.reviewed = previewOwnerUpdate(x);
+  const {planId,plan} = x.reviewed;
+  const [a,b] = plan.steps;
+  const {runPlan,inspectPlan}=await import('./session.mjs');
+  const {createPlanJournal}=await import('./plan-journal.mjs');
+  const {default:schema}=await import('./receipts.cjs');
+  const {default:fs}=await import('node:fs');
+  const {default:os}=await import('node:os');
+  const {default:path}=await import('node:path');
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'interrupted-update-'));
+  const journal=createPlanJournal({root:path.join(temp,'plans')});
+  const controller=new AbortController();
+  const protocol='vortex-agent/1';
+  const empty={protocol,attempt:null,completion:null,failure:null,interlock:null,receiptIssues:[],
+    incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,terminalOperationVerified:false};
+  let receipt;
+  async function call(operation,args) {
+    if(operation==='health') return {protocol,...context};
+    const {requestId}=args;
+    if(operation==='reconcile_operation') return requestId===a.requestId && receipt ? receipt : empty;
+    assert.equal(operation,'set_mods_enabled');
+    assert.equal(requestId,a.requestId);
+    assert.equal(receipt,undefined);
+    controller.abort();
+    const ack={protocol,operation,requestId,operationCompleted:true,diskDeploymentVerified:false,
+      modIds:args.modIds,enabled:false,enabledFlagsVerified:true};
+    const identity={protocol,operation,requestId,gameId,profileId,receiptVersion:schema.VERSION,at:new Date().toISOString()};
+    receipt={...empty,terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
+      attempt:{...identity,parameters:args},completion:{...ack,...identity,verificationRequired:schema.VERIFICATION}};
+    return ack;
+  }
+  try {
+    x.completion=await runPlan(plan,{apply:true,journal,call,signal:controller.signal});
+    x.history=await inspectPlan(planId,{journal,call});
+    assert.equal(x.completion.code,'PLAN_CANCELLED');
+    assert.equal(x.history.journalState,'stopped');
+  } finally { fs.rmSync(temp,{recursive:true}); }
+  const restore=previewInterruptedUpdate(x);
+  assert.deepEqual(restore.plan.steps,[{...a,enabled:true,requestId:x.requestPrefix+'-restore'}]);
+  assert.equal(restore.nativeEffects,false);
+  assert.equal(restore.plan.deploy,null);
+  const bytes=Buffer.from(JSON.stringify(x));
+  const {reviewOwnerInput}=await import('./owner-review.mjs');
+  assert.deepEqual(await reviewOwnerInput(['interrupted',digest(x)],[bytes]),restore);
+  Object.assign(x.completion,{operation:b.operation,requestId:b.requestId,invocationAttempted:false});
+  assert.deepEqual(previewInterruptedUpdate(x),restore);
+  for(const mutate of [
+    y=>y.history.journalUsable=false,y=>y.history.code='ERROR',y=>y.history.retryAllowed=true,
+    y=>y.completion.code='REQUEST_ID_USED_OR_RECEIPT_UNCERTAIN',y=>delete y.completion.code,
+    y=>y.history.journalAdvanced=true,y=>y.history.journalState='running',
+    y=>y.history.steps[1].state='uncertain',y=>y.history.steps[0].remoteChecked=false,
+    y=>y.completion.invocationAttempted=true,y=>y.completion.journalIssue='ERROR',
+    y=>y.completion.requestId=a.requestId,y=>y.completion.completed=[],
+    y=>y.after=fixture(10).after,y=>y.after.deploymentManifestSHA256=digest('other'),
+    y=>y.after=fixture(10,z=>{z.files['archive-1'].size=43;},true).after,
+  ]) {
+    const y=structuredClone(x);
+    mutate(y);
+    assert.throws(()=>previewInterruptedUpdate(y),/OWNER_UPDATE/);
+  }
+});
 
 function completed(count) {
   const input = fixture(count);
