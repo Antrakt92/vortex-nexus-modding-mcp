@@ -263,8 +263,18 @@ export function proveCurrentDeployment(health, records) {
 // Explicitly selected, already reviewed staging directories only. Both enabled
 // and disabled versions are hashed. No path is taken from a deployment file.
 export function captureOwnerTrees(health, directories, manifestSHA256) {
+  return captureSelection(health,directories,manifestSHA256,20);
+}
+
+// One observation window across the active set plus disabled replacements.
+// Explicit directory allowlist only. Does not resolve names from stdin.
+export function captureSwitchTrees(health, directories, manifestSHA256) {
+  return captureSelection(health,directories,manifestSHA256,510);
+}
+
+function captureSelection(health,directories,manifestSHA256,limit) {
   validateHealth(health);
-  need(Array.isArray(directories) && directories.length >= 2 && directories.length <= 20
+  need(Array.isArray(directories) && directories.length >= 2 && directories.length <= limit
     && directories.every(safeComponent)
     && new Set(directories.map(name=>name.normalize('NFC').toUpperCase())).size === directories.length
     && directories.every(name=>relative(name).length === 1 && !/\.installing$/i.test(name))

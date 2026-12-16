@@ -7,7 +7,7 @@ import schema from './receipts.cjs';
 import {planQueue} from './plan-contract.mjs';
 import {ownerKey,safeComponent} from './owner-context.mjs';
 import {previewOwnerRollback,verifyRestoredSelection} from './owner-update-plan.mjs';
-import {reviewedDiskSource} from './capture-disk-baseline.mjs';
+import {reviewedDiskSource,LIMITS} from './capture-disk-baseline.mjs';
 import {parseStrictJSON} from './strict-json.cjs';
 
 const need=(ok,code)=>{if(!ok) throw Error('OWNER_DEPLOY_'+code);};
@@ -130,6 +130,72 @@ function packet(view,proof,pairs) {
   }
   need(!active.size,'MISSING');
   return {stable,external,settings:disk.settings,discovery:disk.preferenceDiscovery};
+}
+
+// The first trees are the exact rollback pairs, followed by every other
+// enabled owner in release inventory order. Check the deployed ledger too:
+// a staged losing file is not necessarily a current deployment winner.
+export function checkSwitchInventory(before,proof,pairs) {
+  const count=pairs.length*2;
+  const {trees,disk}=proof;
+  need(Array.isArray(trees?.owners) && trees.owners.length<=510,'OWNERS');
+  const rollback={...proof,trees:{...trees,owners:trees.owners.slice(0,count)}};
+  const {external}=packet(before,rollback,pairs);
+  need(clock(disk.atUTC)>=clock(disk.observedAtUTC) && clock(trees.atUTC)>=clock(disk.observedAtUTC),'CHRONOLOGY');
+  const mods=before.state.raw.mods, seen=new Set(Object.values(before.context.filesystemIds));
+  const settings=new Map();
+  for(const entry of disk.preferenceDiscovery.excludedLogLinks) {
+    need(!seen.has(entry.nodeId),'ALIAS');
+    seen.add(entry.nodeId);
+  }
+  for(const entry of disk.settings) {
+    need(!seen.has(entry.nodeId) && !settings.has(entry.nodeId),'ALIAS');
+    settings.set(entry.nodeId,entry);
+  }
+  const selected=new Set(pairs.flatMap(p=>[p.priorId,p.nextId]));
+  const others=mods.filter(m=>m.enabled && !selected.has(m.id));
+  const providers=new Map();
+  for(const mod of mods) {
+    const key=ownerKey(mod.installationPath);
+    providers.set(key,providers.has(key)?null:mod);
+  }
+  need(others.length+count===trees.owners.length && others.length+pairs.length<=500,'OWNERS');
+  let entries=0,total=0;
+  const rows=[];
+  const byId=new Map(mods.map(m=>[m.id,m]));
+  const ids=[...selected,...others.map(m=>m.id)];
+  for(const [index,tree] of trees.owners.entries()) {
+    const mod=byId.get(ids[index]);
+    need(mod.state==='installed' && mod.installationPath===tree.directory
+      && providers.get(ownerKey(tree.directory))===mod && !/.installing$/i.test(tree.directory)
+      && identity(tree.nodeId) && !seen.has(tree.nodeId) && !settings.has(tree.nodeId)
+      && Array.isArray(tree.files) && tree.files.length,'TREE');
+    seen.add(tree.nodeId);
+    const paths=new Set();
+    for(const file of tree.files) {
+      checkFile(file,file.links);
+      const rel=parts(file.relativePath).join('/'), key=ownerKey(rel);
+      need(rel===file.relativePath && !paths.has(key) && !seen.has(file.nodeId)
+        && [1,2].includes(file.links) && ++entries<=LIMITS.entries
+        && file.bytes<=LIMITS.fileBytes && (total+=file.bytes)<=LIMITS.totalBytes,'ALIAS');
+      const setting=settings.get(file.nodeId);
+      if(setting) need(index>=count && file.links===2
+        && norm(setting.path)===norm(win32.join(before.context.gamePath,rel))
+        && ['bytes','sha256','links'].every(k=>setting[k]===file[k]),'SETTING_ALIAS');
+      seen.add(file.nodeId);
+      paths.add(key);
+      if(index>=count) {
+        const match=external.get(key);
+        if(match && match.stage===win32.join(before.context.stagingPath,tree.directory,rel)) {
+          need(file.links===2 && ['nodeId','bytes','sha256','generation'].every(k=>file[k]===match[k]),'WINNER');
+          external.delete(key);
+        } else need(file.links===1,'UNKNOWN_LINK');
+      }
+    }
+    rows.push({mod,tree});
+  }
+  need(!external.size,'MISSING');
+  return {rows,rollback};
 }
 
 function terminal(response,item,last) {

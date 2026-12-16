@@ -3,6 +3,13 @@ import {ROOTS,validateContext} from './plan-contract.mjs';
 
 export const ownerKey=value=>value.normalize('NFC').toUpperCase();
 
+// LevelPersist separates storage paths with ###. A trailing # shifts
+// the delimiter. ReduxPersistorIPC follows inherited keys on hydration.
+export function persistentSegment(id) {
+  return typeof id==='string' && id.length>0 && id.isWellFormed()
+    && !/###|#$|\ufffd|[\x00-\x1f\x7f]/.test(id) && !Object.hasOwn(Object.prototype,id);
+}
+
 export function safeComponent(part) {
   return typeof part==='string' && part.length>0 && part.length<=255
     && !/[. ]$|[<>:"/\\|?*\x00-\x1f\x7f]|~\d+(?:\.|$)/.test(part)

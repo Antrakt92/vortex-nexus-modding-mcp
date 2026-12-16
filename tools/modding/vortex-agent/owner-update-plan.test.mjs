@@ -35,7 +35,7 @@ function fixture(count=2, edit=()=>{}, interrupted=false) {
     return {state, stateSHA256:digest(state), context:structuredClone(context), deploymentManifestSHA256:digest('manifest'),
       lifecycle:lifecycle.readModLifecycle(api, selectors, util, {modIds,expectedStateSHA256:digest(state)})};
   }
-  edit({mods, files, modState, automation});
+  edit({mods, files, modState, automation, pairs, modIds, profiles});
   const before = snapshot();
   for (const {priorId,nextId} of pairs) {
     modState[priorId].enabled = false;
@@ -246,6 +246,29 @@ test('reject stale lifecycle data and aliased context before suggesting any flag
   assert.throws(()=>previewOwnerUpdate(pending),/STAGE/);
 });
 
+test('review refuses ambiguous profile writes, consumer aliases and pending stage siblings',()=>{
+  for(const name of ['Next#','Owner###special','toString']){
+    const x=fixture(1,({mods,pairs,modIds})=>{
+      const row=mods['New 0'];
+      delete mods['New 0'];
+      mods[name]={...row,id:name};
+      pairs[0].nextId=modIds[1]=name;
+    });
+    assert.throws(()=>previewOwnerUpdate(x),/PERSISTENCE_KEY/);
+  }
+  for(const profile of ['active','dev']) {
+    const x=fixture(1,({mods,profiles})=>{
+      mods.consumer={id:'consumer',state:'installed',type:'',rules:[{type:'requires',reference:{id:'Old 0'}}]};
+      profiles[profile].modState.Consumer={enabled:true};
+    });
+    assert.throws(()=>previewOwnerUpdate(x),/FLAG_ALIAS/);
+  }
+  const pending=fixture(1,({mods})=>{
+    mods.left={id:'left',state:'installed',type:'',installationPath:'Old 0.installing'};
+  });
+  assert.throws(()=>previewOwnerUpdate(pending),/STAGE/);
+});
+
 test('a different rule reference invalidates a lifecycle observation even at equal counts',()=>{
   const withRef=id=>fixture(1,x=>{
     x.mods.consumer={id:'consumer',state:'installed',type:'collection',rules:[{type:'requires',reference:{id}}]};
@@ -268,6 +291,67 @@ test('lifecycle rejects an incorrect release digest on the same Redux root',()=>
     {gameId,modIds:['old'],expectedStateSHA256:'a'.repeat(64)}),/LIFECYCLE_STATE_CHANGED/);
   assert.equal(reads,1);
 });
+
+test('pre-switch reviews ten replacements together including project transfers and excluded log links',
+  {skip:process.platform!=='win32'},async()=>{
+    const {win32}=await import('node:path');
+    const {previewSwitchConflicts}=await import('./owner-conflict-review.mjs');
+    const {before,pairs,requestPrefix}=fixture(10);
+    const c=before.context, hash=s=>createHash('sha256').update(s).digest('hex');
+    const roots=['bin/x64/plugins/cyber_engine_tweaks/mods','red4ext/plugins'].map(p=>win32.join(c.gamePath,p));
+    const atUTC='2026-01-01T00:00:00.000Z';
+    const setting=win32.join(roots[1],'keep.ini');
+    const excludedLogLinks=[{path:win32.join(roots[1],'ArchiveXL','ArchiveXL.log'),nodeId:'1:99',
+      bytes:'0',links:'1',mtimeNs:'1',ctimeNs:'1',linkTextSHA256:digest('link'),fileAttributes:1024}];
+    const owners=[],files=[],records=[];
+    let n=100;
+    for(const [i,pair] of pairs.entries()) {
+      const relPath='scripts/file'+i;
+      for(const directory of [pair.priorId,pair.nextId]) {
+        const links=directory===pair.priorId?2:1, nodeId='1:'+ ++n;
+        const row={bytes:1,links,nodeId,sha256:digest(relPath),generation:nodeId+':1:'+links+':123:456'};
+        owners.push({directory,nodeId:'1:'+ ++n,files:[{relativePath:relPath,...row}]});
+        if(links===2) {
+          files.push({relPath,source:directory});
+          records.push({game:win32.join(c.gamePath,relPath),stage:win32.join(c.stagingPath,directory,relPath),...row});
+        }
+      }
+    }
+    const manifestText=JSON.stringify({gameId,deploymentMethod:'hardlink_activator',targetPath:c.gamePath,
+      stagingPath:c.stagingPath,files});
+    const manifestSHA256=before.deploymentManifestSHA256=hash(manifestText);
+    const sourceText=JSON.stringify({schema:'read-capture-disk-input/1',health:c,manifestSHA256,
+      observedAtUTC:atUTC,preferenceCandidates:[setting],excludedLogLinks});
+    const trees={schema:'owner-staging-trees/1',health:c,owners,manifestSHA256,atUTC,noManagedWrites:true};
+    const disk={schema:'root-current-physical-ledger/1',health:c,noManagedWrites:true,effectsAllowed:false,
+      records,atUTC,observedAtUTC:atUTC,manifestSHA256,sourceProofSHA256:hash(sourceText),
+      settings:[{path:setting,nodeId:'1:88',bytes:1,sha256:digest('keep'),links:1}],
+      preferenceDiscovery:{schema:'read-capture-preference-discovery/1',roots,extensions:['.db','.ini','.json','.sqlite3'],
+        excludedLogLinks,files:[setting.replaceAll('\\','/').toLowerCase()]}};
+    const check=()=>previewSwitchConflicts({before,pairs,requestPrefix,proof:{disk,trees,manifestText,sourceText}});
+    assert.equal(check().unchanged,10);
+    const first=owners[1].files[0];
+    const original={...first};
+    for(const nodeId of ['1:88','1:99']) {
+      Object.assign(first,{nodeId,generation:nodeId+':1:1:123:456'});
+      assert.throws(check,/ALIAS/);
+      Object.assign(first,original);
+    }
+    first.relativePath='scripts/file9';
+    assert.deepEqual(check().reasons,['CROSS_PROJECT_PATH','COMPETING_OWNERS']);
+    owners[19].files[0].relativePath='scripts/file0';
+    assert.deepEqual(check().reasons,['CROSS_PROJECT_PATH']);
+    owners[19].files[0].relativePath='scripts/file9';
+    for(const suffix of ['','/child']) {
+      first.relativePath='red4ext/plugins/archivexl/ArchiveXL.LOG'+suffix;
+      assert.deepEqual(check().reasons,['RESERVED_PATH']);
+    }
+    first.relativePath='scripts/new';
+    const r=check();
+    assert.equal(r.added,1);
+    assert.equal(r.removed,1);
+    assert.equal(r.unmanagedPathsVerified,false);
+  });
 
 test('deployed recovery joins two real ledgers, archived manifest bytes, staged versions and three receipts', {skip:process.platform!=='win32'}, async t=>{
   const {default:fs}=await import('node:fs');
@@ -323,6 +407,68 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
   }
   x.priorProof=capture(0);
   x.before.deploymentManifestSHA256=x.after.deploymentManifestSHA256=x.priorProof.disk.manifestSHA256;
+  const {captureSwitchTrees}=await import('./capture-disk-baseline.mjs');
+  const {previewSwitchConflicts}=await import('./owner-conflict-review.mjs');
+  const large=Array.from({length:21},(_,i)=>'Stage'+i);
+  for(const dir of large) {
+    fs.mkdirSync(path.join(c.stagingPath,dir));
+    fs.writeFileSync(path.join(c.stagingPath,dir,'file'),dir);
+  }
+  const pin=x.before.deploymentManifestSHA256;
+  assert.throws(()=>captureOwnerTrees(c,large,pin),/OWNER_SELECTION/);
+  assert.equal(captureSwitchTrees(c,large,pin).owners.length,21);
+  assert.throws(()=>captureSwitchTrees(c,[...large,'stage0'],pin),/OWNER_SELECTION/);
+  assert.throws(()=>captureSwitchTrees(c,Array.from({length:511},(_,i)=>'d'+i),pin),/OWNER_SELECTION/);
+  const proof={...x.priorProof,trees:captureSwitchTrees(c,[...dirs,'Shared'],x.before.deploymentManifestSHA256)};
+  const packet={before:x.before,pairs:x.pairs,requestPrefix:x.requestPrefix,proof};
+  const scan=previewSwitchConflicts(packet);
+  assert.equal(scan.status,'review_required');
+  assert.equal(scan.changed,1);
+  assert.equal(scan.candidates,1);
+  assert.equal(scan.flagsAuthorized,false);
+  assert.equal(scan.deploymentAuthorized,false);
+  assert.equal(scan.projectedOwners,2);
+  assert.equal(scan.projectedPaths,2);
+  assert.equal(scan.rollbackProofSHA256,digest({...proof,trees:{...proof.trees,owners:proof.trees.owners.slice(0,2)}}));
+  assert.deepEqual(await reviewOwnerInput(['pre-switch',digest(packet)],[Buffer.from(JSON.stringify(packet))]),scan);
+  for(const [relativePath,reason] of [['OTHER.archive','COMPETING_OWNERS'],['other.archive/child','FILE_DIRECTORY_COLLISION'],
+    ['red4ext/plugins/custom.ini','PROTECTED_SETTING'],['red4ext/plugins','PROTECTED_DIRECTORY'],
+    ['BIN','PROTECTED_DIRECTORY'],['Vortex.Deployment.json','RESERVED_PATH'],
+    ['vortex.deployment.json/child','RESERVED_PATH'],
+    ['payload.archive/child','FILE_DIRECTORY_COLLISION'],
+    ['PAYLOAD.archive','PATH_SPELLING_CHANGED']]) {
+    const changed=structuredClone(packet);
+    changed.proof.trees.owners[1].files[0].relativePath=relativePath;
+    const result=previewSwitchConflicts(changed);
+    assert.equal(result.status,'held');
+    assert.ok(result.reasons.includes(reason),reason);
+    assert.equal(JSON.stringify(result).includes(relativePath),false);
+  }
+  const stray=structuredClone(packet);
+  stray.proof.trees.owners[2].files.push({relativePath:'red4ext/plugins/custom.ini',nodeId:'1:77',links:1,
+    bytes:1,sha256:digest('stray'),generation:'1:77:1:1:1:1'});
+  assert.deepEqual(previewSwitchConflicts(stray).reasons,['PROTECTED_SETTING']);
+  // The disabled update and a different enabled mod both carry this file.
+  // It is absent from the deployment manifest, so checking winners alone misses it.
+  for(const dir of ['Shared','New 0']) fs.writeFileSync(path.join(c.stagingPath,dir,'shadow.reds'),'same');
+  const more={...proof,trees:captureSwitchTrees(c,[...dirs,'Shared'],pin)};
+  const conflict=previewSwitchConflicts({...packet,proof:more});
+  assert.equal(conflict.status,'held');
+  assert.deepEqual(conflict.reasons,['COMPETING_OWNERS']);
+  assert.deepEqual(conflict.overlaps[0].ownerIndices,[1,2]);
+  assert.ok(!JSON.stringify(conflict).includes('shadow.reds'));
+  for(const dir of ['Shared','New 0']) fs.renameSync(path.join(c.stagingPath,dir,'shadow.reds'),path.join(root,dir+'-held'));
+  for(const change of [
+    p=>p.trees.owners.pop(),p=>p.trees.owners.reverse(),
+    p=>p.trees.owners[2].files[0].sha256=digest('other'),
+    p=>p.trees.owners[2].files[0].nodeId=p.trees.owners[0].files[0].nodeId,
+    p=>p.trees.owners[2].files[0].relativePath='missing',
+    p=>p.trees.atUTC='2099-12-01T00:00:00Z',
+  ]) {
+    const bad=structuredClone(packet);
+    change(bad.proof);
+    assert.throws(()=>previewSwitchConflicts(bad),/OWNER_DEPLOY_/);
+  }
   x.reviewed=previewOwnerUpdate(x);
   x.completion=completed(1).completion;
   x.completion.planId=x.reviewed.planId;

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
-import {reviewContext,ownerKey,safeComponent} from './owner-context.mjs';
+import {reviewContext,ownerKey,safeComponent,persistentSegment} from './owner-context.mjs';
 import {validatePlan} from './plan-contract.mjs';
 import {canonicalPlanId} from './plan-journal.mjs';
 
@@ -41,17 +41,20 @@ function inspect(snapshot, pairs, priorEnabled = true) {
     && lifecycle.profileCount === profiles.size && lifecycle.modCount === mods.size, 'LIFECYCLE');
   const targets = index(lifecycle.mods);
   need(targets.size === pairs.length * 2, 'TARGETS');
-  const canonicalTargets = new Set([...targets.keys()].map(ownerKey));
+  const canonicalMods = new Map([...mods.keys()].map(id=>[ownerKey(id),id]));
+  need(persistentSegment(profileId) && [...targets.keys()].every(persistentSegment), 'PERSISTENCE_KEY');
   for (const candidate of profiles.values()) {
     if (candidate.gameId !== gameId) continue;
     for (const flag of Object.keys(candidate.modState)) {
-      need(!canonicalTargets.has(ownerKey(flag)) || targets.has(flag), 'FLAG_ALIAS');
+      const known = canonicalMods.get(ownerKey(flag));
+      need(known === undefined || known === flag, 'FLAG_ALIAS');
+      need(persistentSegment(flag), 'PERSISTENCE_KEY');
     }
   }
   const selected = new Set(), projects = new Set();
   const requires = new Map();
   let ruleCount = 0, matcherChecks = 0;
-  const stageCounts = new Map();
+  const stageCounts = new Map(), refreshing = new Set();
   for (const mod of mods.values()) {
     need(Array.isArray(mod.rules) && mod.rules.every(r=>typeof r?.type==='string'), 'RULE_COVERAGE');
     const count = mod.rules.filter(rule=>rule.type==='requires').length;
@@ -60,6 +63,9 @@ function inspect(snapshot, pairs, priorEnabled = true) {
     ruleCount += mod.rules.length;
     const leaf = stageKey(mod.installationPath);
     stageCounts.set(leaf, (stageCounts.get(leaf) ?? 0) + 1);
+    // 2.12 refreshMods strips any one character followed by installing.
+    const refreshed = mod.installationPath.replace(/.installing$/i, '');
+    if (refreshed !== mod.installationPath) refreshing.add(ownerKey(refreshed));
     const present = Object.hasOwn(profile.modState, mod.id);
     const enabled = present ? profile.modState[mod.id]?.enabled : false;
     need(typeof enabled === 'boolean' && mod.enabled === enabled && sha(mod.recordSHA256), 'FLAGS');
@@ -74,7 +80,9 @@ function inspect(snapshot, pairs, priorEnabled = true) {
     const row = mods.get(key), target = targets.get(key);
     need(row?.state === 'installed' && row.enabled === enabled && typeof row.type === 'string' && row.type !== 'collection'
       && id(row.installationPath) && same(row.rules, []) && same(row.fileOverrides, []), 'OWNER');
-    need(!/\.installing$/i.test(row.installationPath) && stageCounts.get(stageKey(row.installationPath)) === 1, 'STAGE_ALIAS');
+    const leaf = stageKey(row.installationPath);
+    need(!/.installing$/i.test(row.installationPath) && !refreshing.has(leaf)
+      && stageCounts.get(leaf) === 1, 'STAGE_ALIAS');
     const attr = row.attributes, archive = downloads.get(row.archiveId);
     need(attr?.source === 'nexus' && attr.downloadGame === gameId && positive(attr.modId) && positive(attr.fileId)
       && archive?.state === 'finished' && sha(archive.recordSHA256), 'SOURCE');

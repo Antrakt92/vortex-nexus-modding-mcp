@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import {ownerKey, safeComponent} from './owner-context.mjs';
-import {previewOwnerRollback} from './owner-update-plan.mjs';
+import {win32} from 'node:path';
+import {checkSwitchInventory} from './owner-deployed-rollback.mjs';
+import {previewOwnerUpdate,previewOwnerRollback} from './owner-update-plan.mjs';
 
 const need = (condition,code) => {if (!condition) throw Error('OWNER_CONFLICT_' + code);};
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -33,6 +35,113 @@ function ordering(enabled) {
     }
   }
   return {edgeCount, unresolved, cycleDetected:queue.length !== enabled.size};
+}
+
+function orderReview(enabled) {
+  const order=ordering(enabled), reasons=[];
+  // Release projections omit the reference of a declared conflict.
+  if ([...enabled.values()].some(row => row.rules.some(rule => rule.type === 'conflicts')))
+    reasons.push('UNRESOLVED_CONFLICT_RULE');
+  if (order.cycleDetected) reasons.push('ORDER_CYCLE');
+  if (order.unresolved) reasons.push('UNRESOLVED_ORDER');
+  return {order,reasons};
+}
+
+// Predict overlaps before changing flags. Never reuse this as a native
+// conflict result or a substitute for checking the real post-switch state.
+export function previewSwitchConflicts({before,pairs,requestPrefix,proof}) {
+  const reviewed=previewOwnerUpdate({before,pairs,requestPrefix});
+  const {rows,rollback}=checkSwitchInventory(before,proof,pairs);
+  const old=new Set(pairs.map(p=>p.priorId)), next=new Set(pairs.map(p=>p.nextId));
+  const enabled=new Map(), files=new Map(), dirs=new Set(), blockers=new Set();
+  const prior=new Map(), priorDirs=new Set(), preferences=new Map(), protectedDirs=new Set();
+  function parents(key,set) {
+    for(let i=key.indexOf('/');i>=0;i=key.indexOf('/',i+1)) set.add(key.slice(0,i));
+  }
+  const discovery=proof.disk.preferenceDiscovery;
+  const reserved=new Set([ownerKey('vortex.deployment.json')]);
+  const gameKey=path=>ownerKey(win32.relative(before.context.gamePath,path).replaceAll('\\','/'));
+  for(const root of discovery.roots) {
+    const key=gameKey(root);
+    protectedDirs.add(key);
+    parents(key,protectedDirs);
+  }
+  for(const link of discovery.excludedLogLinks) {
+    const key=gameKey(link.path);
+    reserved.add(key);
+    parents(key,protectedDirs);
+  }
+  for(const setting of proof.disk.settings) {
+    const rel=win32.relative(before.context.gamePath,setting.path);
+    if(!rel || win32.isAbsolute(rel) || rel==='..' || rel.startsWith('..\\')) continue;
+    const key=ownerKey(rel.replaceAll('\\','/'));
+    need(!preferences.has(key),'SETTING_ALIAS');
+    preferences.set(key,setting);
+    parents(key,protectedDirs);
+  }
+  let added=0, changed=0, unchanged=0, candidates=0;
+  for(const [index,{mod,tree}] of rows.entries()) {
+    if(old.has(mod.id)) {
+      for(const file of tree.files) {
+        const key=ownerKey(file.relativePath);
+        prior.set(key,{file,index});
+        parents(key,priorDirs);
+        if(preferences.has(key)) blockers.add('PROTECTED_SETTING');
+      }
+      if(mod.type!=='') blockers.add('CUSTOM_DEPLOYMENT_TYPE');
+    }
+  }
+  for(const [index,{mod,tree}] of rows.entries()) {
+    if(old.has(mod.id)) continue;
+    enabled.set(mod.id,mod);
+    if(mod.type!=='') blockers.add('CUSTOM_DEPLOYMENT_TYPE');
+    if(!Array.isArray(mod.fileOverrides) || mod.fileOverrides.length) blockers.add('FILE_OVERRIDES');
+    for(const file of tree.files) {
+      const key=ownerKey(file.relativePath);
+      parents(key,dirs);
+      if(!files.has(key)) files.set(key,[]);
+      files.get(key).push(index);
+      if(!next.has(mod.id)) {
+        const setting=preferences.get(key);
+        if(setting && (file.links!==2 || !['nodeId','bytes','sha256','links'].every(k=>file[k]===setting[k])))
+          blockers.add('PROTECTED_SETTING');
+        if(prior.has(key)) blockers.add('PREVIOUSLY_SHADOWED_PROVIDER');
+        continue;
+      }
+      candidates++;
+      if(preferences.has(key)) blockers.add('PROTECTED_SETTING');
+      const previous=prior.get(key);
+      if(!previous) { added++; continue; }
+      if(previous.index!==index-1) blockers.add('CROSS_PROJECT_PATH');
+      if(previous.file.relativePath!==file.relativePath) blockers.add('PATH_SPELLING_CHANGED');
+      if(previous.file.sha256===file.sha256 && previous.file.bytes===file.bytes) unchanged++;
+      else changed++;
+    }
+  }
+  const {order,reasons}=orderReview(enabled);
+  const overlaps=[];
+  let removed=0;
+  for(const key of prior.keys()) {
+    if(!files.has(key)) removed++;
+    if(dirs.has(key)) blockers.add('FILE_DIRECTORY_COLLISION');
+  }
+  for(const key of preferences.keys()) if(dirs.has(key)) blockers.add('PROTECTED_SETTING');
+  for(const key of reserved) if(dirs.has(key) || files.has(key) || prior.has(key) || priorDirs.has(key))
+    blockers.add('RESERVED_PATH');
+  for(const [key,indices] of files) {
+    if(protectedDirs.has(key)) blockers.add('PROTECTED_DIRECTORY');
+    if(dirs.has(key) || priorDirs.has(key)) blockers.add('FILE_DIRECTORY_COLLISION');
+    if(indices.length>1) {
+      blockers.add('COMPETING_OWNERS');
+      overlaps.push({ownerIndices:indices,pathSHA256:digest(key)});
+    }
+  }
+  reasons.push(...blockers);
+  return {status:reasons.length?'held':'review_required',reasons,order,overlaps,
+    projectedOwners:enabled.size,projectedPaths:files.size,candidates,added,changed,unchanged,removed,
+    planId:reviewed.planId,stateSHA256:before.stateSHA256,proofSHA256:digest(proof),
+    rollbackProofSHA256:digest(rollback),nativeEffects:false,nativeOrderVerified:false,
+    unmanagedPathsVerified:false,winnerVerified:false,deploymentAuthorized:false,flagsAuthorized:false};
 }
 
 // Post-switch, before Deploy. The caller supplies an unfiltered list_file_conflicts
@@ -70,13 +179,7 @@ export function previewOwnerConflicts(input) {
     // Use scan indices so callers can inspect paths privately.
     overlaps.push({index:overlaps.length, providers:modIds.length, replacements:changed});
   }
-  const order = ordering(enabled);
-  const reasons = [];
-  // Release projections omit the reference of a declared conflict.
-  if ([...enabled.values()].some(row => row.rules.some(rule => rule.type === 'conflicts')))
-    reasons.push('UNRESOLVED_CONFLICT_RULE');
-  if (order.cycleDetected) reasons.push('ORDER_CYCLE');
-  if (order.unresolved) reasons.push('UNRESOLVED_ORDER');
+  const {order,reasons}=orderReview(enabled);
   if (overlaps.length) reasons.push('COMPETING_OWNERS');
   return {status: reasons.length ? 'held' : 'review_required', reasons, order, overlaps, affected,
     stateSHA256:after.stateSHA256, scanSHA256:digest(scan), planId:input.reviewed.planId,

@@ -3,7 +3,7 @@
 import {captureDetachedOwnerTree} from './capture-disk-baseline.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
-import {reviewContext,ownerKey as key,safeComponent} from './owner-context.mjs';
+import {reviewContext,ownerKey as key,safeComponent,persistentSegment} from './owner-context.mjs';
 
 const gameId='cyberpunk2077';
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -13,11 +13,8 @@ const record=value=>value!==null && typeof value==='object' && !Array.isArray(va
 const text=value=>typeof value==='string' && value.length>0 && value.length<=255 && !/[\x00-\x1f\x7f]/.test(value);
 const need=(ok,code)=>{if(!ok)throw Error('OWNER_REMOVAL_'+code);};
 
-// LevelPersist separates storage paths with ###. A trailing # shifts
-// the delimiter. ReduxPersistorIPC follows inherited keys on hydration.
 function persistenceKey(id) {
-  need(text(id) && id.isWellFormed() && !/###|#$|\ufffd/.test(id)
-    && !Object.hasOwn(Object.prototype,id),'PERSISTENCE_KEY');
+  need(text(id) && persistentSegment(id),'PERSISTENCE_KEY');
 }
 
 function indexed(rows) {

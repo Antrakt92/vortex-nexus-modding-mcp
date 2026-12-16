@@ -372,6 +372,28 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   separate flag operations and no deployment. Verify the archive and files,
   inspect conflicts, pin a fresh baseline and check receipts independently.
   No flags are switched by this command.
+- `pre-switch` takes the same fields as `update` plus `proof`. Use it
+  before the first flag change. Supply the disk ledger and exact source and
+  manifest texts described below. For `proof.trees`, use the read-only
+  `captureSwitchTrees(context, directories, disk.manifestSHA256)` on reviewed
+  installation paths. Start with each prior/next pair in order. Append every
+  other enabled mod in `before.state.raw.mods` order, including any provider
+  with no current winning files. Up to 500 active and 10 additional owners
+  share one capture window and the usual entry and byte limits.
+  Preserve the entire packet. To reuse its paired trees for `priorProof`,
+  copy the proof with only the first `2 * pairs.length` tree entries.
+  Compare SHA-256 of compact JSON in original key order to
+  `rollbackProofSHA256`. Keep the original timestamps.
+
+  Counts compare candidate file rows with the prior versions by normalized
+  relative path. Removed counts are prior paths missing from the projected
+  set. Overlaps identify zero-based tree indices and hash the normalized path
+  as a JSON string. Treat competing files, even identical ones, ambiguous
+  ordering, custom types, overrides, and protected path collisions as holds.
+  This checks captured staging and deployment evidence. It cannot discover
+  arbitrary unmanaged game files or select a native winner. Check new
+  destinations independently, then repeat conflict checks after switching.
+  The result authorizes no operations.
 - `rollback` adds `reviewed` (exact update output), `completion` (completed
   run_mod_plan result) and `after`. The two snapshots contain context, state
   (read_collection_release_state), stateSHA256 (SHA256 of JSON.stringify(state)),

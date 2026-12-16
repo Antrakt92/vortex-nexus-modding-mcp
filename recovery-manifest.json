@@ -436,7 +436,7 @@
     },
     {
       "path": "docs/NO-RESTART-WORKFLOW.md",
-      "sha256_lf": "067f7de2805b64bead608124ecb204f8fc353b9f89bd60bd049133441427bb3e"
+      "sha256_lf": "281ffdb07f009c8debeccc6180ea207b8bc8870fed8c288a9ce899576c04ef4c"
     },
     {
       "path": "docs/OWN-LOCAL-BINDER.md",
@@ -820,7 +820,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.mjs",
-      "sha256_lf": "fa8354b9578bbea7e94037bee09b3618b3b98c6fe0c4dc8c624d1e180b31c128"
+      "sha256_lf": "ff395895f386ab16a6a396e092559ee0e88b526264b7f00ac7f9b370caca510f"
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.test.mjs",
@@ -3332,7 +3332,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-conflict-review.mjs",
-      "sha256_lf": "821d642000bc3fe87896b64a37d157d44e08eb9e33424faabbcec5eccdf868d2"
+      "sha256_lf": "b7affa9cae28022f351aa3badf55c8621de572196610db0469b5af0e3cd8f4cd"
     },
     {
       "path": "tools/modding/vortex-agent/owner-conflict-review.test.mjs",
@@ -3340,11 +3340,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-context.mjs",
-      "sha256_lf": "50df01e719b4fde4151e1bd96bef4040f041f33c5d3212c969d05bcbaabdef47"
+      "sha256_lf": "0f9a65fa3a421f9d0f9f7af1acd611947a1ec491fff7c5bfb7f3b13374cfe72e"
     },
     {
       "path": "tools/modding/vortex-agent/owner-deployed-rollback.mjs",
-      "sha256_lf": "aff5138815f369e61b68c7d4963b715d17596a501d0c1cde5630821963e06282"
+      "sha256_lf": "29846f9d78af3fa2cc7c6c93062002929404a321448bc5c7e519060cd14e518b"
     },
     {
       "path": "tools/modding/vortex-agent/owner-missing-download.mjs",
@@ -3360,7 +3360,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-removal-review.mjs",
-      "sha256_lf": "1492145f051442f0ce89a68f6dd1f7a0155628b9f67c16fbbf37e2028173663a"
+      "sha256_lf": "65debdc271792d8ca06b9f141c06ffed04b55743d65826d83d84798c049062ca"
     },
     {
       "path": "tools/modding/vortex-agent/owner-removal-review.test.mjs",
@@ -3384,15 +3384,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-review.mjs",
-      "sha256_lf": "e1781d80de2395da65c1d24f5d4740a2ba8d482fb427a72584fe6d092a45a869"
+      "sha256_lf": "ab120d407a8115b32d21402bcdbe133f7e1db7ef910c9f2605b0a4ad63e0bbc3"
     },
     {
       "path": "tools/modding/vortex-agent/owner-update-plan.mjs",
-      "sha256_lf": "941574c62cbd49d5d8db4583757cc9fee8b5f09b2c066776269b948bd7d19e4c"
+      "sha256_lf": "2c2a8701cffa3b69beece6fe2c55af8c5f54be14dced332cea4c4184a62544ce"
     },
     {
       "path": "tools/modding/vortex-agent/owner-update-plan.test.mjs",
-      "sha256_lf": "5f55ec079410263b384386b49a362970588c2510599c61b100d435c6c253b3b4"
+      "sha256_lf": "3d26e77a8c4f19255a71586ade720df8da93b27c1d4197198d47887d79fd8918"
     },
     {
       "path": "tools/modding/vortex-agent/package.test.mjs",
