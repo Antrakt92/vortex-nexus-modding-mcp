@@ -223,20 +223,13 @@ for (const [name, mode, count] of [ ['real LevelDB rollback/reopen has no mod or
   });
 }
 
-// Storage-only boundary. Use the actual 2.12 methods against the synthetic
-// database above. No renderer, global database or stock path resolution.
-test('2.12 owner subtree roundtrip preserves siblings, flags and archive across reopens', {
-  skip: skip || (!process.env.VORTEX_212_SOURCE_REPO && 'Set VORTEX_212_SOURCE_REPO'),
-  timeout: 60000,
-}, async t => {
+const sourceCommit = 'a1de492abd5e1a6a93c3ff53fe042023e1537167';
+async function stockLevel() {
   const { execFileSync } = await import('node:child_process');
   const { stripTypeScriptTypes } = await import('node:module');
   const { Script } = await import('node:vm');
-  const { ownerFixture } = await import('./owner-restore-fixture.mjs');
-  const { reconstructPlainOwner } = await import('./owner-record-restore.mjs');
   const repo = process.env.VORTEX_212_SOURCE_REPO;
   assert.ok(path.isAbsolute(repo));
-  const sourceCommit = 'a1de492abd5e1a6a93c3ff53fe042023e1537167';
   const raw = execFileSync('git', ['--no-replace-objects', '-C', repo, 'show',
     sourceCommit + ':src/main/src/store/LevelPersist.ts'], { windowsHide: true });
   assert.equal(sha(raw), '742929670876a79c7332a13d16381cf2098ee55f57f838e3e35668853d1455a1');
@@ -247,6 +240,18 @@ test('2.12 owner subtree roundtrip preserves siblings, flags and archive across 
   const Level = new Script(stripTypeScriptTypes(ts, { mode: 'transform' })).runInNewContext({
     traceWritesEnabled: () => false, log: () => {},
   }, { timeout: 1000 });
+  return { Level, levelPin: sha(raw) };
+}
+
+// Storage-only boundary. Use the actual 2.12 methods against the synthetic
+// database above. No renderer, global database or stock path resolution.
+test('2.12 owner subtree roundtrip preserves siblings, flags and archive across reopens', {
+  skip: skip || (!process.env.VORTEX_212_SOURCE_REPO && 'Set VORTEX_212_SOURCE_REPO'),
+  timeout: 60000,
+}, async t => {
+  const { ownerFixture } = await import('./owner-restore-fixture.mjs');
+  const { reconstructPlainOwner } = await import('./owner-record-restore.mjs');
+  const { Level, levelPin } = await stockLevel();
   const { input, native, selection, fingerprints } = ownerFixture();
   const { gameId, profileId } = input.before.context;
   const { modId } = input;
@@ -284,9 +289,164 @@ test('2.12 owner subtree roundtrip preserves siblings, flags and archive across 
     await visit(false, initial);
     checkPins(f.pins);
     write(path.join(f.run, 'RESULT.json'), { ...f.meta, status: 'passed', snapshots,
-      stockCommit: sourceCommit, levelPersistSHA256: sha(raw), rendererVerified: false, replayAllowed: false });
+      stockCommit: sourceCommit, levelPersistSHA256: levelPin, rendererVerified: false, replayAllowed: false });
   } catch (e) {
     write(path.join(f.run, 'FAILED.json'), { ...f.meta, status: 'held', snapshots, replayAllowed: false });
+    throw e;
+  }
+});
+
+// Run the stock diff, hive adapter, queue, transaction and hydration in a
+// single JS realm. IPC transport and application shutdown are not started.
+async function persistencePipeline() {
+  const { execFileSync } = await import('node:child_process');
+  const { stripTypeScriptTypes } = await import('node:module');
+  const { Script } = await import('node:vm');
+  const reducers = 'renderer/src/extensions/mod_management/reducers/mods';
+  const pins = {
+    [reducers]: '45e6d0d9b1c1500d7ae3cfe0a08e63c9aedbcbe339aed65932128ee02e0db115',
+    'main/src/store/ReduxPersistorIPC': '2a86c8e57e643172e8babf3474bd2e697a1cf8b3f3e3f3ea1f44934781a737e3',
+    'main/src/store/SubPersistor': '96e52a20c93794893eced12735b156d122e4872e5773e0cef8cea059c1491929',
+    'renderer/src/store/persistDiffMiddleware': 'd4dbc85a48739c30239bda2b6b091ef9631b5e9df6b3affcd935a4a3a5cf0262',
+    'renderer/src/store/stateDiff': '3f7a243baa908f0fc1143d50df4ba1352dde33d445f19c24675bbdf4df6dd7e9',
+  };
+  const bodies = Object.entries(pins).map(([file, pin]) => {
+    const raw = execFileSync('git', ['--no-replace-objects', '-C', process.env.VORTEX_212_SOURCE_REPO,
+      'show', sourceCommit + ':src/' + file + '.ts'], { windowsHide: true });
+    assert.equal(sha(raw), pin, file);
+    if (file === reducers) {
+      const src = raw.toString('utf8');
+      return src.slice(src.indexOf('function withMod('), src.indexOf('export const modsReducer ='))
+        + 'const reducers={' + src.slice(src.indexOf('    addMod: (state,'), src.indexOf('    setModArchiveId:')) + '};';
+    }
+    return raw.toString('utf8').replace(/^import .*;$/gm, '').replace(/^export default .*;$/gm, '').replace(/^export /gm, '');
+  });
+  const errors = [];
+  // Preserve structural sharing as the mod reducer does. Two independent
+  // JSON parses would also mark unchanged array references as writes.
+  const script = bodies.join('\n') + `
+    ;({ReduxPersistorIPC, SubPersistor, diff:(state, nextText, game, id, together)=>{
+      const next = JSON.parse(nextText), messages = [];
+      const send = (hive, ops)=>messages.push({hive,ops});
+      const middleware = createPersistDiffMiddleware(()=>({sendDiff:send,sendDiffSync:send}));
+      let current = {persistent:state};
+      const dispatch = middleware({getState:()=>current})(action=>{
+        if(action.type==='__hydrate') return;
+        const mods = action.type==='ADD_MOD'
+          ? reducers.addMod(current.persistent.mods, {gameId:game, mod:next.mods[game][id]})
+          : reducers.removeMod(current.persistent.mods, {gameId:game, modId:id});
+        current = {persistent:{...current.persistent, mods}};
+      });
+      if (!state.mods) return {ops:computeStateDiff(state, next), updated:next};
+      dispatch({type:'__hydrate'});
+      if (together) dispatch({type:'REMOVE_MOD'});
+      dispatch({type:Object.hasOwn(next.mods[game], id) ? 'ADD_MOD' : 'REMOVE_MOD'});
+      if (messages.length) throw Error('unexpected immediate write');
+      flushPendingDiffsSync();
+      if (messages.length!==1 || messages[0].hive!=='persistent') throw Error('unexpected persist batch');
+      return {ops:messages[0].ops, updated:current.persistent};
+    }})
+  `;
+  const pipeline = new Script(stripTypeScriptTypes(script, { mode: 'transform' })).runInNewContext({
+    setTimeout: (_fn, ms) => { assert.equal(ms, 100); return 1; },
+    clearTimeout: timer => assert.equal(timer, 1),
+    getErrorMessageOrDefault: e => e.message,
+    unknownToError: e => e, terminate: e => { throw e; },
+    log: (level, msg) => { if (level === 'error') errors.push(msg); },
+  }, { timeout: 1000 });
+  return { ...pipeline, pins, errors };
+}
+
+test('2.12 persisted owner diff survives hydration and a failed restore is distinguishable from queue drain', {
+  skip: skip || (!process.env.VORTEX_212_SOURCE_REPO && 'Set VORTEX_212_SOURCE_REPO'),
+  timeout: 60000,
+}, async t => {
+  const { ownerFixture, ownerSnapshot } = await import('./owner-restore-fixture.mjs');
+  const { reconstructPlainOwner, reviewRecordReopen } = await import('./owner-record-restore.mjs');
+  const { Level, levelPin } = await stockLevel();
+  const { ReduxPersistorIPC, SubPersistor, diff, errors, pins } = await persistencePipeline();
+  const { input, native, selection, fingerprints } = ownerFixture();
+  const { modId, before: { context: { gameId } } } = input;
+  const before = native.persistent, absent = structuredClone(before);
+  delete absent.mods[gameId][modId];
+  const restored = structuredClone(absent);
+  restored.mods[gameId][modId] = reconstructPlainOwner(input, selection, fingerprints);
+  const f = prepare(t), db = path.join(f.run, 'own-leveldb'), observations = [];
+  const snapshots = [];
+  let immediate;
+  async function visit(expected, next, { inject = false, together = false } = {}) {
+    await using(await f.open(db, observations.length === 0), async c => {
+      const storage = new Level(c, 'fixture'), queue = new ReduxPersistorIPC();
+      const notices = [];
+      queue.setQueryInvalidator(storage, { notifyDirtyTables: rows => notices.push(rows.length) });
+      const hive = new SubPersistor(storage, 'persistent');
+      const hydrated = await queue.insertPersistor('persistent', hive);
+      const state = structuredClone(hydrated);
+      assert.deepEqual(state, expected);
+      const order = Object.keys(state.mods?.[gameId] ?? {});
+      assert.deepEqual(order, Object.keys(expected.mods?.[gameId] ?? {}));
+      const sample = { stateSHA256: sha(JSON.stringify(state)), order };
+      observations.push(sample);
+      if (state.mods) snapshots.push(ownerSnapshot(input, { ...native, persistent: state }));
+      if (!next) return;
+      const { ops, updated } = diff(hydrated, JSON.stringify(next), gameId, modId, together);
+      assert.deepEqual(structuredClone(updated), next);
+      if (next === restored && !inject && !together) immediate = ownerSnapshot(input, { ...native, persistent: updated });
+      assert.ok(ops.length > 0);
+      if (together) {
+        assert.equal(ops.length, observations[3].operations + 1);
+        assert.equal(ops[0].type, 'remove');
+        assert.equal(ops[0].path.length, 3);
+        assert.ok(ops.slice(1).every(op => op.type === 'set'));
+        sample.coalesced = true;
+      }
+      if (state.mods) assert.ok(ops.every(op => op.path[0] === 'mods' && op.path[1] === gameId && op.path[2] === modId));
+      if (inject) {
+        const set = hive.bulkSetItem;
+        hive.bulkSetItem = async items => {
+          await set(items);
+          sample.injectedAfterWrite = true;
+          throw Error('fixture write interrupted before commit');
+        };
+      }
+      queue.applyDiffOperations('persistent', ops);
+      await queue.finalizeWrite();
+      assert.equal(storage.inTransaction, false);
+      assert.deepEqual(errors.splice(0), inject ? ['Failed to process persistence operations'] : []);
+      if (inject) {
+        assert.equal(sample.injectedAfterWrite, true);
+        assert.deepEqual(notices, []);
+      } else assert.deepEqual(notices, [1]);
+      sample.operations = ops.length;
+      sample.notifications = notices;
+    });
+  }
+  try {
+    await visit({}, before);
+    await visit(before, absent);
+    await visit(absent, restored, { inject: true });
+    // Reopen and prove rollback before a separately planned fixture write.
+    await visit(absent, restored);
+    // A remove and add sharing one debounce interval never prove a
+    // persisted absence. Check their single batch and final state separately.
+    await visit(before, restored, { together: true });
+    await visit(before);
+    assert.equal(observations[4].coalesced, true);
+    assert.deepEqual(snapshots[3], snapshots[4]);
+    assert.deepEqual(observations[1].stateSHA256, observations[4].stateSHA256);
+    assert.deepEqual(observations[2].stateSHA256, observations[3].stateSHA256);
+    assert.deepEqual(snapshots[0], snapshots[3]);
+    assert.deepEqual(snapshots[1], snapshots[2]);
+    const comparison = reviewRecordReopen({ input, selection, fingerprints, removed: snapshots[1],
+      restored: immediate, reopened: snapshots[3] });
+    assert.equal(comparison.immediateOrderPreserved, false);
+    assert.equal(comparison.reopenedOrderPreserved, true);
+    assert.equal(comparison.status, 'held');
+    checkPins(f.pins);
+    write(path.join(f.run, 'RESULT.json'), { ...f.meta, status: 'passed', observations, pins, comparison,
+      stockCommit: sourceCommit, levelPersistSHA256: levelPin, rendererVerified: false, replayAllowed: false });
+  } catch (e) {
+    write(path.join(f.run, 'FAILED.json'), { ...f.meta, status: 'held', observations, replayAllowed: false });
     throw e;
   }
 });

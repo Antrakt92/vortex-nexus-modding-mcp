@@ -73,6 +73,22 @@ print(json.dumps(result))
 }
 
 const hash=s=>createHash('sha256').update(s).digest('hex');
+export function ownerSnapshot(input,state) {
+  const {modId,before:{context:{gameId,profileId}}}=input;
+  // The fingerprint reader and the Redux objects share one realm in Vortex.
+  // Bring the VM-created maps into the reader's realm, retaining undefined fields.
+  const observed=structuredClone(state), reader={getState:()=>observed};
+  const selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId};
+  const projection=readCollectionReleaseState(reader,selectors,{gameId,profileId});
+  const stateSHA256=createHash('sha256').update(JSON.stringify(projection)).digest('hex');
+  const args={gameId,profileId,modIds:[modId]};
+  return {...inventory(observed),state:projection,stateSHA256,context:input.before.context,archive:input.archive,
+    deploymentManifestSHA256:input.before.deploymentManifestSHA256,
+    ...(Object.hasOwn(observed.persistent.mods[gameId],modId) && {fingerprints:readModRecordFingerprints(reader,selectors,args),
+      lifecycle:readModLifecycle(reader,selectors,{testModReference:()=>false},
+        {modIds:[modId],expectedStateSHA256:stateSHA256})})};
+}
+
 export function inventory(native) {
   const api={getState:()=>native},gameId='cyberpunk2077';
   const selectors={knownGames:()=>[{id:gameId}],activeProfile:()=>native.persistent.profiles.active};

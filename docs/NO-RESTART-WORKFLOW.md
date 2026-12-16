@@ -433,7 +433,13 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   independent review. A successful comparison means the projected metadata
   matched. It cannot prove the callbacks, disk effects or their chronology.
   Never replay registration on a missing or inconsistent result.
-- For both record checks, retain the exact ID array from unfiltered
+- `record-reopen` adds a separately captured `reopened` observation to
+  `record-compare`. Use the same fields as `restored` after a fresh load.
+  Keep both samples and their independent capture evidence. The tool
+  compares removal, immediate restoration and reloaded order separately.
+  Any order change holds the result even if the final order matches.
+  Matching snapshots do not establish when or how they were collected.
+- For all record checks, retain the exact ID array from unfiltered
   `list_mods` in native enumeration order. Use `readInventoryPages` for
   complete inventories. Retain the exact `list_downloads` row for the archive,
   including its installed owner, as `marker`. Repeat the reads on each side
@@ -448,7 +454,7 @@ The removal callback can succeed before the final hook or after file removal
 failed. Creation can persist a record before directory creation fails.
 Switching profiles during the gap can discard the disabled flag. An added
 owner can also move to the end of the inventory. Require separate checks for
-late metadata changes and persisted state. Neither review grants removal,
+late metadata changes and persisted state. No review grants removal,
 registration or deployment.
 
 - `drift` takes `plan`, `before` and `after` from the persisted tracked owner

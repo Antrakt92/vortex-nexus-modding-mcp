@@ -114,3 +114,24 @@ export function reviewRecordRoundtrip({input,selection,fingerprints,removed,rest
     metadataMatched:true,removalSupported:false,nativeEffects:false,nativeRestorationVerified:false,
     diskDeploymentVerified:false,retryAllowed:false};
 }
+
+// Keep both observations. A later load can reorder the same set of keys
+// and must never erase the earlier evidence of a transient ordering change.
+export function reviewRecordReopen({input,selection,fingerprints,removed,restored,reopened}) {
+  const base={input,selection,fingerprints,removed};
+  const immediate=reviewRecordRoundtrip({...base,restored});
+  const later=reviewRecordRoundtrip({...base,restored:reopened});
+  const removedOrderPreserved=same(removed.ownerOrder,input.before.ownerOrder.filter(id=>id!==input.modId));
+  const immediateOrderPreserved=same(restored.ownerOrder,input.before.ownerOrder);
+  const reopenedOrderPreserved=same(reopened.ownerOrder,input.before.ownerOrder);
+  const held=!immediate.orderPreserved || !later.orderPreserved;
+  return {schema:'owner-record-reopen/1',status:held?'held':'review_required',
+    ...(held && {code:'OWNER_RECORD_ORDER_CHANGED'}),modId:input.modId,
+    recordDigest:immediate.recordDigest,beforeSHA256:immediate.beforeSHA256,
+    absentSHA256:immediate.absentSHA256,restoredSHA256:immediate.restoredSHA256,
+    reopenedSHA256:later.restoredSHA256,metadataMatched:true,
+    removedOrderPreserved,immediateOrderPreserved,reopenedOrderPreserved,
+    observedOrderSHA256:[input.before,removed,restored,reopened].map(s=>digest(s.ownerOrder)),
+    nativeEffects:false,removalSupported:false,nativeRestorationVerified:false,
+    diskDeploymentVerified:false,retryAllowed:false};
+}

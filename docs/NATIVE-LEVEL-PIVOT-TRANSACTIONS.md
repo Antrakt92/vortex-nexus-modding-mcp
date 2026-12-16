@@ -44,9 +44,25 @@ The optional source checkout enables the owner roundtrip case. This runs
 hash-pinned Vortex 2.12.0 LevelPersist methods with a scratch connection.
 It tests both a single JSON record and separate field rows, preserving a
 similarly named sibling, download and profile flag at every reopen. These
-are synthetic rows. The test does not run Redux hydration or a renderer.
-The removal preview rejects ambiguous mod keys because the store separates
-path components with `###` and deletes entire subtrees by prefix.
+are synthetic rows. The removal preview rejects ambiguous map keys because
+the store separates path components with `###` and deletes subtrees by prefix.
+
+A second test runs the pinned mod reducers, state diff, SubPersistor and
+ReduxPersistorIPC against a fresh database. It drains each write separately,
+closes and reopens the store and checks the hydrated persistent hive. An
+injected failure after the bulk insert but before commit must leave the mod
+absent on reopen. Queue completion alone cannot distinguish that rollback.
+The test records a change in immediate owner order even when hydration
+returns the original order. Native row order is not guaranteed by SQL.
+
+These tests run without a renderer or IPC transport. Error reporting and
+query notifications use test callbacks. Context, settings, archive bytes
+and deployment manifest are fixture inputs. The pinned persistence middleware
+runs with a controlled timer and a synchronous flush. Removing and adding in
+one debounce interval sends a single batch and cannot establish a separately
+persisted absence. This test does not measure timer latency or process crash
+recovery. Retain both immediate and reloaded observations for
+[`record-reopen`](NO-RESTART-WORKFLOW.md).
 
 Without the API and extension inputs, native cases skip and metadata checks still run.
 A supplied invalid path or mismatched binary fails. Native cases require Windows

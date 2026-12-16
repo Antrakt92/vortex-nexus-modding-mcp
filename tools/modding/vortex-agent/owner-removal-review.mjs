@@ -13,11 +13,19 @@ const record=value=>value!==null && typeof value==='object' && !Array.isArray(va
 const text=value=>typeof value==='string' && value.length>0 && value.length<=255 && !/[\x00-\x1f\x7f]/.test(value);
 const need=(ok,code)=>{if(!ok)throw Error('OWNER_REMOVAL_'+code);};
 
+// LevelPersist separates storage paths with ###. A trailing # shifts
+// the delimiter. ReduxPersistorIPC follows inherited keys on hydration.
+function persistenceKey(id) {
+  need(text(id) && id.isWellFormed() && !/###|#$|\ufffd/.test(id)
+    && !Object.hasOwn(Object.prototype,id),'PERSISTENCE_KEY');
+}
+
 function indexed(rows) {
   need(Array.isArray(rows) && rows.length<=12000,'INVENTORY');
   const ids=new Set();
   for(const row of rows){
     need(text(row?.id) && !ids.has(key(row.id)),'INVENTORY');
+    persistenceKey(row.id);
     ids.add(key(row.id));
   }
   return new Map(rows.map(row=>[row.id,row]));
@@ -34,6 +42,7 @@ function checkProfiles(profiles,profileId,modId,observed) {
   for(const profile of profiles.values()){
     need(text(profile.gameId) && sha(profile.recordSHA256) && record(profile.modState),'PROFILE');
     for(const id of Object.keys(profile.modState)){
+      persistenceKey(id);
       if(key(id)!==key(modId)) continue;
       need(id===modId && profile.id===profileId && profile.modState[id]?.enabled===false,'PROFILE_USE');
     }
@@ -80,9 +89,6 @@ export function previewOwnerRemoval({before,modId,archive}) {
     && state.raw?.serializationSchema==='sorted-object-keys-arrays-ordered-Date-ISO-v1','CONTEXT');
   const {raw}=state;
   const mods=indexed(raw.mods),profiles=indexed(raw.profiles),downloads=indexed(raw.downloads),tags=indexed(state.tags);
-  // LevelPersist joins path segments with ### and removes whole subtrees.
-  // Even a trailing single # shifts the next delimiter on hydration.
-  for(const id of mods.keys()) need(id.isWellFormed() && !/###|#$|\ufffd/.test(id),'PERSISTENCE_KEY');
   const target=mods.get(modId);
   need(target?.type==='' && target.enabled===false && target.state==='installed'
     && same(target.rules,[]) && same(target.fileOverrides,[]) && target.ruleHash===digest([])

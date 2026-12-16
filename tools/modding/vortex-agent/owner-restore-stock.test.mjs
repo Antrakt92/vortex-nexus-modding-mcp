@@ -8,10 +8,7 @@ import {Script} from 'node:vm';
 import {reconstructPlainOwner,reviewRecordRoundtrip} from './owner-record-restore.mjs';
 import fs from 'node:fs';
 import {prepareRemovalRehearsal,previewOwnerRemoval} from './owner-removal-review.mjs';
-import {inventory,ownerFixture,rehearsalFixture} from './owner-restore-fixture.mjs';
-import {readCollectionReleaseState} from './collection-release-state.cjs';
-import {readModLifecycle} from './lifecycle-inspection.cjs';
-import {readModRecordFingerprints} from './mod-record-fingerprints.cjs';
+import {ownerSnapshot,ownerFixture,rehearsalFixture} from './owner-restore-fixture.mjs';
 
 // Execute stock function bodies. The event bus, filesystem, deployment and
 // Redux plumbing are modeled. No renderer, runtime profile or network is used.
@@ -138,20 +135,7 @@ function model(present=true,fault='',diskTest) {
     assert.deepEqual(rebuilt,original.persistent.mods[gameId][modId]);
     return new Promise(resolve=>h.onAddMod(api,gameId,rebuilt,resolve));
   }
-  function snapshot() {
-    // The fingerprint reader and the Redux objects share one realm in Vortex.
-    // Bring the VM-created maps into the reader's realm, retaining undefined fields.
-    const observed=structuredClone(state), reader={getState:()=>observed};
-    const selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId};
-    const projection=readCollectionReleaseState(reader,selectors,{gameId,profileId});
-    const stateSHA256=createHash('sha256').update(JSON.stringify(projection)).digest('hex');
-    const args={gameId,profileId,modIds:[modId]};
-    return {...inventory(observed),state:projection,stateSHA256,context:input.before.context,archive:input.archive,
-      deploymentManifestSHA256:input.before.deploymentManifestSHA256,
-      ...(record() && {fingerprints:readModRecordFingerprints(reader,selectors,args),
-        lifecycle:readModLifecycle(reader,selectors,{testModReference:()=>false},
-          {modIds:[modId],expectedStateSHA256:stateSHA256})})};
-  }
+  const snapshot=()=>ownerSnapshot(input,state);
   const compare=removed=>reviewRecordRoundtrip({input,selection,fingerprints,removed,restored:snapshot()});
   return {state,original,record,profile,modId,profileId,events,remove,restore,staged:()=>staged,
     snapshot,compare,input,disk,directory,

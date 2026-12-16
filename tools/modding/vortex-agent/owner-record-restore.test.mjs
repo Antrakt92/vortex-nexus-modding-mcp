@@ -9,8 +9,8 @@ import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const cli=(mode,x)=>reviewOwnerInput([mode,digest(x)],[Buffer.from(JSON.stringify(x))]);
-function snapshots(present=true) {
-  const {input,selection,fingerprints,native}=ownerFixture(present);
+function snapshots(present=true,edit) {
+  const {input,selection,fingerprints,native}=ownerFixture(present,edit);
   const {before,modId,archive}=input;
   const {context,deploymentManifestSHA256}=before;
   const {gameId,profileId}=context;
@@ -130,6 +130,39 @@ test('ordered inventories and exact download association are independent of sort
     assert.throws(()=>reviewRecordRoundtrip(x),/OWNER_RECORD_MARKER/);
     sample.marker.installedModId=x.input.modId;
   }
+});
+
+test('only the removal gap changes order and the comparison keeps each phase distinct',async()=>{
+  const packet=snapshots(true,(_owner,state)=>{
+    const mods=state.persistent.mods.cyberpunk2077;
+    mods.Third={...mods.Other,id:'Third'};
+  });
+  packet.reopened=structuredClone(packet.restored);
+  packet.removed.ownerOrder.reverse();
+  const result=await cli('record-reopen',packet);
+  assert.equal(result.status,'held');
+  assert.equal(result.removedOrderPreserved,false);
+  assert.equal(result.immediateOrderPreserved,true);
+  assert.equal(result.reopenedOrderPreserved,true);
+});
+
+test('fresh hydration must match independently and cannot hide an earlier ordering change',async()=>{
+  for(const phase of ['restored','reopened']) {
+    const packet=snapshots();
+    packet.reopened=structuredClone(packet.restored);
+    const ok=await cli('record-reopen',packet);
+    assert.equal(ok.status,'review_required');
+    assert.equal(ok.nativeRestorationVerified,false);
+    packet[phase].ownerOrder.reverse();
+    const result=await cli('record-reopen',packet);
+    assert.equal(result.status,'held');
+    assert.equal(result.immediateOrderPreserved,phase!=='restored');
+    assert.equal(result.reopenedOrderPreserved,phase!=='reopened');
+    assert.notEqual(result.observedOrderSHA256[2],result.observedOrderSHA256[3]);
+    packet[phase].marker.installedModId='other';
+    await assert.rejects(cli('record-reopen',packet),/OWNER_RECORD_MARKER/);
+  }
+  await assert.rejects(cli('record-reopen',snapshots()),/OWNER_REVIEW_FIELDS/);
 });
 
 test('a substring or malformed key list cannot stand in for an installed download marker',()=>{

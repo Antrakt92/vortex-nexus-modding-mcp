@@ -14,13 +14,18 @@ const gameId='cyberpunk2077',profileId='active',modId='Original 1.0',downloadId=
 const context={gameId,profileId,gamePath:'F:\\Game',stagingPath:'F:\\Mods',downloadPath:'D:\\Downloads',
   filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'2:4'}};
 test('ambiguous and damaged persistent keys cannot support restoration',()=>{
-  for(const id of [modId+'###other','Other#','Other##','Damaged\ufffd']) {
+  for(const id of [modId+'###other','Other#','Other##','toString','constructor','Damaged\ufffd']) {
     const input=fixture(({mods,other})=>{
       delete mods[gameId].Other;
       mods[gameId][id]={...other,id};
     });
     assert.throws(()=>previewOwnerRemoval(input),/PERSISTENCE_KEY/);
   }
+  for(const edit of [
+    ({profiles})=>{profiles.backup.modState['missing###flag']={enabled:false};},
+    ({profiles})=>{profiles['stale#']={...profiles.backup,id:'stale#'};},
+    ({files})=>{files['file###other']={...files[downloadId]};},
+  ]) assert.throws(()=>previewOwnerRemoval(fixture(edit)),/PERSISTENCE_KEY/);
   assert.ok(previewOwnerRemoval(fixture(({mods,other})=>{
     mods[gameId]['#pack 1']={...other,id:'#pack 1'};
   })));
