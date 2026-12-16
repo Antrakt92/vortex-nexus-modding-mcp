@@ -228,7 +228,7 @@
     },
     {
       "path": "docs/COLLECTION-RELEASES.md",
-      "sha256_lf": "55340c9a08938af37e2ca403c087199ca019a1de01e14c49a6cd79ea6fd7379f"
+      "sha256_lf": "995ceea9fe5e04b449c4d9c0e5d4827334e3f80c028fb2978f97d8b244c75fe6"
     },
     {
       "path": "docs/CONFIGURATION.md",
@@ -840,11 +840,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/collect-release-state.mjs",
-      "sha256_lf": "cc95dca95d2742a8056213efa08962bfd762fa23991b0047610c03462655c27a"
+      "sha256_lf": "045c2406b398f625b833a13c3979eb6a1250b096819d280a663674b7c776244b"
     },
     {
       "path": "tools/modding/vortex-agent/collect-release-state.test.mjs",
-      "sha256_lf": "88891aa174ba79650e9b92f302c6417f58d2695d805d666eb71073b3342422a7"
+      "sha256_lf": "86ae71e6684769d01287c0745563c47753b947c1f9a53c2aa4cb10a3bd7cc8f4"
     },
     {
       "path": "tools/modding/vortex-agent/collection-dialog-controller.cjs",

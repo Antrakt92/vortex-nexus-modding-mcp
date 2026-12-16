@@ -308,6 +308,23 @@ conflict scan and unrelated profile preservation. The resulting
 `RELEASE-NATIVE-CHAIN.json` is source evidence for the collection project's
 release gate, which still checks selected identities, patch postimages, gameplay
 and Nexus readback.
+The controller checks all five operation IDs on entry and after each action.
+Within one uninterrupted call the completed check supplies the next step.
+Each resumed call starts fresh. A new install plan records the number of steps
+that predate local control. From Start onward, version 2 intents bind the exact
+parameters and earlier successful receipts. A changed receipt or a missing
+managed completion intent stops progress. Preserve all original records for
+reconciliation. Manual evidence and older version 1 records cannot prove this
+extra binding. An independently verified Finish refusal can originate outside
+the controller. Preserve the separate Finish binding for managed attempts.
+The controller checks refused Start and Finish requests before recovery.
+
+During ordinary finalization the controller reads Stage and Start together,
+then Finish and Deploy together. The conflict receipt is read last. Validation
+keeps the original order and rejects uncertain or out-of-order receipts.
+Recovery chains retain sequential reads. For an offline synthetic timing run,
+set `VORTEX_RELEASE_TIMING=1` for `collect-release-state.test.mjs`.
+
 Repeating finalization with the exact same plan rechecks the native receipts
 and returns the existing file only if its bytes match. A different chain cannot
 overwrite that file.

@@ -228,6 +228,46 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   assert.equal(chain.before.sha256,before.sha256);
   assert.equal(chain.after.sha256,after.sha256);
   const saved = await fs.readFile(result.file);
+  // Simulate independent transport latency. Do not rely on clock timings for safety assertions.
+  const timed = process.env.VORTEX_RELEASE_TIMING === '1';
+  async function measure(failId) {
+    const ids = [];
+    let pending = 0, peak = 0;
+    async function read(name, params) {
+      const {requestId} = params;
+      if (requestId === requests.conflicts) assert.equal(pending,0);
+      ids.push(requestId);
+      peak = Math.max(peak, ++pending);
+      try {
+        if (failId === requestId) throw Error('RECEIPT_TRANSPORT_LOST');
+        if (timed) await new Promise(resolve => setTimeout(resolve,12));
+        else await new Promise(resolve => setImmediate(resolve));
+        return await call(name,params);
+      } finally { pending--; }
+    }
+    const start = performance.now();
+    const promise = finalizeReleaseCapture({before,after,requests,call:read});
+    if (failId) await assert.rejects(promise,/RECEIPT_TRANSPORT_LOST/);
+    else await promise;
+    assert.equal(pending,0);
+    return {elapsed:performance.now()-start,peak,ids};
+  }
+  if (timed) {
+    const times=[];
+    for (let i=0;i<12;i++) {
+      const row = await measure();
+      if (i>=2) times.push(row.elapsed);
+    }
+    times.sort((a,b)=>a-b);
+    t.diagnostic(JSON.stringify({medianMs:(times[4]+times[5])/2,times}));
+  }
+  const done=await measure();
+  assert.equal(done.peak,2);
+  assert.deepEqual(done.ids,Object.values(requests));
+  for (const id of [requests.stage,requests.start,requests.finish,requests.deploy]) {
+    const stopped=await measure(id);
+    assert.deepEqual(stopped.ids,Object.values(requests).slice(0,[requests.stage,requests.start].includes(id)?2:4));
+  }
   assert.deepEqual(await finalizeReleaseCapture({before,after,requests,call}), result);
   const differentAfter = await save('other-after.json',{...snapshot,atUTC:time(13)});
   await assert.rejects(finalizeReleaseCapture({before,after:differentAfter,requests,call}), /RECEIPT_CHANGED/);
@@ -239,7 +279,7 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   await assert.rejects(finalizeReleaseCapture({before,after:mismatchedAfter,requests,call}), /DISK_CONTEXT_DIFFERS/);
 });
 
-for (const mode of ['manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
+for (const mode of ['changed stage receipt','foreign start parameters','manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
   'unavailable deployment dialog queue','missing receipt','reviewed archive reuse','prior archive refusal',
   'same renderer start','staged start no-effect fallback','finish blockers','unresolved conflicts']) test(`release recovery with ${mode}`, async t => {
   const lostBeforeReceipt = mode === 'missing receipt';
@@ -260,7 +300,7 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
       count:mode === 'unresolved conflicts' ? 2 : 0,hasUnsolvedConflicts:mode === 'unresolved conflicts',
       manifestSHA256:proof.releaseBaseline.manifestSHA256}],
   };
-  const recorded = new Map(), writes = [];
+  const recorded = new Map(), writes = [], reads = [];
   const reuseReviewSHA256 = 'b'.repeat(64);
   const finishRecovery = {requestId:'finish-recovery-123',reuseReviewSHA256};
   const startFallback = {requestId:'start-fallback-123'};
@@ -299,7 +339,10 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     const empty = {protocol:'vortex-agent/1',attempt:null,completion:null,failure:null,interlock:null,receiptIssues:[],
       incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,terminalOperationVerified:false};
     const id = parameters.requestId;
-    if (name === 'reconcile_operation') return recorded.get(id) ?? empty;
+    if (name === 'reconcile_operation') {
+      reads.push(id);
+      return recorded.get(id) ?? empty;
+    }
     const step = Object.keys(entries).find(key => entries[key][0] === name);
     assert.ok(step);
     const expectedId = step === 'finish' && ['prior archive refusal','staged start no-effect fallback'].includes(mode) ? finishRecovery.requestId
@@ -323,6 +366,14 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     }
     if (step === 'stage' && lostBeforeReceipt) throw Error('connection lost');
     const at = new Date(Date.parse(atUTC) + writes.length * 100).toISOString();
+    if (step === 'start' && mode === 'changed stage receipt') {
+      // Same request and root, still schema-valid, but no longer the observed receipt.
+      const prior=recorded.get(requests.stage);
+      prior.completion.at=new Date(Date.parse(prior.completion.at)+1).toISOString();
+    }
+    if (step === 'start' && mode === 'foreign start parameters') {
+      parameters={...parameters,stageRequestId:requests.stage};
+    }
     if (step === 'start' && mode === 'staged start no-effect fallback' && id === requests.start) {
       assert.equal(parameters.stageRequestId,requests.stage);
       const {attempt} = completedReceipt(name,parameters,at,{});
@@ -336,10 +387,30 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
       ...completedReceipt(name,parameters,at,{...entries[step][1],
         ...(step === 'start' && parameters.stageRequestId ? {stageRequestId:parameters.stageRequestId} : {}),
         ...(step === 'finish' && parameters.reuseReviewSHA256 ? {reuseReviewSHA256:parameters.reuseReviewSHA256} : {})})});
+    if (mode === 'manual checkpoints') {
+      const row=recorded.get(id);
+      row.attempt.parameters=Object.fromEntries(Object.entries(row.attempt.parameters).reverse());
+    }
     if (step === 'stage') throw Error('connection lost');
   };
   const options = {before,requests,root,call};
   const first = await runReleaseInstallation(options);
+  const rounds = count => Array.from({length:count},()=>Object.values(requests)).flat();
+  if (mode === 'manual checkpoints') assert.deepEqual(reads,rounds(2));
+  if (mode === 'changed stage receipt' || mode === 'foreign start parameters') {
+    assert.equal(first.status,'restart_required');
+    const result=await runReleaseInstallation({...options,restartConfirmed:true});
+    assert.equal(result.status,'reconciliation_required');
+    assert.equal(result.replayAllowed,false);
+    await assert.rejects(runReleaseInstallation(options),/RELEASE_CAPTURE_INTENT_DIFFERS/);
+    await assert.rejects(inspectReleaseCapture(options),/RELEASE_CAPTURE_INTENT_DIFFERS/);
+    const intent=path.join(output,'RELEASE-INTENT-'+requests.start+'.json');
+    await fs.rename(intent,intent+'.retained');
+    await assert.rejects(runReleaseInstallation(options),/RELEASE_CAPTURE_INTENT_DIFFERS/);
+    await assert.rejects(inspectReleaseCapture(options),/RELEASE_CAPTURE_INTENT_DIFFERS/);
+    assert.deepEqual(writes,['stage','start']);
+    return;
+  }
   if (mode === 'finish blockers') {
     assert.equal(first.status,'restart_required');
     const resume = () => runReleaseInstallation({...options,restartConfirmed:true});
@@ -416,6 +487,36 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
     assert.equal(refused.startRefusal.originalRequestId,requests.start);
     assert.deepEqual(await runReleaseInstallation(options),refused);
     assert.deepEqual((await inspectReleaseCapture(options)).startRefusal,refused.startRefusal);
+    const stageReply=recorded.get(requests.stage);
+    const changed=structuredClone(stageReply);
+    changed.completion.payloadFilesVerified++;
+    recorded.set(requests.stage,changed);
+    await assert.rejects(runReleaseInstallation({...options,startFallback,restartConfirmed:true}),/INTENT_DIFFERS/);
+    await assert.rejects(inspectReleaseCapture(options),/INTENT_DIFFERS/);
+    const originalIntent=path.join(output,'RELEASE-INTENT-'+requests.start+'.json');
+    await fs.rename(originalIntent,originalIntent+'.retained');
+    await assert.rejects(runReleaseInstallation({...options,startFallback,restartConfirmed:true}),/INTENT_DIFFERS/);
+    await fs.rename(originalIntent+'.retained',originalIntent);
+    assert.deepEqual(writes,['stage','start']);
+    recorded.set(requests.stage,stageReply);
+    const planFile=path.join(output,'RELEASE-INSTALL-PLAN.json');
+    const original=await fs.readFile(planFile);
+    const stageIntent=path.join(output,'RELEASE-INTENT-'+requests.stage+'.json');
+    for (const file of [planFile,stageIntent,originalIntent]) await fs.rename(file,file+'.held');
+    const resumeManual=()=>runReleaseInstallation({...options,startFallback,restartConfirmed:true});
+    await assert.rejects(resumeManual,/INTENT_DIFFERS/);
+    await fs.writeFile(originalIntent,JSON.stringify({schema:'collection-release-install-intent/1',
+      before,root,step:'start',requestId:requests.start,stageRequestId:requests.stage}));
+    await assert.rejects(resumeManual,/INTENT_DIFFERS/);
+    await assert.rejects(fs.stat(planFile),{code:'ENOENT'});
+    assert.deepEqual(writes,['stage','start']);
+    await fs.rename(originalIntent,originalIntent+'.legacy');
+    for (const file of [planFile,stageIntent,originalIntent]) await fs.rename(file+'.held',file);
+    const different=JSON.parse(original);
+    different.root.modId='other-root';
+    await fs.writeFile(planFile,JSON.stringify(different));
+    await assert.rejects(inspectReleaseCapture(options),/RECEIPT_CHANGED/);
+    await fs.writeFile(planFile,original);
     const beforeFallback = await runReleaseInstallation({...options,startFallback});
     assert.equal(beforeFallback.status,'restart_required');
     assert.equal(beforeFallback.next.requestId,startFallback.requestId);
@@ -491,7 +592,9 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
       const old = {protocol:'vortex-agent/1',attempt,failure,completion:null,interlock:null,receiptIssues:[],
         incompleteCompletionObserved:false,adapterTerminalReceiptObserved:true,terminalOperationVerified:false};
       const originalIntent = path.join(output,`RELEASE-INTENT-${requests.finish}.json`);
-      await fs.writeFile(originalIntent,'retained original intent', {flag:'wx'});
+      const legacyIntent=JSON.stringify({schema:'collection-release-install-intent/1',before,root,
+        requestId:requests.finish,step:'finish'});
+      await fs.writeFile(originalIntent,legacyIntent, {flag:'wx'});
       const recoveryIntent = path.join(output,`RELEASE-INTENT-${finishRecovery.requestId}.json`);
       for (const unsafe of [
         {...old,adapterTerminalReceiptObserved:false},
@@ -510,7 +613,7 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
       privateReview.postprocessVerified = true;
       assert.equal((await runReleaseInstallation({...options,finishRecovery})).status,'deployment_receipt_ready');
       assert.deepEqual(writes,['stage','start','finish','deploy']);
-      assert.equal(await fs.readFile(originalIntent,'utf8'),'retained original intent');
+      assert.equal(await fs.readFile(originalIntent,'utf8'),legacyIntent);
       assert.equal((await inspectReleaseCapture({...options,finishRecovery})).finishRecovery.originalRequestId,requests.finish);
       const report = JSON.parse(await fs.readFile(path.join(output,'RELEASE-FINISH-RECOVERY.json'),'utf8'));
       assert.equal(report.originalFailureSHA256,sha(JSON.stringify(failure)));
@@ -538,6 +641,19 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
         next:{step:'deploy',requestId:requests.deploy},replayAllowed:false});
       assert.deepEqual(writes,['stage','start','finish']);
       await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.deploy}.json`)),{code:'ENOENT'});
+      const file=path.join(output,'RELEASE-INTENT-'+requests.finish+'.json');
+      const original=recorded.get(requests.finish);
+      const changed=structuredClone(original);
+      changed.attempt.parameters.reuseReviewSHA256=changed.completion.reuseReviewSHA256=reuseReviewSHA256;
+      recorded.set(requests.finish,changed);
+      await assert.rejects(runReleaseInstallation(options),/INTENT_DIFFERS/);
+      await fs.rename(file,file+'.retained');
+      await assert.rejects(runReleaseInstallation(options),/INTENT_DIFFERS/);
+      recorded.delete(requests.finish);
+      assert.equal((await runReleaseInstallation(options)).status,'reconciliation_required');
+      assert.deepEqual(writes,['stage','start','finish']);
+      recorded.set(requests.finish,original);
+      await fs.rename(file+'.retained',file);
       deployDialog = null;
     }
     if (mode === 'unavailable deployment dialog queue') {
@@ -553,8 +669,12 @@ for (const mode of ['manual checkpoints','automatic checkpoints','empty managed 
       await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.deploy}.json`)),{code:'ENOENT'});
       deployDialog = null;
     }
+    reads.length=0;
     assert.equal((await runReleaseInstallation(options)).status,'deployment_receipt_ready');
+    if (mode === 'manual checkpoints') assert.deepEqual(reads,rounds(3));
+    reads.length=0;
     assert.equal((await runReleaseInstallation(options)).next.step,'conflicts');
+    assert.deepEqual(reads,rounds(1));
     assert.deepEqual(writes,['stage','start','finish','deploy']);
     const snapshot = JSON.parse(await fs.readFile(before.path,'utf8'));
     async function save(name,value) {
