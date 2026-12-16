@@ -523,18 +523,21 @@ test('preflight joins the second page and rejects partial legacy catalogs and ca
   async function check(mode) {
     let count=0;
     return preflightCollectionWorkflow({workflowId,workspace:f.workspace,call:async(name,args)=>{
-      if(name==='health')return mode==='legacy'||(++count===2&&mode==='drift')?f.health:{...f.health,inventoryPageVersion:1};
+      if(name==='health')return mode==='legacy'||(++count===2&&mode==='drift')?f.health:{...f.health,inventoryPageVersion:1,
+        ...(mode==='large'||(mode==='shrink'&&count===1)?{inventoryMaxPageSize:2000}:{})};
       if(name==='read_mod_lifecycle')return {gameId:f.context.gameId,profileId:f.context.profileId,effectsAllowed:false,
         mods:[{id:f.approval.oldModId,incomingRequires:[],profiles:[]}]};
       if(name==='list_downloads')return Array.from({length:500},(_,i)=>({id:String(i)}));
       assert.equal(name,'read_inventory_page');
       const {gameId,offset,kind}=args;
-      const rows=Array.from({length:Math.min(500,501-offset)},(_,i)=>({id:'archive'+(i+offset),state:'finished',
-        identityVerified:true,identityAmbiguous:false,gameId,nexusModId:12,nexusFileId:offset?34:99}));
-      return {gameId,offset,kind,total:501,rows,generationSHA256:'a'.repeat(64)};
+      assert.equal(args.pageSize,['large','shrink'].includes(mode)?2000:undefined);
+      const rows=Array.from({length:Math.min(args.pageSize??500,501-offset)},(_,i)=>({id:'archive'+(i+offset),state:'finished',
+        identityVerified:true,identityAmbiguous:false,gameId,nexusModId:12,nexusFileId:offset+i===500?34:99}));
+      return {...args,total:501,rows,generationSHA256:'a'.repeat(64)};
     }});
   }
-  assert.equal((await check('stable')).files[0].candidates[0].downloadId,'archive500');
+  for(const mode of ['stable','large'])assert.equal((await check(mode)).files[0].candidates[0].downloadId,'archive500');
+  await assert.rejects(check('shrink'),/CONTEXT_DIFFERS/);
   await assert.rejects(check('drift'),/CONTEXT_DIFFERS/);
   await assert.rejects(check('legacy'),/INVENTORY_LIMIT_REACHED/);
 });

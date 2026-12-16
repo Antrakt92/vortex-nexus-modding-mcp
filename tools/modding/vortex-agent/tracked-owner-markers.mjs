@@ -88,7 +88,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
   const h=await read('health',{});
   assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
     'TRACKED_MARKER_CONTEXT_CHANGED');
-  return h.inventoryPageVersion;
+  return {version:h.inventoryPageVersion,maximum:h.inventoryMaxPageSize};
  };
  const pageVersion=await health();
  const inventory=structuredClone(await snapshot()),raw=inventory.raw;
@@ -102,10 +102,10 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
    'TRACKED_MARKER_INVENTORY_CHANGED');
  // Keep the legacy standalone reader independent of the paged client modules.
  // Once paging is advertised, a failed page must never trigger a prefix read.
- const list=pageVersion===1
-   ? await (await import('./session.mjs')).readInventoryPages(read,gameId,'list_downloads')
+ const list=pageVersion.version===1
+   ? await (await import('./session.mjs')).readInventoryPages(read,gameId,'list_downloads',pageVersion.maximum)
    : await read('list_downloads',{gameId,limit:500});
- assert(Array.isArray(list) && list.length<=(pageVersion===1 ? 10000 : 500) && new Set(list.map(x=>x.id)).size===list.length);
+ assert(Array.isArray(list) && list.length<=(pageVersion.version===1 ? 10000 : 500) && new Set(list.map(x=>x.id)).size===list.length);
  const states=new Map(raw.downloads.map(d=>[d.id,d.state]));
  assert(list.every(x=>states.has(x.id) && states.get(x.id)===x.state));
  const files=rows.map(row=>{
@@ -136,7 +136,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  await groupedReviewReads(rows,(row,index)=>prepareTrackedOriginal(read,context,row,requests[index]),
    async verify=>{await verify();});
  assert(same(await snapshot(),inventory),'TRACKED_MARKER_STATE_CHANGED');
- assert.equal(await health(),pageVersion,'TRACKED_MARKER_CONTEXT_CHANGED');
+ assert.deepEqual(await health(),pageVersion,'TRACKED_MARKER_CONTEXT_CHANGED');
  return {status:'ok',observationComplete:true,errors:[],gameId,context,files,
    inventorySHA256:digest(JSON.stringify(inventory)),inventoryCount:ids.length,
    source:'release-state+reconcile_operation+tracked-original+installed-markers'};
@@ -156,21 +156,22 @@ export async function readTrackedOwnerProgress(read,{plan,before,after}) {
     const h=await read('health',{});
     assert(h.inventoryPageVersion===1 && Object.keys(context).every(k=>same(h[k],context[k])),
       'TRACKED_READBACK_PROGRESS_CONTEXT');
+    return h.inventoryMaxPageSize;
   };
   const snapshot=async()=>{
     const state=await read('read_collection_release_state',{gameId,profileId});
     assert(digest(JSON.stringify(state))===after.stateSHA256,'TRACKED_READBACK_PROGRESS_CHANGED');
   };
-  await health();
+  const maximum=await health();
   await snapshot();
   let generationSHA256,total;
   const visible=await readInventoryPages(async(tool,args)=>{
     const page=structuredClone(await read(tool,args));
     if(args.offset===0)({generationSHA256,total}=page);
     return page;
-  },gameId,'list_downloads');
+  },gameId,'list_downloads',maximum);
   await snapshot();
-  await health();
+  assert.equal(await health(),maximum,'TRACKED_READBACK_PROGRESS_CONTEXT');
   // The host cursor hashes pre-redaction names. Bind the exact private
   // operational projection separately, without retaining display names.
   const rows=visible.map(({id,state,gameId,nexusModId,nexusFileId,size,identityVerified,identityAmbiguous,installedModId})=>

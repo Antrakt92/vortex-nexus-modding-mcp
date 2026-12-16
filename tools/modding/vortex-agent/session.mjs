@@ -118,17 +118,22 @@ export async function inspectDownloadSession({call = createToolCaller(), gameId}
 }
 
 const PAGE_SIZE = 500, MAX_INVENTORY = 10000;
-export async function readInventoryPages(call, gameId, kind) {
+export async function readInventoryPages(call, gameId, kind, maximum) {
+  let expanded=maximum===2000;
   insist(kind === 'list_mods' || kind === 'list_downloads', 'INVALID_INVENTORY_KIND');
   const rows = [], ids = new Set();
   let total, generationSHA256, bytes = 2;
   do {
     const offset = rows.length;
-    const page = await call('read_inventory_page', {gameId, kind, offset, ...(offset ? {generationSHA256} : {})});
+    const page = await call('read_inventory_page', {gameId, kind, offset,
+      ...(expanded ? {pageSize:2000} : {}), ...(offset ? {generationSHA256} : {})});
+    insist(object(page) && (expanded ? [PAGE_SIZE,2000].includes(page.pageSize) : !Object.hasOwn(page,'pageSize')),
+      'INVALID_INVENTORY_RESPONSE');
+    expanded=page.pageSize===2000;
     insist(object(page) && page.gameId === gameId && page.kind === kind && page.offset === offset
       && Number.isSafeInteger(page.total) && page.total >= 0 && page.total <= MAX_INVENTORY
       && typeof page.generationSHA256 === 'string' && /^[a-f0-9]{64}$/.test(page.generationSHA256)
-      && Array.isArray(page.rows) && page.rows.length === Math.min(PAGE_SIZE, page.total - offset),
+      && Array.isArray(page.rows) && page.rows.length === Math.min(expanded?2000:PAGE_SIZE, page.total - offset),
       'INVALID_INVENTORY_RESPONSE');
     if (!offset) ({total, generationSHA256} = page);
     insist(total === page.total && generationSHA256 === page.generationSHA256, 'INVENTORY_GENERATION_CHANGED');
@@ -180,7 +185,7 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
   const game = {gameId: results.health.gameId};
   const reads = await readPool(names.map(name => async () => {
     const inventory = inventoryTools.includes(name);
-    if (inventory && paged) return readInventoryPages(call, game.gameId, name);
+    if (inventory && paged) return readInventoryPages(call, game.gameId, name, results.health.inventoryMaxPageSize);
     const value = await call(name, inventory ? {...game, limit: inventoryLimit} : {});
     if (name === 'read_collection_health') {
       insist(validCollectionHealth(value), 'INVALID_COLLECTION_HEALTH_RESPONSE');
@@ -199,6 +204,7 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
   try {
     const after = await call('health', {});
     insist(after?.protocol === PROTOCOL && after.inventoryPageVersion === results.health.inventoryPageVersion
+      && after.inventoryMaxPageSize === results.health.inventoryMaxPageSize
       && same(CONTEXT_KEYS.map(key => after[key]), CONTEXT_KEYS.map(key => results.health[key])), 'INSPECTION_CONTEXT_DRIFT');
   } catch (error) { errors.push({tool: 'health', code: errorCode(error)}); }
   const snapshot = {status: errors.length ? 'partial' : 'ok', snapshotAtomic: false, inventoryLimit, results, errors};

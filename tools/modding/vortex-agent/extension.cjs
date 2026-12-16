@@ -256,7 +256,18 @@ function register(server, api, options = {}) {
       if (['read_collection_release_state','read_private_collection_install_specs'].includes(name)
         && JSON.stringify(result) !== JSON.stringify(response))
         throw Error('COLLECTION_RELEASE_STATE_NOT_CURATED');
-      return { content: [{ type: 'text', text: JSON.stringify(result) }], ...(writes ? { structuredContent: result } : {}) };
+      let text=JSON.stringify(result);
+      if(name==='read_inventory_page'){
+        // The MCP envelope encodes text a second time. Measure curated rows,
+        // never the private unredacted input. No new read or cursor reset.
+        const limit=8*1024*1024-16384;
+        if(Buffer.byteLength(JSON.stringify(text))>limit){
+          if(result.pageSize!==2000)throw Error('INSPECTION_RESPONSE_TOO_LARGE');
+          text=JSON.stringify({...result,pageSize:500,rows:result.rows.slice(0,500)});
+          if(Buffer.byteLength(JSON.stringify(text))>limit)throw Error('INSPECTION_RESPONSE_TOO_LARGE');
+        }
+      }
+      return { content: [{ type: 'text', text }], ...(writes ? { structuredContent: result } : {}) };
     }
     catch (error) { return { isError: true, content: [{ type: 'text', text: JSON.stringify({
       error: publicErrorCode(error, api, credentials), action: 'Re-read health/context, inspect external receipts and Vortex UI/log privately. Never blindly retry a mutation.',
@@ -267,13 +278,13 @@ function register(server, api, options = {}) {
   });
   add('health', {}, () => {
     const version = api.getState()?.app?.appVersion;
-    return {...operations.health(), inventoryPageVersion:1,
+    return {...operations.health(), inventoryPageVersion:1, inventoryMaxPageSize:2000,
       rendererAppVersion:typeof version === 'string' && /^\d{1,4}(?:\.\d{1,6}){2,3}$/.test(version) ? version : null};
   }, false, 'rendererAppVersion reports the running renderer state. targetVortexVersion is a legacy compatibility pin. installSupported describes the disabled install_download route. Use read_local_install_readiness for local ZIPs and read_native_preflight for host evidence.');
   add('read_inventory_page', {gameId:id, kind:z.enum(['list_mods','list_downloads']),
-    offset:z.number().int().min(0).max(9999), generationSHA256:pins.sha256.optional()},
+    offset:z.number().int().min(0).max(9999), generationSHA256:pins.sha256.optional(), pageSize:z.literal(2000).optional()},
     a => inventoryPage(api,selectors,util,a,catalog), false,
-    'Read up to 500 rows. Start at offset 0, then pass the same generationSHA256 at each multiple of 500 until total is reached. Discard the whole list on drift.');
+    'Default 500 rows. For pageSize 2000, switch to default for all remaining pages if the response reports 500. Start at 0, advance by returned rows and keep generationSHA256. Discard the whole list on drift.');
   add('read_local_install_readiness', {}, async () => {
     const proof = await admitLocalInstallHost();
     return { localArchiveInstallSupported: true, sourceAdmissionVerified: true, hostVersion: proof.hostVersion,

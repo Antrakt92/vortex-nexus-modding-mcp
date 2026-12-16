@@ -30,10 +30,14 @@ This reads health, mods, downloads, dialogs and external changes. At most four
 reads overlap. Health is checked again afterward to detect context changes.
 A failed read, changed context or size limit produces `partial` and exit code 1.
 Older adapters still report partial at 500 entries. A matching adapter advertises
-`health.inventoryPageVersion === 1`. Its `read_inventory_page` returns up to 500
-rows at a time for either `list_mods` or `list_downloads`. Start at offset zero,
-then provide the original generationSHA256 at successive offsets of 500 until
-the reported total is reached. The bridge checks the total, ordered projection
+`health.inventoryPageVersion === 1`. Its `read_inventory_page` defaults to 500
+rows for either `list_mods` or `list_downloads`. Only send `pageSize: 2000`
+when health also advertises `inventoryMaxPageSize: 2000`. Otherwise omit
+the parameter. Start at offset zero and advance by the number of returned
+rows, keeping the original generationSHA256 until the reported total is
+reached. A large page may return `pageSize: 500` to fit the encoded reply.
+Continue at the next offset without the parameter. Never restart on drift
+or treat an error as a smaller page. The bridge checks the total, ordered projection
 digest and unique IDs. It discards the affected inventory on drift. Each list
 is limited to 10,000 rows and the combined MCP reply has an 8 MiB budget.
 A redirect is its own download state. Inspect the result before taking action.

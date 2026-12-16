@@ -430,6 +430,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     state.app.appVersion='2.12.0';
     const versioned=await read('health');
     assert.equal(versioned.rendererAppVersion,'2.12.0');
+    assert.equal(versioned.inventoryMaxPageSize,2000);
     assert.equal(versioned.installSupported,false);
     assert.equal(versioned.targetVortexVersion,'2.7.2.0');
     assert.match(list.tools.find(tool=>tool.name==='health').description,/read_local_install_readiness/);
@@ -444,6 +445,11 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       const first = await read('read_inventory_page',request);
       assert.equal(first.total,605);
       assert.equal(first.rows.length,500);
+      assert(!Object.hasOwn(first,'pageSize'));
+      const expanded=await read('read_inventory_page',{...request,pageSize:2000});
+      assert.equal(expanded.generationSHA256,first.generationSHA256);
+      assert.equal(expanded.pageSize,2000);
+      assert.equal(expanded.rows.length,605);
       const next = {...request,offset:500,generationSHA256:first.generationSHA256};
       const secondPage = await read('read_inventory_page',next);
       assert.equal(secondPage.rows.length,105);
@@ -455,6 +461,34 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       const joined = await handle({jsonrpc:'2.0',id:'large',method:'tools/call',
         params:{name:'inspect_session',arguments:{}}});
       assert.equal(joined.result.structuredContent.results.list_downloads.length,605);
+      for(const total of [500,501,2000,2001,10000]){
+        state.persistent.downloads.files=Object.fromEntries(Array.from({length:total},(_,i)=>
+          ['item'+i,{...originalFiles.d,startTime:i}]));
+        const large=await read('read_inventory_page',{...request,pageSize:2000});
+        assert.equal(large.total,total);
+        assert.equal(large.rows.length,Math.min(2000,total));
+        if(total>2000){
+          const cursor={...request,pageSize:2000,offset:2000,generationSHA256:large.generationSHA256};
+          const page=await read('read_inventory_page',cursor);
+          assert.equal(page.rows.length,Math.min(2000,total-2000));
+          state.persistent.downloads.files.item0.size++;
+          const drift=await call('tools/call',{name:'read_inventory_page',arguments:cursor});
+          assert.equal(drift.isError,true);
+          assert.match(drift.content[0].text,/INVENTORY_GENERATION_CHANGED/);
+        }
+      }
+      const longName='"'.repeat(1100);
+      state.persistent.downloads.files=Object.fromEntries(Array.from({length:2001},(_,i)=>
+        ['item'+i,{...originalFiles.d,startTime:i,localPath:longName}]));
+      const small=await read('read_inventory_page',{...request,pageSize:2000});
+      assert.equal(small.pageSize,500);
+      assert.equal(small.rows.length,500);
+      const continuation=await read('read_inventory_page',{...request,offset:500,generationSHA256:small.generationSHA256});
+      assert.equal(continuation.rows[0].id,'item1500');
+      for(const row of Object.values(state.persistent.downloads.files))row.localPath='"'.repeat(4300);
+      const oversized=await call('tools/call',{name:'read_inventory_page',arguments:request});
+      assert.equal(oversized.isError,true);
+      assert.equal(JSON.parse(oversized.content[0].text).error,'INSPECTION_RESPONSE_TOO_LARGE');
       assert.equal(joined.result.structuredContent.status,'ok');
     } finally {state.persistent.downloads.files=originalFiles;}
     const profile = state.persistent.profiles.p;

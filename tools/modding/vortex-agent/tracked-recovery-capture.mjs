@@ -54,14 +54,19 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   const health=async()=>{
     const h=await read('health',{});
     check(h.inventoryPageVersion===1 && Object.keys(context).every(k=>same(h[k],context[k])),'CONTEXT');
+    return h.inventoryMaxPageSize;
   };
-  await health();
+  const maximum=await health();
   const state=structuredClone(await read('read_collection_release_state',{gameId,profileId}));
   const manifest=path.join(plan.game,'vortex.deployment.json');
   const observed=await observeOrdinary(manifest,16*1024*1024);
   check(observed.sha256===plan.deploymentManifestSHA256,'MANIFEST');
   const after={context,state,stateSHA256:hash(state),deploymentManifestSHA256:observed.sha256};
-  const {packet}=await readTrackedOwnerProgress(read,{plan,before,after});
+  const {packet}=await readTrackedOwnerProgress(async(tool,args)=>{
+    const value=await read(tool,args);
+    if(tool==='health')check(value.inventoryMaxPageSize===maximum,'CONTEXT');
+    return value;
+  },{plan,before,after});
   const proofs=await groupedReviewReads(plan.rows,async(row,index)=>{
     let phase='SELECTION';
     const originalRead=async(tool,args)=>{
@@ -83,7 +88,7 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet);
   check(disk.ledgerSHA256===initial.report.ledgerSHA256,'LEDGER_CHANGED');
   check(hash(await read('read_collection_release_state',{gameId,profileId}))===after.stateSHA256,'STATE_CHANGED');
-  await health();
+  check(await health()===maximum,'CONTEXT');
   for(const [name,prior,limit] of [[manifest,observed,16*1024*1024],[baseline,source,maxBytes]]){
     const current=await observeOrdinary(name,limit);
     check(prior.sha256===current.sha256 && prior.generation===current.generation,'FILE_CHANGED');

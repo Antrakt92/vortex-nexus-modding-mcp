@@ -471,9 +471,10 @@ async function conflicts(api, selectors, args) {
 }
 // Hash the full bounded view, including off-page rows. Do not retain account
 // data or a mutable Redux reference across requests.
-function inventoryPage(api, selectors, util, {gameId, kind, offset, generationSHA256}, catalog) {
+function inventoryPage(api, selectors, util, {gameId, kind, offset, generationSHA256, pageSize}, catalog) {
   insist(['list_mods','list_downloads'].includes(kind) && Number.isSafeInteger(offset)
-    && offset >= 0 && offset < 10000 && offset % 500 === 0
+    && offset >= 0 && offset < 10000 && (pageSize===undefined || pageSize===2000)
+    && offset % (pageSize ?? 500) === 0
     && (offset === 0 ? generationSHA256 === undefined : /^[0-9a-f]{64}$/.test(generationSHA256)),
     'INVENTORY_CURSOR_INVALID');
   const state = api.getState(), snapshot = {getState: () => state};
@@ -496,6 +497,7 @@ function inventoryPage(api, selectors, util, {gameId, kind, offset, generationSH
   insist(offset === 0 || offset < total, 'INVENTORY_CURSOR_INVALID');
   const hash = createHash('sha256').update(JSON.stringify([kind, gameId, selectors.activeProfile(state)?.id, rows])).digest('hex');
   insist(offset === 0 || generationSHA256 === hash, 'INVENTORY_GENERATION_CHANGED');
-  return {gameId, kind, offset, total, generationSHA256:hash, rows:rows.slice(offset,offset+500)};
+  return {gameId, kind, offset, total, generationSHA256:hash, ...(pageSize?{pageSize}:{}),
+    rows:rows.slice(offset,offset+(pageSize ?? 500))};
 }
 module.exports = { inventoryPage, dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall };

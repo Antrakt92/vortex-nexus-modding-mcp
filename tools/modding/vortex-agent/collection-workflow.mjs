@@ -207,12 +207,13 @@ async function observeLifecycle(call,context,oldIds) {
 
 export async function preflightCollectionWorkflow({workflowId, workspace = defaultWorkspace(), call = createToolCaller()}) {
   const workflow = openWorkflow(workflowId,workspace), {plan,verify} = workflow;
-  const {context,paged} = await readContextWithCapabilities(workflow,call);
+  const {context,pageVersion,maximum} = await readContextWithCapabilities(workflow,call);
   const review = workflowReview(workspace,plan);
+  const paged=pageVersion===1;
   const inventoryLimit = paged ? 10000 : 500;
   // A read of installed patch owners is independent of the download pages.
   // Drain both on rejection before returning control to the caller.
-  const downloads = async () => paged ? readInventoryPages(call,context.gameId,'list_downloads')
+  const downloads = async () => paged ? readInventoryPages(call,context.gameId,'list_downloads',maximum)
     : call('list_downloads',{gameId:context.gameId,limit:500});
   const patchState = async () => review.patches.length
     ? call('read_collection_release_state',{gameId:context.gameId,profileId:context.profileId}) : null;
@@ -263,7 +264,8 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
   }
   const lifecycle = await observeLifecycle(call,context,oldIds);
   const latest = await call('health');
-  need(latest?.protocol === 'vortex-agent/1' && (latest.inventoryPageVersion === 1) === paged
+  need(latest?.protocol === 'vortex-agent/1' && latest.inventoryPageVersion===pageVersion
+    && latest.inventoryMaxPageSize===maximum
     && same(canonical(scopeFrom(latest)),canonical(context)),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
   verify();
   return {workflowId,status:'preflight',gameId:context.gameId,profileId:context.profileId,files,
@@ -432,7 +434,7 @@ async function readContextWithCapabilities(workflow,call,checkDeployment = false
   const context = scopeFrom(baseline.context);
   const current = await call('health');
   need(current?.protocol === 'vortex-agent/1' && compare(scopeFrom(current),context),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
-  return {context, paged:current.inventoryPageVersion === 1};
+  return {context, pageVersion:current.inventoryPageVersion, maximum:current.inventoryMaxPageSize};
 }
 
 export async function collectionWorkflowStatus({workflowId, continuationId, workspace = defaultWorkspace(),

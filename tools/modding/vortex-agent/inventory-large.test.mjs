@@ -91,3 +91,94 @@ test('page reads reject malformed status even with a valid ID and generation',as
   assert.equal(snapshot.results.list_downloads,undefined);
   assert.equal(snapshot.results.list_mods,undefined);
 });
+
+test('larger inventory pages require explicit support and preserve the original generation',async()=>{
+  for(const total of [0,500,501,2000,2001,10000]){
+    const calls=[];
+    const call=async(name,args)=>{
+      if(name==='health')return {...health,inventoryMaxPageSize:2000};
+      assert.equal(name,'read_inventory_page');
+      assert.equal(args.pageSize,2000);
+      assert.equal(args.generationSHA256,args.offset?generationSHA256:undefined);
+      calls.push(args.offset);
+      return {...args,total,generationSHA256,rows:Array.from({length:Math.min(2000,total-args.offset)},
+        (_,i)=>({id:'i'+(args.offset+i),state:'finished'}))};
+    };
+    const result=await inspectDownloadSession({call,gameId});
+    assert.equal(result.status,'ok');
+    assert.equal(result.results.list_downloads.length,total);
+    assert.deepEqual(calls,Array.from({length:Math.max(1,Math.ceil(total/2000))},(_,i)=>2000*i));
+  }
+});
+
+test('smaller encoded page stays pinned and invalid page sizes or capability drift never restart a read',async()=>{
+  for(const fault of ['none','generation','size','short','missing','capability']){
+    let reads=0;
+    const offsets=[];
+    const call=async(name,args)=>{
+      if(name==='health')return {...health,inventoryMaxPageSize:++reads===2 && fault==='capability'?undefined:2000};
+      offsets.push(args.offset);
+      assert.equal(args.pageSize,args.offset>2000?undefined:2000);
+      const n=args.offset===0?2000:500;
+      const page={...args,total:3000,generationSHA256,rows:Array.from({length:n},(_,i)=>({id:'i'+(args.offset+i),state:'finished'}))};
+      if(args.offset===2000){
+        page.pageSize=500;
+        if(fault==='size')page.pageSize=750;
+        if(fault==='missing')delete page.pageSize;
+        if(fault==='generation')page.generationSHA256='b'.repeat(64);
+        if(fault==='short')page.rows.pop();
+      }
+      return page;
+    };
+    const result=await inspectDownloadSession({call,gameId});
+    assert.equal(result.status,fault==='none'?'ok':'partial');
+    if(fault==='none')assert.equal(result.results.list_downloads.length,3000);
+    else if(fault==='capability')assert.equal(result.errors[0].code,'INSPECTION_CONTEXT_DRIFT');
+    else assert.equal(result.results.list_downloads,undefined);
+    assert.deepEqual(offsets,['none','capability'].includes(fault)?[0,2000,2500]:[0,2000]);
+  }
+});
+
+// Time the actual projection, generation, redaction and local JSON roundtrip.
+// No HTTP or live Vortex. Correctness gates on equality and calls, not timing.
+test('large catalogs have identical ordered projections with fewer full passes',async t=>{
+  const {inventoryPage}=await import('./inspection.cjs');
+  const {safe}=await import('./serialization.cjs');
+  const profile={id:'active',gameId,modState:{}};
+  const selectors={knownGames:()=>[{id:gameId}],activeProfile:()=>profile};
+  const util={renderModName:mod=>mod.id};
+  const measure=process.env.VORTEX_INVENTORY_BENCHMARK==='1';
+  for(const n of [605,10000]){
+    const files={},mods={};
+    for(let i=0;i<n;i++){
+      const id='item-'+i;
+      files[id]={game:[gameId],state:'finished',size:i+1,startTime:i,modInfo:{nexus:{ids:{modId:i+1,fileId:i+2}}}};
+      mods[id]={id,state:'installed',attributes:{version:'1.0'},type:''};
+    }
+    const state={persistent:{downloads:{files},mods:{[gameId]:mods}}};
+    const api={getState:()=>state};
+    for(const kind of ['list_downloads','list_mods']){
+      const times={500:[],2000:[]};
+      for(let j=0;j<(measure?10:1);j++){
+        let expected;
+        for(const size of j%2?[2000,500]:[500,2000]){
+          let calls=0;
+          const begin=performance.now();
+          const rows=await readInventoryPages(async(name,args)=>{
+            calls++;
+            const page=safe(inventoryPage(api,selectors,util,args),api,name);
+            const text=JSON.stringify(page);
+            assert.ok(Buffer.byteLength(JSON.stringify(text))<8*1024*1024-16384);
+            return JSON.parse(text);
+          },gameId,kind,size===500?undefined:size);
+          if(j>=2)times[size].push(performance.now()-begin);
+          assert.equal(calls,Math.ceil(n/size));
+          assert.equal(rows.length,n);
+          if(expected)assert.deepEqual(rows,expected);
+          expected=rows;
+        }
+      }
+      if(measure)t.diagnostic(JSON.stringify({kind,n,times}));
+    }
+  }
+});

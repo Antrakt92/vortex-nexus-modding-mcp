@@ -435,6 +435,21 @@ async function interruptedFixture() {
   return {input,native,observation,run,calls};
 }
 
+test('large recovery page preserves the redacted projection and rejects capability loss',async()=>{
+  const legacy=await interruptedFixture(),large=await interruptedFixture();
+  const baseline=await legacy.run();
+  const result=await large.run((tool,value)=>{
+    if(tool==='health')value.inventoryMaxPageSize=2000;
+    if(tool==='read_inventory_page')assert.equal(value.pageSize,2000);
+  });
+  assert.deepEqual(result,baseline);
+  assert.equal(large.calls.filter(tool=>tool==='read_inventory_page').length,1);
+  let initial=true;
+  await assert.rejects(large.run((tool,value)=>{
+    if(tool==='health' && initial){value.inventoryMaxPageSize=2000;initial=false;}
+  }),/TRACKED_READBACK_PROGRESS_CONTEXT/);
+});
+
 test('later reads cannot retroactively change the page captured for recovery',async()=>{
   const {run}=await interruptedFixture();
   let selected;
@@ -765,6 +780,14 @@ test('recovery joins original receipts, paged Vortex state and NTFS without repl
     assert.equal(report.settlementAllowed,false);
     assert.equal(calls.filter(x=>x==='read_inventory_page').length,2);
     assert.equal(packet.inventoryPageSet.total,595);
+    for(const maximum of [undefined,2000]){
+      let healthReads=0;
+      await assert.rejects(captureBatchRecovery(async(name,args)=>{
+        const value=await read(name,args);
+        if(name==='health')value.inventoryMaxPageSize=[1,4].includes(++healthReads)?maximum:(maximum?undefined:2000);
+        return value;
+      },args),/CONTEXT/);
+    }
     assert.ok(!JSON.stringify(report).includes('Fixture Owner'));
     await assert.rejects(captureBatchRecovery(read,{...args,requestIds:[...requestIds].reverse()}),/REQUESTS/);
     const s=plan.rows[0].selection;
