@@ -465,6 +465,38 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   plan. Confirm exclusive access, current receipts for both IDs, disk contents
   and conflict checks independently before any action. A missing reply or an
   uncertain intent must be reconciled separately.
+- `interrupted-check` binds that proposed one-step restoration to actual
+  receipts and unchanged deployment files. Its input has four fields.
+  Use the entire `interrupted` input as `forward` and the paired-tree proof
+  captured before disable as `priorProof` (see `pre-switch` above). From a
+  trusted Windows controller with an authenticated read client, call
+  `await captureInterruptedReceipts(read,forward)` from
+  [owner-deployed-rollback.mjs](../tools/modding/vortex-agent/owner-deployed-rollback.mjs).
+  The helper reads the local manifest in the verified game context, brackets
+  reconciliation with health and release state, and reads lifecycle in the
+  original order. Compare its `snapshot` with `forward.after`. Retain its
+  `receipts` object intact, including timestamps and the request IDs attached
+  at capture time. Empty reconciliation responses alone contain no request ID.
+  The original disable must be complete, the new-version enable and the
+  proposed restore IDs unused. Then collect `stoppedProof` with fresh source,
+  disk and paired trees in the same format as `priorProof`. Disk observations
+  must begin after the corresponding operation and cover the unchanged prior
+  deployment even though both versions are now disabled in Vortex.
+
+  Keep the original result. It proposes a flag change only. Verify exclusive
+  access, process and activity guards, conflict status, deployment automation
+  and a fresh plan preflight separately. An uncertain restore attempt needs
+  reconciliation under its own ID. Do not retry the forward plan.
+- `interrupted-restored` checks an already completed restoration without
+  Deploy. Supply the entire `interrupted-check` input as `check`, its exact
+  result as `proposal`, and repeat the same SDK capture with `check.forward`.
+  Use the new `snapshot` as `restored` and the new `receipts` as `receipts`.
+  Then collect `restoredProof` as above. The original disable receipt must be
+  unchanged, but its current flags now show the old versions enabled again.
+  The forward enable must remain unused. The restore must have a separate
+  verified completion. `evidence_matched` covers the supplied observations
+  only. It cannot certify unprojected profile fields, concurrent changes
+  outside those reads or the current live state. Refresh conflicts separately.
 - `conflicts` takes the rollback inputs plus an unfiltered `list_file_conflicts`
   result in `scan` from the same exclusive window before Deploy. Check overlapping
   providers by index in the private scan. The response lacks scope, filter and

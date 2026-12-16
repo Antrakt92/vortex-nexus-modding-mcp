@@ -35,7 +35,7 @@ function fixture(count=2, edit=()=>{}, interrupted=false) {
     return {state, stateSHA256:digest(state), context:structuredClone(context), deploymentManifestSHA256:digest('manifest'),
       lifecycle:lifecycle.readModLifecycle(api, selectors, util, {modIds,expectedStateSHA256:digest(state)})};
   }
-  edit({mods, files, modState, automation, pairs, modIds, profiles});
+  edit({mods, files, modState, automation, pairs, modIds, profiles, native});
   const before = snapshot();
   for (const {priorId,nextId} of pairs) {
     modState[priorId].enabled = false;
@@ -565,6 +565,128 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
       enabledFlags:modIds?.map(modId=>({modId,installed:true,requested:enabled,enabled,requestedFlagObserved:true}))??[],
       deployment:modIds?null:{needToDeploy:false,diskDeploymentVerified:false}};
   });
+  // Cancel after disable, then restore the old flag without touching hardlinks.
+  {
+    const {captureInterruptedReceipts}=await import('./owner-deployed-rollback.mjs');
+    const {before,pairs,requestPrefix}=x;
+    const after=fixture(1,addExternal,true).after;
+    Object.assign(after,{context:c,deploymentManifestSHA256:before.deploymentManifestSHA256});
+    const forward={before,pairs,requestPrefix,after,reviewed:x.reviewed};
+    const [first,second]=forward.reviewed.plan.steps;
+    const recapture=label=>{
+      const {manifestText}=x.priorProof;
+      const manifestSHA256=hash(manifestText);
+      const sourceText=JSON.stringify({schema:'read-capture-disk-input/1',health:c,manifestSHA256,
+        observedAtUTC:new Date().toISOString(),preferenceCandidates:[setting]});
+      const input=path.join(root,label+'.json');
+      fs.writeFileSync(input,sourceText,{flag:'wx'});
+      const result=captureDiskBaseline({input,inputSHA256:hash(sourceText),output:path.join(root,label),apply:true});
+      return {manifestText,sourceText,disk:JSON.parse(fs.readFileSync(result.file)),trees:captureOwnerTrees(c,dirs,manifestSHA256)};
+    };
+    const pause=()=>new Promise(resolve=>setTimeout(resolve,10));
+    const priorProof=recapture('original');
+    await pause();
+    const {createOperations,safe}=await import('./guard.cjs');
+    const {runPlan,inspectPlan}=await import('./session.mjs');
+    const {createPlanJournal}=await import('./plan-journal.mjs');
+    const journal=createPlanJournal({root:path.join(root,'plans')});
+    const controller=new AbortController();
+    let state;
+    fixture(1,z=>{addExternal(z);state=z.native;},true);
+    state.settings.gameMode={discovered:{[gameId]:{path:c.gamePath}}};
+    const flags=state.persistent.profiles[profileId].modState;
+    flags['Old 0'].enabled=true;
+    const api={getState:()=>state};
+    const selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId,
+      installPathForGame:()=>c.stagingPath,downloadPathForGame:()=>c.downloadPath};
+    const changes=[];
+    const ops=createOperations({getState:()=>state},{setModsEnabled:async(api,id,mods,enabled)=>{
+      assert.equal(id,profileId);
+      assert.deepEqual(mods,['Old 0']);
+      changes.push(enabled);
+      flags['Old 0'].enabled=enabled;
+      if(!enabled)controller.abort();
+    }},selectors,{receipts:path.join(root,'receipts'),stopped:()=>{}});
+    const calls=[];
+    const rawRead=async(name,args)=>{
+      if(name==='health')return {...c,protocol:'vortex-agent/1'};
+      if(name==='read_collection_release_state')return release.readCollectionReleaseState(api,selectors,args);
+      if(name==='read_mod_lifecycle')return lifecycle.readModLifecycle(api,selectors,
+        {testModReference:(mod,ref)=>mod.id===ref.id},args);
+      assert.equal(name,'reconcile_operation');
+      calls.push(args.requestId);
+      return ops.reconcile_operation(args);
+    };
+    const read=async(name,args)=>JSON.parse(JSON.stringify(safe(await rawRead(name,args),api,name)));
+    const call=(name,args)=>name==='set_mods_enabled'?ops.set_mods_enabled(args):read(name,args);
+    forward.completion=await runPlan(forward.reviewed.plan,{apply:true,journal,call,signal:controller.signal});
+    forward.history=await inspectPlan(forward.reviewed.planId,{journal,call});
+    assert.deepEqual(changes,[false]);
+    const restore=previewInterruptedUpdate(forward);
+    calls.length=0;
+    const {snapshot,receipts}=await captureInterruptedReceipts(read,forward);
+    assert.deepEqual(snapshot,after);
+    assert.deepEqual(calls,[first.requestId,second.requestId,restore.plan.steps[0].requestId]);
+    await pause();
+    const stoppedProof=recapture('stopped');
+    const check={forward,priorProof,stoppedProof,receipts};
+    const review=(mode,input)=>reviewOwnerInput([mode,digest(input)],[Buffer.from(JSON.stringify(input))]);
+    const proposal=await review('interrupted-check',check);
+    assert.deepEqual(proposal.plan,restore.plan);
+    assert.equal(proposal.retryAllowed,false);
+    for(const mutate of [
+      y=>y.receipts.rows[1].response.attempt=receipts.rows[0].response.attempt,
+      y=>y.receipts.rows[2].response.interlock={},
+      y=>y.receipts.rows.reverse(),
+      y=>y.receipts.rows[0].response.enabledFlags[0].enabled=true,
+      y=>y.stoppedProof=y.priorProof,
+      y=>y.stoppedProof.disk.settings[0].sha256=digest('other'),
+      y=>y.stoppedProof.trees.owners[1].files[0].sha256=digest('other'),
+      y=>y.forward.history.journalState='running',
+    ]){
+      const changed=structuredClone(check);
+      mutate(changed);
+      await assert.rejects(review('interrupted-check',changed),/OWNER_/);
+    }
+    await pause();
+    const completion=await runPlan(proposal.plan,{apply:true,journal,call});
+    assert.equal(completion.status,'completed');
+    assert.deepEqual(changes,[false,true]);
+    assert.deepEqual(flags,before.state.raw.profiles.find(p=>p.id===profileId).modState);
+    const {snapshot:restoredNow,receipts:finalReceipts}=await captureInterruptedReceipts(read,forward);
+    await pause();
+    const restoredProof=recapture('returned');
+    const final={check,proposal,restored:restoredNow,restoredProof,receipts:finalReceipts};
+    const dev=state.persistent.profiles.dev.modState['Old 0'];
+    await assert.rejects(captureInterruptedReceipts(async(name,args)=>{
+      if(name==='reconcile_operation')dev.enabled=false;
+      return read(name,args);
+    },forward),/OWNER_DEPLOY_STATE/);
+    const drifted=await captureInterruptedReceipts(read,forward);
+    await assert.rejects(review('interrupted-restored',{...final,receipts:drifted.receipts}),/OWNER_DEPLOY_CAPTURE/);
+    dev.enabled=true;
+    await assert.rejects(captureInterruptedReceipts(async(name,args)=>{
+      if(name==='health')return {...c,protocol:'vortex-agent/1',profileId:'other'};
+      return read(name,args);
+    },forward),/OWNER_DEPLOY_CONTEXT/);
+    assert.equal((await review('interrupted-restored',final)).status,'evidence_matched');
+    for(const mutate of [
+      y=>y.proposal.plan.steps[0].modIds=['Other'],
+      y=>y.receipts.rows[0].response.enabledFlags[0].requestedFlagObserved=true,
+      y=>y.receipts.rows[1].response.incompleteCompletionObserved=true,
+      y=>y.receipts.rows[2].response.failure={},
+      y=>y.receipts.stateSHA256=digest('other'),
+      y=>y.receipts.lifecycleSHA256=digest('other'),
+      y=>y.receipts.observedAtUTC=y.check.receipts.observedAtUTC,
+      y=>y.restored=y.check.forward.after,
+      y=>y.restoredProof.disk.records[0].sha256=digest('other'),
+      y=>y.restoredProof=y.check.stoppedProof,
+    ]){
+      const changed=structuredClone(final);
+      mutate(changed);
+      await assert.rejects(review('interrupted-restored',changed),/OWNER_/);
+    }
+  }
   x.receipts=makeReceipts(x.reviewed.plan,x.requestPrefix);
   fs.unlinkSync(game);
   x.currentProof=capture(1);

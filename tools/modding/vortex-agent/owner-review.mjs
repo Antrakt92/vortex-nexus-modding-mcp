@@ -6,7 +6,7 @@ import {previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from '
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
 import {previewOwnerConflicts,previewSwitchConflicts,prepareSwitchSelection} from './owner-conflict-review.mjs';
-import {previewDeployedRollback,verifyOwnerRestoration} from './owner-deployed-rollback.mjs';
+import {previewDeployedRollback,verifyOwnerRestoration,reviewInterruptedDisk,verifyInterruptedRestoration} from './owner-deployed-rollback.mjs';
 import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
 import {reviewRecordInput,reviewRecordRoundtrip,reviewRecordReopen} from './owner-record-restore.mjs';
@@ -22,6 +22,8 @@ const modes = new Map([
   ['removal',['before','modId','archive']],
   ['update',['before','pairs','requestPrefix']],
   ['interrupted',['before','pairs','requestPrefix','reviewed','completion','history','after']],
+  ['interrupted-check',['forward','priorProof','stoppedProof','receipts']],
+  ['interrupted-restored',['check','proposal','restored','restoredProof','receipts']],
   ['switch-selection',['before','pairs','requestPrefix']],
   ['pre-switch',['before','pairs','requestPrefix','proof']],
   ['conflicts',['before','pairs','requestPrefix','reviewed','completion','after','scan']],
@@ -55,6 +57,8 @@ export async function reviewOwnerInput(argv,stream) {
   if (mode==='removal') return previewOwnerRemoval(input);
   if (mode==='update') return previewOwnerUpdate(input);
   if (mode==='interrupted') return previewInterruptedUpdate(input);
+  if (mode==='interrupted-check') return reviewInterruptedDisk(input);
+  if (mode==='interrupted-restored') return verifyInterruptedRestoration(input);
   if (mode==='switch-selection') return prepareSwitchSelection(input);
   if (mode==='pre-switch') return previewSwitchConflicts(input);
   if (mode==='conflicts') return previewOwnerConflicts(input);

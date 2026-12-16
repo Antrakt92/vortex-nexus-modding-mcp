@@ -230,3 +230,12 @@ export function previewInterruptedUpdate({before, pairs, requestPrefix, reviewed
     stateSHA256:after.stateSHA256,lifecycleSHA256:digest(after.lifecycle),
     deploymentManifestSHA256:after.deploymentManifestSHA256};
 }
+
+// Validate the reverse transition by replaying the disable in memory.
+// Only the active profile record digest may differ from the original state.
+export function verifyInterruptedSelection(after,restored,pairs) {
+  need(same(after.context,restored.context)
+    && after.deploymentManifestSHA256===restored.deploymentManifestSHA256,'DRIFT');
+  inspect(restored,pairs);
+  verifyDelta(restored,after,pairs,false);
+}

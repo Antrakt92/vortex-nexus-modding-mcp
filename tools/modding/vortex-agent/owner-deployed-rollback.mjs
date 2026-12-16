@@ -6,7 +6,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import schema from './receipts.cjs';
 import {planQueue} from './plan-contract.mjs';
 import {ownerKey,safeComponent} from './owner-context.mjs';
-import {previewOwnerRollback,verifyRestoredSelection} from './owner-update-plan.mjs';
+import {previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection} from './owner-update-plan.mjs';
 import {reviewedDiskSource,LIMITS} from './capture-disk-baseline.mjs';
 import {parseStrictJSON} from './strict-json.cjs';
 
@@ -213,7 +213,7 @@ export function checkSwitchInventory(before,proof,pairs) {
   return {rows,rollback};
 }
 
-function terminal(response,item,last) {
+function terminal(response,item,last,currentEnabled=item.args.enabled) {
   const {attempt,completion}=response;
   need(response.protocol==='vortex-agent/1' && response.terminalOperationVerified===true
     && response.adapterTerminalReceiptObserved===true && response.incompleteCompletionObserved===false
@@ -224,8 +224,8 @@ function terminal(response,item,last) {
     need(response.deployment?.needToDeploy===false && response.deployment.diskDeploymentVerified===false,'PENDING');
   } else {
     const {enabled,modIds}=item.args;
-    need(same(response.enabledFlags,modIds.map(modId=>({modId,enabled,installed:true,requested:enabled,
-      requestedFlagObserved:true}))),'FLAGS');
+    need(same(response.enabledFlags,modIds.map(modId=>({modId,enabled:currentEnabled,installed:true,requested:enabled,
+      requestedFlagObserved:currentEnabled===enabled}))),'FLAGS');
   }
   return clock(completion.at);
 }
@@ -270,4 +270,104 @@ export function verifyOwnerRestoration({forward,proposal,restored,restoredProof,
   return {status:'evidence_matched',planId:inverse.planId,stateSHA256:restored.stateSHA256,
     manifestSHA256:restored.deploymentManifestSHA256,proofSHA256:hash(JSON.stringify({restoredProof,receipts})),
     nativeEffects:false,currentDiskVerified:false,conflictRefreshRequired:true};
+}
+
+// A stopped journal does not prove that the second request ID is unused.
+// Empty reconciliation replies have no ID, so bind each at the read boundary.
+export async function captureInterruptedReceipts(read,forward) {
+  const input=structuredClone(forward);
+  const inverse=previewInterruptedUpdate(input);
+  const {context,steps}=input.reviewed.plan;
+  async function checkContext() {
+    const health=await read('health',{});
+    need(health?.protocol==='vortex-agent/1' && Object.keys(context).every(k=>same(health[k],context[k])),'CONTEXT');
+  }
+  const observedAtUTC=new Date().toISOString();
+  await checkContext();
+  const {gameId,profileId}=context;
+  const {observeOrdinary}=await import('./tracked-owner-close-readiness.mjs');
+  const manifest=()=>observeOrdinary(win32.join(context.gamePath,'vortex.deployment.json'),32*1024*1024);
+  const initial=await manifest();
+  need(initial.sha256===input.before.deploymentManifestSHA256,'MANIFEST');
+  const state=structuredClone(await read('read_collection_release_state',{gameId,profileId}));
+  const stateSHA256=hash(JSON.stringify(state));
+  const modIds=input.before.lifecycle.mods.map(m=>m.id);
+  const lifecycle=structuredClone(await read('read_mod_lifecycle',{gameId,modIds,expectedStateSHA256:stateSHA256}));
+  const lifecycleSHA256=hash(JSON.stringify(lifecycle));
+  const receipts=[];
+  for(const {requestId} of [...steps,...inverse.plan.steps]){
+    receipts.push({requestId,response:structuredClone(await read('reconcile_operation',{requestId}))});
+  }
+  need(hash(JSON.stringify(await read('read_collection_release_state',{gameId,profileId})))===stateSHA256,'STATE');
+  await checkContext();
+  const final=await manifest();
+  need(initial.sha256===final.sha256 && initial.generation===final.generation,'MANIFEST');
+  const snapshot={context,state,stateSHA256,lifecycle,deploymentManifestSHA256:final.sha256};
+  const atUTC=new Date().toISOString();
+  return {snapshot,receipts:{observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts}};
+}
+
+function interruptionEvidence(forward,inverse,capture,snapshot,proof) {
+  const {observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts}=capture;
+  need(stateSHA256===snapshot.stateSHA256 && lifecycleSHA256===hash(JSON.stringify(snapshot.lifecycle))
+    && clock(observedAtUTC)<=clock(atUTC) && clock(atUTC)<=clock(proof.disk.observedAtUTC),'CAPTURE');
+  const queue=[...planQueue(forward.reviewed.plan),...planQueue(inverse.plan)];
+  need(Array.isArray(receipts) && receipts.length===3 && queue.every(({args},i)=>
+    receipts[i]?.requestId===args.requestId),'RECEIPTS');
+  return queue;
+}
+
+function unused(reply) {
+  need(reply?.protocol==='vortex-agent/1' && reply.attempt===null && reply.completion===null
+    && reply.failure===null && reply.interlock===null && reply.interlockCleared===false
+    && same(reply.receiptIssues,[]) && reply.incompleteCompletionObserved===false
+    && reply.adapterTerminalReceiptObserved===false && reply.terminalOperationVerified===false
+    && same(reply.enabledFlags,[]) && same(reply.download,[]) && reply.deployment===null,'UNUSED');
+}
+
+function unchangedDeployment(before,pairs,prior,current,receipt,item) {
+  // With no deployment, hardlinks still describe the original enabled state.
+  // Compare full generations, including link counts and change timestamps.
+  need(same(packet(before,prior,pairs),packet(before,current,pairs))
+    && same(prior.disk.records,current.disk.records) && same(prior.trees.owners,current.trees.owners)
+    && same(prior.manifestText,current.manifestText),'DISK_DRIFT');
+  const end=Math.max(clock(prior.disk.atUTC),clock(prior.trees.atUTC));
+  const finished=terminal(receipt,item,end);
+  for(const proof of [prior,current]){
+    const start=clock(proof.disk.observedAtUTC);
+    need(clock(proof.disk.atUTC)>=start && clock(proof.trees.atUTC)>=start,'CHRONOLOGY');
+  }
+  need(clock(current.disk.observedAtUTC)>finished,'CHRONOLOGY');
+}
+
+export function reviewInterruptedDisk({forward,priorProof,stoppedProof,receipts}) {
+  const inverse=previewInterruptedUpdate(forward);
+  const [first]=interruptionEvidence(forward,inverse,receipts,forward.after,stoppedProof);
+  need(clock(receipts.rows[0].response.completion?.at)<=clock(receipts.observedAtUTC),'CHRONOLOGY');
+  unused(receipts.rows[1].response);
+  unused(receipts.rows[2].response);
+  unchangedDeployment(forward.before,forward.pairs,priorProof,stoppedProof,receipts.rows[0].response,first);
+  return {...inverse,originalPlanId:forward.reviewed.planId,proofSHA256:hash(JSON.stringify({
+    forward,priorProof,stoppedProof,receipts})),retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,
+    conflictRefreshRequired:true,deploymentAuthorized:false};
+}
+
+export function verifyInterruptedRestoration({check,proposal,restored,restoredProof,receipts}) {
+  const inverse=reviewInterruptedDisk(check);
+  const {forward}=check;
+  need(same(inverse,proposal),'PROPOSAL');
+  const [first,,restore]=interruptionEvidence(forward,inverse,receipts,restored,restoredProof);
+  need(clock(receipts.rows[2].response.completion?.at)<=clock(receipts.observedAtUTC),'CHRONOLOGY');
+  verifyInterruptedSelection(forward.after,restored,forward.pairs);
+  unused(receipts.rows[1].response);
+  // Reconciliation reports current flags even for the older disable receipt.
+  const prior=check.receipts.rows[0].response;
+  const disabled=receipts.rows[0].response;
+  need(same(disabled.attempt,prior.attempt) && same(disabled.completion,prior.completion),'RECEIPT');
+  terminal(disabled,first,0,true);
+  unchangedDeployment(forward.before,forward.pairs,check.stoppedProof,restoredProof,receipts.rows[2].response,restore);
+  return {status:'evidence_matched',planId:inverse.planId,stateSHA256:restored.stateSHA256,
+    manifestSHA256:restored.deploymentManifestSHA256,
+    proofSHA256:hash(JSON.stringify({proposal,restored,restoredProof,receipts})),
+    nativeEffects:false,retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,conflictRefreshRequired:true};
 }
