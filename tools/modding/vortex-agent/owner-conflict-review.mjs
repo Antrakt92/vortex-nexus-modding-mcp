@@ -2,7 +2,9 @@ import {createHash} from 'node:crypto';
 import {ownerKey, safeComponent} from './owner-context.mjs';
 import {win32} from 'node:path';
 import {reviewDestinations} from './owner-destinations.mjs';
-import {checkSwitchInventory} from './owner-deployed-rollback.mjs';
+import {isDeepStrictEqual as same} from 'node:util';
+import {captureSwitchTrees} from './capture-disk-baseline.mjs';
+import {checkSwitchInventory,switchOwners} from './owner-deployed-rollback.mjs';
 import {previewOwnerUpdate,previewOwnerRollback} from './owner-update-plan.mjs';
 
 const need = (condition,code) => {if (!condition) throw Error('OWNER_CONFLICT_' + code);};
@@ -46,6 +48,38 @@ function orderReview(enabled) {
   if (order.cycleDetected) reasons.push('ORDER_CYCLE');
   if (order.unresolved) reasons.push('UNRESOLVED_ORDER');
   return {order,reasons};
+}
+
+// Offline preparation. Keep the names in the private review, never in the
+// shareable conflict summary. A selection does not authorize file reads.
+export function prepareSwitchSelection({before,pairs,requestPrefix}) {
+  const {planId,lifecycleSHA256}=previewOwnerUpdate({before,pairs,requestPrefix});
+  const directories=switchOwners(before,pairs).map(mod=>mod.installationPath);
+  const selection={schema:'owner-switch-selection/1',planId,lifecycleSHA256,context:structuredClone(before.context),
+    stateSHA256:before.stateSHA256,manifestSHA256:before.deploymentManifestSHA256,directories};
+  return {status:'review_required',selection,selectionSHA256:digest(selection),nativeEffects:false};
+}
+
+// Trusted local controller only. Use independently reviewed inputs for every
+// disk read. No stdin entry point, runtime resolution or managed writes.
+export function captureSwitchReview(input,{context,directories,selectionSHA256,diskSHA256,runtime}) {
+  const {before,pairs,requestPrefix,disk,sourceText,manifestText}=input;
+  const expected=prepareSwitchSelection({before,pairs,requestPrefix});
+  need(expected.selectionSHA256===selectionSHA256 && same(context,expected.selection.context)
+    && same(directories,expected.selection.directories),'SELECTION');
+  const pin=expected.selection.manifestSHA256;
+  const sha=text=>typeof text==='string' && createHash('sha256').update(text).digest('hex');
+  need(same(disk?.health,context) && digest(disk)===diskSHA256
+    && disk.manifestSHA256===pin && sha(manifestText)===pin
+    && typeof sourceText==='string' && sha(sourceText)===disk.sourceProofSHA256,'LEDGER');
+  const trees=captureSwitchTrees(context,directories,pin,runtime);
+  const proof={disk,sourceText,manifestText,trees};
+  const packet={before,pairs,requestPrefix,proof};
+  const review=previewSwitchConflicts(packet);
+  const priorProof=structuredClone({...proof,trees:{...trees,owners:trees.owners.slice(0,2*pairs.length)}});
+  delete priorProof.trees.destinationProbe;
+  need(digest(priorProof)===review.rollbackProofSHA256,'ROLLBACK');
+  return {packet,review,priorProof};
 }
 
 // Predict overlaps before changing flags. Never reuse this as a native

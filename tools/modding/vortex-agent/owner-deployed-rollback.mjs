@@ -132,6 +132,29 @@ function packet(view,proof,pairs) {
   return {stable,external,settings:disk.settings,discovery:disk.preferenceDiscovery};
 }
 
+// Caller has validated the full state and pair identities with previewOwnerUpdate.
+export function switchOwners(before,pairs) {
+  const mods=before.state.raw.mods;
+  const selected=new Set(pairs.flatMap(p=>[p.priorId,p.nextId]));
+  const byId=new Map(mods.map(m=>[m.id,m]));
+  const ordered=Array.from(selected,id=>byId.get(id)).concat(mods.filter(m=>m.enabled && !selected.has(m.id)));
+  need(ordered.length-pairs.length<=500,'OWNERS');
+  const providers=new Map(), refreshing=new Set();
+  for(const mod of mods) {
+    const key=ownerKey(mod.installationPath);
+    providers.set(key,providers.has(key)?null:mod);
+    // Stock refreshMods strips any one character followed by installing.
+    const normalized=mod.installationPath.replace(/.installing$/i,'');
+    if(normalized!==mod.installationPath) refreshing.add(ownerKey(normalized));
+  }
+  for(const mod of ordered) {
+    const key=ownerKey(mod.installationPath);
+    need(mod.state==='installed' && providers.get(key)===mod
+      && !/.installing$/i.test(mod.installationPath) && !refreshing.has(key),'TREE');
+  }
+  return ordered;
+}
+
 // The first trees are the exact rollback pairs, followed by every other
 // enabled owner in release inventory order. Check the deployed ledger too:
 // a staged losing file is not necessarily a current deployment winner.
@@ -143,7 +166,7 @@ export function checkSwitchInventory(before,proof,pairs) {
   delete rollback.trees.destinationProbe;
   const {external}=packet(before,rollback,pairs);
   need(clock(disk.atUTC)>=clock(disk.observedAtUTC) && clock(trees.atUTC)>=clock(disk.observedAtUTC),'CHRONOLOGY');
-  const mods=before.state.raw.mods, seen=new Set(Object.values(before.context.filesystemIds));
+  const seen=new Set(Object.values(before.context.filesystemIds));
   const settings=new Map();
   for(const entry of disk.preferenceDiscovery.excludedLogLinks) {
     need(!seen.has(entry.nodeId),'ALIAS');
@@ -153,22 +176,13 @@ export function checkSwitchInventory(before,proof,pairs) {
     need(!seen.has(entry.nodeId) && !settings.has(entry.nodeId),'ALIAS');
     settings.set(entry.nodeId,entry);
   }
-  const selected=new Set(pairs.flatMap(p=>[p.priorId,p.nextId]));
-  const others=mods.filter(m=>m.enabled && !selected.has(m.id));
-  const providers=new Map();
-  for(const mod of mods) {
-    const key=ownerKey(mod.installationPath);
-    providers.set(key,providers.has(key)?null:mod);
-  }
-  need(others.length+count===trees.owners.length && others.length+pairs.length<=500,'OWNERS');
+  const ordered=switchOwners(before,pairs);
+  need(ordered.length===trees.owners.length,'OWNERS');
   let entries=0,total=0;
   const rows=[];
-  const byId=new Map(mods.map(m=>[m.id,m]));
-  const ids=[...selected,...others.map(m=>m.id)];
   for(const [index,tree] of trees.owners.entries()) {
-    const mod=byId.get(ids[index]);
-    need(mod.state==='installed' && mod.installationPath===tree.directory
-      && providers.get(ownerKey(tree.directory))===mod && !/.installing$/i.test(tree.directory)
+    const mod=ordered[index];
+    need(mod.installationPath===tree.directory
       && identity(tree.nodeId) && !seen.has(tree.nodeId) && !settings.has(tree.nodeId)
       && Array.isArray(tree.files) && tree.files.length,'TREE');
     seen.add(tree.nodeId);

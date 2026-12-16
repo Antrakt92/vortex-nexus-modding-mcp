@@ -5,7 +5,7 @@ import {parseStrictJSON} from './strict-json.cjs';
 import {previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from './owner-update-plan.mjs';
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
-import {previewOwnerConflicts,previewSwitchConflicts} from './owner-conflict-review.mjs';
+import {previewOwnerConflicts,previewSwitchConflicts,prepareSwitchSelection} from './owner-conflict-review.mjs';
 import {previewDeployedRollback,verifyOwnerRestoration} from './owner-deployed-rollback.mjs';
 import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
@@ -20,6 +20,7 @@ const modes = new Map([
   ['removal',['before','modId','archive']],
   ['update',['before','pairs','requestPrefix']],
   ['interrupted',['before','pairs','requestPrefix','reviewed','completion','history','after']],
+  ['switch-selection',['before','pairs','requestPrefix']],
   ['pre-switch',['before','pairs','requestPrefix','proof']],
   ['conflicts',['before','pairs','requestPrefix','reviewed','completion','after','scan']],
   ['restored',['forward','proposal','restored','restoredProof','receipts']],
@@ -51,6 +52,7 @@ export async function reviewOwnerInput(argv,stream) {
   if (mode==='removal') return previewOwnerRemoval(input);
   if (mode==='update') return previewOwnerUpdate(input);
   if (mode==='interrupted') return previewInterruptedUpdate(input);
+  if (mode==='switch-selection') return prepareSwitchSelection(input);
   if (mode==='pre-switch') return previewSwitchConflicts(input);
   if (mode==='conflicts') return previewOwnerConflicts(input);
   if (mode==='restored') return verifyOwnerRestoration(input);

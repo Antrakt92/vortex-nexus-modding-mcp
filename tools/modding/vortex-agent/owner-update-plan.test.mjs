@@ -428,6 +428,39 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
   assert.equal(scan.flagsAuthorized,false);
   assert.equal(scan.deploymentAuthorized,false);
   assert.equal(scan.projectedOwners,2);
+  const {captureSwitchReview}=await import('./owner-conflict-review.mjs');
+  const base={before:x.before,pairs:x.pairs,requestPrefix:x.requestPrefix};
+  const select=arg=>reviewOwnerInput(['switch-selection',digest(arg)],[Buffer.from(JSON.stringify(arg))]);
+  const {selection,selectionSHA256}=await select(base);
+  assert.deepEqual(selection.directories,[...dirs,'Shared']);
+  assert.equal(selectionSHA256,digest(selection));
+  assert.equal(selection.lifecycleSHA256,digest(base.before.lifecycle));
+  await assert.rejects(select({...base,runtime:{}}),/REVIEW_FIELDS/);
+  const control={context:c,directories:[...dirs,'Shared'],selectionSHA256,diskSHA256:digest(proof.disk)};
+  const captureInput={...base,sourceText:proof.sourceText,manifestText:proof.manifestText,disk:proof.disk};
+  for(const override of [{directories:[...dirs]}, {directories:[...dirs].reverse().concat('Shared')},
+    {context:{...c,profileId:'changed'}}, {selectionSHA256:digest('other')}])
+    assert.throws(()=>captureSwitchReview(captureInput,{...control,...override}),/CONFLICT_SELECTION/);
+  assert.throws(()=>captureSwitchReview({...captureInput,requestPrefix:'request-02'},control),/CONFLICT_SELECTION/);
+  assert.throws(()=>captureSwitchReview({...captureInput,sourceText:'{}'},control),/CONFLICT_LEDGER/);
+  assert.throws(()=>captureSwitchReview({...captureInput,manifestText:'{}'},control),/CONFLICT_LEDGER/);
+  assert.throws(()=>captureSwitchReview(captureInput,{...control,diskSHA256:undefined}),/CONFLICT_LEDGER/);
+  const altered={...proof.disk,atUTC:'2025-01-01T00:00:00Z'};
+  assert.throws(()=>captureSwitchReview({...captureInput,disk:altered},control),/CONFLICT_LEDGER/);
+  const captured=captureSwitchReview(captureInput,control);
+  assert.deepEqual(captured.review,previewSwitchConflicts(captured.packet));
+  assert.equal(captured.review.status,'review_required');
+  assert.equal(digest(captured.priorProof),captured.review.rollbackProofSHA256);
+  assert.equal(captured.priorProof.trees.owners.length,2);
+  assert.notEqual(captured.priorProof.trees.owners[0],captured.packet.proof.trees.owners[0]);
+  const stale=fixture(1,input=>{
+    addExternal(input);
+    input.mods.shadow={id:'shadow',state:'installed',type:'',installationPath:'Shared.installing'};
+  }).before;
+  stale.context=c;
+  stale.deploymentManifestSHA256=pin;
+  await assert.rejects(select({...base,before:stale}),/OWNER_DEPLOY_TREE/);
+  assert.throws(()=>previewSwitchConflicts({...packet,before:stale}),/OWNER_DEPLOY_TREE/);
   assert.equal(scan.projectedPaths,2);
   assert.equal(scan.rollbackProofSHA256,digest({...proof,trees:{...proof.trees,owners:proof.trees.owners.slice(0,2)}}));
   assert.deepEqual(await reviewOwnerInput(['pre-switch',digest(packet)],[Buffer.from(JSON.stringify(packet))]),scan);
@@ -460,6 +493,11 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
   const python=JSON.parse(execFileSync('python',['-I','-S','-B','-c','import json,sys; print(json.dumps(sys.executable))'],
     {encoding:'utf8',windowsHide:true}));
   const runtime={python,pythonSHA256:hash(fs.readFileSync(python))};
+  const blocked=captureSwitchReview(captureInput,{...control,runtime});
+  assert.deepEqual(blocked.review.reasons,['UNMANAGED_DESTINATION']);
+  assert.ok(blocked.packet.proof.trees.destinationProbe);
+  assert.ok(!Object.hasOwn(blocked.priorProof.trees,'destinationProbe'));
+  assert.equal(digest(blocked.priorProof),blocked.review.rollbackProofSHA256);
   const held=inspectDestination(runtime);
   assert.deepEqual(held.reasons,['UNMANAGED_DESTINATION']);
   assert.deepEqual(held.destinations.occupied,[{index:0,depth:1,kind:'file'}]);

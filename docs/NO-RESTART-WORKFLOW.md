@@ -372,6 +372,35 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   separate flag operations and no deployment. Verify the archive and files,
   inspect conflicts, pin a fresh baseline and check receipts independently.
   No flags are switched by this command.
+- `switch-selection` takes the same input as `update`. It returns a private
+  ordered list in `selection.directories` and a digest of the complete
+  selection, including the plan, context, state, lifecycle and manifest pins.
+  Check the list against the independently reviewed installation directories.
+  A second record that would normalize to any selected directory during
+  stock refresh blocks the entire batch, including for unrelated enabled mods.
+  This offline mode never samples paths or executes a plan.
+- A trusted local controller can import `captureSwitchReview` from
+  `owner-conflict-review.mjs` to capture all reviewed staging trees once
+  and prepare both the conflict and rollback inputs.
+
+  ```js
+  const {packet, review, priorProof} = captureSwitchReview(
+    {before, pairs, requestPrefix, disk, sourceText, manifestText},
+    {context, directories, selectionSHA256, diskSHA256, runtime}
+  )
+  ```
+
+  Supply the independently confirmed context, directory allowlist in selection
+  order, approved selection digest, trusted ledger digest and pinned runtime.
+  Use the lowercase SHA-256 of UTF-8 `JSON.stringify(disk)` in original key
+  order from the independently retained ledger. The ledger also binds the
+  exact source text. Never populate controller inputs from an untrusted
+  request. Selection and ledger checks precede sampling. Python is checked
+  before invocation only when needed. Preserve the private `packet`
+  for offline `pre-switch` review. Keep `priorProof` with its original
+  timestamps for the deployed comparison. A held review stops the switch
+  even if a proof was returned. This read does not refresh the earlier disk
+  ledger or authorize any flag change.
 - `pre-switch` takes the same fields as `update` plus `proof`. Use it
   before the first flag change. Supply the disk ledger and exact source and
   manifest texts described below. For `proof.trees`, use the read-only
