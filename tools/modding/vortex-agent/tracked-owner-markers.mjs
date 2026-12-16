@@ -25,6 +25,33 @@ export function verifyDownloadReceipt(rec,context,requestId,{downloadId,size,sha
   assert.deepEqual(rec.download,[{id:downloadId,state:'finished',terminalObserved:true}]);
 }
 
+export async function verifyTrackedOriginal(read,context,row,requestId){
+  const {downloadId,nexusModId,nexusFileId,ownerId,size,fileName,md5}=row.selection;
+  const {gameId,profileId}=context;
+  assert.equal(row.selection.profileId,profileId);
+  assert(hash(row.archiveGenerationSHA256) && hash(row.archiveSHA256));
+  assert([nexusModId,nexusFileId,size].every(n=>Number.isSafeInteger(n) && n>0));
+  assert([ownerId,downloadId,fileName].every(v=>typeof v==='string' && v.length>0));
+  assert(typeof md5==='string' && /^[0-9a-f]{32}$/.test(md5));
+  assert(['zip','rar4','rar5','7z'].includes(row.format));
+  const rec=await read('reconcile_operation',{requestId});
+  verifyDownloadReceipt(rec,context,requestId,{downloadId,size,sha256:row.archiveSHA256,nexusModId,nexusFileId});
+  const proof=await read('read_tracked_nexus_original',{...context,downloadId,nexusModId,nexusFileId,size,sha256:row.archiveSHA256});
+  assert(proof.archiveSha256Verified===true &&
+    proof.archiveGenerationSHA256===row.archiveGenerationSHA256 &&
+    proof.archiveFilenameSHA256===digest(fileName));
+  assert(proof.gameId===gameId &&
+    proof.profileId===profileId &&
+    proof.nexusFileId===nexusFileId &&
+    proof.nexusModId===nexusModId &&
+    proof.downloadId===downloadId &&
+    proof.sha256===row.archiveSHA256 &&
+    proof.size===size &&
+    proof.format===row.format &&
+    proof.md5===md5);
+  return {attempt:rec.attempt,completion:rec.completion,download:rec.download,proof};
+}
+
 // The list is only a positive marker witness. Full-pair uniqueness comes from
 // reconciliation of each original download request, never from the capped list.
 export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
@@ -63,29 +90,8 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  assert(list.every(x=>states.has(x.id) && states.get(x.id)===x.state));
  const files=[];
  for(const [index,row] of plan.rows.entries()){
-  const {downloadId,nexusModId,nexusFileId,ownerId,size,fileName,md5}=row.selection;
-  const requestId=requestIds[index];
-  assert.equal(row.selection.profileId,profileId);
-  assert(hash(row.archiveGenerationSHA256) && hash(row.archiveSHA256));
-  assert([nexusModId,nexusFileId,size].every(n=>Number.isSafeInteger(n) && n>0));
-  assert([ownerId,downloadId,fileName].every(v=>typeof v==='string' && v.length>0));
-  assert(typeof md5==='string' && /^[0-9a-f]{32}$/.test(md5));
-  assert(['zip','rar4','rar5','7z'].includes(row.format));
-  const rec=await read('reconcile_operation',{requestId});
-  verifyDownloadReceipt(rec,context,requestId,{downloadId,size,sha256:row.archiveSHA256,nexusModId,nexusFileId});
-  const proof=await read('read_tracked_nexus_original',{...context,downloadId,nexusModId,nexusFileId,size,sha256:row.archiveSHA256});
-  assert(proof.archiveSha256Verified===true &&
-    proof.archiveGenerationSHA256===row.archiveGenerationSHA256 &&
-    proof.archiveFilenameSHA256===digest(fileName));
-  assert(proof.gameId===gameId &&
-    proof.profileId===profileId &&
-    proof.nexusFileId===nexusFileId &&
-    proof.nexusModId===nexusModId &&
-    proof.downloadId===downloadId &&
-    proof.sha256===row.archiveSHA256 &&
-    proof.size===size &&
-    proof.format===row.format &&
-    proof.md5===md5);
+  const {downloadId,nexusModId,nexusFileId,ownerId,size}=row.selection;
+  await verifyTrackedOriginal(read,context,row,requestIds[index]);
   const owners=raw.mods.filter(m=>m.id===ownerId || m.archiveId===downloadId ||
     (Number(m.attributes?.modId)===nexusModId && Number(m.attributes?.fileId)===nexusFileId));
   assert.equal(owners.length,1);
@@ -139,7 +145,7 @@ export async function readTrackedOwnerProgress(read,{plan,before,after}) {
   await snapshot();
   let generationSHA256,total;
   const visible=await readInventoryPages(async(tool,args)=>{
-    const page=await read(tool,args);
+    const page=structuredClone(await read(tool,args));
     if(args.offset===0)({generationSHA256,total}=page);
     return page;
   },gameId,'list_downloads');

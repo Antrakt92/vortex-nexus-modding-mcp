@@ -435,6 +435,17 @@ async function interruptedFixture() {
   return {input,native,observation,run,calls};
 }
 
+test('later reads cannot retroactively change the page captured for recovery',async()=>{
+  const {run}=await interruptedFixture();
+  let selected;
+  const {review}=await run((name,value)=>{
+    if(name==='read_inventory_page')selected??=value.rows.find(r=>r.id===rows[0].selection.downloadId);
+    if(name==='read_collection_release_state' && selected)selected.installedModId='wrong';
+  });
+  assert.equal(selected.installedModId,'wrong');
+  assert.equal(review.items[0].projection,'both');
+});
+
 test('interrupted 598-download batch distinguishes half registrations without authorizing replay',async()=>{
   const {reviewOwnerInput}=await import('./owner-review.mjs');
   const {run,calls,input}=await interruptedFixture();
@@ -549,11 +560,9 @@ test('strict readback rejects duplicate plan digests, busy aliases and earlier a
   }
 });
 
-test('partial recovery verifies all originals, the held prefix and unoccupied suffix on NTFS',
-  {skip:process.platform!=='win32'},async t=>{
+async function recoveryFixture(t,prepare){
     const {fixtureDirectory}=await import('./test-fixture-directory.cjs');
     const {fileURLToPath}=await import('node:url');
-    const {inspectHeldStaging,inspectBatchRecovery}=await import('./tracked-batch-ledger.mjs');
     const root=fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'held-prefix-');
     const {plan,heldReceipts:[held],target,bytes}=await stagingFixture(t);
     const {operationId,requestSHA256}=held;
@@ -580,7 +589,9 @@ test('partial recovery verifies all originals, the held prefix and unoccupied su
     Object.assign(plan,{game,downloads,deploymentManifestSHA256:hashBytes('{}'),filesystemIds:{
       gamePath:await identity(game),stagingPath:await identity(plan.stage),downloadPath:await identity(downloads)}});
     for(const [index,row] of plan.rows.entries()){
-      const data=Buffer.from('original-'+index);
+      const data=Buffer.from('PK\x03\x04'+index);
+      row.format='zip';
+      Object.assign(row.selection,{version:'1.0',md5:createHash('md5').update(data).digest('hex')});
       const fileName=row.selection.ownerId+'.zip';
       const source=path.join(downloads,fileName);
       await fs.writeFile(source,data);
@@ -589,6 +600,7 @@ test('partial recovery verifies all originals, the held prefix and unoccupied su
       row.archiveSHA256=hashBytes(data);
       row.archiveGenerationSHA256=hashBytes([s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':'));
     }
+    if(prepare)await prepare(plan,write);
     const launchSHA256=await write('LAUNCH.json',plan);
     const startSHA256=await write('start-observed.json',{sessionId,launchSHA256,mainPid:3,mainGeneration:'134410176000000000'});
     const receipts=path.join(root,'local-state','vortex-agent-build','receipts');
@@ -599,6 +611,14 @@ test('partial recovery verifies all originals, the held prefix and unoccupied su
       destinationParent:plan.stage,ownerId:held.destination.leaf,parentIdentity:held.destination.parentIdentity,
       files:plan.rows[0].files.map((f,i)=>({...f,sourceRelative:'member-000'+i}))});
     await write(operationId+'.held.json',held);
+    return {file,launchSHA256,plan,held,target,bytes,manifest,downloads};
+}
+
+test('partial recovery verifies all originals, the held prefix and unoccupied suffix on NTFS',
+  {skip:process.platform!=='win32'},async t=>{
+    const {inspectHeldStaging,inspectBatchRecovery}=await import('./tracked-batch-ledger.mjs');
+    const {file,launchSHA256,plan,held,target,bytes,manifest,downloads}=await recoveryFixture(t);
+    const root=path.dirname(file);
     const review=()=>inspectBatchRecovery(file,launchSHA256,plan);
     const {inspectRecoveryDisk}=await import('./tracked-owner-persisted-readback.mjs');
     const tail={...plan,rows:plan.rows.slice(1)};
@@ -640,7 +660,7 @@ test('partial recovery verifies all originals, the held prefix and unoccupied su
     await fs.writeFile(manifest,'[]');
     await assert.rejects(review(),/DISK_MANIFEST/);
     await fs.writeFile(manifest,'{}');
-    await fs.writeFile(path.join(downloads,'Missing Owner.zip'),'original-2');
+    await fs.writeFile(path.join(downloads,'Missing Owner.zip'),'other');
     await assert.rejects(review(),/ARCHIVE_GENERATION_CHANGED/);
     await assert.rejects(inspectHeldStaging(file,launchSHA256,{...plan,stage:root}),/PLAN_CHANGED/);
     const report=await inspectHeldStaging(file,launchSHA256,plan);
@@ -686,3 +706,110 @@ test('joint ledger preserves contradictory metadata and refuses a different laun
   other.plan.sessionId='f'.repeat(32);
   await assert.rejects(inspectTrackedBatchLedger(file,launchSHA256,other),/PLAN_CHANGED/);
 });
+
+test('recovery joins original receipts, paged Vortex state and NTFS without replay',
+  {skip:process.platform!=='win32'},async t=>{
+    const {createOperations}=await import('./guard.cjs');
+    const {inventoryPage}=await import('./inspection.cjs');
+    const {captureBatchRecovery,bindRecoveryBaseline}=await import('./tracked-recovery-capture.mjs');
+    const requestIds=['download-100','download-200'];
+    let ctx,read,doc,persistent;
+    const calls=[];
+    const {file,launchSHA256,plan}=await recoveryFixture(t,async(p,write)=>{
+      const {native}=fixture(599);
+      persistent=native.persistent;
+      const files=persistent.downloads.files;
+      for(const row of rows){
+        delete files[row.selection.downloadId];
+        delete native.persistent.mods[gameId][row.selection.ownerId];
+      }
+      native.settings.gameMode={discovered:{[gameId]:{path:p.game}}};
+      const selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId,discoveryByGame:()=>({path:p.game}),
+        activeProfile:()=>native.persistent.profiles.live,knownGames:()=>[{id:gameId},{id:'skyrim'}],
+        installPathForGame:()=>p.stage,downloadPathForGame:()=>p.downloads};
+      const api={getState:()=>native};
+      const ops=createOperations(api,{},selectors,{receipts:path.join(p.runtimeWorkspace,'receipts'),stopped:()=>{}});
+      ctx={gameId,profileId,gamePath:p.game,downloadPath:p.downloads,stagingPath:p.stage,filesystemIds:p.filesystemIds};
+      const planned=[];
+      for(const [index,row] of p.rows.entries()){
+        const {downloadId,ownerId,fileName,nexusModId,nexusFileId,size,md5}=row.selection;
+        files[downloadId]={game:[gameId],state:'finished',size,localPath:fileName,fileMD5:md5,
+          modInfo:{source:'nexus',nexus:{ids:{gameId,modId:nexusModId,fileId:nexusFileId}}}};
+        const receipt=await ops.download_nexus({...ctx,requestId:requestIds[index],nexusModId,nexusFileId,
+          size,sha256:row.archiveSHA256,reuseOnly:false});
+        assert.equal(receipt.reused,true);
+        planned.push({ownerId,downloadId,nexusModId,nexusFileId,archiveName:fileName,archiveBytes:size,
+          archiveSHA256:row.archiveSHA256,archiveGenerationSHA256:row.archiveGenerationSHA256,
+          occupied:false,expectedEnabled:false});
+      }
+      const state=release.readCollectionReleaseState(api,selectors,scope);
+      const baseline={context:ctx,state,stateSHA256:digest(state),deploymentManifestSHA256:p.deploymentManifestSHA256};
+      doc={schema:'tracked-side-by-side-window-observation/1',planned,baseline,context:ctx,autoDeploy:false,
+        deploymentManifestSHA256:p.deploymentManifestSHA256,protectedStateSHA256:baseline.stateSHA256,routeReview:{requestIds}};
+      p.preflightSHA256=await write('baseline.json',doc);
+      read=async(tool,args)=>{
+        calls.push(tool);
+        if(tool==='health')return {...ctx,inventoryPageVersion:1};
+        if(tool==='read_inventory_page')return inventoryPage(api,selectors,{},args);
+        if(tool==='read_collection_release_state')return release.readCollectionReleaseState(api,selectors,args);
+        assert.ok(['reconcile_operation','read_tracked_nexus_original'].includes(tool));
+        return ops[tool](args);
+      };
+    });
+    const args={file,launchSHA256,approvedPlan:plan,requestIds};
+    const {packet,report}=await captureBatchRecovery(read,args);
+    assert.deepEqual(report.items.map(r=>[r.phase,r.projection,r.destination]),
+      [['held','neither','verified_tree'],['no_intent_observed','neither','observed_absent']]);
+    assert.equal(report.downloadReceiptsVerified,2);
+    assert.equal(report.retryAllowed,false);
+    assert.equal(report.settlementAllowed,false);
+    assert.equal(calls.filter(x=>x==='read_inventory_page').length,2);
+    assert.equal(packet.inventoryPageSet.total,595);
+    assert.ok(!JSON.stringify(report).includes('Fixture Owner'));
+    await assert.rejects(captureBatchRecovery(read,{...args,requestIds:[...requestIds].reverse()}),/REQUESTS/);
+    const s=plan.rows[0].selection;
+    persistent.downloads.files[s.downloadId].installed={gameId,modId:s.ownerId};
+    const partial=await captureBatchRecovery(read,args);
+    assert.equal(partial.report.items[0].projection,'marker_only');
+    persistent.mods[gameId][s.ownerId]={id:s.ownerId,state:'installed',archiveId:s.downloadId,type:'',
+      installationPath:s.ownerId,attributes:{modId:s.nexusModId,fileId:s.nexusFileId,fileMD5:s.md5,
+        version:s.version,source:'nexus',downloadGame:gameId}};
+    const registered=await captureBatchRecovery(read,args);
+    assert.equal(registered.report.items[0].projection,'both');
+    assert.equal(registered.report.items[0].phase,'held');
+    assert.equal(registered.report.settlementAllowed,false);
+    let previous;
+    const isolated=await captureBatchRecovery(async(name,params)=>{
+      if(name==='read_tracked_nexus_original'){
+        previous.completion.downloadId='changed-after-read';
+        const value=await read(name,params);
+        params.filesystemIds.gamePath='1:2';
+        return value;
+      }
+      const result=await read(name,params);
+      if(name==='reconcile_operation')previous=result;
+      return result;
+    },args);
+    assert.deepEqual(isolated.report.downloadEvidenceSHA256,report.downloadEvidenceSHA256);
+    let snapshots=0;
+    await assert.rejects(captureBatchRecovery(async(name,params)=>{
+      const result=await read(name,params);
+      if(name==='read_collection_release_state' && ++snapshots===4)result.profileId='wrong';
+      return result;
+    },args),/STATE_CHANGED/);
+    const legacy={...doc};delete legacy.routeReview;
+    const bytes=Buffer.from(JSON.stringify(legacy));
+    assert.deepEqual(bindRecoveryBaseline({...plan,preflightSHA256:hashBytes(bytes)},bytes,requestIds),doc.baseline);
+    assert.throws(()=>bindRecoveryBaseline(plan,bytes,requestIds),/BASELINE_PIN/);
+    for(const [tool,edit,reason] of [
+      ['reconcile_operation',v=>v.interlock={},/INTERLOCK_0/],
+      ['reconcile_operation',v=>v.completion.downloadId='wrong',/RECEIPT_0/],
+      ['read_tracked_nexus_original',v=>v.md5='f'.repeat(32),/ORIGINAL_0/],
+    ]){
+      await assert.rejects(captureBatchRecovery(async(name,params)=>{
+        const value=await read(name,params);
+        if(name===tool)edit(value);
+        return value;
+      },args),reason);
+    }
+  });

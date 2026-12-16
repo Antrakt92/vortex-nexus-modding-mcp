@@ -1,0 +1,92 @@
+// Trusted SDK only. Caller verifies the launch, roots, Python and exclusive
+// quiescence. Never infer those approvals from a ledger or an MCP response.
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual as same} from 'node:util';
+import {parseStrictJSON} from './strict-json.cjs';
+import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
+import {inspectBatchRecovery,inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
+import {readTrackedOwnerProgress,verifyTrackedOriginal} from './tracked-owner-markers.mjs';
+import {reviewContext} from './owner-context.mjs';
+
+const check=(ok,code)=>{if(!ok)throw Error('TRACKED_RECOVERY_'+code);};
+const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const maxBytes=64*1024*1024;
+
+export function bindRecoveryBaseline(plan,bytes,requestIds){
+  check(Buffer.isBuffer(bytes) && bytes.length<=maxBytes
+    && createHash('sha256').update(bytes).digest('hex')===plan.preflightSHA256,'BASELINE_PIN');
+  const doc=parseStrictJSON(bytes,{maxBytes,maxTokens:2000000});
+  const before=doc.baseline;
+  check(doc.schema==='tracked-side-by-side-window-observation/1' && doc.autoDeploy===false
+    && doc.deploymentManifestSHA256===plan.deploymentManifestSHA256
+    && before?.deploymentManifestSHA256===doc.deploymentManifestSHA256
+    && doc.protectedStateSHA256===before.stateSHA256 && hash(before.state)===before.stateSHA256
+    && same(doc.context,before.context) && same(before.context,{gameId:plan.gameId,profileId:plan.profileId,
+      gamePath:plan.game,downloadPath:plan.downloads,stagingPath:plan.stage,filesystemIds:plan.filesystemIds}),'BASELINE');
+  reviewContext(before.context,'TRACKED_RECOVERY_ROOTS');
+  check(Array.isArray(requestIds) && requestIds.length===plan.rows.length
+    && new Set(requestIds).size===requestIds.length
+    && requestIds.every(id=>typeof id==='string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id))
+    && (doc.routeReview===undefined || same(doc.routeReview?.requestIds,requestIds)),'REQUESTS');
+  check(Array.isArray(doc.planned) && doc.planned.length===plan.rows.length && doc.planned.every((item,i)=>{
+    const row=plan.rows[i],s=row.selection;
+    return item.ownerId===s.ownerId && item.downloadId===s.downloadId
+      && item.nexusModId===s.nexusModId && item.nexusFileId===s.nexusFileId
+      && item.archiveName===s.fileName && item.archiveBytes===s.size
+      && item.archiveSHA256===row.archiveSHA256 && item.archiveGenerationSHA256===row.archiveGenerationSHA256
+      && item.occupied===false && item.expectedEnabled===false;
+  }),'SELECTION');
+  return before;
+}
+
+export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,requestIds}){
+  const plan=structuredClone(approvedPlan),ids=structuredClone(requestIds);
+  const initial=await inspectTrackedBatchLedger(file,launchSHA256);
+  const launch=await observeOrdinary(file,16*1024*1024);
+  check(launch.sha256===launchSHA256 && same(plan,parseStrictJSON(launch.buffer,
+    {maxBytes:16*1024*1024,maxTokens:1000000})),'PLAN');
+  const baseline=path.join(path.dirname(file),'baseline.json');
+  const source=await observeOrdinary(baseline,maxBytes);
+  const before=bindRecoveryBaseline(plan,source.buffer,ids);
+  const {context}=before,{gameId,profileId}=context;
+  const health=async()=>{
+    const h=await read('health',{});
+    check(h.inventoryPageVersion===1 && Object.keys(context).every(k=>same(h[k],context[k])),'CONTEXT');
+  };
+  await health();
+  const state=structuredClone(await read('read_collection_release_state',{gameId,profileId}));
+  const manifest=path.join(plan.game,'vortex.deployment.json');
+  const observed=await observeOrdinary(manifest,16*1024*1024);
+  check(observed.sha256===plan.deploymentManifestSHA256,'MANIFEST');
+  const after={context,state,stateSHA256:hash(state),deploymentManifestSHA256:observed.sha256};
+  const {packet}=await readTrackedOwnerProgress(read,{plan,before,after});
+  const proofs=[];
+  for(const [index,row] of plan.rows.entries()){
+    let phase='SELECTION';
+    const originalRead=async(tool,args)=>{
+      phase=tool==='reconcile_operation'?'RECEIPT':'ORIGINAL';
+      const result=structuredClone(await read(tool,structuredClone(args)));
+      if(tool==='reconcile_operation' && result?.interlock!=null)phase='INTERLOCK';
+      return result;
+    };
+    try{
+      const data=await verifyTrackedOriginal(originalRead,context,row,ids[index]);
+      check(data.proof.nativeEffects===false && data.proof.installSupported===false,'ORIGINAL');
+      proofs.push(hash(data));
+    }catch{throw Error('TRACKED_RECOVERY_'+phase+'_'+index);}
+  }
+  const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet);
+  check(disk.ledgerSHA256===initial.report.ledgerSHA256,'LEDGER_CHANGED');
+  check(hash(await read('read_collection_release_state',{gameId,profileId}))===after.stateSHA256,'STATE_CHANGED');
+  await health();
+  for(const [name,prior,limit] of [[manifest,observed,16*1024*1024],[baseline,source,maxBytes]]){
+    const current=await observeOrdinary(name,limit);
+    check(prior.sha256===current.sha256 && prior.generation===current.generation,'FILE_CHANGED');
+  }
+  const final=await inspectTrackedBatchLedger(file,launchSHA256,packet);
+  check(final.report.ledgerSHA256===disk.ledgerSHA256,'LEDGER_CHANGED');
+  return {packet,report:{...disk,preflightSHA256:source.sha256,beforeStateSHA256:before.stateSHA256,
+    afterStateSHA256:after.stateSHA256,downloadEvidenceSHA256:proofs,downloadReceiptsVerified:proofs.length,
+    items:disk.items.map(item=>({...item,destination:item.heldFileCount===null?'observed_absent':'verified_tree'}))}};
+}

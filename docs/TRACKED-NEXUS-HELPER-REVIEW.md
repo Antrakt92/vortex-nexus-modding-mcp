@@ -510,6 +510,34 @@ and confirmed worker quiescence. They cannot exclude concurrent writes or
 establish that a prior command never ran. All results remain held and grant
 no permission to repeat, close or settle.
 
+For a combined capture with the original profile still open, use the same
+trusted SDK boundary and the authenticated read client. Keep the original
+`baseline.json` beside `LAUNCH.json`. Its exact bytes must match
+`approvedPlan.preflightSHA256`. Provide the original `download_nexus`
+request IDs in launch order, including all rows without custody receipts.
+For older baselines without recorded request IDs, obtain them from the
+original download records. A custody request hash is not a download ID.
+
+```js
+import {captureBatchRecovery} from './tools/modding/vortex-agent/tracked-recovery-capture.mjs';
+
+const {packet, report} = await captureBatchRecovery(read, {
+  file, launchSHA256, approvedPlan, requestIds
+});
+```
+
+This checks the launch and baseline, complete inventory pages, terminal
+download receipts and original archive proofs, then performs the disk
+review and checks for drift. Keep the packet private. Each report row
+separates the last receipt phase, current owner and marker projection,
+and observed destination. For example, a verified tree with neither
+record present still requires investigation. Retain the report with
+`downloadEvidenceSHA256` in row order. Errors ending in `INTERLOCK_N`,
+`RECEIPT_N` or `ORIGINAL_N` identify a shared interlock, a receipt problem
+or a failed original check at zero-based row N. Preserve all locks and
+use the offline ledger if the profile or authenticated client is unavailable.
+This read cannot confirm persistence after restart or authorize any writes.
+
 After a verified normal close of the candidate, place the close binding and
 original helper receipts in the task's `restore` directory. The binding must
 pin the original candidate start, completed window and both owned locks.
