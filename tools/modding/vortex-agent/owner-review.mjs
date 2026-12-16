@@ -9,9 +9,12 @@ import {previewOwnerConflicts} from './owner-conflict-review.mjs';
 import {previewDeployedRollback,verifyOwnerRestoration} from './owner-deployed-rollback.mjs';
 import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
+import {reviewRecordInput,reviewRecordRoundtrip} from './owner-record-restore.mjs';
 import {diagnoseMissingDownload} from './owner-missing-download.mjs';
 
 const modes = new Map([
+  ['record-check',['input','selection','fingerprints']],
+  ['record-compare',['input','selection','fingerprints','removed','restored']],
   ['missing-download',['before','after','beforeDisk','afterDisk','downloadId']],
   ['removal',['before','modId','archive']],
   ['update',['before','pairs','requestPrefix']],
@@ -39,6 +42,8 @@ export async function reviewOwnerInput(argv,stream) {
   const fields=modes.get(mode);
   if (!input || Object.keys(input).length!==fields.length || !fields.every(k=>Object.hasOwn(input,k)))
     throw Error('OWNER_REVIEW_FIELDS');
+  if (mode==='record-check') return reviewRecordInput(input);
+  if (mode==='record-compare') return reviewRecordRoundtrip(input);
   if (mode==='missing-download') return diagnoseMissingDownload(input);
   if (mode==='removal') return previewOwnerRemoval(input);
   if (mode==='update') return previewOwnerUpdate(input);

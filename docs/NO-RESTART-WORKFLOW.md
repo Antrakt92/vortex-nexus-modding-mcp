@@ -415,6 +415,42 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   an empty profile flag or a successful callback.
   For a separate, internal Windows [byte restore rehearsal](OWNED-FILE-TRANSFER.md#disabled-owner-restore-rehearsal),
   preserve the reviewed metadata and an independently verified file list.
+- `record-check` compares a retained plain Nexus registration against the
+  original owner. Supply `input` (the removal input above), `selection` (the
+  ten original registration fields) and `fingerprints` (the complete
+  `read_mod_record_fingerprints` result for just that owner, without rule
+  baselines). Include `ownerOrder` and `marker` in `input.before` as described
+  below. Reconstruct only an exact plain owner. Extra attributes, patches,
+  a Date instead of the original ISO string, and even an extra undefined
+  field prevent a match. Keep the original inputs private. The result omits
+  the filename and reconstructed record. Check `appendPreservesOrder` before
+  considering a rehearsal.
+- `record-compare` additionally takes two independent observations named
+  `removed` and `restored`. Each contains `context`, `state`, `stateSHA256`,
+  `deploymentManifestSHA256`, `archive`, `ownerOrder` and `marker`. Include
+  the new `fingerprints` and `lifecycle` on the restored observation. Compare
+  only snapshots with the same manifest digest. Any manifest change needs
+  independent review. A successful comparison means the projected metadata
+  matched. It cannot prove the callbacks, disk effects or their chronology.
+  Never replay registration on a missing or inconsistent result.
+- For both record checks, retain the exact ID array from unfiltered
+  `list_mods` in native enumeration order. Use `readInventoryPages` for
+  complete inventories. Retain the exact `list_downloads` row for the archive,
+  including its installed owner, as `marker`. Repeat the reads on each side
+  of the state capture and reject changes. The sorted release projection
+  alone hides order changes that can affect first-match resolution.
+
+The [stock source test](../tools/modding/vortex-agent/owner-restore-stock.test.mjs)
+uses pinned Vortex 2.12.0 functions with modeled I/O, events and dispatch.
+Set `VORTEX_212_SOURCE_REPO` to an existing reviewed checkout containing commit
+`a1de492abd5e1a6a93c3ff53fe042023e1537167` before running it with `node --test`.
+The removal callback can succeed before the final hook or after file removal
+failed. Creation can persist a record before directory creation fails.
+Switching profiles during the gap can discard the disabled flag. An added
+owner can also move to the end of the inventory. Require separate checks for
+late metadata changes and persisted state. Neither review grants removal,
+registration or deployment.
+
 - `drift` takes `plan`, `before` and `after` from the persisted tracked owner
   comparison plus `archiveProofText` (exact UTF-8 text), `archiveProofSHA256`
   and `rendererLog` from the verified process window. Each independent proof
