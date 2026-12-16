@@ -8,10 +8,10 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const require = createRequire(import.meta.url);
-const repo = process.env.VORTEX_EXTENSION_ADMISSION_REPO;
+const historicalRepo = process.env.VORTEX_EXTENSION_ADMISSION_REPO;
 const compiler = process.env.VORTEX_TYPESCRIPT;
 const collectionRoot = 'src/renderer/src/extensions/collections/';
-const commits = [
+const historicalCommits = [
   '41be6d4556568a605d6131b8c5ca90ff26dec6ac', // 2.9.1
   '0514276ed038745a059cf5230b289df6b576c87d', // 2.10.1
   '9c785f8ae3741def2421d6a1ed66cf52b1035414', // 2.11.0
@@ -21,7 +21,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 // One Git process per file. Check each original blob independently before
 // reusing the compiled text across the two isolated dialog models.
 const compiled = new Map();
-function compilePinnedSource(ts, file, expectedHash) {
+function compilePinnedSource({ts, repo, commits}, file, expectedHash) {
   const keys = commits.map(commit => `${commit}:${collectionRoot}${file}`);
   const data = execFileSync('git', ['-C', repo, 'cat-file', '--batch'], {
     input: keys.join('\n') + '\n',
@@ -53,9 +53,9 @@ function compilePinnedSource(ts, file, expectedHash) {
   return outputText;
 }
 
-function loadPinnedSource(ts, file, expectedHash, imports) {
-  const key = file + ':' + expectedHash;
-  if (!compiled.has(key)) compiled.set(key, compilePinnedSource(ts, file, expectedHash));
+function loadPinnedSource(source, file, expectedHash, imports) {
+  const key = source.commits.join(',') + ':' + file + ':' + expectedHash;
+  if (!compiled.has(key)) compiled.set(key, compilePinnedSource(source, file, expectedHash));
   const outputText = compiled.get(key);
   const exports = {};
   runInNewContext(outputText, {
@@ -68,7 +68,7 @@ function loadPinnedSource(ts, file, expectedHash, imports) {
   return exports;
 }
 
-function createNativeModel(ts) {
+function createNativeModel(source, adultContent) {
   class UserCanceled extends Error {}
   class ProcessCanceled extends Error {}
   const errors = { UserCanceled, ProcessCanceled };
@@ -79,6 +79,7 @@ function createNativeModel(ts) {
   const revision = {
     id: 21,
     revisionNumber: 2,
+    adultContent,
     collection,
     collectionChangelog: { description: 'Fixture changes', createdAt: '2026-11-28T10:00:00Z' },
     downloadLink: 'owned-fixture-download-link',
@@ -88,8 +89,8 @@ function createNativeModel(ts) {
   const renderModName = mod => mod.attributes.name;
   const modal = { Header: 'header', Title: 'title', Body: 'body', Footer: 'footer' };
   const button = 'button';
-  const dialog = loadPinnedSource(ts, 'views/InstallDialog/InstallChangelogDialog.tsx',
-    '882e6bb4dbc44300806e9f1df7f1f23e4e5c4db692a02cf269af520722c3d063', {
+  const dialog = loadPinnedSource(source, 'views/InstallDialog/InstallChangelogDialog.tsx',
+    source.dialogHash, {
       react: {
         Component: class Component {},
         createElement: (type, props, ...children) => ({ type, props, children }),
@@ -98,7 +99,8 @@ function createNativeModel(ts) {
       },
       'react-bootstrap': { Button: button, Modal: modal, Media: { Left: 'left', Right: 'right' } },
       'react-i18next': { useTranslation: () => ({ t: label => label }) },
-      'react-markdown': 'markdown',
+      ...(source.current ? { '@/ui/components/prose/markdown/Markdown': { Markdown: 'markdown' } }
+        : { 'react-markdown': 'markdown', '../../../../util/opn': () => assert.fail('Unexpected browser access') }),
       'react-redux': { useSelector: () => 'en-US' },
       '../../../../contexts': {},
       '../../../../controls/FlexLayout': 'flex-layout',
@@ -106,11 +108,10 @@ function createNativeModel(ts) {
       '../../../../extensions/mod_management/util/modName': renderModName,
       '../../../../util/CustomErrors': errors,
       '../../../../util/makeReactive': state => state,
-      '../../../../util/opn': () => assert.fail('Browser access is outside this model'),
       '../../../../util/util': {},
       '../CollectionTile': 'collection-tile',
     });
-  const handlers = loadPinnedSource(ts, 'eventHandlers.ts',
+  const handlers = loadPinnedSource(source, 'eventHandlers.ts',
     '7e2769980f6c7d44599829d4631ff022a181fd700e8dbc87deccc06af28b8a12', {
       path,
       '@vortex/shared': { unknownToError: error => error },
@@ -184,39 +185,63 @@ function createNativeModel(ts) {
   return { calls, notifications, completion, renderModal, modal, button, downloadStopped };
 }
 
-test('exact stock collection changelog distinguishes Later and Download Update before acquisition', {
-  timeout: 5000,
-  skip: repo && compiler ? false : 'Set VORTEX_EXTENSION_ADMISSION_REPO and VORTEX_TYPESCRIPT',
-}, async t => {
-  assert.equal(digest(readFileSync(compiler)), '3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675');
-  const ts = require(compiler);
-  for (const label of ['Later', 'Download Update']) {
-    await t.test(label, async () => {
-      const model = createNativeModel(ts);
-      await new Promise(resolve => setImmediate(resolve));
-      assert.deepEqual(model.calls, ['get-nexus-collection-revision']);
-      const dialog = model.renderModal();
-      assert.equal(dialog.type, model.modal);
-      assert.equal(dialog.props.id, 'install-changelog-dialog');
-      assert.equal(dialog.props.show, true);
-      const footer = dialog.children.find(element => element.type === model.modal.Footer);
-      const choices = footer.children.filter(child => child.type === model.button);
-      assert.deepEqual(choices.map(choice => choice.children[0]), ['Later', 'Download Update']);
-      choices.find(choice => choice.children[0] === label).props.onClick();
-      assert.equal(model.renderModal(), null);
-      assert.equal(await model.completion, null);
-
-      if (label === 'Later') {
+function checkChangelog(source) {
+  test(source.version + ' stock collection changelog distinguishes Later and Download Update before acquisition', {
+    timeout: 5000,
+    skip: source.repo && compiler ? false : 'Set ' + source.variable + ' and VORTEX_TYPESCRIPT',
+  }, async t => {
+    assert.equal(digest(readFileSync(compiler)), '3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675');
+    const ts = require(compiler);
+    for (const label of ['Later', 'Download Update']) {
+      await t.test(label, async () => {
+        const adultContent = label === 'Later';
+        const model = createNativeModel({...source, ts}, adultContent);
+        await new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(model.calls, ['get-nexus-collection-revision']);
-        assert.deepEqual(model.notifications, []);
-      } else {
-        assert.deepEqual(model.calls, ['get-nexus-collection-revision', 'resolve-collection-url', 'start-download']);
-        assert.equal(model.notifications.length, 1);
-        assert.equal(model.notifications[0][0], 'Failed to download collection');
-        assert.equal(model.notifications[0][1], model.downloadStopped);
-        assert.equal(model.notifications[0][2].warning, true);
-        assert.equal(model.notifications[0][2].allowReport, false);
-      }
-    });
-  }
+        const dialog = model.renderModal();
+        assert.equal(dialog.type, model.modal);
+        assert.equal(dialog.props.id, 'install-changelog-dialog');
+        assert.equal(dialog.props.show, true);
+        const body = dialog.children.find(element => element.type === model.modal.Body);
+        const markdown = body.children.find(element => element.type === 'right').children
+          .find(element => element.props.className === 'changelog-scroll').children[0];
+        assert.equal(markdown.type, 'markdown');
+        if (source.current) {
+          assert.equal(markdown.props.isFromAdultContent, adultContent);
+          assert.equal(markdown.props.markdown, 'Fixture changes');
+        } else {
+          assert.equal(markdown.children[0], 'Fixture changes');
+        }
+        const footer = dialog.children.find(element => element.type === model.modal.Footer);
+        const choices = footer.children.filter(child => child.type === model.button);
+        assert.deepEqual(choices.map(choice => choice.children[0]), ['Later', 'Download Update']);
+        choices.find(choice => choice.children[0] === label).props.onClick();
+        assert.equal(model.renderModal(), null);
+        assert.equal(await model.completion, null);
+
+        if (label === 'Later') {
+          assert.deepEqual(model.calls, ['get-nexus-collection-revision']);
+          assert.deepEqual(model.notifications, []);
+        } else {
+          assert.deepEqual(model.calls, ['get-nexus-collection-revision', 'resolve-collection-url', 'start-download']);
+          assert.equal(model.notifications.length, 1);
+          assert.equal(model.notifications[0][0], 'Failed to download collection');
+          assert.equal(model.notifications[0][1], model.downloadStopped);
+          assert.equal(model.notifications[0][2].warning, true);
+          assert.equal(model.notifications[0][2].allowReport, false);
+        }
+      });
+    }
+  });
+}
+
+checkChangelog({
+  version: '2.9.1–2.11.0', repo: historicalRepo, variable: 'VORTEX_EXTENSION_ADMISSION_REPO',
+  commits: historicalCommits,
+  dialogHash: '882e6bb4dbc44300806e9f1df7f1f23e4e5c4db692a02cf269af520722c3d063',
+});
+checkChangelog({
+  version: '2.12.0', repo: process.env.VORTEX_212_SOURCE_REPO, variable: 'VORTEX_212_SOURCE_REPO',
+  current: true, commits: ['a1de492abd5e1a6a93c3ff53fe042023e1537167'],
+  dialogHash: '71d0b17de5a04b95a80a6db8b13ad7a86cbf697c6720f88ce8aefdebb0930531',
 });

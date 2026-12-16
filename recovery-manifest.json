@@ -224,7 +224,7 @@
     },
     {
       "path": "docs/COLLECTION-DOWNLOADS.md",
-      "sha256_lf": "bd69eaf0bfdded54eecd27964da504628380b89e711337d80bb29a989db7bd65"
+      "sha256_lf": "ee1a9848149640e3f8a85fd28ff1897dfeee508174b49aa83282754ab309a987"
     },
     {
       "path": "docs/COLLECTION-RELEASES.md",
@@ -900,7 +900,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/collection-update-native-source.test.mjs",
-      "sha256_lf": "f4367b64ce15155958f5893bd9d5e6d0e99269e1a37fcc5ab0010b9af7eb780b"
+      "sha256_lf": "ac42fd906350ee65b6b5f7989b696c2dc69071c5b0927bced7e808a26ab9ddc6"
     },
     {
       "path": "tools/modding/vortex-agent/collection-update-prompt.cjs",

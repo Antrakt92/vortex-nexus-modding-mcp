@@ -121,3 +121,21 @@ node --test tools/modding/vortex-agent/catalog-snapshot.test.mjs tools/modding/v
 The broader adapter/receipt/process suites and compiled-artifact wire check
 remain required for native producer changes. Metadata matching, archive checks,
 native installation, disk deployment and gameplay acceptance are separate gates.
+
+## Check the stock update prompt offline
+
+Run `node --test tools/modding/vortex-agent/collection-update-native-source.test.mjs`
+with `VORTEX_TYPESCRIPT` pointing to the reviewed TypeScript 5.9.3
+`lib/typescript.js`. Set `VORTEX_212_SOURCE_REPO` to the official 2.12.0 Git
+checkout. For the historical comparison, set `VORTEX_EXTENSION_ADMISSION_REPO`
+to a Git cache containing the pinned 2.9.1, 2.10.1 and 2.11.0 commits.
+Each group skips independently when its inputs are absent. An unexpected
+compiler or source digest fails the check.
+
+The 2.12.0 dialog passes the description and content flag to a new Markdown
+component. Its acquisition handler still matches the earlier source.
+The test exercises both callbacks using modeled React components and events.
+**Later** closes the prompt without resolving a URL. **Download Update**
+requests the matching revision with installation disabled. The model
+stops at that request, before any network transfer. It does not verify
+a live prompt, a completed download or a new installation.
