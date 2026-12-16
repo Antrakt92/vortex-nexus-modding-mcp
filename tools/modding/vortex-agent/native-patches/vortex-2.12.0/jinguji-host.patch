@@ -1,0 +1,29 @@
+--- a/src/renderer/src/tracked-owner-host.mjs
++++ b/src/renderer/src/tracked-owner-host.mjs
+@@ -66,2 +66,19 @@
++const jingujiSHA='41b0992ee6934c044ad66738121b864992a031dd75fe4f5077be4ce24125c135';
++
++export function isJingujiRAR5(row) {
++  const s=row?.selection;
++  return row?.format==='rar5' && row.archiveSHA256===jingujiSHA
++    && s?.nexusModId===8318 && s.nexusFileId===139622 && s.size===17102
++    && s.md5==='0dac2568f4fa3f3456f6b96bd0520332' && Array.isArray(row.files) && row.files.length===2
++    && row.files.every(f=>typeof f?.path==='string')
++    && stageDigest(row.files)===stageDigest([
++      {path:'archive/pc/mod/JingujiOnline.archive',bytes:20480,sha256:'cc3bb7c0c3869d0f3735feb1a15ae1e07b32ffa6d97582a3ee5bd77306f4d567'},
++      {path:'r6/scripts/JingujiOnline-atelier-store.reds',bytes:10490,sha256:'c6b74b824ff973172252f5b8ed68977c0f77e9ae2bd8f80d4432868520ee7565'},
++    ]);
++}
++
++const stageDigest=files=>createHash('sha256')
++  .update(JSON.stringify(files.map(f=>[f.path,f.bytes,f.sha256]).sort())).digest('hex');
++
+ export function supportsTrackedOwnerHostPlan(plan) {
+   return plan?.appVersion==='2.11.0' || (plan?.appVersion==='2.12.0'
+@@ -69,4 +86,5 @@
+     && !Object.hasOwn(plan,'patchedPayloadFile') && !Object.hasOwn(plan,'patchedPayloadSHA256')
+     && Array.isArray(plan.rows) && plan.rows.length>0 && plan.rows.length<=8
+-    && plan.rows.every(row=>row?.format==='zip' && !Object.hasOwn(row,'collectionInstallSpec')));
++    && plan.rows.every(row=>(row?.format==='zip' || (plan.rows.length===1 && isJingujiRAR5(row)))
++      && !Object.hasOwn(row,'collectionInstallSpec')));
+ }

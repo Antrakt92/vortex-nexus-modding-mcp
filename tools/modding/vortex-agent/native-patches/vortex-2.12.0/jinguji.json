@@ -1,0 +1,20 @@
+{
+  "base": [
+    "tracked-owner-plain.json",
+    "startup.json"
+  ],
+  "candidateAsarSHA256": "d8b66bd2721b08c99602ce47afa1e088a61a593f22362e9992a857110121efa9",
+  "rendererEntrySHA256": "cb52f861468106078dfdd87c4bd494789d454aaf4f7cd80981f1b51f166bf5bd",
+  "path": "src/renderer/src/tracked-owner-host.mjs",
+  "before": "aec8914ef7fa85c5f72aded97136488b48a6e617f327c75175729c53eab7d8c4",
+  "after": "d79128d7dabc6e2b654969a0e0ffc0a87d0a67d8aa451ccf4a4d8f5cda2057e2",
+  "patch": "jinguji-host.patch",
+  "patchSHA256": "dc9813acedee5993a66ef0681c86c9bb2773da224cae2ab4485c26cc15f2f0af",
+  "replacementSHA256": {
+    "renderer.js": "a79ad03cc6eacd56c3acd2c6345e7f0fb07be89c8976f219ef18296f4567327b",
+    "renderer.js.map": "62e37904f9e801f45b367481653ea7718177cba05c914838ca5482829a23c71f",
+    "renderer.js.LICENSE.txt": "f81a2aafbedf5da49d09bc3240b5191153519c2a2db39f269861ab1235c48763"
+  },
+  "nativeValidated": false,
+  "installationApproved": false
+}

@@ -642,6 +642,49 @@ archives, owner bindings, profiles and deployment independently. The
 diagnostic does not establish a metadata lookup as the cause or clear a
 refusal.
 
+### Jinguji RAR5 on Vortex 2.12.0
+
+This separate candidate supports **one** original Jinguji Personal Shopping
+Service 2.11 archive for Cyberpunk 2077, Nexus 8318/139622. It accepts
+`Jinguji Personal Shopping Service - Full Version-8318-2-11-1773521603.rar`
+(17,102 bytes, SHA-256
+`41b0992ee6934c044ad66738121b864992a031dd75fe4f5077be4ce24125c135`).
+It requires the two reviewed members, including their exact lengths and hashes.
+Mixed batches, other RAR files, patched payloads and collection specs are excluded.
+
+1. Apply the plain and startup reviews above, then apply
+   [jinguji-host.patch](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/jinguji-host.patch)
+   only to the startup variant of `tracked-owner-host.mjs`. Verify
+   [jinguji.json](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/jinguji.json),
+   including the production renderer entry, and the complete candidate ASAR
+   `d8b66bd2721b08c99602ce47afa1e088a61a593f22362e9992a857110121efa9`.
+   The original Vortex installation stays intact. Never use a fixture renderer
+   against an ordinary profile.
+2. Run `node --test tracked-owner-212.test.mjs tracked-startup.test.mjs tracked-jinguji.test.mjs`
+   from the agent directory with `VORTEX_212_SOURCE_REPO` as above and
+   `VORTEX_JINGUJI_RAR5_FIXTURE` set to an absolute, isolated copy of the
+   original RAR. Without that archive the decoder test skips. Require the exact
+   stock 7z executable and DLL pair checked by the test.
+3. For an authorized window use the same `tracked-owner-preflight.mjs`
+   command above with one `format` of `rar5`. It calls
+   `read_tracked_nexus_original`. The separate
+   `read_tracked_nexus_install_readiness` tool remains ZIP-only.
+   Verify the exact download generation, original download receipt, unused
+   owner ID, quiet host, disabled automatic deployment and protected baseline.
+   Require a fresh approved `tracked-owner-launch/1` plan and close binding.
+4. Use the plain `--apply` start and window sequence above. The decoder
+   checks both files before custody. Require released and disabled registration,
+   `tracked-owner-close-readiness.mjs --check`, a reverse close binding and
+   `tracked-owner-start.mjs --restore-stock`. Recheck both installed files,
+   the download marker, disabled owner and prior state before settling locks.
+   If a limited legacy inventory hides the marker, hold for a complete read.
+
+An isolated 2.12.0 fixture verified both files and disabled registration
+through restart under synthetic IDs. The production candidate was rebuilt
+and checked offline. Its source map differs from the reviewed ZIP build only
+in the host module and the generated startup module ID. This does not establish
+a production launch, a live registration or permission to activate or deploy.
+
 ### Input Loader 0.2.7 on Vortex 2.12.0
 
 For Cyberpunk 2077 Nexus 4575 file 191443, keep the full seven-member

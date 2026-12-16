@@ -1,5 +1,7 @@
 'use strict';
 
+const {createHash} = require('node:crypto');
+const {readCollectionReleaseState} = require('./collection-release-state.cjs');
 const LIMITS = Object.freeze({targets: 20, profiles: 2000, mods: 10000, allGameMods: 20000,
   rules: 50000, matcherChecks: 200000, incomingRequires: 5000, archiveReferences: 5000,
   profileReferences: 5000, responseBytes: 2 * 1024 * 1024});
@@ -27,7 +29,9 @@ function exactFileId(reference, util, fileId) {
 }
 
 function readModLifecycle(api, selectors, util, args) {
-  insist(object(args) && Object.keys(args).every(key => ['gameId', 'modIds'].includes(key))
+  insist(object(args) && Object.keys(args).every(key => ['gameId', 'modIds', 'expectedStateSHA256'].includes(key))
+    && (args.expectedStateSHA256 === undefined || typeof args.expectedStateSHA256 === 'string'
+      && /^[a-f0-9]{64}$/.test(args.expectedStateSHA256))
     && (args.gameId === undefined || id(args.gameId)) && Array.isArray(args.modIds)
     && args.modIds.length > 0 && args.modIds.length <= LIMITS.targets && args.modIds.every(id)
     && new Set(args.modIds).size === args.modIds.length, 'INVALID_LIFECYCLE_REQUEST');
@@ -37,6 +41,12 @@ function readModLifecycle(api, selectors, util, args) {
     && state.persistent?.profiles?.[profileId]?.gameId === gameId, 'LIFECYCLE_CONTEXT_UNAVAILABLE');
   const next = state.settings?.profiles?.nextProfileId;
   insist(next === undefined || next === profileId, 'LIFECYCLE_CONTEXT_UNSETTLED');
+  // The matcher and the release projection must see the same Redux root.
+  if (args.expectedStateSHA256 !== undefined) {
+    const projection = readCollectionReleaseState({getState:()=>state}, selectors, {gameId, profileId});
+    insist(createHash('sha256').update(JSON.stringify(projection)).digest('hex') === args.expectedStateSHA256,
+      'LIFECYCLE_STATE_CHANGED');
+  }
   const allMods = state.persistent?.mods, profiles = state.persistent?.profiles;
   insist(object(allMods) && Object.hasOwn(allMods, gameId) && object(allMods[gameId]) && object(profiles), 'LIFECYCLE_STATE_INVALID');
   const mods = allMods[gameId], selected = args.modIds.map(modId => {
@@ -124,6 +134,7 @@ function readModLifecycle(api, selectors, util, args) {
   const result = {protocol: 'vortex-agent/1', gameId, profileId, profileCount, modCount, allGameModCount, ruleCount, matcherChecks,
     unknownProfileFlagCount, metadataOnly: true, effectsAllowed: false, diskDeploymentVerified: false,
     installationSupported: false, removalSupported: false, limits: {...LIMITS}, mods: selected.map(target => target.result)};
+  if (args.expectedStateSHA256 !== undefined) result.stateSHA256 = args.expectedStateSHA256;
   insist(Buffer.byteLength(JSON.stringify(result), 'utf8') <= LIMITS.responseBytes, 'LIFECYCLE_READ_LIMIT');
   return result;
 }

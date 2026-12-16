@@ -19,7 +19,10 @@ function listDownloads(api, selectors, args, catalog) {
   const snapshot = catalogSnapshot(catalog);
   return Object.entries(state.persistent?.downloads?.files || {}).filter(([, item]) => states.has(item?.state))
     .map(([id, item]) => ({ id, item, identity: resolveDownload(item, state, selectors, snapshot, games) }))
-    .filter(({ identity }) => identity.gameId === gameId || identity.games.includes(gameId))
+    .filter(({ identity }) => {
+      if (args.requireGame) insist(identity.gameId || identity.games.length, 'INVENTORY_DOWNLOAD_GAME_UNKNOWN');
+      return identity.gameId === gameId || identity.games.includes(gameId);
+    })
     .sort((a, b) => (Number(b.item.startTime) || 0) - (Number(a.item.startTime) || 0)).slice(0, args.limit || 100)
     .map(({ id, item, identity }) => ({ id, name: typeof item.modInfo?.name === 'string' ? item.modInfo.name : typeof item.localPath === 'string' ? item.localPath : id,
       state: item.state, size: Number.isSafeInteger(item.size) && item.size >= 0 ? item.size : null,
@@ -466,4 +469,33 @@ async function conflicts(api, selectors, args) {
   return { conflicts: all.slice(0, args.limit || 100), totalCount: all.length,
     truncated: all.length > (args.limit || 100), entriesScanned: entries, winnerVerified: false };
 }
-module.exports = { dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall };
+// Hash the full bounded view, including off-page rows. Do not retain account
+// data or a mutable Redux reference across requests.
+function inventoryPage(api, selectors, util, {gameId, kind, offset, generationSHA256}, catalog) {
+  insist(['list_mods','list_downloads'].includes(kind) && Number.isSafeInteger(offset)
+    && offset >= 0 && offset < 10000 && offset % 500 === 0
+    && (offset === 0 ? generationSHA256 === undefined : /^[0-9a-f]{64}$/.test(generationSHA256)),
+    'INVENTORY_CURSOR_INVALID');
+  const state = api.getState(), snapshot = {getState: () => state};
+  const args = {gameId, limit: 10001};
+  if (kind === 'list_downloads') {
+    // Includes redirect, a stock 2.12 state omitted by legacy list defaults.
+    args.requireGame = true;
+    args.states = ['finished','started','paused','failed','init','finalizing','redirect'];
+    const files = state.persistent?.downloads?.files;
+    insist(files && typeof files === 'object' && !Array.isArray(files)
+      && Object.entries(files).every(([id,item]) => id.length > 0 && item && !Array.isArray(item)
+        && args.states.includes(item.state)), 'INVENTORY_DOWNLOAD_STATE_INVALID');
+  } else {
+    insist(state.persistent?.mods && Object.hasOwn(state.persistent.mods,gameId), 'INVENTORY_MOD_STATE_INVALID');
+  }
+  const rows = kind === 'list_mods' ? listMods(snapshot, selectors, util, args)
+    : listDownloads(snapshot, selectors, args, catalog);
+  const total = rows.length;
+  insist(total <= 10000, 'INVENTORY_LIMIT_REACHED');
+  insist(offset === 0 || offset < total, 'INVENTORY_CURSOR_INVALID');
+  const hash = createHash('sha256').update(JSON.stringify([kind, gameId, selectors.activeProfile(state)?.id, rows])).digest('hex');
+  insist(offset === 0 || generationSHA256 === hash, 'INVENTORY_GENERATION_CHANGED');
+  return {gameId, kind, offset, total, generationSHA256:hash, rows:rows.slice(offset,offset+500)};
+}
+module.exports = { inventoryPage, dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall };

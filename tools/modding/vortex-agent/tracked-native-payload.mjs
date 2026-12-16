@@ -133,14 +133,17 @@ async function ordinary(file) {
   return info;
 }
 
-// 2.12 re-signed the same 26.00 image. Only the ZIP path was qualified.
-const zipDecoder212 = '9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9';
-export function admittedTrackedDecoder(format, exeSHA256, dllSHA256) {
+// 2.12 re-signed the same 26.00 image. RAR5 is restricted to the reviewed original.
+const decoder212 = '9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9';
+const jingujiSHA='41b0992ee6934c044ad66738121b864992a031dd75fe4f5077be4ce24125c135';
+
+export function admittedTrackedDecoder(format, exeSHA256, dllSHA256, archiveSHA256) {
   return dllSHA256 === binaryPins['7z.dll'] && formats.has(format)
-    && (exeSHA256 === binaryPins['7z.exe'] || (format === 'zip' && exeSHA256 === zipDecoder212));
+    && (exeSHA256 === binaryPins['7z.exe'] || (exeSHA256 === decoder212
+      && (format === 'zip' || (format === 'rar5' && archiveSHA256 === jingujiSHA))));
 }
 
-async function prepareDecoder(cwd, format) {
+async function prepareDecoder(cwd, format, archiveSHA256) {
   require(process.platform === 'win32' && process.arch === 'x64', 'TRACKED_PAYLOAD_DECODER_UNAVAILABLE');
   const files = [];
   for (const name of Object.keys(binaryPins)) {
@@ -149,8 +152,8 @@ async function prepareDecoder(cwd, format) {
     require(before.size <= 16n * 1024n ** 2n, 'TRACKED_PAYLOAD_DECODER_CHANGED');
     const data = await fs.readFile(source);
     const digest = hash(data);
-    require((name === '7z.exe' ? admittedTrackedDecoder(format,digest,binaryPins['7z.dll'])
-      : admittedTrackedDecoder(format,files[0].digest,digest)) && stamp(await ordinary(source)) === stamp(before),
+    require((name === '7z.exe' ? admittedTrackedDecoder(format,digest,binaryPins['7z.dll'],archiveSHA256)
+      : admittedTrackedDecoder(format,files[0].digest,digest,archiveSHA256)) && stamp(await ordinary(source)) === stamp(before),
       'TRACKED_PAYLOAD_DECODER_CHANGED');
     await fs.writeFile(target,data,{flag:'wx'});
     files.push({target,digest,stamp:stamp(await ordinary(target))});
@@ -261,7 +264,7 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
   try {
     const originalStamp=await copyOriginal(source,archive,expected,format);
     const copyStamp=stamp(await ordinary(archive));
-    const {exe,verify,decoderSHA256}=await prepareDecoder(cwd,expected.format);
+    const {exe,verify,decoderSHA256}=await prepareDecoder(cwd,expected.format,expected.sha256);
     await verify();
     const {stdout,stderr}=await exec(exe,['l','-slt','-sccUTF-8','-bd','-pNexusTrackedPayloadNoPassword','--',archive],
       {cwd,windowsHide:true,maxBuffer:limits.listing,timeout:limits.milliseconds,encoding:'buffer'})

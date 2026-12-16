@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -7,6 +8,12 @@ import credential from './credential.cjs';
 import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import diagnostics from './install-diagnostics.cjs';
 import strictJSON from './strict-json.cjs';
+import receipts from './receipts.cjs';
+// A connected stdio client may outlive its release tree. Bind all local tools
+// before initialization. Session and bridge use each other's bindings only at call time.
+import {validateLocalInstallAcknowledgement, inspectSession, createToolCaller, runPlan, preflightPlan, inspectPlan} from './session.mjs';
+import {findCollectionDownloads} from './collection-downloads.mjs';
+import {runCollectionWizard} from './collection-wizard-runner.mjs';
 export const ENDPOINT = 'http://127.0.0.1:3701/mcp';
 const RESTART_GUIDANCE = 'Authorized close/restart: read docs/AUTHORIZED-RESTART.md in the maintained Vortex Nexus Modding MCP checkout. MainWindowHandle=0 does not rule out hidden windows. Use the reviewed native WM_CLOSE route scoped to the exact main PID/generation, executable/source pins, stopped game, pending-operation and updater guards; verify all Vortex processes exit. Never force-kill. A missing MCP shutdown tool alone does not require manual closure.';
 function maintainedToolMetadata(tool) {
@@ -131,18 +138,79 @@ async function isLocalInstallResult(result, args) {
   }
   if ((isError !== undefined && isError !== false) || !isObject(structuredContent)
     || !isDeepStrictEqual(structuredContent, parsed)) return false;
-  // session.mjs imports this bridge. Load its shared acknowledgement check only
-  // when a local-install response arrives.
-  const {validateLocalInstallAcknowledgement} = await import('./session.mjs');
   validateLocalInstallAcknowledgement(structuredContent, args);
   return true;
 }
+// A transport timeout is not a failed installation. Recover only the normal
+// acknowledgement from a fresh matching terminal receipt and current disabled
+// owner. Never retry the installation or return private receipt fields.
+const transportBudget = 300000;
+async function lateInstallResult(args, dispatchedAt, started, fetcher, tokenProvider, readSignal) {
+  const remaining = Math.min(5000, Math.floor(transportBudget - (performance.now() - started)));
+  if (remaining <= 0 || !receipts.validParameters(args, 'install_local_archive')) return;
+  const deadline = AbortSignal.timeout(remaining);
+  const signal = readSignal ? AbortSignal.any([deadline, readSignal]) : deadline;
+  const transport = (method, params) => remoteRequest(method, params, fetcher, tokenProvider, () => {}, signal);
+  const call = createToolCaller((method, params) => cancellableRead(transport, method, params, signal));
+  const observe = () => call('reconcile_operation', {requestId: args.requestId});
+  let result = await observe();
+  const first = result.attempt;
+  // Only wait on the exact in-progress request. A foreign lock, malformed
+  // record, stale request or failure must remain visible for reconciliation.
+  for (const ms of [150,350,750,1500]) {
+    if (result.interlock === null) break;
+    const committed = result.completion !== null;
+    if (result.protocol !== 'vortex-agent/1' || result.terminalOperationVerified !== committed
+      || result.adapterTerminalReceiptObserved !== committed || result.incompleteCompletionObserved !== false
+      || (committed && (!receipts.validCompletion(result.completion,first) || Date.parse(result.completion.at)>Date.now()))
+      || result.interlockCleared !== false || !isDeepStrictEqual(result.receiptIssues, [])
+      || result.failure !== null || !receipts.validAttempt(first) || first.operation !== 'install_local_archive'
+      || Date.parse(first.at) <= dispatchedAt || Date.parse(first.at) > Date.now()
+      || !isDeepStrictEqual(first.parameters,args) || !isDeepStrictEqual(result.attempt,first)
+      || !isDeepStrictEqual(result.interlock,first)) return;
+    await delay(ms,undefined,{signal});
+    const next = await observe();
+    if (committed && !isDeepStrictEqual(result.completion,next.completion)) return;
+    result = next;
+  }
+  const {attempt, completion} = result;
+  if (!isDeepStrictEqual(attempt,first)) return;
+  if (result.protocol !== 'vortex-agent/1' || result.terminalOperationVerified !== true
+    || result.adapterTerminalReceiptObserved !== true || result.incompleteCompletionObserved !== false
+    || !isDeepStrictEqual(result.receiptIssues, []) || result.failure !== null || result.interlock !== null
+    || result.interlockCleared !== false || attempt?.operation !== 'install_local_archive'
+    || !isDeepStrictEqual(attempt.parameters, args) || !receipts.validCompletion(completion, attempt)
+    || Date.parse(attempt.at) <= dispatchedAt || Date.parse(completion.at) > Date.now()
+    || !isDeepStrictEqual(result.localInstall, {modId: completion.modId, installed: true, enabled: false,
+      downloadId: completion.downloadId, replayAllowed: false})
+    || !isDeepStrictEqual(result.download, [{id:completion.downloadId, state:'finished', terminalObserved:true}])) return;
+  const {receiptVersion, gameId, profileId, at, ...ack} = completion;
+  validateLocalInstallAcknowledgement(ack, args);
+  const health = await call('health',{});
+  if (health?.protocol !== 'vortex-agent/1'
+    || !['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds']
+      .every(key => isDeepStrictEqual(health[key],args[key]))) return;
+  signal.throwIfAborted();
+  return localToolResult(ack);
+}
 export async function remote(method, params = {}, fetcher = fetch, tokenProvider = credential.readToken, readSignal) {
   let dispatched = false;
-  try { return await remoteRequest(method, params, fetcher, tokenProvider, () => { dispatched = true; }, readSignal); }
+  const started = performance.now();
+  let dispatchedAt;
+  if (isLocalArchiveInstall(method, params)) params = structuredClone(params);
+  try { return await remoteRequest(method, params, fetcher, tokenProvider, () => {
+    dispatched = true;
+    dispatchedAt = Date.now();
+  }, readSignal); }
   catch (error) {
     if (dispatched && isLocalArchiveInstall(method, params)
-      && (error?.message === UNAVAILABLE || error instanceof UnusableResponse)) throw new Error(LOCAL_INSTALL_TRANSPORT_LOST);
+      && (error?.message === UNAVAILABLE || error instanceof UnusableResponse)) {
+      try {
+        const result = await lateInstallResult(params.arguments, dispatchedAt, started, fetcher, tokenProvider, readSignal);
+        if (result) return result;
+      } catch { /* A missing, contradictory or late read cannot resolve uncertainty. */ }
+      throw new Error(LOCAL_INSTALL_TRANSPORT_LOST);
+    }
     if (error instanceof UnusableResponse) throw new Error(error.message);
     throw error;
   }
@@ -158,7 +226,7 @@ async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch,
   catch { throw new Error('Vortex Agent credential unavailable. Run node "' + fileURLToPath(new URL('./credential.cjs', import.meta.url)) + '" --initialize once as the Windows user running Vortex.'); }
   readSignal?.throwIfAborted();
   try {
-    const deadline = AbortSignal.timeout(300000);
+    const deadline = AbortSignal.timeout(transportBudget);
     const request = { method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer ' + token },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: readSignal ? AbortSignal.any([deadline, readSignal]) : deadline };
@@ -295,7 +363,7 @@ function localToolResult(result) {
 const CANCELLABLE_READS = new Set([
   INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, PREFLIGHT_PLAN_TOOL.name, INSPECT_PLAN_TOOL.name,
   'health', 'read_local_install_readiness', 'read_native_preflight', 'read_native_host_activity',
-  'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'list_mod_rules',
+  'read_inventory_page', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'list_mod_rules',
   'find_mod_dependents', 'read_mod_lifecycle', 'read_mod_record_fingerprints', 'assess_installed_candidates',
   'list_file_conflicts', 'list_known_mod_conflicts', 'list_unsolved_conflicts', 'read_collection_health',
   'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity',
@@ -324,6 +392,10 @@ async function cancellableRead(transport, method, params, signal) {
 
 // Compose existing guarded operations; their native eligibility/receipt guards remain authoritative.
 export async function clientRemote(method, params = {}, transport = remote, {signal, readSignal, journal} = {}) {
+  if (method === 'tools/call' && ['inspect_session','find_collection_downloads'].includes(params?.name)) {
+    const deadline = AbortSignal.timeout(300000);
+    readSignal = readSignal ? AbortSignal.any([readSignal,deadline]) : deadline;
+  }
   const read = readSignal ? (method, params) => cancellableRead(transport, method, params, readSignal) : transport;
   if (method === 'tools/list') {
     const result = await read(method, params);
@@ -340,23 +412,22 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       || Object.keys(args).some(key => key !== 'diagnostics')
       || args.diagnostics !== undefined && typeof args.diagnostics !== 'boolean')
       return {isError: true, content: [{type: 'text', text: '{"error":"INVALID_INSPECTION_OPTIONS"}'}]};
-    // Dynamic import avoids initializing session.mjs through its bridge import.
-    const {inspectSession, createToolCaller} = await import('./session.mjs');
     const result = await inspectSession({call: createToolCaller(read), diagnostics: args.diagnostics ?? false});
     return localToolResult(result);
   }
   if (method === 'tools/call' && params.name === 'find_collection_downloads') {
-    const {findCollectionDownloads} = await import('./collection-downloads.mjs');
-    const {createToolCaller} = await import('./session.mjs');
-    try { return localToolResult(await findCollectionDownloads(params.arguments, {call: createToolCaller(read)})); }
+    try {
+      const result = localToolResult(await findCollectionDownloads(params.arguments, {call: createToolCaller(read)}));
+      if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESPONSE_BYTES - 16384)
+        return {isError:true,content:[{type:'text',text:'{"error":"INSPECTION_RESPONSE_TOO_LARGE"}'}]};
+      return result;
+    }
     catch (error) {
       if (error.message !== 'INVALID_COLLECTION_REQUEST') throw error;
       return {isError: true, content: [{type: 'text', text: '{"error":"INVALID_COLLECTION_REQUEST"}'}]};
     }
   }
   if (method === 'tools/call' && params.name === RUN_COLLECTION_WIZARD_TOOL.name) {
-    const {runCollectionWizard} = await import('./collection-wizard-runner.mjs');
-    const {createToolCaller} = await import('./session.mjs');
     return localToolResult(await runCollectionWizard(params.arguments, {call: createToolCaller(transport),
       read: (name, args, observationSignal) => createToolCaller((method, params) =>
         cancellableRead(transport, method, params, observationSignal))(name, args), signal: signal ?? readSignal}));
@@ -368,7 +439,6 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       || Object.keys(args).some(key => key !== 'plan' && (preflight || key !== 'apply'))
       || args.apply !== undefined && typeof args.apply !== 'boolean')
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_REQUEST', diskDeploymentVerified: false});
-    const {runPlan, preflightPlan, createToolCaller} = await import('./session.mjs');
     const readPreflight = signal ? createToolCaller((method, params) => cancellableRead(transport, method, params, signal)) : undefined;
     try {
       if (preflight) return localToolResult(await preflightPlan(args.plan, {call: createToolCaller(read), journal}));
@@ -386,7 +456,6 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
     if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length !== 1
       || !Object.hasOwn(args, 'planId') || typeof args.planId !== 'string' || !/^[a-f0-9]{64}$/.test(args.planId))
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_ID', diskDeploymentVerified: false});
-    const {inspectPlan, createToolCaller} = await import('./session.mjs');
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
   }
   if (method === 'tools/call' && CANCELLABLE_READS.has(params.name)) return read(method, params);
@@ -454,7 +523,14 @@ export function handler(call = remote, {journal} = {}) {
         } else result = await clientRemote(request.method, request.params || {}, call, {journal});
         if (request.method === 'tools/call' && !isToolResult(result)) throw new Error('Invalid Vortex tool result');
       } else return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
-      return { jsonrpc: '2.0', id: request.id, result };
+      const response = { jsonrpc: '2.0', id: request.id, result };
+      // Large legal string IDs can use more than the standard envelope reserve.
+      if (request.method === 'tools/call' && ['inspect_session','find_collection_downloads'].includes(request.params?.name)
+        && typeof request.id === 'string' && request.id.length > 2000
+        && Buffer.byteLength(JSON.stringify(response)) > MAX_RESPONSE_BYTES) {
+        response.result = {isError:true,content:[{type:'text',text:'{"error":"INSPECTION_RESPONSE_TOO_LARGE"}'}]};
+      }
+      return response;
     } catch (error) { return { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: error.message } }; }
     finally { if (!retainResponseId) release(); }
   };

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture,
+import {readPinnedReleaseFile, collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture,
   reviewApprovedDownloadBaseline, runReleaseInstallation} from './collect-release-state.mjs';
 import receipts from './receipts.cjs';
 
@@ -658,4 +658,29 @@ for (const mode of ['stable','state changed','disk changed']) test(
   assert.equal(reads,2);
   assert.equal(diskReads,2);
   assert.equal(parses,1);
+});
+
+test('multi-chunk pinned reads fill the exact buffer across short reads and fail on premature EOF', async t=>{
+  const {args}=await fixture(t);
+  const object={text:'é'.repeat(1100000)};
+  const bytes=Buffer.from(JSON.stringify(object));
+  await fs.writeFile(args.input,bytes);
+  const ref={path:args.input,sha256:sha(bytes)};
+  const open=fs.open.bind(fs);
+  let stop=false,reads=0;
+  t.mock.method(fs,'open',async (...args)=>{
+    const file=await open(...args);
+    const read=file.read.bind(file);
+    file.read=(buffer,offset,length,position)=>{
+      reads++;
+      if(stop && position>0) return {bytesRead:0};
+      assert.ok(length<=1024*1024);
+      return read(buffer,offset,Math.min(length,32767),position);
+    };
+    return file;
+  });
+  assert.deepEqual(await readPinnedReleaseFile(ref,bytes.length),object);
+  assert.ok(reads>2);
+  stop=true;
+  await assert.rejects(readPinnedReleaseFile(ref,bytes.length),/RELEASE_CAPTURE_FILE_CHANGED/);
 });

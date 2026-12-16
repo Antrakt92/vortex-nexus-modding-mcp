@@ -159,6 +159,13 @@ An unavailable observation does not mean Vortex is idle or the operation failed.
 
 ## Refusal or lost response
 
+When a dispatched local install loses its reply, the bridge uses up to five
+seconds of the remaining transport budget to check the original request. It
+polls only when the exact fresh attempt owns the pending lock. It returns a
+normal acknowledgement only for an exact terminal success, a finished archive
+a disabled installed owner and a fresh matching active context. It never submits a second installation. An
+expired budget, uncertain outcome or foreign lock still requires reconciliation.
+
 Keep the original request ID and call `reconcile_operation`. It reports matching
 download records, the expected mod's observed state and the original receipts.
 It never clears the interlock or replays installation. A native timeout does not

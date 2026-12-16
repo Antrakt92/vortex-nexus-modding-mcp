@@ -32,6 +32,11 @@ function nativeDialogRecord(trail) {
   return null;
 }
 function operational(kind, trail) {
+  if (kind === 'read_inventory_page' && trail.length === 1) {
+    if (trail[0] === 'kind') return 'inventoryKind';
+    if (trail[0] === 'gameId') return 'gameId';
+    if (trail[0] === 'generationSHA256') return 'sha256';
+  }
   if(kind==='read_mod_record_fingerprints'){
     const index=v=>typeof v==='string'&&/^(0|[1-9][0-9]*)$/.test(v);
     if(trail.length===1){const k=trail[0];if(k==='schema')return 'modFPSchema';if(['gameId','profileId'].includes(k))return 'modFPId';if(k==='records')return 'modFPRecords';if(['nativeEffects','compatibilityVerified'].includes(k))return 'modFPFalse';}
@@ -288,6 +293,7 @@ function operational(kind, trail) {
     }
   }
   if (kind === 'read_mod_lifecycle') {
+    if (trail.length === 1 && trail[0] === 'stateSHA256') return 'sha256';
     if (trail.length === 1 && ['protocol', 'gameId', 'profileId'].includes(trail[0])) return trail[0];
     if (trail[0] === 'mods' && /^\d+$/.test(trail[1])) {
       if (trail.length === 3 && trail[2] === 'id') return 'modId';
@@ -301,6 +307,7 @@ function operational(kind, trail) {
     }
   }
   if (kind === 'health') {
+    if (trail.length === 1 && trail[0] === 'rendererAppVersion') return 'nativeAppVersion';
     if (trail.length === 1 && ['protocol', 'extensionVersion', 'targetVortexVersion', 'gameId', 'profileId', 'security'].includes(trail[0])) return trail[0];
     if (trail.length === 1 && PATH_FIELD.test(trail[0])) return 'absolutePath';
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
@@ -396,6 +403,8 @@ function operational(kind, trail) {
   return null;
 }
 function validOperational(type, value) {
+  if (type === 'inventoryKind') return ['list_mods','list_downloads'].includes(value);
+  if (type === 'inventoryState') return ['finished','started','paused','failed','init','finalizing','redirect'].includes(value);
   if (type === 'collectionActivityCursor') return typeof value === 'string' && validOperational('sha256', value);
   if (type === 'collectionActivityStatus') return ['snapshot', 'changed', 'timeout'].includes(value);
   if (type === 'privateStartReadiness') return ['ready', 'pending', 'dialog_pending', 'restart_required',
@@ -540,9 +549,15 @@ function safe(value, api, kind = 'display', additionalCredentials = []) {
     // Only these named receipt producers may inherit the native-dialog field
     // contract. A random object/key or another operation keeps its old policy.
     let policyKind=kind,policyTrail=trail;
+    if (kind === 'read_inventory_page' && ['list_mods','list_downloads'].includes(value?.kind)
+        && trail[0] === 'rows') {
+      policyKind = value.kind;
+      policyTrail = trail.slice(1);
+    }
     if(['receipt','operation_status'].includes(kind)&&value?.operation==='respond_native_dialog')policyKind=value.operationCompleted===false&&Object.hasOwn(value,'errorCode')&&!Object.hasOwn(value,'schema')?'native_dialog_failure':'respond_native_dialog';
     if(kind==='reconcile_operation'&&['attempt','completion','failure','interlock'].includes(trail[0])&&value?.[trail[0]]?.operation==='respond_native_dialog'){const record=value[trail[0]];policyKind=record.operationCompleted===false&&Object.hasOwn(record,'errorCode')&&!Object.hasOwn(record,'schema')?'native_dialog_failure':'respond_native_dialog';policyTrail=trail.slice(1);}
-    const type = operational(policyKind, policyTrail);
+    const type = kind === 'read_inventory_page' && policyKind === 'list_downloads'
+      && policyTrail.length === 2 && policyTrail[1] === 'state' ? 'inventoryState' : operational(policyKind, policyTrail);
     if (type === 'dialogIdentity') {
       insist(typeof item === 'string' && validOperational(type,item) && !new RegExp(URI.source,'i').test(item), 'OPERATIONAL_VALUE_NOT_CURATED');
       insist(![...credentials].some(secret=>item.includes(secret)), 'OPERATIONAL_SECRET_OVERLAP'); return item;

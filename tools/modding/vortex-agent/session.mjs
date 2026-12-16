@@ -117,6 +117,54 @@ export async function inspectDownloadSession({call = createToolCaller(), gameId}
   return inspectReads({call, concurrency: 1, names: ['list_downloads'], expectedGameId: gameId});
 }
 
+const PAGE_SIZE = 500, MAX_INVENTORY = 10000;
+export async function readInventoryPages(call, gameId, kind) {
+  insist(kind === 'list_mods' || kind === 'list_downloads', 'INVALID_INVENTORY_KIND');
+  const rows = [], ids = new Set();
+  let total, generationSHA256, bytes = 2;
+  do {
+    const offset = rows.length;
+    const page = await call('read_inventory_page', {gameId, kind, offset, ...(offset ? {generationSHA256} : {})});
+    insist(object(page) && page.gameId === gameId && page.kind === kind && page.offset === offset
+      && Number.isSafeInteger(page.total) && page.total >= 0 && page.total <= MAX_INVENTORY
+      && typeof page.generationSHA256 === 'string' && /^[a-f0-9]{64}$/.test(page.generationSHA256)
+      && Array.isArray(page.rows) && page.rows.length === Math.min(PAGE_SIZE, page.total - offset),
+      'INVALID_INVENTORY_RESPONSE');
+    if (!offset) ({total, generationSHA256} = page);
+    insist(total === page.total && generationSHA256 === page.generationSHA256, 'INVENTORY_GENERATION_CHANGED');
+    bytes += Buffer.byteLength(JSON.stringify(page.rows)) - 2 + (offset ? 1 : 0);
+    insist(bytes <= MAX_RESPONSE_BYTES, 'INSPECTION_RESPONSE_TOO_LARGE');
+    for (const row of page.rows) {
+      insist(object(row) && typeof row.id === 'string' && row.id.length > 0 && !ids.has(row.id), 'INVALID_INVENTORY_RESPONSE');
+      insist(kind === 'list_downloads'
+        ? ['finished','started','paused','failed','init','finalizing','redirect'].includes(row.state)
+        : typeof row.enabled === 'boolean' && typeof row.installed === 'boolean', 'INVALID_INVENTORY_RESPONSE');
+      ids.add(row.id);
+      rows.push(row);
+    }
+  } while (rows.length < total);
+  return rows;
+}
+
+function boundedInspection(snapshot) {
+  // The bridge returns both structuredContent and a JSON string inside content.
+  // Reserve space for the envelope and never cut a tool's output mid-inventory.
+  const {results, errors} = snapshot;
+  const sizes = Object.keys(results).map(tool => {
+    const json = JSON.stringify(results[tool]);
+    return {tool, bytes: Buffer.byteLength(json) + Buffer.byteLength(JSON.stringify(json))};
+  }).sort((a, b) => b.bytes - a.bytes);
+  let bytes = sizes.reduce((n, item) => n + item.bytes, 0);
+  for (const item of sizes) {
+    if (bytes <= MAX_RESPONSE_BYTES - 16384) break;
+    delete results[item.tool];
+    errors.push({tool: item.tool, code: 'INSPECTION_RESPONSE_TOO_LARGE'});
+    snapshot.status = 'partial';
+    bytes -= item.bytes;
+  }
+  return snapshot;
+}
+
 async function inspectReads({call, concurrency, names, expectedGameId}) {
   const results = {}, errors = [];
   try {
@@ -126,11 +174,13 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
     if (expectedGameId !== undefined) insist(health.gameId === expectedGameId, 'REQUESTED_GAME_NOT_ACTIVE');
     results.health = health;
   } catch (error) { return {status: 'partial', snapshotAtomic: false, results, errors: [{tool: 'health', code: errorCode(error)}]}; }
-  const inventoryLimit = 500;
+  const paged = results.health.inventoryPageVersion === 1;
+  const inventoryLimit = paged ? MAX_INVENTORY : PAGE_SIZE;
   const inventoryTools = ['list_mods', 'list_downloads'];
   const game = {gameId: results.health.gameId};
   const reads = await readPool(names.map(name => async () => {
     const inventory = inventoryTools.includes(name);
+    if (inventory && paged) return readInventoryPages(call, game.gameId, name);
     const value = await call(name, inventory ? {...game, limit: inventoryLimit} : {});
     if (name === 'read_collection_health') {
       insist(validCollectionHealth(value), 'INVALID_COLLECTION_HEALTH_RESPONSE');
@@ -143,14 +193,16 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
     if (reads[i].error) errors.push({tool: names[i], code: reads[i].error});
     else {
       results[names[i]] = reads[i].value;
-      if (inventoryTools.includes(names[i]) && reads[i].value.length === inventoryLimit) errors.push({tool: names[i], code: 'INVENTORY_LIMIT_REACHED'});
+      if (!paged && inventoryTools.includes(names[i]) && reads[i].value.length === inventoryLimit) errors.push({tool: names[i], code: 'INVENTORY_LIMIT_REACHED'});
     }
   }
   try {
     const after = await call('health', {});
-    insist(after?.protocol === PROTOCOL && same(CONTEXT_KEYS.map(key => after[key]), CONTEXT_KEYS.map(key => results.health[key])), 'INSPECTION_CONTEXT_DRIFT');
+    insist(after?.protocol === PROTOCOL && after.inventoryPageVersion === results.health.inventoryPageVersion
+      && same(CONTEXT_KEYS.map(key => after[key]), CONTEXT_KEYS.map(key => results.health[key])), 'INSPECTION_CONTEXT_DRIFT');
   } catch (error) { errors.push({tool: 'health', code: errorCode(error)}); }
-  return {status: errors.length ? 'partial' : 'ok', snapshotAtomic: false, inventoryLimit, results, errors};
+  const snapshot = {status: errors.length ? 'partial' : 'ok', snapshotAtomic: false, inventoryLimit, results, errors};
+  return expectedGameId === undefined ? boundedInspection(snapshot) : snapshot;
 }
 
 function cleanUnusedReceipt(value) {
@@ -407,7 +459,7 @@ export async function main(argv = process.argv.slice(2), {call, read = readPlan,
   let result;
   try {
     if (argv[0] === 'inspect' && (argv.length === 1 || argv.length === 2 && argv[1] === '--diagnostics'))
-      result = await inspectSession({call: toolCall, diagnostics: argv[1] === '--diagnostics'});
+      result = await inspectSession({call: makeRead ? makeRead(AbortSignal.timeout(300000)) : toolCall, diagnostics: argv[1] === '--diagnostics'});
     else if ((argv.length === 2 || applying) && argv[0] === 'plan')
       result = await runPlan(await read(argv[1]), {apply: applying, call: toolCall,
         read: controller && makeRead ? makeRead(controller.signal) : undefined, journal, signal: controller?.signal});

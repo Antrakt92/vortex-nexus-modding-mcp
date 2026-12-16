@@ -14,6 +14,12 @@ upgrade.
 
 ## Inspect
 
+`health.rendererAppVersion` reports a numeric version from renderer state when
+available. Use `read_native_preflight` for independent host evidence.
+`targetVortexVersion` is a historical compatibility pin. `installSupported`
+refers to the disabled generic installation route. Check
+`read_local_install_readiness` separately for your local ZIP.
+
 From the repository root:
 
 ```powershell
@@ -22,9 +28,21 @@ node tools/modding/vortex-agent/session.mjs inspect
 
 This reads health, mods, downloads, dialogs and external changes. At most four
 reads overlap. Health is checked again afterward to detect context changes.
-The output says `partial` and exits with code 1 if a read fails, the context
-changes, or a mods/downloads list reaches its 500-entry cap. It is a bounded
-inspection, not an atomic snapshot or a claim that all mods work in the game.
+A failed read, changed context or size limit produces `partial` and exit code 1.
+Older adapters still report partial at 500 entries. A matching adapter advertises
+`health.inventoryPageVersion === 1`. Its `read_inventory_page` returns up to 500
+rows at a time for either `list_mods` or `list_downloads`. Start at offset zero,
+then provide the original generationSHA256 at successive offsets of 500 until
+the reported total is reached. The bridge checks the total, ordered projection
+digest and unique IDs. It discards the affected inventory on drift. Each list
+is limited to 10,000 rows and the combined MCP reply has an 8 MiB budget.
+A redirect is its own download state. Inspect the result before taking action.
+The checks apply to one list at a time and cannot prove disk or gameplay state.
+
+The collection download join, update preflight and installed-marker reader
+also use paging when available. Preflight refuses a saturated legacy list.
+An existing client needs reconnection to load new code. New bridge processes
+bind the inspection, plan and wizard modules before answering their first call.
 
 For native unresolved-conflict and collection observations in the same snapshot:
 
@@ -323,3 +341,47 @@ Tests use modeled adapter responses and make no live Vortex writes:
 ```powershell
 node --test tools/modding/vortex-agent/session.test.mjs
 ```
+
+## Review owner changes offline
+
+Run `node tools/modding/vortex-agent/owner-review.mjs MODE SHA256` with the exact
+reviewed UTF-8 JSON bytes on standard input. Pass their lowercase digest. The
+input is capped at 48 MiB. Keep evidence private. For example, from PowerShell
+set `$inputFile` to your reviewed file and `$mode` to one of the modes below.
+
+```powershell
+$pin = (Get-FileHash -LiteralPath $inputFile).Hash.ToLowerInvariant()
+python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','tools/modding/vortex-agent/owner-review.mjs',sys.argv[1],sys.argv[2]],input=pathlib.Path(sys.argv[3]).read_bytes()).returncode)" $mode $pin $inputFile
+```
+
+- `update` takes `before`, `pairs` (one to ten objects with priorId and nextId)
+  and `requestPrefix` (8 to 60 lowercase letters, digits, hyphens or underscores).
+  Each pair must already be installed with distinct archives and staging paths,
+  share a Nexus project and have no custom rules, overrides or active dependents.
+  Keep automatic deployment off. The output is a v1 plan for review with two
+  separate flag operations and no deployment. Verify the archive and files,
+  inspect conflicts, pin a fresh baseline and check receipts independently.
+  No flags are switched by this command.
+- `rollback` adds `reviewed` (exact update output), `completion` (completed
+  run_mod_plan result) and `after`. The two snapshots contain context, state
+  (read_collection_release_state), stateSHA256 (SHA256 of JSON.stringify(state)),
+  deploymentManifestSHA256 and lifecycle (read_mod_lifecycle for the same selected
+  IDs in the same order with expectedStateSHA256 set to stateSHA256). The
+  adapter compares the digest on the same Redux state used for reference
+  matching. Older responses without this binding cannot qualify. Only a pre-deploy reversal of enabled flags is planned.
+  A partial switch requires separate reconciliation. Disabled entries may remain.
+- `removal` takes `before` with lifecycle for a single disabled mod, `modId`,
+  and `archive` from read_tracked_nexus_original. This metadata review cannot
+  remove a mod. The result lists outstanding checks. Stock removal can delete
+  staged files directly and rewrite the activation timestamp even for a
+  disabled mod. Preserve a verified keeper and do not infer disk safety from
+  an empty profile flag or a successful callback.
+- `drift` takes `plan`, `before` and `after` from the persisted tracked owner
+  comparison plus `archiveProofText` (exact UTF-8 text), `archiveProofSHA256`
+  and `rendererLog` from the verified process window. Each independent proof
+  row contains id, owner, md5, sha256, files, differences, before and after.
+  The join checks ownership and metadata lookup observations. Opaque changes
+  remain held. No retry or interlock release is authorized.
+
+Exit code 0 indicates a preview, 2 a matched but held diagnostic and 1 invalid
+or incomplete evidence. No mode issues a Vortex request or edits a journal.

@@ -85,7 +85,7 @@ function collectionControllers(api) {
   const updatePrompt = getCollectionUpdatePromptController(api, { selectors, util });
   return { wizard, dialog: dialogControllers.get(api), privateDialog:privateDialogs.get(api), updatePrompt };
 }
-const { dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
+const { inventoryPage, dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
 const {readDownloadRetirementReadiness,MAX_RETIREMENT_PATH_LENGTH} = require('./download-retirement-readiness.cjs');
 const {retireDownload} = require('./download-retirement.cjs');
@@ -265,7 +265,15 @@ function register(server, api, options = {}) {
     }) }] }; }
     finally { release(); }
   });
-  add('health', {}, operations.health);
+  add('health', {}, () => {
+    const version = api.getState()?.app?.appVersion;
+    return {...operations.health(), inventoryPageVersion:1,
+      rendererAppVersion:typeof version === 'string' && /^\d{1,4}(?:\.\d{1,6}){2,3}$/.test(version) ? version : null};
+  }, false, 'rendererAppVersion reports the running renderer state. targetVortexVersion is a legacy compatibility pin. installSupported describes the disabled install_download route. Use read_local_install_readiness for local ZIPs and read_native_preflight for host evidence.');
+  add('read_inventory_page', {gameId:id, kind:z.enum(['list_mods','list_downloads']),
+    offset:z.number().int().min(0).max(9999), generationSHA256:pins.sha256.optional()},
+    a => inventoryPage(api,selectors,util,a,catalog), false,
+    'Read up to 500 rows. Start at offset 0, then pass the same generationSHA256 at each multiple of 500 until total is reached. Discard the whole list on drift.');
   add('read_local_install_readiness', {}, async () => {
     const proof = await admitLocalInstallHost();
     return { localArchiveInstallSupported: true, sourceAdmissionVerified: true, hostVersion: proof.hostVersion,
@@ -306,9 +314,9 @@ function register(server, api, options = {}) {
   add('list_mod_rules', { gameId: id.optional(), modId: id }, a => control.listModRules(api, a.modId, a.gameId));
   add('find_mod_dependents', { gameId: id.optional(), modId: id }, a => control.findModDependents(api, a.modId, a.gameId), false,
     'Find mod rules that explicitly refer to this mod ID or ID hint. Before changing an installed mod, use read_mod_lifecycle for native requires matches including collection file and tag references, usage in other profiles, and archive references.');
-  add('read_mod_lifecycle', { gameId: id.optional(), modIds: z.array(id).min(1).max(20) },
+  add('read_mod_lifecycle', { gameId: id.optional(), expectedStateSHA256:pins.sha256.optional(), modIds: z.array(id).min(1).max(20) },
     a => readModLifecycle(api, selectors, util, a), false,
-    'Before preparing installation, update or removal helpers, inspect 1–20 exact installed mod IDs in one bounded state read: usage in every game profile including pending removal, native requires matches including collection file references, and archive references across games. No filesystem scan or mutation. Missing native matcher or exceeded limits fails closed. Metadata only; never authorizes installation/removal or proves deployed bytes.');
+    'Optionally pin the SHA256 of JSON.stringify(read_collection_release_state) on Cyberpunk. Before preparing installation, update or removal helpers, inspect 1–20 exact installed mod IDs in one bounded state read: usage in every game profile including pending removal, native requires matches including collection file references, and archive references across games. No filesystem scan or mutation. Missing native matcher or exceeded limits fails closed. Metadata only; never authorizes installation/removal or proves deployed bytes.');
   add('read_mod_record_fingerprints', {gameId:id,profileId:id,modIds:z.array(id).min(1).max(20),
     ruleOrderBaselines:z.array(z.strictObject({modId:id,
       ruleElementDigests:z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(4096)})).max(20).optional()},

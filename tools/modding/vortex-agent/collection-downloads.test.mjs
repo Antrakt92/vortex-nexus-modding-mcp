@@ -139,3 +139,31 @@ test('MCP discovery, initialize gate and compact error/partial envelopes work th
   const partial = await clientRemote('tools/call', {name: tool.name, arguments: input()}, async () => {throw Error('private');});
   assert.equal(partial.isError, true); assert.equal(partial.structuredContent.status, 'partial');
 });
+
+test('join includes older matches and bounds the encoded MCP response for duplicate archives', async () => {
+  function transport(total,wide=false) {
+    return async (_, {name,arguments:args}) => {
+      if(name==='health') return reply({...health(),inventoryPageVersion:1});
+      assert.equal(name,'read_inventory_page');
+      const {kind,gameId,offset}=args;
+      const rows=Array.from({length:Math.min(500,total-offset)},(_,i)=>row('d'.repeat(wide?150:1)+(offset+i),
+        wide?{installedModId:'m'.repeat(200)}:{nexusFileId:offset+i===604?43:99}));
+      return reply({kind,gameId,offset,total,rows,generationSHA256:'a'.repeat(64)});
+    };
+  }
+  const query={name:'find_collection_downloads',arguments:input()};
+  const ok=await clientRemote('tools/call',query,transport(605));
+  assert.equal(ok.structuredContent.observationComplete,true);
+  assert.equal(ok.structuredContent.files[0].candidates[0].downloadId,'d604');
+  const handle=handler(transport(9000,true));
+  await handle({jsonrpc:'2.0',id:1,method:'initialize'});
+  const requestId='x'.repeat(1000000);
+  const large=await handle({jsonrpc:'2.0',id:requestId,method:'tools/call',params:query});
+  assert.equal(large.id,requestId);
+  assert.equal(large.result.isError,true);
+  assert.match(large.result.content[0].text,/INSPECTION_RESPONSE_TOO_LARGE/);
+  const excessive=await clientRemote('tools/call',query,transport(10000,true));
+  assert.equal(excessive.isError,true);
+  assert.match(excessive.content[0].text,/INSPECTION_RESPONSE_TOO_LARGE/);
+  assert.ok(JSON.stringify(excessive).length<1024);
+});

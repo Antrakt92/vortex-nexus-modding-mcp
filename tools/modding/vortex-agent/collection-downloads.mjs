@@ -4,7 +4,7 @@ import downloadIdentity from './download-identity.cjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\x00-\x1f]/.test(value);
-const states = new Set(['finished', 'started', 'paused', 'failed', 'init', 'finalizing']);
+const states = new Set(['finished', 'started', 'paused', 'failed', 'init', 'finalizing', 'redirect']);
 const pair = file => `${file.nexusModId}:${file.nexusFileId}`;
 function insist(ok, code) {if (!ok) throw Error(code);}
 
@@ -41,7 +41,7 @@ export async function findCollectionDownloads(input, {call = createToolCaller()}
   let unverifiedIdentityCount = 0;
   const contextStable = !errors.some(error => error.tool === 'health');
   let valid = Array.isArray(rows);
-  if (valid && (rows.length > 500 || !rows.every(row => validObservation(row, request.gameId)) || new Set(rows.map(row => row.id)).size !== rows.length)) {
+  if (valid && (rows.length > snapshot.inventoryLimit || !rows.every(row => validObservation(row, request.gameId)) || new Set(rows.map(row => row.id)).size !== rows.length)) {
     valid = false; errors.push({tool: 'list_downloads', code: 'INVALID_DOWNLOAD_OBSERVATION'});
   }
   if (valid && contextStable) for (const row of rows) {
@@ -57,6 +57,7 @@ export async function findCollectionDownloads(input, {call = createToolCaller()}
     const availability = candidates.some(row => row.state === 'finished') ? 'finished'
       : candidates.some(row => ['init', 'started', 'finalizing'].includes(row.state)) ? 'active'
       : candidates.some(row => row.state === 'paused') ? 'paused'
+      : candidates.some(row => row.state === 'redirect') ? 'redirect'
       : candidates.length ? 'failed' : complete ? 'not_observed' : 'unknown';
     return {...file, availability, candidates, duplicateCandidates: candidates.length > 1 ? true : complete ? false : null};
   });
@@ -65,6 +66,6 @@ export async function findCollectionDownloads(input, {call = createToolCaller()}
     requestedCount: request.requestedCount, uniqueCount: files.length,
     observedDownloadCount: valid && contextStable ? rows.length : null,
     unverifiedIdentityCount: valid && contextStable ? unverifiedIdentityCount : null,
-    observationComplete: complete, inventoryLimit: 500, snapshotAtomic: false,
+    observationComplete: complete, inventoryLimit: snapshot.inventoryLimit ?? 500, snapshotAtomic: false,
     metadataOnly: true, archiveIntegrityVerified: false, files, errors};
 }

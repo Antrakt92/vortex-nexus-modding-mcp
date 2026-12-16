@@ -66,18 +66,23 @@ async function verifyFile(file, expected, limit, retainBytes = false) {
     need(stat.isFile() && fileGeneration(stat) === generation, 'RELEASE_CAPTURE_FILE_CHANGED');
     const size = Number(stat.size);
     const hash = crypto.createHash('sha256');
-    const parts = retainBytes ? [] : null;
+    // Read retained receipts directly into the final buffer. Hash-only reads
+    // reuse one bounded chunk. A short read must never leave a gap in either.
+    need(!retainBytes || size <= 64 * 1024 * 1024, 'RELEASE_CAPTURE_FILE_REFUSED');
+    const buffer = Buffer.allocUnsafe(retainBytes ? size : Math.min(size, LIMITS.chunkBytes));
     let bytes = 0;
-    for await (const chunk of descriptor.createReadStream({autoClose:false,start:0,end:size-1})) {
-      bytes += chunk.length;
-      hash.update(chunk);
-      parts?.push(chunk);
+    while (bytes < size) {
+      const offset = retainBytes ? bytes : 0;
+      const {bytesRead} = await descriptor.read(buffer, offset, Math.min(size - bytes, LIMITS.chunkBytes), bytes);
+      need(bytesRead > 0, 'RELEASE_CAPTURE_FILE_CHANGED');
+      hash.update(buffer.subarray(offset, offset + bytesRead));
+      bytes += bytesRead;
     }
     const after = await fs.lstat(file,{bigint:true});
     need(after.isFile() && fileGeneration(after) === generation
       && fileGeneration(await descriptor.stat({bigint:true})) === generation
       && bytes === size && hash.digest('hex') === expected, 'RELEASE_CAPTURE_FILE_CHANGED');
-    return parts ? Buffer.concat(parts, bytes) : undefined;
+    return retainBytes ? buffer : undefined;
   } finally { await descriptor.close(); }
 }
 

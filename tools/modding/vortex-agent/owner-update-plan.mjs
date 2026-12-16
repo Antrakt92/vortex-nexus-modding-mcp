@@ -1,0 +1,176 @@
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual as same} from 'node:util';
+import {reviewContext,ownerKey,safeComponent} from './owner-context.mjs';
+import {validatePlan} from './plan-contract.mjs';
+import {canonicalPlanId} from './plan-journal.mjs';
+
+const gameId = 'cyberpunk2077';
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
+const positive = value => Number.isSafeInteger(value) && value > 0;
+const need = (ok, code) => { if (!ok) throw Error('OWNER_UPDATE_' + code); };
+
+// Compare the projected Windows directory names only. Physical directory
+// identity, links and contents still require the independent disk check.
+function stageKey(leaf) {
+  need(safeComponent(leaf), 'STAGE_PATH');
+  return ownerKey(leaf);
+}
+
+function index(rows) {
+  need(Array.isArray(rows) && rows.length <= 12000 && rows.every(row => id(row?.id)), 'INVENTORY');
+  need(new Set(rows.map(row => ownerKey(row.id))).size === rows.length, 'AMBIGUOUS_ID');
+  return new Map(rows.map(row => [row.id, row]));
+}
+
+function inspect(snapshot, pairs) {
+  const {context, state, stateSHA256, deploymentManifestSHA256, lifecycle} = snapshot;
+  const {profileId} = reviewContext(context,'OWNER_UPDATE_CONTEXT');
+  need(context.gameId === gameId && state?.gameId === gameId && state.profileId === profileId
+    && state.automation?.deploy === false && state.nativeEffects === false && state.diskDeploymentVerified === false
+    && sha(deploymentManifestSHA256) && digest(state) === stateSHA256
+    && state.raw?.serializationSchema === 'sorted-object-keys-arrays-ordered-Date-ISO-v1', 'CONTEXT');
+  const {raw} = state;
+  const mods = index(raw.mods), downloads = index(raw.downloads), profiles = index(raw.profiles);
+  const profile = profiles.get(profileId);
+  need(profile?.gameId === gameId && sha(profile.recordSHA256) && profile.modState
+    && typeof profile.modState === 'object' && !Array.isArray(profile.modState), 'PROFILE');
+  need(lifecycle?.protocol === 'vortex-agent/1' && lifecycle.gameId === gameId && lifecycle.profileId === profileId
+    && lifecycle.metadataOnly === true && lifecycle.effectsAllowed === false && lifecycle.unknownProfileFlagCount === 0
+    && lifecycle.profileCount === profiles.size && lifecycle.modCount === mods.size, 'LIFECYCLE');
+  const targets = index(lifecycle.mods);
+  need(targets.size === pairs.length * 2, 'TARGETS');
+  const canonicalTargets = new Set([...targets.keys()].map(ownerKey));
+  for (const candidate of profiles.values()) {
+    if (candidate.gameId !== gameId) continue;
+    for (const flag of Object.keys(candidate.modState)) {
+      need(!canonicalTargets.has(ownerKey(flag)) || targets.has(flag), 'FLAG_ALIAS');
+    }
+  }
+  const selected = new Set(), projects = new Set();
+  const requires = new Map();
+  let ruleCount = 0, matcherChecks = 0;
+  const stageCounts = new Map();
+  for (const mod of mods.values()) {
+    need(Array.isArray(mod.rules) && mod.rules.every(r=>typeof r?.type==='string'), 'RULE_COVERAGE');
+    const count = mod.rules.filter(rule=>rule.type==='requires').length;
+    requires.set(mod.id,count);
+    matcherChecks += count*targets.size;
+    ruleCount += mod.rules.length;
+    const leaf = stageKey(mod.installationPath);
+    stageCounts.set(leaf, (stageCounts.get(leaf) ?? 0) + 1);
+    const present = Object.hasOwn(profile.modState, mod.id);
+    const enabled = present ? profile.modState[mod.id]?.enabled : false;
+    need(typeof enabled === 'boolean' && mod.enabled === enabled && sha(mod.recordSHA256), 'FLAGS');
+  }
+
+  need(ruleCount === lifecycle.ruleCount && matcherChecks === lifecycle.matcherChecks, 'RULE_COVERAGE');
+
+  need(lifecycle.stateSHA256 === stateSHA256, 'LIFECYCLE_GENERATION');
+  function owner(key, enabled) {
+    need(id(key) && !selected.has(key.toLowerCase()), 'PAIR');
+    selected.add(key.toLowerCase());
+    const row = mods.get(key), target = targets.get(key);
+    need(row?.state === 'installed' && row.enabled === enabled && typeof row.type === 'string' && row.type !== 'collection'
+      && id(row.installationPath) && same(row.rules, []) && same(row.fileOverrides, []), 'OWNER');
+    need(!/\.installing$/i.test(row.installationPath) && stageCounts.get(stageKey(row.installationPath)) === 1, 'STAGE_ALIAS');
+    const attr = row.attributes, archive = downloads.get(row.archiveId);
+    need(attr?.source === 'nexus' && attr.downloadGame === gameId && positive(attr.modId) && positive(attr.fileId)
+      && archive?.state === 'finished' && sha(archive.recordSHA256), 'SOURCE');
+    need(target?.installationState === 'installed' && target.activeEnabled === enabled
+      && target.archiveId === row.archiveId && target.type === row.type
+      && same(target.archiveReferences, [{gameId, modId:key}])
+      && Array.isArray(target.incomingRequires) && Array.isArray(target.profiles), 'BINDING');
+    const flags = index(target.profiles);
+    for (const candidate of profiles.values()) {
+      if (candidate.gameId !== gameId) continue;
+      const present = Object.hasOwn(candidate.modState, key);
+      if (!present && candidate.id !== profileId) continue;
+      const flag = flags.get(candidate.id);
+      need(flag?.gameId === gameId && flag.pendingRemove === false && flag.present === present
+        && typeof flag.enabled === 'boolean' && flag.enabled === (present ? candidate.modState[key]?.enabled : false), 'BINDING');
+      flags.delete(candidate.id);
+    }
+    need(flags.size === 0, 'BINDING');
+    const matched = new Map();
+    for (const rule of target.incomingRequires) {
+      const consumer = mods.get(rule?.ownerId);
+      need(consumer && consumer.type === rule.ownerType && consumer.enabled === false && !targets.has(consumer.id), 'DEPENDENCY');
+      const count = (matched.get(consumer.id) ?? 0) + 1;
+      need(count <= requires.get(consumer.id), 'RULE_COVERAGE');
+      matched.set(consumer.id,count);
+    }
+    return row;
+  }
+
+  for (const pair of pairs) {
+    need(pair && same(Object.keys(pair).sort(), ['nextId','priorId']), 'PAIR');
+    const prior = owner(pair.priorId, true), next = owner(pair.nextId, false);
+    const project = prior.attributes.modId;
+    need(!projects.has(project) && project === next.attributes.modId && prior.attributes.fileId !== next.attributes.fileId
+      && prior.type === next.type && prior.archiveId !== next.archiveId, 'LINEAGE');
+    projects.add(project);
+  }
+  for (const row of mods.values()) {
+    if (row.enabled && projects.has(Number(row.attributes?.modId))) need(targets.has(row.id), 'EXTRA_PROVIDER');
+  }
+}
+
+function preview(snapshot, pairs, requestPrefix) {
+  need(Array.isArray(pairs) && pairs.length > 0 && pairs.length <= 10
+    && typeof requestPrefix === 'string' && /^[a-z0-9_-]{8,65}$/.test(requestPrefix), 'INPUT');
+  inspect(snapshot, pairs);
+  const steps = [false, true].map(enabled => ({
+    operation:'set_mods_enabled', enabled, requestId:requestPrefix + (enabled ? '-enable' : '-disable'),
+    modIds:pairs.map(pair => enabled ? pair.nextId : pair.priorId),
+  }));
+  const plan = validatePlan({version:1, context:snapshot.context, steps, deploy:null});
+  return {status:'review_required', nativeEffects:false, plan, planId:canonicalPlanId(plan),
+    stateSHA256:snapshot.stateSHA256, lifecycleSHA256:digest(snapshot.lifecycle),
+    deploymentManifestSHA256:snapshot.deploymentManifestSHA256};
+}
+
+// Offline only. The caller must review files, dependencies and conflicts and
+// regenerate against a fresh snapshot in an exclusive window before applying.
+// Two operations are not atomic. A partial failure requires separate recovery.
+export function previewOwnerUpdate({before, pairs, requestPrefix}) {
+  need(typeof requestPrefix === 'string' && requestPrefix.length <= 60, 'INPUT');
+  return preview(before, pairs, requestPrefix);
+}
+
+// Restore *enabled flags* only, before deployment. The active profile digest
+// changes with its flags. This cannot attest to unprojected profile fields or
+// remove a newly created disabled flag. Never apply implicitly.
+export function previewOwnerRollback({before, pairs, requestPrefix, reviewed, completion, after}) {
+  const original = previewOwnerUpdate({before, pairs, requestPrefix});
+  need(same(reviewed, original), 'REVIEW');
+  const expected = original.plan.steps.map(({operation,requestId}) => ({operation,requestId,adapterReceiptVerified:true}));
+  need(completion?.status === 'completed' && completion.planId === original.planId
+    && completion.diskDeploymentVerified === false && same(completion.completed, expected), 'RECEIPTS');
+  need(same(before.context, after.context) && before.deploymentManifestSHA256 === after.deploymentManifestSHA256, 'DRIFT');
+  const reverse = pairs.map(({priorId,nextId}) => ({priorId:nextId, nextId:priorId}));
+  const rollback = preview(after, reverse, requestPrefix + '-undo');
+  const state = structuredClone(before.state);
+  const profile = state.raw.profiles.find(row => row.id === state.profileId);
+  const current = after.state.raw.profiles.find(row => row.id === state.profileId);
+  need(profile.recordSHA256 !== current.recordSHA256, 'PROFILE_DIGEST');
+  profile.recordSHA256 = current.recordSHA256;
+  const flags = new Map(pairs.flatMap(({priorId,nextId}) => [[priorId,false],[nextId,true]]));
+  for (const mod of state.raw.mods) {
+    if (!flags.has(mod.id)) continue;
+    mod.enabled = flags.get(mod.id);
+    Object.defineProperty(profile.modState, mod.id, {value:{enabled:mod.enabled}, enumerable:true});
+  }
+  need(same(state, after.state), 'DRIFT');
+  const lifecycle = structuredClone(before.lifecycle);
+  lifecycle.stateSHA256 = after.stateSHA256;
+  for (const row of lifecycle.mods) {
+    row.activeEnabled = flags.get(row.id);
+    const active = row.profiles.find(p => p.id === state.profileId);
+    active.present = true;
+    active.enabled = row.activeEnabled;
+  }
+  need(same(lifecycle, after.lifecycle), 'LIFECYCLE_DRIFT');
+  return rollback;
+}

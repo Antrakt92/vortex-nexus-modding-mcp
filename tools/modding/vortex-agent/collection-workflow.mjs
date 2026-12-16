@@ -6,7 +6,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {readStableInputFile} from './bridge.mjs';
 import {createImmutableRecordIO} from './immutable-records.mjs';
-import {createToolCaller, validateContext} from './session.mjs';
+import {createToolCaller, readInventoryPages, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {inspectReleaseCapture, readExpectedReleaseDeployment, readPinnedReleaseFile, reviewApprovedDownloadBaseline,
   runReleaseInstallation} from './collect-release-state.mjs';
@@ -28,7 +28,7 @@ const idsFor = workflowId => Object.fromEntries(['stage','start','finish','deplo
   .map(step => [step, `cw_${workflowId}_${step}`]));
 const dialogOperation = 'respond_private_collection_dialog';
 const choices = ['memberKey','downloadId','nexusModId','nexusFileId','oldModId'];
-const downloadStates = new Set(['finished','started','paused','failed','init','finalizing']);
+const downloadStates = new Set(['finished','started','paused','failed','init','finalizing','redirect']);
 const waitingStates = new Set(['waiting_for_members','waiting_for_start_query','waiting_for_done_control','waiting_for_postprocess']);
 const io = createImmutableRecordIO({maxBytes: 8 * 1024 * 1024, prefix:'COLLECTION_WORKFLOW_RECORD_',
   maxTokens:1_000_000,maxDepth:64});
@@ -193,10 +193,13 @@ async function observeLifecycle(call,context,oldIds) {
 
 export async function preflightCollectionWorkflow({workflowId, workspace = defaultWorkspace(), call = createToolCaller()}) {
   const workflow = openWorkflow(workflowId,workspace), {plan,verify} = workflow;
-  const context = await readContext(workflow,call);
+  const {context,paged} = await readContextWithCapabilities(workflow,call);
   const review = workflowReview(workspace,plan);
-  const inventory = await call('list_downloads',{gameId:context.gameId,limit:500});
-  need(Array.isArray(inventory) && inventory.length <= 500 && new Set(inventory.map(row => row?.id)).size === inventory.length,
+  const inventoryLimit = paged ? 10000 : 500;
+  const inventory = paged ? await readInventoryPages(call,context.gameId,'list_downloads')
+    : await call('list_downloads',{gameId:context.gameId,limit:500});
+  need(paged || inventory?.length !== 500,'INVENTORY_LIMIT_REACHED');
+  need(Array.isArray(inventory) && inventory.length <= inventoryLimit && new Set(inventory.map(row => row?.id)).size === inventory.length,
     'COLLECTION_WORKFLOW_DOWNLOADS_INVALID');
   const index = new Map();
   for (const row of inventory) {
@@ -236,10 +239,12 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
     }
     patchedOwners = [...patched.values()];
   }
-  need(same(canonical(scopeFrom(await call('health'))),canonical(context)),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
+  const latest = await call('health');
+  need(latest?.protocol === 'vortex-agent/1' && (latest.inventoryPageVersion === 1) === paged
+    && same(canonical(scopeFrom(latest)),canonical(context)),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
   verify();
   return {workflowId,status:'preflight',gameId:context.gameId,profileId:context.profileId,files,
-    inventoryLimit:500,archiveIntegrityVerified:false,approvedDialogCount:plan.dialogApprovals.length,
+    inventoryLimit,archiveIntegrityVerified:false,approvedDialogCount:plan.dialogApprovals.length,
     lifecycle,patchedOwners,patchPostimagesVerified:false,nativeEffects:false};
 }
 
@@ -395,13 +400,16 @@ async function observeDialogJournal({workflowId, workflow, directory, pins, cont
 }
 
 async function readContext(workflow,call,checkDeployment = false) {
+  return (await readContextWithCapabilities(workflow,call,checkDeployment)).context;
+}
+async function readContextWithCapabilities(workflow,call,checkDeployment = false) {
   const baseline = await readPinnedReleaseFile(workflow.plan.before,8 * 1024 * 1024);
   need(baseline?.schema === 'collection-release-state-and-disk/1','COLLECTION_WORKFLOW_BASELINE_REQUIRED');
   if (checkDeployment) await readExpectedReleaseDeployment(workflow.plan.deployment,baseline.candidate?.sha256);
   const context = scopeFrom(baseline.context);
   const current = await call('health');
   need(current?.protocol === 'vortex-agent/1' && compare(scopeFrom(current),context),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
-  return context;
+  return {context, paged:current.inventoryPageVersion === 1};
 }
 
 export async function collectionWorkflowStatus({workflowId, continuationId, workspace = defaultWorkspace(),

@@ -113,9 +113,11 @@ native unresolved conflicts and collection observations without a staging scan.
 A partial snapshot is an MCP error with retained successful results, never a
 healthy empty inventory. `status: "ok"` means the reads completed; inspect the
 returned observations to assess conflicts or collection state. It is not an
-atomic snapshot or disk proof. This client-side tool needs a bridge/client reload
-in existing MCP sessions, but no Vortex restart or extension upgrade. The bridge
-CLI can call it immediately. See [usage](../../../docs/NO-RESTART-WORKFLOW.md).
+atomic snapshot or disk proof. New clients preload their local tool modules
+before connecting. Reconnect older clients before retiring their source tree.
+The legacy inspection is still available. [Paged inspection and offline owner
+review](../../../docs/NO-RESTART-WORKFLOW.md#inspect) describe the adapter
+capability needed for larger catalogs.
 
 `run_mod_plan` brings that reviewed workflow to MCP: offline validation by
 default, explicit `apply:true` for pinned Nexus download-only steps, new own-local

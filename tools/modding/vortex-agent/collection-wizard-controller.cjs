@@ -13,6 +13,46 @@ const stable=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.i
  ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const positive=v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 const reviewDigest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+function rulesAfterStart(rules,revision){
+ // Extend both indexes only as far as Array.find would read. In particular
+ // an unrelated fileId, or a malformed row after the last hit, is never used.
+ const projects=new Map();
+ let cursor=0;
+ function find(repo){
+  while(!projects.size){
+   if(cursor>=revision.modFiles.length)return undefined;
+   if(revision.modFiles[cursor].file)break;
+   cursor++;
+  }
+  const projectId=String(repo.modId);
+  let project=projects.get(projectId);
+  let fileId;
+  for(;;){
+   if(project){
+    fileId??=String(repo.fileId);
+    if(project.index.has(fileId))return project.index.get(fileId);
+    while(project.next<project.rows.length){
+     const row=project.rows[project.next++],key=String(row.file.fileId);
+     if(!project.index.has(key))project.index.set(key,row);
+     if(key===fileId)return row;
+    }
+   }
+   if(cursor>=revision.modFiles.length)return undefined;
+   const row=revision.modFiles[cursor++];
+   if(!row.file)continue;
+   const key=String(row.file.modId);
+   let group=projects.get(key);
+   if(!group)projects.set(key,group={rows:[],index:new Map(),next:0});
+   group.rows.push(row);
+   if(key===projectId)project=group;
+  }
+ }
+ return rules.map(rule=>{
+  const repo=rule.reference?.repo;
+  const match=repo&&find(repo);
+  return match?{...rule,extra:{...rule.extra,fileName:match.file.uri}}:rule;
+ });
+}
 function checkStartRules(rules,hostVersion,state,selectors,util){
  if(supportsPrivateCollection(hostVersion)){
   const plan=prepareBundleRules(rules);
@@ -195,14 +235,6 @@ function createCollectionWizardController(api,options){
   need(!revision.gameVersions.length||revision.gameVersions.some(v=>v.reference===version),'GAME_VERSION_MISMATCH');
   return revision;
  }
- function rulesAfterStart(rules,revision){
-  return rules.map(rule=>{
-   const repo=rule.reference?.repo;
-   const match=repo&&revision.modFiles.find(row=>row.file&&String(row.file.modId)===String(repo.modId)
-    &&String(row.file.fileId)===String(repo.fileId));
-   return match?{...rule,extra:{...rule.extra,fileName:match.file.uri}}:rule;
-  });
- }
  async function prepareTracked(args,rules,projectedRules,proveArchive){
   need(typeof proveArchive==='function','TRACKED_ARCHIVE_VERIFIER_UNAVAILABLE');
   const digest=args.trackedReviewSHA256;
@@ -371,4 +403,4 @@ function getCollectionWizardController(api,options){
  if(!controllers.has(api))controllers.set(api,createCollectionWizardController(api,options));
  return controllers.get(api);
 }
-module.exports={getCollectionWizardController,createCollectionWizardController};
+module.exports={getCollectionWizardController,createCollectionWizardController,rulesAfterStart};

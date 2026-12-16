@@ -1,0 +1,51 @@
+// Offline only. No transport, filesystem path, journal writer or apply option.
+import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {parseStrictJSON} from './strict-json.cjs';
+import {previewOwnerUpdate,previewOwnerRollback} from './owner-update-plan.mjs';
+import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
+
+import {previewOwnerRemoval} from './owner-removal-review.mjs';
+
+const modes = new Map([
+  ['removal',['before','modId','archive']],
+  ['update',['before','pairs','requestPrefix']],
+  ['rollback',['before','pairs','requestPrefix','reviewed','completion','after']],
+  ['drift',['plan','before','after','archiveProofText','archiveProofSHA256','rendererLog']],
+]);
+const limit=48*1024*1024;
+
+export async function reviewOwnerInput(argv,stream) {
+  const [mode,pin]=argv;
+  if (argv.length!==2 || !modes.has(mode) || !/^[0-9a-f]{64}$/.test(pin)) throw Error('OWNER_REVIEW_USAGE');
+  const chunks=[];
+  let size=0;
+  for await (const chunk of stream) {
+    if (!Buffer.isBuffer(chunk) || (size+=chunk.length)>limit) throw Error('OWNER_REVIEW_SIZE');
+    chunks.push(chunk);
+  }
+  const bytes=Buffer.concat(chunks);
+  if (createHash('sha256').update(bytes).digest('hex')!==pin) throw Error('OWNER_REVIEW_CHANGED');
+  const input=parseStrictJSON(bytes,{maxBytes:limit,maxTokens:2000000,maxDepth:64});
+  const fields=modes.get(mode);
+  if (!input || Object.keys(input).length!==fields.length || !fields.every(k=>Object.hasOwn(input,k)))
+    throw Error('OWNER_REVIEW_FIELDS');
+  if (mode==='removal') return previewOwnerRemoval(input);
+  if (mode==='update') return previewOwnerUpdate(input);
+  if (mode==='rollback') return previewOwnerRollback(input);
+  if(typeof input.archiveProofText!=='string') throw Error('OWNER_REVIEW_PROOF');
+  return diagnoseTrackedDownloadDrift({...input,archiveProof:Buffer.from(input.archiveProofText)});
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
+  try {
+    const result=await reviewOwnerInput(process.argv.slice(2),process.stdin);
+    process.stdout.write(JSON.stringify(result)+'\n');
+    if(result.status==='held')process.exitCode=2;
+  } catch(error) {
+    const code=/^(?:OWNER_|TRACKED_DRIFT_|TRACKED_READBACK_|STRICT_JSON_)[A-Z_]{1,80}$/.test(error?.message)
+      ? error.message : 'OWNER_REVIEW_INVALID';
+    process.stdout.write(JSON.stringify({status:'held',code})+'\n');
+    process.exitCode=1;
+  }
+}

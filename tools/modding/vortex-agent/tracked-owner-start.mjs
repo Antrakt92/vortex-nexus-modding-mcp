@@ -18,9 +18,38 @@ const patchedDDR212='bdfd114f1a03aabdbf1c1500396d3a48aa63853d0af30a7d8d2c8f4f893
 const legacy212='56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a';
 const plain211='3feccd1c0d9dc91e18e28ab5b9cb39abc0425a2430b3b7e7c678ff6df88d838f';
 const patched211='641ce0c0836246cf57f934dda0c4ab916addaa7b3139915deca66c4820dd829b';
+const jinguji212='d8b66bd2721b08c99602ce47afa1e088a61a593f22362e9992a857110121efa9';
+
+// This production renderer shares the plain startup guard. Only the reviewed
+// singleton is admitted here, even though its host also understands ZIP rows.
+function isJingujiPlan(plan) {
+  const row=plan.rows?.[0], s=row?.selection;
+  if(plan.schema!=='tracked-owner-launch/1' || plan.appVersion!=='2.12.0'
+    || plan.gameId!=='cyberpunk2077' || !Array.isArray(plan.rows) || plan.rows.length!==1
+    || Object.hasOwn(plan,'patchedPayloadFile') || Object.hasOwn(plan,'patchedPayloadSHA256')
+    || row?.format!=='rar5' || Object.hasOwn(row,'collectionInstallSpec')
+    || row.archiveSHA256!=='41b0992ee6934c044ad66738121b864992a031dd75fe4f5077be4ce24125c135'
+    || s?.nexusModId!==8318 || s.nexusFileId!==139622 || s.version!=='2.11'
+    || s.fileName!=='Jinguji Personal Shopping Service - Full Version-8318-2-11-1773521603.rar'
+    || s.size!==17102 || s.md5!=='0dac2568f4fa3f3456f6b96bd0520332'
+    || !Array.isArray(row.files) || row.files.length!==2) return false;
+  const members=new Map([
+    ['archive/pc/mod/JingujiOnline.archive',[20480,'cc3bb7c0c3869d0f3735feb1a15ae1e07b32ffa6d97582a3ee5bd77306f4d567']],
+    ['r6/scripts/JingujiOnline-atelier-store.reds',[10490,'c6b74b824ff973172252f5b8ed68977c0f77e9ae2bd8f80d4432868520ee7565']],
+  ]);
+  for(const file of row.files){
+    const pin=members.get(file?.path);
+    if(!pin || file.bytes!==pin[0] || file.sha256!==pin[1])return false;
+    members.delete(file.path);
+  }
+  return members.size===0;
+}
+
 const stock211=hosts.officialLocalInstallHost('2.11.0');
 const stock212=hosts.officialLocalInstallHost('2.12.0');
 export function isTrackedOwnerCandidate(plan) {
+  if(plan?.appAsarSHA256===jinguji212)
+    return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isJingujiPlan(plan);
   if(plan?.appAsarSHA256==='b523c58c151ecb3cee1790787b851a9a357c1e3daa6d7af7998d67af4b63a4c5')
     return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isPatchedNG212(plan);
   if(plan?.appAsarSHA256===patchedDDR212)

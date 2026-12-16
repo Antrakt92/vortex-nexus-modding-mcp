@@ -159,7 +159,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.ok(init.result, JSON.stringify(init));
     const list = await call('tools/list', {});
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
-      'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'read_download_retirement_readiness', 'read_tracked_nexus_original', 'retire_download',
+      'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'read_inventory_page', 'read_download_retirement_readiness', 'read_tracked_nexus_original', 'retire_download',
       'list_mod_rules', 'find_mod_dependents', 'read_mod_lifecycle', 'assess_installed_candidates', 'list_file_conflicts', 'list_known_mod_conflicts',
       'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_private_collection_dialog', 'respond_private_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
@@ -426,6 +426,37 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       assert.notEqual(reply.isError, true, name + ': ' + JSON.stringify(reply));
       return JSON.parse(reply.content[0].text);
     };
+    assert.equal((await read('health')).inventoryPageVersion,1);
+    state.app.appVersion='2.12.0';
+    const versioned=await read('health');
+    assert.equal(versioned.rendererAppVersion,'2.12.0');
+    assert.equal(versioned.installSupported,false);
+    assert.equal(versioned.targetVortexVersion,'2.7.2.0');
+    assert.match(list.tools.find(tool=>tool.name==='health').description,/read_local_install_readiness/);
+    delete state.app.appVersion;
+    assert.equal(list.tools.find(tool => tool.name === 'read_inventory_page').annotations.readOnlyHint,true);
+    const originalFiles = state.persistent.downloads.files;
+    try {
+      state.persistent.downloads.files = Object.fromEntries(Array.from({length:605},(_,i)=>
+        ['item'+i,{...originalFiles.d,startTime:i}]));
+      state.persistent.downloads.files.item0.state='redirect';
+      const request = {gameId:'cyberpunk2077',kind:'list_downloads',offset:0};
+      const first = await read('read_inventory_page',request);
+      assert.equal(first.total,605);
+      assert.equal(first.rows.length,500);
+      const next = {...request,offset:500,generationSHA256:first.generationSHA256};
+      const secondPage = await read('read_inventory_page',next);
+      assert.equal(secondPage.rows.length,105);
+      assert.equal(secondPage.rows.at(-1).state,'redirect');
+      state.persistent.downloads.files.item604.size++;
+      const changed = await call('tools/call',{name:'read_inventory_page',arguments:next});
+      assert.equal(changed.isError,true);
+      assert.match(changed.content[0].text,/INVENTORY_GENERATION_CHANGED/);
+      const joined = await handle({jsonrpc:'2.0',id:'large',method:'tools/call',
+        params:{name:'inspect_session',arguments:{}}});
+      assert.equal(joined.result.structuredContent.results.list_downloads.length,605);
+      assert.equal(joined.result.structuredContent.status,'ok');
+    } finally {state.persistent.downloads.files=originalFiles;}
     const profile = state.persistent.profiles.p;
     profile.lastActivated = 10;
     profile.modState.inactive = {enabled: true};

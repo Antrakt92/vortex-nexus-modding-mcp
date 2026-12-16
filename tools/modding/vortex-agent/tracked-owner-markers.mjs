@@ -23,8 +23,9 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
   const h=await read('health',{});
   assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
     'TRACKED_MARKER_CONTEXT_CHANGED');
+  return h.inventoryPageVersion;
  };
- await health();
+ const pageVersion=await health();
  const inventory=await snapshot(),raw=inventory.raw;
  assert(inventory.gameId===gameId && inventory.profileId===profileId && inventory.nativeEffects===false,
    'TRACKED_MARKER_SNAPSHOT_SCOPE');
@@ -34,8 +35,12 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  assert(ids.every(id=>typeof id==='string' && id.length>0) && unique(ids));
  assert(same(ids.slice().sort(),baseline.state.raw.downloads.map(d=>d.id).sort()),
    'TRACKED_MARKER_INVENTORY_CHANGED');
- const list=await read('list_downloads',{gameId,limit:500});
- assert(Array.isArray(list) && list.length<=500 && new Set(list.map(x=>x.id)).size===list.length);
+ // Keep the legacy standalone reader independent of the paged client modules.
+ // Once paging is advertised, a failed page must never trigger a prefix read.
+ const list=pageVersion===1
+   ? await (await import('./session.mjs')).readInventoryPages(read,gameId,'list_downloads')
+   : await read('list_downloads',{gameId,limit:500});
+ assert(Array.isArray(list) && list.length<=(pageVersion===1 ? 10000 : 500) && new Set(list.map(x=>x.id)).size===list.length);
  const states=new Map(raw.downloads.map(d=>[d.id,d.state]));
  assert(list.every(x=>states.has(x.id) && states.get(x.id)===x.state));
  const files=[];
@@ -101,7 +106,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
     candidates:[{downloadId:x.id,state:x.state,size:x.size,installedModId:x.installedModId}]});
  }
  assert(same(await snapshot(),inventory),'TRACKED_MARKER_STATE_CHANGED');
- await health();
+ assert.equal(await health(),pageVersion,'TRACKED_MARKER_CONTEXT_CHANGED');
  return {status:'ok',observationComplete:true,errors:[],gameId,context,files,
    inventorySHA256:digest(JSON.stringify(inventory)),inventoryCount:ids.length,
    source:'release-state+reconcile_operation+tracked-original+installed-markers'};
