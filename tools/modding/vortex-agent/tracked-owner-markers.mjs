@@ -7,6 +7,24 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 const hash=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const unique=values=>new Set(values).size===values.length;
 
+export function verifyDownloadReceipt(rec,context,requestId,{downloadId,size,sha256,nexusModId,nexusFileId}) {
+  assert(rec.terminalOperationVerified===true &&
+    rec.adapterTerminalReceiptObserved===true &&
+    rec.incompleteCompletionObserved===false);
+  assert.deepEqual(rec.receiptIssues,[]);assert.equal(rec.failure,null);assert.equal(rec.interlock,null);
+  assert.equal(rec.attempt.operation,'download_nexus');assert.equal(rec.attempt.requestId,requestId);
+  assert(same(rec.attempt.parameters,{...context,requestId,size,sha256,
+    nexusModId,nexusFileId,reuseOnly:false}),'TRACKED_MARKER_REQUEST_CHANGED');
+  assert.equal(rec.completion.operation,'download_nexus');
+  assert(rec.completion.operationCompleted===true &&
+    rec.completion.downloadId===downloadId &&
+    rec.completion.requestId===requestId &&
+    rec.completion.archiveSha256Verified===true &&
+    rec.completion.autoInstall===false);
+  // guard.cjs resolves the original download_nexus pair over the full persistent inventory.
+  assert.deepEqual(rec.download,[{id:downloadId,state:'finished',terminalObserved:true}]);
+}
+
 // The list is only a positive marker witness. Full-pair uniqueness comes from
 // reconciliation of each original download request, never from the capped list.
 export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
@@ -54,21 +72,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
   assert(typeof md5==='string' && /^[0-9a-f]{32}$/.test(md5));
   assert(['zip','rar4','rar5','7z'].includes(row.format));
   const rec=await read('reconcile_operation',{requestId});
-  assert(rec.terminalOperationVerified===true &&
-    rec.adapterTerminalReceiptObserved===true &&
-    rec.incompleteCompletionObserved===false);
-  assert.deepEqual(rec.receiptIssues,[]);assert.equal(rec.failure,null);assert.equal(rec.interlock,null);
-  assert.equal(rec.attempt.operation,'download_nexus');assert.equal(rec.attempt.requestId,requestId);
-  assert(same(rec.attempt.parameters,{...context,requestId,size,sha256:row.archiveSHA256,
-    nexusModId,nexusFileId,reuseOnly:false}),'TRACKED_MARKER_REQUEST_CHANGED');
-  assert.equal(rec.completion.operation,'download_nexus');
-  assert(rec.completion.operationCompleted===true &&
-    rec.completion.downloadId===downloadId &&
-    rec.completion.requestId===requestId &&
-    rec.completion.archiveSha256Verified===true &&
-    rec.completion.autoInstall===false);
-  // guard.cjs resolves the original download_nexus pair over the full persistent inventory.
-  assert.deepEqual(rec.download,[{id:downloadId,state:'finished',terminalObserved:true}]);
+  verifyDownloadReceipt(rec,context,requestId,{downloadId,size,sha256:row.archiveSHA256,nexusModId,nexusFileId});
   const proof=await read('read_tracked_nexus_original',{...context,downloadId,nexusModId,nexusFileId,size,sha256:row.archiveSHA256});
   assert(proof.archiveSha256Verified===true &&
     proof.archiveGenerationSHA256===row.archiveGenerationSHA256 &&

@@ -659,6 +659,24 @@ held directory alone cannot prove registration. Do not retry the batch,
 reuse its locks or synthesize completion. Reconcile under exclusive control
 before preparing a fresh plan for outstanding archives.
 
+For a read-only route review on Vortex 2.12.0, run
+`node tracked-owner-preflight.mjs ABSOLUTE_PACKAGES PROFILE --review-route`
+from the agent directory. Supply a JSON object with only a `packages` array.
+Each row must contain exactly `archiveFilename`, `bytes`, `downloadId`, `fileId`,
+`format`, `manifestSHA256`, `md5`, `modId`, `requestId`, `sha256` and `version`.
+Use positive integer IDs for the Nexus pair, an integer byte count, lowercase
+hex digests and the original `download_nexus` request ID. The receipt must
+match the same profile, paths and original request with `reuseOnly: false`.
+
+The review accepts one to eight plain ZIP rows or the single RAR5 described
+below. It checks the original archives, receipts, owner collisions, host
+activity, all download states and physical roots with automatic deployment
+off. Keep the included baseline private. The returned `routeReview` identifies
+the expected renderer digest. It does not authenticate a renderer, validate
+the supplied payload manifest, check ZIP members or authorize installation.
+For ZIP, `payloadFilesVerified` is zero. Runtime pins, exclusion of other
+writers, a stopped game and the separate launch approvals remain mandatory.
+
 For an authorized window, capture a fresh preflight with
 `tracked-owner-preflight.mjs PACKAGES PROFILE --include-baseline`. Require
 the reviewed close binding, run `tracked-owner-start.mjs --apply`, then
@@ -715,7 +733,7 @@ Mixed batches, other RAR files, patched payloads and collection specs are exclud
    `d8b66bd2721b08c99602ce47afa1e088a61a593f22362e9992a857110121efa9`.
    The original Vortex installation stays intact. Never use a fixture renderer
    against an ordinary profile.
-2. Run `node --test tracked-owner-212.test.mjs tracked-startup.test.mjs tracked-jinguji.test.mjs`
+2. Run `node --test tracked-owner-212.test.mjs tracked-startup.test.mjs tracked-jinguji.test.mjs tracked-owner-route.test.mjs`
    from the agent directory with `VORTEX_212_SOURCE_REPO` as above and
    `VORTEX_JINGUJI_RAR5_FIXTURE` set to an absolute, isolated copy of the
    original RAR. Without that archive the decoder test skips. Require the exact
@@ -725,8 +743,8 @@ Mixed batches, other RAR files, patched payloads and collection specs are exclud
    transaction wiring for the exact Main process before relying on rollback.
    A ready renderer or a drained queue is insufficient. A marker without
    its matching owner requires reconciliation before any further attempt.
-3. For an authorized window use the same `tracked-owner-preflight.mjs`
-   command above with one `format` of `rar5`. It calls
+3. Run the read-only `--review-route` command above with one `rar5` row.
+   Require both decoded members and their exact hashes. The command calls
    `read_tracked_nexus_original`. The separate
    `read_tracked_nexus_install_readiness` tool remains ZIP-only.
    Verify the exact download generation, original download receipt, unused

@@ -21,6 +21,27 @@ const plain211='3feccd1c0d9dc91e18e28ab5b9cb39abc0425a2430b3b7e7c678ff6df88d838f
 const patched211='641ce0c0836246cf57f934dda0c4ab916addaa7b3139915deca66c4820dd829b';
 const jinguji212='d8b66bd2721b08c99602ce47afa1e088a61a593f22362e9992a857110121efa9';
 
+function jingujiMembers(){
+  return new Map([
+    ['archive/pc/mod/JingujiOnline.archive',[20480,'cc3bb7c0c3869d0f3735feb1a15ae1e07b32ffa6d97582a3ee5bd77306f4d567']],
+    ['r6/scripts/JingujiOnline-atelier-store.reds',[10490,'c6b74b824ff973172252f5b8ed68977c0f77e9ae2bd8f80d4432868520ee7565']],
+  ]);
+}
+
+// Format selection only. This never approves a plan or verifies a binary.
+export function plainRenderer212(packages) {
+  require(Array.isArray(packages) && packages.length>0 && packages.length<=8,'TRACKED_WINDOW_SCOPE');
+  if(packages.every(p=>p.format==='zip'))return {kind:'plain-zip',candidateAsarSHA256:refreshBound212};
+  require(packages.length===1 && packages[0].format==='rar5','TRACKED_WINDOW_FORMAT_OR_MIX_UNSUPPORTED');
+  const p=packages[0];
+  const files=Array.from(jingujiMembers(),([path,[bytes,sha256]])=>({path,bytes,sha256}));
+  const row={format:p.format,archiveSHA256:p.sha256,files,selection:{fileName:p.archiveFilename,
+    nexusModId:p.modId,nexusFileId:p.fileId,size:p.bytes,md5:p.md5,version:p.version}};
+  require(isJingujiPlan({schema:'tracked-owner-launch/1',appVersion:'2.12.0',gameId:'cyberpunk2077',rows:[row]}),
+    'TRACKED_WINDOW_RAR5_NOT_REVIEWED');
+  return {kind:'jinguji-rar5',candidateAsarSHA256:jinguji212,files};
+}
+
 // This production renderer shares the plain startup guard. Only the reviewed
 // singleton is admitted here, even though its host also understands ZIP rows.
 function isJingujiPlan(plan) {
@@ -34,10 +55,7 @@ function isJingujiPlan(plan) {
     || s.fileName!=='Jinguji Personal Shopping Service - Full Version-8318-2-11-1773521603.rar'
     || s.size!==17102 || s.md5!=='0dac2568f4fa3f3456f6b96bd0520332'
     || !Array.isArray(row.files) || row.files.length!==2) return false;
-  const members=new Map([
-    ['archive/pc/mod/JingujiOnline.archive',[20480,'cc3bb7c0c3869d0f3735feb1a15ae1e07b32ffa6d97582a3ee5bd77306f4d567']],
-    ['r6/scripts/JingujiOnline-atelier-store.reds',[10490,'c6b74b824ff973172252f5b8ed68977c0f77e9ae2bd8f80d4432868520ee7565']],
-  ]);
+  const members=jingujiMembers();
   for(const file of row.files){
     const pin=members.get(file?.path);
     if(!pin || file.bytes!==pin[0] || file.sha256!==pin[1])return false;
