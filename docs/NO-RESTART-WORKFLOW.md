@@ -375,13 +375,23 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
 - `pre-switch` takes the same fields as `update` plus `proof`. Use it
   before the first flag change. Supply the disk ledger and exact source and
   manifest texts described below. For `proof.trees`, use the read-only
-  `captureSwitchTrees(context, directories, disk.manifestSHA256)` on reviewed
+  `captureSwitchTrees(context, directories, disk.manifestSHA256, runtime)` on reviewed
   installation paths. Start with each prior/next pair in order. Append every
   other enabled mod in `before.state.raw.mods` order, including any provider
   with no current winning files. Up to 500 active and 10 additional owners
   share one capture window and the usual entry and byte limits.
+  Supply `runtime` from the reviewed local controller as
+  `{python, pythonSHA256}` with the absolute Windows Python 3.12+ executable
+  and independently pinned lowercase digest. Never take it from the packet.
+  For staged relative names without an exact two-link winner, one isolated
+  Python process reads game path metadata. It rechecks each exact component,
+  stops at the first missing or blocked component, and never opens file
+  contents at these destinations. With no such names it skips the process.
+  Missing evidence for new names holds the review. Occupied path indices
+  refer to the sorted unique names from `unlistedDestinations(trees.owners)`.
   Preserve the entire packet. To reuse its paired trees for `priorProof`,
-  copy the proof with only the first `2 * pairs.length` tree entries.
+  copy the proof with only the first `2 * pairs.length` tree entries and
+  omit `trees.destinationProbe` from that copy.
   Compare SHA-256 of compact JSON in original key order to
   `rollbackProofSHA256`. Keep the original timestamps.
 
@@ -390,9 +400,10 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   set. Overlaps identify zero-based tree indices and hash the normalized path
   as a JSON string. Treat competing files, even identical ones, ambiguous
   ordering, custom types, overrides, and protected path collisions as holds.
-  This checks captured staging and deployment evidence. It cannot discover
-  arbitrary unmanaged game files or select a native winner. Check new
-  destinations independently, then repeat conflict checks after switching.
+  The destination check is a point observation for the captured relative
+  paths. It does not cover custom mappings, attest the whole game tree or
+  prevent later changes. Keep an exclusive window, review original evidence
+  independently and refresh paths and native conflicts before deployment.
   The result authorizes no operations.
 - `rollback` adds `reviewed` (exact update output), `completion` (completed
   run_mod_plan result) and `after`. The two snapshots contain context, state

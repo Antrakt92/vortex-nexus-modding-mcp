@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {probeDestinations} from './owner-destinations.mjs';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import strictJSON from './strict-json.cjs';
 import {safeComponent,ownerKey} from './owner-context.mjs';
@@ -268,18 +270,18 @@ export function captureOwnerTrees(health, directories, manifestSHA256) {
 
 // One observation window across the active set plus disabled replacements.
 // Explicit directory allowlist only. Does not resolve names from stdin.
-export function captureSwitchTrees(health, directories, manifestSHA256) {
-  return captureSelection(health,directories,manifestSHA256,510);
+export function captureSwitchTrees(health, directories, manifestSHA256, runtime) {
+  return captureSelection(health,directories,manifestSHA256,510,runtime);
 }
 
-function captureSelection(health,directories,manifestSHA256,limit) {
+function captureSelection(health,directories,manifestSHA256,limit,runtime) {
   validateHealth(health);
   need(Array.isArray(directories) && directories.length >= 2 && directories.length <= limit
     && directories.every(safeComponent)
     && new Set(directories.map(name=>name.normalize('NFC').toUpperCase())).size === directories.length
     && directories.every(name=>relative(name).length === 1 && !/\.installing$/i.test(name))
     && digest(manifestSHA256), 'DISK_BASELINE_OWNER_SELECTION');
-  return sampleOwners(health,directories,manifestSHA256,false);
+  return sampleOwners(health,directories,manifestSHA256,false,undefined,runtime);
 }
 
 // Separate from paired rollback sampling. A disabled owner can still be deployed.
@@ -290,7 +292,7 @@ export function captureDetachedOwnerTree(health, directory, manifestSHA256, expe
   return sampleOwners(health,[directory],manifestSHA256,true,expected).owners[0];
 }
 
-function sampleOwners(health,directories,manifestSHA256,detached,expected) {
+function sampleOwners(health,directories,manifestSHA256,detached,expected,runtime) {
   const observed = rootPins(health), seen = new Set(), buffer = Buffer.alloc(LIMITS.chunkBytes);
   const file=path.join(health.gamePath,'vortex.deployment.json');
   const packet=detached ? readStable(file,LIMITS.manifestBytes) : null;
@@ -354,9 +356,24 @@ function sampleOwners(health,directories,manifestSHA256,detached,expected) {
     const nodeId=walk(path.join(health.stagingPath,directory),[],files);
     return {directory,nodeId,files};
   });
-  for (const obs of observed) checkObservation(obs);
-  return {schema:'owner-staging-trees/1',health:structuredClone(health),manifestSHA256,
+  const trees={schema:'owner-staging-trees/1',health:structuredClone(health),manifestSHA256,
     atUTC:new Date().toISOString(),owners,noManagedWrites:true};
+  if(runtime!==undefined) {
+    need(exact(runtime,['python','pythonSHA256']) && digest(runtime.pythonSHA256)
+      && path.basename(absolute(runtime.python)).toLowerCase()==='python.exe','DISK_BASELINE_PYTHON');
+    const run=(program,input)=>{
+      const executable=sampleFile(runtime.python,64*1024*1024);
+      need(hashObservedFile(executable,buffer)===runtime.pythonSHA256,'DISK_BASELINE_PYTHON_CHANGED');
+      observed.push(executable);
+      return execFileSync(runtime.python,['-I','-S','-B','-c',program],{
+        input,encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,windowsHide:true,stdio:['pipe','pipe','pipe'],
+      });
+    };
+    const probe=probeDestinations(trees,run,runtime.pythonSHA256);
+    if(probe) trees.destinationProbe=probe;
+  }
+  for (const obs of observed) checkObservation(obs);
+  return trees;
 }
 
 function parseDeployment(bytes,health) {

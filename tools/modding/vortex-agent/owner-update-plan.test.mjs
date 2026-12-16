@@ -344,7 +344,7 @@ test('pre-switch reviews ten replacements together including project transfers a
     owners[19].files[0].relativePath='scripts/file9';
     for(const suffix of ['','/child']) {
       first.relativePath='red4ext/plugins/archivexl/ArchiveXL.LOG'+suffix;
-      assert.deepEqual(check().reasons,['RESERVED_PATH']);
+      assert.deepEqual(check().reasons,['RESERVED_PATH','DESTINATIONS_NOT_OBSERVED']);
     }
     first.relativePath='scripts/new';
     const r=check();
@@ -447,14 +447,58 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
   const stray=structuredClone(packet);
   stray.proof.trees.owners[2].files.push({relativePath:'red4ext/plugins/custom.ini',nodeId:'1:77',links:1,
     bytes:1,sha256:digest('stray'),generation:'1:77:1:1:1:1'});
-  assert.deepEqual(previewSwitchConflicts(stray).reasons,['PROTECTED_SETTING']);
+  assert.deepEqual(previewSwitchConflicts(stray).reasons,['PROTECTED_SETTING','DESTINATIONS_NOT_OBSERVED']);
+  // A local file outside the manifest must stop an otherwise clean switch.
+  const untracked=path.join(c.gamePath,'custom.reds');
+  fs.writeFileSync(untracked,'user data');
+  const staged=path.join(c.stagingPath,'New 0','custom.reds');
+  fs.writeFileSync(staged,'replacement');
+  const inspectDestination=(runtime)=>previewSwitchConflicts({...packet,proof:{...proof,
+    trees:captureSwitchTrees(c,[...dirs,'Shared'],pin,runtime)}});
+  assert.deepEqual(inspectDestination().reasons,['DESTINATIONS_NOT_OBSERVED']);
+  const {execFileSync}=await import('node:child_process');
+  const python=JSON.parse(execFileSync('python',['-I','-S','-B','-c','import json,sys; print(json.dumps(sys.executable))'],
+    {encoding:'utf8',windowsHide:true}));
+  const runtime={python,pythonSHA256:hash(fs.readFileSync(python))};
+  const held=inspectDestination(runtime);
+  assert.deepEqual(held.reasons,['UNMANAGED_DESTINATION']);
+  assert.deepEqual(held.destinations.occupied,[{index:0,depth:1,kind:'file'}]);
+  assert.ok(!JSON.stringify(held).includes('custom.reds'));
+  assert.equal(fs.readFileSync(untracked,'utf8'),'user data');
+  assert.throws(()=>inspectDestination({...runtime,pythonSHA256:'0'.repeat(64)}),/DESTINATION_READ|PYTHON_CHANGED/);
+  fs.renameSync(untracked,path.join(root,'user-retained'));
+  const vacant=inspectDestination(runtime);
+  assert.equal(vacant.status,'review_required');
+  assert.equal(vacant.destinations.observed,true);
+  assert.equal(vacant.flagsAuthorized,false);
+  fs.mkdirSync(untracked);
+  assert.equal(inspectDestination(runtime).destinations.occupied[0].kind,'directory');
+  fs.renameSync(untracked,path.join(root,'directory-retained'));
+  const sample={...proof,trees:captureSwitchTrees(c,[...dirs,'Shared'],pin,runtime)};
+  for(const change of [
+    p=>p.rows.pop(),p=>p.rows.push([1,'missing']),p=>p.rows[0][0]=2,p=>p.rows[0][1]='unknown',
+    p=>p.scopeSHA256=digest('other'),p=>p.components--,
+  ]) {
+    const bad=structuredClone(sample);
+    change(bad.trees.destinationProbe);
+    assert.throws(()=>previewSwitchConflicts({...packet,proof:bad}),/DESTINATION_PROOF/);
+  }
+  for(const change of [
+    p=>p.atUTC=new Date(Date.parse(p.atUTC)-1).toISOString(),
+    p=>p.owners[1].files.find(f=>f.relativePath==='custom.reds').sha256=digest('replaced'),
+  ]) {
+    const bad=structuredClone(sample);
+    change(bad.trees);
+    assert.throws(()=>previewSwitchConflicts({...packet,proof:bad}),/DESTINATION_PROOF|CHRONOLOGY/);
+  }
+  fs.renameSync(staged,path.join(root,'candidate-retained'));
   // The disabled update and a different enabled mod both carry this file.
   // It is absent from the deployment manifest, so checking winners alone misses it.
   for(const dir of ['Shared','New 0']) fs.writeFileSync(path.join(c.stagingPath,dir,'shadow.reds'),'same');
   const more={...proof,trees:captureSwitchTrees(c,[...dirs,'Shared'],pin)};
   const conflict=previewSwitchConflicts({...packet,proof:more});
   assert.equal(conflict.status,'held');
-  assert.deepEqual(conflict.reasons,['COMPETING_OWNERS']);
+  assert.deepEqual(conflict.reasons,['COMPETING_OWNERS','DESTINATIONS_NOT_OBSERVED']);
   assert.deepEqual(conflict.overlaps[0].ownerIndices,[1,2]);
   assert.ok(!JSON.stringify(conflict).includes('shadow.reds'));
   for(const dir of ['Shared','New 0']) fs.renameSync(path.join(c.stagingPath,dir,'shadow.reds'),path.join(root,dir+'-held'));

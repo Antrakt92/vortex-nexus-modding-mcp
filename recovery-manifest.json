@@ -436,7 +436,7 @@
     },
     {
       "path": "docs/NO-RESTART-WORKFLOW.md",
-      "sha256_lf": "281ffdb07f009c8debeccc6180ea207b8bc8870fed8c288a9ce899576c04ef4c"
+      "sha256_lf": "d6db20f020533cae13e0544a20af3b828bad16cbdea8e4ca1651c294bbc42302"
     },
     {
       "path": "docs/OWN-LOCAL-BINDER.md",
@@ -820,7 +820,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.mjs",
-      "sha256_lf": "ff395895f386ab16a6a396e092559ee0e88b526264b7f00ac7f9b370caca510f"
+      "sha256_lf": "6faee6344659c0a05567da41765deecdcb9d7044e5f3d3a38292fce863a24dfc"
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.test.mjs",
@@ -3332,7 +3332,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-conflict-review.mjs",
-      "sha256_lf": "b7affa9cae28022f351aa3badf55c8621de572196610db0469b5af0e3cd8f4cd"
+      "sha256_lf": "99a7aea4de2589efa01a698276f85c621b0857163e2ad5d729dd444ebb1c805a"
     },
     {
       "path": "tools/modding/vortex-agent/owner-conflict-review.test.mjs",
@@ -3344,7 +3344,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-deployed-rollback.mjs",
-      "sha256_lf": "29846f9d78af3fa2cc7c6c93062002929404a321448bc5c7e519060cd14e518b"
+      "sha256_lf": "a311bf1607895834cea320a361fe47eb5f12ec485f11d423e95620c8f99f4330"
+    },
+    {
+      "path": "tools/modding/vortex-agent/owner-destinations.mjs",
+      "sha256_lf": "34555b2ede1e919832e7b1f9e1f3b9dd17e072b2f016e561a1e43fc6792fa4e8"
+    },
+    {
+      "path": "tools/modding/vortex-agent/owner-destinations.test.mjs",
+      "sha256_lf": "1e188a216641d912af73dd9f219ca829872a8c2e54297d3fe14ba8774f4d32a5"
     },
     {
       "path": "tools/modding/vortex-agent/owner-missing-download.mjs",
@@ -3392,7 +3400,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-update-plan.test.mjs",
-      "sha256_lf": "3d26e77a8c4f19255a71586ade720df8da93b27c1d4197198d47887d79fd8918"
+      "sha256_lf": "c0685be3e9e2ac2a6c7ff174c1ad1c211d7c3611cf76cf9047557636f7aec4df"
     },
     {
       "path": "tools/modding/vortex-agent/package.test.mjs",

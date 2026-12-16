@@ -140,6 +140,7 @@ export function checkSwitchInventory(before,proof,pairs) {
   const {trees,disk}=proof;
   need(Array.isArray(trees?.owners) && trees.owners.length<=510,'OWNERS');
   const rollback={...proof,trees:{...trees,owners:trees.owners.slice(0,count)}};
+  delete rollback.trees.destinationProbe;
   const {external}=packet(before,rollback,pairs);
   need(clock(disk.atUTC)>=clock(disk.observedAtUTC) && clock(trees.atUTC)>=clock(disk.observedAtUTC),'CHRONOLOGY');
   const mods=before.state.raw.mods, seen=new Set(Object.values(before.context.filesystemIds));

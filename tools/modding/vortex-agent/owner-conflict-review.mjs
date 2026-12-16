@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {ownerKey, safeComponent} from './owner-context.mjs';
 import {win32} from 'node:path';
+import {reviewDestinations} from './owner-destinations.mjs';
 import {checkSwitchInventory} from './owner-deployed-rollback.mjs';
 import {previewOwnerUpdate,previewOwnerRollback} from './owner-update-plan.mjs';
 
@@ -136,12 +137,15 @@ export function previewSwitchConflicts({before,pairs,requestPrefix,proof}) {
       overlaps.push({ownerIndices:indices,pathSHA256:digest(key)});
     }
   }
+  const destinations=reviewDestinations(proof.trees,proof.disk);
+  if(destinations.occupied.length) blockers.add('UNMANAGED_DESTINATION');
+  if(destinations.count && !destinations.observed) blockers.add('DESTINATIONS_NOT_OBSERVED');
   reasons.push(...blockers);
   return {status:reasons.length?'held':'review_required',reasons,order,overlaps,
     projectedOwners:enabled.size,projectedPaths:files.size,candidates,added,changed,unchanged,removed,
     planId:reviewed.planId,stateSHA256:before.stateSHA256,proofSHA256:digest(proof),
     rollbackProofSHA256:digest(rollback),nativeEffects:false,nativeOrderVerified:false,
-    unmanagedPathsVerified:false,winnerVerified:false,deploymentAuthorized:false,flagsAuthorized:false};
+    destinations,unmanagedPathsVerified:false,winnerVerified:false,deploymentAuthorized:false,flagsAuthorized:false};
 }
 
 // Post-switch, before Deploy. The caller supplies an unfiltered list_file_conflicts
