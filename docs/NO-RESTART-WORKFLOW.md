@@ -403,10 +403,27 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   the bytes Defender moved or prove why Vortex removed a record. The result
   stays held (exit 2), with no retry. Without these receipts use the base
   comparison. Neither mode reads system logs or changes Defender.
+- `switch-scope` takes `state` from `read_collection_release_state`, its
+  `stateSHA256` and the proposed `pairs`. Pass the returned private
+  `arguments` to `read_mod_lifecycle`. It selects the explicit IDs first and
+  adds every other local owner of their archives in release inventory order.
+  Keep the resulting lifecycle alongside the original state. Repeat reads
+  with the same ID order and a fresh digest after each change. The limit
+  of 20 includes all variants. Never truncate this list.
 - `update` takes `before`, `pairs` (one to ten objects with priorId and nextId)
   and `requestPrefix` (8 to 60 lowercase letters, digits, hyphens or underscores).
   Each pair must already be installed with distinct archives and staging paths,
   share a Nexus project and have no custom rules, overrides or active dependents.
+  If another variant shares either archive, include it in the lifecycle
+  using `switch-scope`. All native references must agree with the local
+  inventory. Each additional variant must be installed, disabled in the
+  active profile, separately staged and match its selected owner's Nexus
+  IDs, archive MD5 and type. The same rule, override and dependency checks
+  apply to every additional variant. Other profiles can still use them.
+  Only selected pairs appear in the flag plan. The comparison checks the
+  other variants' projected metadata and flags. It does not sample the
+  contents of their inactive staging trees or permit removal or replacement
+  of any shared archive.
   Keep automatic deployment off. The output is a v1 plan for review with two
   separate flag operations and no deployment. Verify the archive and files,
   inspect conflicts, pin a fresh baseline and check receipts independently.

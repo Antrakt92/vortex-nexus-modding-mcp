@@ -24,6 +24,50 @@ function index(rows) {
   return new Map(rows.map(row => [row.id, row]));
 }
 
+// Read every local owner of a selected archive. Other games are not in the
+// release projection and must still be excluded by native archiveReferences.
+function switchScope(mods,pairs) {
+  need(Array.isArray(pairs) && pairs.length>=1 && pairs.length<=10,'INPUT');
+  const selected=new Set(), archives=new Map(), byKey=new Map();
+  for(const pair of pairs) {
+    need(pair && same(Object.keys(pair).sort(),['nextId','priorId']),'PAIR');
+    for(const key of [pair.priorId,pair.nextId]) {
+      const row=mods.get(key);
+      need(row && !selected.has(key),'PAIR');
+      need(persistentSegment(key),'PERSISTENCE_KEY');
+      const archive=row.archiveId;
+      need(typeof archive==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(archive),'SOURCE');
+      need(!byKey.has(ownerKey(archive)),'LINEAGE');
+      byKey.set(ownerKey(archive),archive);
+      selected.add(key);
+      archives.set(archive,[key]);
+    }
+  }
+  const additional=[];
+  for(const mod of mods.values()) {
+    if(selected.has(mod.id) || typeof mod.archiveId!=='string') continue;
+    const archive=byKey.get(ownerKey(mod.archiveId));
+    if(archive===undefined) continue;
+    need(archive===mod.archiveId && persistentSegment(mod.id),'ARCHIVE_ALIAS');
+    archives.get(archive).push(mod.id);
+    additional.push(mod.id);
+  }
+  const modIds=[...selected,...additional];
+  need(modIds.length<=20,'TARGETS');
+  // Unicode lowercase equivalence can differ from the uppercase inventory key.
+  need(new Set(modIds.map(id=>id.toLowerCase())).size===modIds.length,'AMBIGUOUS_ID');
+  return {modIds,archives,additional,selected};
+}
+
+export function prepareSwitchScope({state,stateSHA256,pairs}) {
+  need(state?.gameId===gameId && id(state.profileId) && digest(state)===stateSHA256
+    && state.nativeEffects===false && state.diskDeploymentVerified===false
+    && state.raw?.serializationSchema==='sorted-object-keys-arrays-ordered-Date-ISO-v1','CONTEXT');
+  const {modIds,additional}=switchScope(index(state.raw.mods),pairs);
+  return {status:'review_required',arguments:{gameId,modIds,expectedStateSHA256:stateSHA256},
+    additionalOwners:additional.length,nativeEffects:false,flagsAuthorized:false};
+}
+
 function inspect(snapshot, pairs, priorEnabled = true) {
   const {context, state, stateSHA256, deploymentManifestSHA256, lifecycle} = snapshot;
   const {profileId} = reviewContext(context,'OWNER_UPDATE_CONTEXT');
@@ -40,7 +84,8 @@ function inspect(snapshot, pairs, priorEnabled = true) {
     && lifecycle.metadataOnly === true && lifecycle.effectsAllowed === false && lifecycle.unknownProfileFlagCount === 0
     && lifecycle.profileCount === profiles.size && lifecycle.modCount === mods.size, 'LIFECYCLE');
   const targets = index(lifecycle.mods);
-  need(targets.size === pairs.length * 2, 'TARGETS');
+  const scope=switchScope(mods,pairs);
+  need(targets.size===scope.modIds.length && scope.modIds.every(key=>targets.has(key)),'TARGETS');
   const canonicalMods = new Map([...mods.keys()].map(id=>[ownerKey(id),id]));
   need(persistentSegment(profileId) && [...targets.keys()].every(persistentSegment), 'PERSISTENCE_KEY');
   for (const candidate of profiles.values()) {
@@ -51,7 +96,7 @@ function inspect(snapshot, pairs, priorEnabled = true) {
       need(persistentSegment(flag), 'PERSISTENCE_KEY');
     }
   }
-  const selected = new Set(), projects = new Set();
+  const projects = new Set();
   const requires = new Map();
   let ruleCount = 0, matcherChecks = 0;
   const stageCounts = new Map(), refreshing = new Set();
@@ -75,8 +120,7 @@ function inspect(snapshot, pairs, priorEnabled = true) {
 
   need(lifecycle.stateSHA256 === stateSHA256, 'LIFECYCLE_GENERATION');
   function owner(key, enabled) {
-    need(id(key) && !selected.has(key.toLowerCase()), 'PAIR');
-    selected.add(key.toLowerCase());
+    const references=scope.archives.get(mods.get(key).archiveId);
     const row = mods.get(key), target = targets.get(key);
     need(row?.state === 'installed' && row.enabled === enabled && typeof row.type === 'string' && row.type !== 'collection'
       && id(row.installationPath) && same(row.rules, []) && same(row.fileOverrides, []), 'OWNER');
@@ -88,7 +132,9 @@ function inspect(snapshot, pairs, priorEnabled = true) {
       && archive?.state === 'finished' && sha(archive.recordSHA256), 'SOURCE');
     need(target?.installationState === 'installed' && target.activeEnabled === enabled
       && target.archiveId === row.archiveId && target.type === row.type
-      && same(target.archiveReferences, [{gameId, modId:key}])
+      && Array.isArray(target.archiveReferences) && target.archiveReferences.length===references.length
+      && target.archiveReferences.every(ref=>ref?.gameId===gameId && same(ref,{gameId,modId:ref.modId}))
+      && same(new Set(target.archiveReferences.map(r=>r.modId)),new Set(references))
       && Array.isArray(target.incomingRequires) && Array.isArray(target.profiles), 'BINDING');
     const flags = index(target.profiles);
     for (const candidate of profiles.values()) {
@@ -113,15 +159,22 @@ function inspect(snapshot, pairs, priorEnabled = true) {
   }
 
   for (const pair of pairs) {
-    need(pair && same(Object.keys(pair).sort(), ['nextId','priorId']), 'PAIR');
     const prior = owner(pair.priorId, priorEnabled), next = owner(pair.nextId, false);
     const project = prior.attributes.modId;
     need(!projects.has(project) && project === next.attributes.modId && prior.attributes.fileId !== next.attributes.fileId
       && prior.type === next.type && prior.archiveId !== next.archiveId, 'LINEAGE');
     projects.add(project);
   }
+  for(const key of scope.additional) {
+    const variant=owner(key,false);
+    const primary=mods.get(scope.archives.get(variant.archiveId)[0]);
+    const attr=variant.attributes;
+    need(variant.type===primary.type && attr.modId===primary.attributes.modId && attr.fileId===primary.attributes.fileId
+      && typeof attr.fileMD5==='string' && /^[a-f0-9]{32}$/.test(attr.fileMD5)
+      && attr.fileMD5===primary.attributes.fileMD5,'ARCHIVE_VARIANT');
+  }
   for (const row of mods.values()) {
-    if (row.enabled && projects.has(Number(row.attributes?.modId))) need(targets.has(row.id), 'EXTRA_PROVIDER');
+    if (row.enabled && projects.has(Number(row.attributes?.modId))) need(scope.selected.has(row.id), 'EXTRA_PROVIDER');
   }
 }
 

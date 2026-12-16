@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON} from './strict-json.cjs';
-import {previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from './owner-update-plan.mjs';
+import {prepareSwitchScope,previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from './owner-update-plan.mjs';
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
 import {previewOwnerConflicts,previewSwitchConflicts,prepareSwitchSelection} from './owner-conflict-review.mjs';
@@ -29,6 +29,7 @@ const modes = new Map([
   ['parked-restored',['check','proposal','completion','history','restored','restoredProof','receipts']],
   ['interrupted-check',['forward','priorProof','stoppedProof','receipts']],
   ['interrupted-restored',['check','proposal','restored','restoredProof','receipts']],
+  ['switch-scope',['state','stateSHA256','pairs']],
   ['switch-selection',['before','pairs','requestPrefix']],
   ['pre-switch',['before','pairs','requestPrefix','proof']],
   ['conflicts',['before','pairs','requestPrefix','reviewed','completion','after','scan']],
@@ -71,6 +72,7 @@ export async function reviewOwnerInput(argv,stream) {
   if (mode==='parked-restored') return verifyParkedRestoration(input);
   if (mode==='interrupted-check') return reviewInterruptedDisk(input);
   if (mode==='interrupted-restored') return verifyInterruptedRestoration(input);
+  if (mode==='switch-scope') return prepareSwitchScope(input);
   if (mode==='switch-selection') return prepareSwitchSelection(input);
   if (mode==='pre-switch') return previewSwitchConflicts(input);
   if (mode==='conflicts') return previewOwnerConflicts(input);

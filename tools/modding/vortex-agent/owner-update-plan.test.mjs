@@ -861,6 +861,37 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
       mutate(changed);
       await assert.rejects(review('undo-recovered',changed),/OWNER_/);
     }
+
+    // A disabled sibling of the old owner is active only in DEV. Use the
+    // real plan executor and adapter guard with modeled Redux flag writes.
+    const {prepareSwitchScope,verifyRestoredSelection}=await import('./owner-update-plan.mjs');
+    const {prepareSwitchSelection}=await import('./owner-conflict-review.mjs');
+    const {mods}=state.persistent;
+    const gameMods=mods[gameId];
+    sharedOriginal({mods:gameMods,profiles:state.persistent.profiles,modIds:[]});
+    const devBefore=structuredClone(state.persistent.profiles.dev);
+    const protectedMods=structuredClone(gameMods);
+    const variantView=async()=>{
+      const state=await read('read_collection_release_state',{gameId,profileId});
+      const stateSHA256=digest(state);
+      const scope=prepareSwitchScope({state,stateSHA256,pairs});
+      const lifecycle=await read('read_mod_lifecycle',scope.arguments);
+      return {state,stateSHA256,lifecycle,context:c,deploymentManifestSHA256:pin};
+    };
+    const variant={before:await variantView(),pairs,requestPrefix:'variant-001'};
+    assert.deepEqual(prepareSwitchSelection(variant).selection.directories,[...dirs,'Shared']);
+    variant.reviewed=previewOwnerUpdate(variant);
+    variant.completion=await runPlan(variant.reviewed.plan,{apply:true,journal,call:invoke});
+    variant.after=await variantView();
+    assert.equal(variant.completion.status,'completed');
+    assert.deepEqual(state.persistent.profiles.dev,devBefore);
+    const reverse=previewOwnerRollback(variant);
+    const reversed=await runPlan(reverse.plan,{apply:true,journal,call:invoke});
+    assert.equal(reversed.status,'completed');
+    verifyRestoredSelection(variant.after,await variantView(),pairs);
+    assert.deepEqual(gameMods,protectedMods);
+    assert.deepEqual(state.persistent.profiles.dev,devBefore);
+    assert.equal(Object.hasOwn(flags,'legacy'),false);
   }
   x.receipts=makeReceipts(x.reviewed.plan,x.requestPrefix);
   fs.unlinkSync(game);
@@ -1091,4 +1122,108 @@ test('missing finished record compares exact captures without inferring quaranti
   }
   beforeDisk.records[0].bytes++;
   await assert.rejects(inspect(input,false),/OWNER_MISSING_DISK/);
+});
+
+function sharedOriginal(x){
+  const old=x.mods['Old 0'];
+  old.attributes.fileMD5='a'.repeat(32);
+  x.mods.legacy={...structuredClone(old),id:'legacy',installationPath:'Legacy Variant'};
+  x.modIds.push('legacy');
+  x.profiles.dev.modState['Old 0'].enabled=false;
+  x.profiles.dev.modState.legacy={enabled:true};
+}
+
+test('switch scope joins disabled variants from a shared archive without targeting the DEV owner',async()=>{
+  const {reviewOwnerInput}=await import('./owner-review.mjs');
+  const input=fixture(1,sharedOriginal);
+  const {state,stateSHA256}=input.before;
+  const scope={state,stateSHA256,pairs:input.pairs};
+  const read=x=>reviewOwnerInput(['switch-scope',digest(x)],[Buffer.from(JSON.stringify(x))]);
+  const result=await read(scope);
+  assert.deepEqual(result.arguments,{gameId,modIds:['Old 0','New 0','legacy'],expectedStateSHA256:stateSHA256});
+  assert.equal(result.nativeEffects,false);
+  assert.equal(result.flagsAuthorized,false);
+  assert.equal(result.additionalOwners,1);
+  assert.equal(result.status,'review_required');
+  const reviewed=previewOwnerUpdate(input);
+  const completion={...completed(1).completion,planId:reviewed.planId};
+  const inverse=previewOwnerRollback({...input,reviewed,completion});
+  assert.deepEqual(reviewed.plan.steps.map(s=>s.modIds),[['Old 0'],['New 0']]);
+  assert.deepEqual(inverse.plan.steps.map(s=>s.modIds),[['New 0'],['Old 0']]);
+  for(const change of [
+    x=>x.stateSHA256=digest('other'),
+    x=>x.pairs[0].nextId='legacy',
+    x=>x.pairs.push(x.pairs[0]),
+    x=>x.pairs[0].priorId='unknown',
+  ]){
+    const changed=structuredClone(scope);
+    change(changed);
+    await assert.rejects(read(changed),/OWNER_UPDATE_/);
+  }
+  const drift=structuredClone(input);
+  drift.after.lifecycle.mods.at(-1).profiles.pop();
+  assert.throws(()=>previewOwnerRollback({...drift,reviewed,completion}),/OWNER_UPDATE_/);
+});
+
+test('shared originals require complete native references, consistent identities and separate staging',()=>{
+  for(const change of [
+    x=>x.modIds.pop(),
+    x=>x.mods.legacy.attributes.fileMD5='b'.repeat(32),
+    x=>delete x.mods.legacy.attributes.fileMD5,
+    x=>x.mods.legacy.attributes.modId++,
+    x=>x.mods.legacy.attributes.fileId++,
+    x=>x.mods.legacy.installationPath='new 0',
+    x=>x.mods.legacy.type='collection',
+    x=>x.mods.legacy.fileOverrides=['file'],
+    x=>x.modState.legacy={enabled:true},
+    x=>x.profiles.dev.pendingRemove=true,
+    x=>x.native.persistent.mods.other={foreign:{archiveId:'archive-1'}},
+    x=>x.mods.legacy.archiveId='ARCHIVE-1',
+    x=>{
+      x.mods.consumer={id:'consumer',state:'installed',type:'collection',rules:[{type:'requires',reference:{id:'legacy'}}]};
+      x.modState.consumer={enabled:true};
+    },
+  ]){
+    const input=fixture(1,x=>{sharedOriginal(x);change(x);});
+    assert.throws(()=>previewOwnerUpdate(input),/OWNER_UPDATE_/);
+  }
+  for(const change of [
+    rows=>rows[0].archiveReferences.pop(),
+    rows=>rows.at(-1).archiveReferences[1].modId='Old 0',
+    rows=>rows.at(-1).profiles.pop(),
+    rows=>rows.at(-1).activeEnabled=true,
+  ]){
+    const input=structuredClone(fixture(1,sharedOriginal));
+    change(input.before.lifecycle.mods);
+    assert.throws(()=>previewOwnerUpdate(input),/OWNER_UPDATE_/);
+  }
+});
+
+test('switch scope rejects case aliases and never truncates the native twenty-owner limit',async()=>{
+  const {prepareSwitchScope}=await import('./owner-update-plan.mjs');
+  const names=['\u0130','i\u0307'];
+  const collision=fixture(1,({mods,modIds,pairs,modState})=>{
+    for(const [i,name] of names.entries()){
+      const old=modIds[i];
+      mods[name]={...mods[old],id:name,installationPath:old};
+      delete mods[old];
+      modIds[i]=name;
+    }
+    delete modState['Old 0'];
+    modState[names[0]]={enabled:true};
+    pairs[0]={priorId:names[0],nextId:names[1]};
+  });
+  assert.throws(()=>previewOwnerUpdate(collision),/OWNER_UPDATE_(PAIR|AMBIGUOUS_ID)/);
+  const x=fixture(9,z=>{
+    sharedOriginal(z);
+    z.mods.second={...z.mods.legacy,id:'second',installationPath:'second'};
+    z.modIds.push('second');
+  });
+  const input={state:x.before.state,stateSHA256:x.before.stateSHA256,pairs:x.pairs};
+  assert.equal(prepareSwitchScope(input).arguments.modIds.length,20);
+  assert.equal(previewOwnerUpdate(x).plan.steps[0].modIds.length,9);
+  const row=input.state.raw.mods.find(m=>m.id==='legacy');
+  input.state.raw.mods.push({...row,id:'third',installationPath:'third'});
+  input.stateSHA256=digest(input.state);
+  assert.throws(()=>prepareSwitchScope(input),/OWNER_UPDATE_TARGETS/);
 });
