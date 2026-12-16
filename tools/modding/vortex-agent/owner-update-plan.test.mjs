@@ -407,3 +407,55 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
     assert.throws(()=>previewDeployedRollback(bad),/OWNER_DEPLOY/);
   }
 });
+
+test('missing finished record compares exact captures without inferring quarantine or retrying', async () => {
+  const {reviewOwnerInput}=await import('./owner-review.mjs');
+  const {before:{state}}=fixture();
+  const afterState=structuredClone(state);
+  const {id:downloadId,recordSHA256}=afterState.raw.downloads.shift();
+  afterState.raw.gameDownloads--;
+  function packet(state,second) {
+    const atUTC=new Date(second*1000).toISOString();
+    const disk={schema:'root-current-physical-ledger/1',health:context,manifestSHA256:digest('manifest'),
+      records:[{game:'F:\\Game\\file',stage:'F:\\Mods\\mod\\file',nodeId:'1:10',generation:'1:10:4:2:1:1',
+        links:2,bytes:4,sha256:digest('file')}],atUTC,settings:[],noManagedWrites:true,effectsAllowed:false,
+      preferenceDiscovery:{schema:'read-capture-preference-discovery/1',files:[]}};
+    return [{schema:'collection-release-state-and-disk/1',context,state,nativeEffects:false,atUTC,
+      disk:{manifestSHA256:disk.manifestSHA256}},disk];
+  }
+  const [before,beforeDisk]=packet(state,1),[after,afterDisk]=packet(afterState,2);
+  const input={before,after,beforeDisk,afterDisk,downloadId};
+  function inspect(x,recompute=true) {
+    if(recompute) for(const key of ['before','after']) {
+      x[key].stateSHA256=digest(x[key].state);
+      x[key].disk.sha256=createHash('sha256').update(JSON.stringify(x[key+'Disk'],null,2)+'\n').digest('hex');
+    }
+    return reviewOwnerInput(['missing-download',digest(x)],[Buffer.from(JSON.stringify(x))]);
+  }
+  assert.deepEqual(await inspect(input),{status:'held',code:'OWNER_MISSING_FINISHED_RECORD',downloadId,
+    recordSHA256,manifestSHA256:beforeDisk.manifestSHA256,matchingLedgerRows:1,otherGameReferences:'unknown',targetGameArchiveIdMatches:1,
+    archiveOnDisk:'unknown',cause:'unknown',nativeEffects:false,retryAllowed:false});
+  for(const change of [
+    x=>x.before.state.raw.downloads[0].state='started',
+    x=>x.after.state.raw.downloads.pop(),
+    x=>x.after.state.raw.gameDownloads++,
+    x=>x.after.state.raw.mods.pop(),
+    x=>x.after.state.raw.profiles[0].modState={},
+    x=>x.after.state.automation.deploy=true,
+    x=>x.afterDisk.records[0].sha256=digest('other'),
+    x=>x.afterDisk.settings.push({}),
+    x=>x.before.context.downloadPath=x.before.context.gamePath,
+    x=>x.beforeDisk.records[0].generation=x.afterDisk.records[0].generation='1:10:4:2:',
+    x=>x.before.state.tags=x.after.state.tags=[],
+    x=>{for(const view of [x.before,x.after]) delete view.state.raw.mods[0].archiveId;},
+    x=>x.afterDisk.preferenceDiscovery.files.push('new'),
+    x=>x.afterDisk.atUTC=x.before.atUTC,
+    x=>x.cause='quarantine',
+  ]) {
+    const altered=structuredClone(input);
+    change(altered);
+    await assert.rejects(inspect(altered),/OWNER_/);
+  }
+  beforeDisk.records[0].bytes++;
+  await assert.rejects(inspect(input,false),/OWNER_MISSING_DISK/);
+});

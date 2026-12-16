@@ -354,6 +354,16 @@ $pin = (Get-FileHash -LiteralPath $inputFile).Hash.ToLowerInvariant()
 python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','tools/modding/vortex-agent/owner-review.mjs',sys.argv[1],sys.argv[2]],input=pathlib.Path(sys.argv[3]).read_bytes()).returncode)" $mode $pin $inputFile
 ```
 
+- `missing-download` takes `before` and `after` from the two release state
+  captures, their matching `beforeDisk` and `afterDisk` ledger objects and
+  the exact `downloadId`. Preserve the original JSON key order for hash checks.
+  It reports a held diagnosis (exit 2) only for one missing finished record
+  with unchanged remaining state, manifest hash, file rows and preferences.
+  The count covers direct archive ID matches
+  for this game only. The comparison cannot verify
+  current disk contents or tell whether the archive was quarantined. Confirm
+  any cause separately against an independent event for that exact file and
+  time interval. No download or recovery is authorized by this result.
 - `update` takes `before`, `pairs` (one to ten objects with priorId and nextId)
   and `requestPrefix` (8 to 60 lowercase letters, digits, hyphens or underscores).
   Each pair must already be installed with distinct archives and staging paths,

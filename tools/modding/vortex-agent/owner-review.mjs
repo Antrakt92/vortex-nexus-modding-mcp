@@ -9,7 +9,10 @@ import {previewOwnerConflicts} from './owner-conflict-review.mjs';
 import {previewDeployedRollback,verifyOwnerRestoration} from './owner-deployed-rollback.mjs';
 import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
+import {diagnoseMissingDownload} from './owner-missing-download.mjs';
+
 const modes = new Map([
+  ['missing-download',['before','after','beforeDisk','afterDisk','downloadId']],
   ['removal',['before','modId','archive']],
   ['update',['before','pairs','requestPrefix']],
   ['interrupted',['before','pairs','requestPrefix','reviewed','completion','history','after']],
@@ -36,6 +39,7 @@ export async function reviewOwnerInput(argv,stream) {
   const fields=modes.get(mode);
   if (!input || Object.keys(input).length!==fields.length || !fields.every(k=>Object.hasOwn(input,k)))
     throw Error('OWNER_REVIEW_FIELDS');
+  if (mode==='missing-download') return diagnoseMissingDownload(input);
   if (mode==='removal') return previewOwnerRemoval(input);
   if (mode==='update') return previewOwnerUpdate(input);
   if (mode==='interrupted') return previewInterruptedUpdate(input);
