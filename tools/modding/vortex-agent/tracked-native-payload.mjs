@@ -168,7 +168,8 @@ async function prepareDecoder(cwd, format, archiveSHA256) {
   return {exe:files[0].target,decoderSHA256:files[0].digest,verify};
 }
 
-async function copyOriginal(source, target, expected, format) {
+async function copyOriginal(source, target, expected, format, signal) {
+  signal?.throwIfAborted();
   const info = await ordinary(source);
   require(info.size === BigInt(expected.bytes), 'TRACKED_PAYLOAD_ORIGINAL_CHANGED');
   const input = await fs.open(source,'r');
@@ -177,13 +178,16 @@ async function copyOriginal(source, target, expected, format) {
     const magic = Buffer.from(format.magic,'hex'), header = Buffer.alloc(magic.length);
     const {bytesRead} = await input.read(header,0,header.length,0);
     require(bytesRead === header.length && header.equals(magic), 'TRACKED_PAYLOAD_CONTAINER_REFUSED');
+    signal?.throwIfAborted();
     const output = await fs.open(target,'wx');
     const digest = createHash('sha256');
     let copied = 0;
     try {
       for await (const chunk of input.createReadStream({start:0,end:expected.bytes-1,autoClose:false})) {
+        signal?.throwIfAborted();
         digest.update(chunk);
         const result = await output.write(chunk);
+        signal?.throwIfAborted();
         require(result.bytesWritten === chunk.length, 'TRACKED_PAYLOAD_PRIVATE_COPY_FAILED');
         copied += result.bytesWritten;
       }
@@ -277,7 +281,8 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
   const memberFiles=[];
   let output;
   try {
-    const originalStamp=await copyOriginal(source,archive,expected,format);
+    const originalStamp=await copyOriginal(source,archive,expected,format,signal);
+    signal?.throwIfAborted();
     const copyStamp=stamp(await ordinary(archive));
     const {exe,verify,decoderSHA256}=await prepareDecoder(cwd,expected.format,expected.sha256);
     require(requiredDecoder===undefined || decoderSHA256===requiredDecoder,'TRACKED_PAYLOAD_DECODER_CHANGED');
@@ -350,7 +355,10 @@ export function proveTrackedPayload212(source,expected,files,signal) {
   expected={format:expected?.format,bytes:expected?.bytes,sha256:expected?.sha256};
   require(expected?.format==='zip' || (expected?.format==='rar5' && expected.sha256===jingujiSHA),
     'TRACKED_PAYLOAD_INVALID_INPUT');
-  return inspectPayload(source,expected,files,undefined,false,decoder212,signal);
+  return inspectPayload(source,expected,files,undefined,false,decoder212,signal).then(proof=>{
+    signal?.throwIfAborted();
+    return proof;
+  });
 }
 
 /** Internal custody handoff. The consumer must independently acquire and verify the source files. */

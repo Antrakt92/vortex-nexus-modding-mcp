@@ -1086,3 +1086,55 @@ test('cancellation stops only the private decoder and waits for close before cle
       }
     }
   });
+
+test('cancelling while copying the tracked ZIP stops at the current block and closes both handles',
+  {skip:process.platform!=='win32'},async t=>{
+    const {proveTrackedPayload212}=await import('./tracked-native-payload.mjs');
+    const source=await fsPromises.mkdtemp(path.join(os.tmpdir(),'tracked-copy-test-'));
+    const archive=path.join(source,'review.zip');
+    const bytes=Buffer.concat([zip(payloadPath),Buffer.alloc(512*1024)]);
+    await fsPromises.writeFile(archive,bytes,{flag:'wx'});
+    t.after(async()=>{await fsPromises.unlink(archive);await fsPromises.rmdir(source);});
+    const controller=new AbortController();
+    const open=fsPromises.open;
+    let writes=0,privateDir;
+    const handles=[];
+    t.mock.method(fsPromises,'open',async function(file,flags,...rest){
+      const handle=await open(file,flags,...rest);
+      if(file===archive)handles.push(handle);
+      if(flags==='wx' && path.basename(file)==='original.zip'){
+        handles.push(handle);
+        privateDir=path.dirname(file);
+        const write=handle.write.bind(handle);
+        t.mock.method(handle,'write',async function(...args){
+          const result=await write(...args);
+          writes++;
+          controller.abort(new Error('cancel during copy'));
+          return result;
+        });
+      }
+      return handle;
+    });
+    await assert.rejects(proveTrackedPayload212(archive,{format:'zip',bytes:bytes.length,sha256:sha(bytes)},
+      [{path:payloadPath,bytes:payload.length,sha256:sha(payload)}],controller.signal),/cancel during copy/);
+    assert.equal(writes,1);
+    assert.deepEqual(handles.map(handle=>handle.fd),[-1,-1]);
+    assert.equal(fs.existsSync(privateDir),false);
+    assert.equal(sha(await fsPromises.readFile(archive)),sha(bytes));
+  });
+
+test('cancellation during final cleanup suppresses even a completed RAR5 proof',
+  {skip:process.platform!=='win32'||!process.env.VORTEX_JINGUJI_RAR5_FIXTURE},async t=>{
+    const {row}=await import('./jinguji-test-fixture.mjs');
+    const {proveTrackedPayload212}=await import('./tracked-native-payload.mjs');
+    const controller=new AbortController();
+    const rmdir=fsPromises.rmdir;
+    t.mock.method(fsPromises,'rmdir',async function(dir,...args){
+      await rmdir(dir,...args);
+      if(path.basename(dir).startsWith('vortex-tracked-payload-'))
+        controller.abort(new Error('cancel during cleanup'));
+    });
+    await assert.rejects(proveTrackedPayload212(process.env.VORTEX_JINGUJI_RAR5_FIXTURE,
+      {format:'rar5',bytes:row.selection.size,sha256:row.archiveSHA256},row.files,controller.signal),
+      /cancel during cleanup/);
+  });

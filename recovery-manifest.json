@@ -436,7 +436,7 @@
     },
     {
       "path": "docs/NO-RESTART-WORKFLOW.md",
-      "sha256_lf": "6ef0d8ecba6a5b31f878996943f9dcb8bb959aa467d4769c549517b7abba56f6"
+      "sha256_lf": "61a194416f733db3b856a78f65e05c3e9622f1a2c2e7d600d624df406c5b0125"
     },
     {
       "path": "docs/OWN-LOCAL-BINDER.md",
@@ -780,7 +780,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge-audit.test.mjs",
-      "sha256_lf": "8a514e781a930603825c3bc0dfb991f8bbc017c4750dc8100bdb85ddb1e340a3"
+      "sha256_lf": "707058c40c4c326e7e1d7abf16701dc628ec9f9d4c3e96f571c2c3413b3abf82"
     },
     {
       "path": "tools/modding/vortex-agent/bridge-cli.test.mjs",
@@ -808,7 +808,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge.mjs",
-      "sha256_lf": "c8da97e5a26cd65002be2abba77cdde2746b046903611b0d2f4589cbfb0aea5d"
+      "sha256_lf": "17b011d8b3e4ef9ac4597f0597b6d7f78a97332f4410fab7529c373b442608f7"
     },
     {
       "path": "tools/modding/vortex-agent/build.mjs",
@@ -1260,7 +1260,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/local-archive-install.test.mjs",
-      "sha256_lf": "7d21c5d7bca40f215c4f85a2ce73625ab56394264adc39dffa95321f9cb7899e"
+      "sha256_lf": "d2c7a402b7220865a1e5e1dc15f91633449759036f1b6e72e788ef2d49d1871b"
     },
     {
       "path": "tools/modding/vortex-agent/local-archive-policy.cjs",
@@ -3784,7 +3784,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-native-payload.mjs",
-      "sha256_lf": "113ff2e525b17d0c78a26f29b7a989f0d0b387f8e6f06cab5f4fc7404c970326"
+      "sha256_lf": "049e26121d480c803e9a40b90d33446ec2dc71aa7ee08c807fe9f75fb20806a8"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-nexus-policy.cjs",
@@ -3948,7 +3948,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/wire.test.mjs",
-      "sha256_lf": "f3b4662ad95f277458f60d3cbcc3f139e5f5b46b92e3cc05ffbc4351e4485e2e"
+      "sha256_lf": "d54c2b2d0ee642a7a6cd7cb028216ffb18ac097c212357e07de65df5b01d6adb"
     },
     {
       "path": "tools/modding/workspace_paths.py",

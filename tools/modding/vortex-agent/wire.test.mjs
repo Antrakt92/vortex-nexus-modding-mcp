@@ -12,7 +12,7 @@ import {EventEmitter} from 'node:events';
 import { createRequire, isBuiltin } from 'node:module';
 import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { handler, remote } from './bridge.mjs';
+import { handler, remote, clientRemote } from './bridge.mjs';
 import {waitForServerListening, closeOwnedTestServer} from './http-startup-test-support.mjs';
 import fixtureDirectories from './test-fixture-directory.cjs';
 const artifact = process.env.VORTEX_ADAPTER_TEST_ARTIFACT || paths.build + '/upstream/adapted-dist/index.js';
@@ -170,6 +170,21 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    // Exercise routing with a stub only. A read cancellation must never
+    // short-circuit a write, even if a future tool has a read-like name.
+    for(const {name,annotations} of list.tools){
+      const reason=new Error('read cancelled');
+      const readSignal=AbortSignal.abort(reason);
+      let calls=0;
+      const result=clientRemote('tools/call',{name,arguments:{}},async()=>++calls,{readSignal});
+      if(annotations.readOnlyHint){
+        await assert.rejects(result,error=>error===reason,name);
+        assert.equal(calls,0,name);
+      }else{
+        assert.equal(await result,1,name);
+        assert.equal(calls,1,name);
+      }
+    }
     const reviewAfter = list.tools.find(tool => tool.name === 'read_reviewed_after_rule');
     const addAfter = list.tools.find(tool => tool.name === 'add_reviewed_after_rule');
     assert.equal(reviewAfter.annotations.readOnlyHint, true);

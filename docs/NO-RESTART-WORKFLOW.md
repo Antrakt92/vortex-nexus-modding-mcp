@@ -306,8 +306,12 @@ For long acquisition queues, the session CLI avoids a caller's MCP tool timeout.
 MCP `notifications/cancelled` stops the addressed plan before its next write
 and aborts any in-flight preflight read. It also cancels `tools/list` and the
 bridge's allowlisted observations, such as `inspect_session`,
-`read_mod_lifecycle` and `wait_for_collection_activity`. Those reads stop
-issuing requests and send no result after cancellation. A normal end of bridge
+`read_mod_lifecycle`, `read_tracked_nexus_original` and
+`wait_for_collection_activity`. Those reads stop issuing requests and send
+no result after cancellation. Original archive hashing checks for disconnects
+between blocks. An interrupted bridge payload review stops copying at a block
+boundary or asks its private decoder to stop. It waits for the child to close
+before cleanup and can remain busy until then. A normal end of bridge
 input still drains queued read responses.
 Closing the bridge input/output also cancels pending plans. If a write was
 already invoked, it is allowed to settle and its receipt is checked before the
