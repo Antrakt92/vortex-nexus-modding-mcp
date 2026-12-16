@@ -1,5 +1,6 @@
 // Private, read-only SDK. This derives review inputs, never a launch or a retry.
 import path from 'node:path';
+import {inspectRetainedPayload,inspectRecoveryDisk} from './tracked-owner-persisted-readback.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
@@ -17,6 +18,10 @@ const maxBytes=16*1024*1024;
 // Only a contiguous released prefix, one quarantined pre-dispatch row and
 // an untouched suffix match the existing partial settlement protocol.
 export async function deriveRemainingReview(input){
+  return (await settlement(input)).draft;
+}
+
+async function settlement(input){
   const {file,recovery,settled,launchSHA256,stockSHA256,quarantineSHA256,completeSHA256,requestIds}=structuredClone(input);
   const root=path.dirname(file);
   check([file,recovery,settled].every(p=>path.isAbsolute(p) && path.resolve(p)===p)
@@ -155,19 +160,35 @@ export async function deriveRemainingReview(input){
   const payloadText=JSON.stringify({packages:payload.packages.slice(count)});
   const manifestSHA256=digest(payloadText);
   const packages=originals.slice(count).map(p=>({...p,manifestSHA256}));
-  return {payloadText,packages,context:before.context,stateSHA256:snapshot.stateSHA,manifest:snapshot.manifest,
+  const draft={payloadText,packages,context:before.context,stateSHA256:snapshot.stateSHA,manifest:snapshot.manifest,
     generations:rows.slice(count).map(r=>r.archiveGenerationSHA256),excluded:count,quarantinedFileId:fileId,
     retryAllowed:false,approved:false,nativeEffects:false};
+  return {draft,plan,intent,quarantine,heldReceipts,parentPins:heldReceipts.map(h=>h.destination.parentIdentity),
+    ledgerSHA256:report.ledgerSHA256};
 }
 
 export async function reviewRemainingBatch(read,input){
   check(typeof read==='function','CLIENT');
-  const draft=await deriveRemainingReview(input);
+  const source=structuredClone(input);
+  const initial=await settlement(source);
+  const {draft,plan,intent,quarantine,heldReceipts,parentPins}=initial;
+  check(same(source.approvedPlan,plan),'APPROVED_PLAN');
+  const health=await read('health',{});
+  check(health?.profileId===draft.context.profileId && health.gameId===draft.context.gameId,'PROFILE_CHANGED');
+  check(Object.keys(draft.context).every(k=>same(health[k],draft.context[k])),'CONTEXT_CHANGED');
+  const retained=await inspectRetainedPayload(plan,draft.excluded,quarantine,intent);
+  const disk=await inspectRecoveryDisk(plan,heldReceipts.slice(0,draft.excluded),parentPins);
   const observation=await inspectTrackedOwnerWindow(draft.packages,draft.context.profileId,read,
     {reviewRoute:true,includeBaseline:true,payloadBytes:Buffer.from(draft.payloadText)});
   check(same(observation.context,draft.context) && observation.protectedStateSHA256===draft.stateSHA256
     && observation.deploymentManifestSHA256===draft.manifest
     && observation.planned.every((r,i)=>r.ownerId===draft.packages[i].archiveFilename.slice(0,-4)
       && r.archiveGenerationSHA256===draft.generations[i]),'CURRENT_DRIFT');
-  return {draft,observation};
+  check(same(initial,await settlement(source)),'CHANGED');
+  await disk.recheck();
+  await retained.recheck();
+  return {draft,observation,diskReview:{originalArchivesVerified:plan.rows.length,
+    releasedOwnersVerified:disk.owners.length,absentDestinationsObserved:draft.packages.length,
+    diskGenerationSHA256:disk.diskGenerationSHA256,quarantinedFilesVerified:retained.files,
+    quarantinedBytes:retained.bytes,nativeEffects:false,retryAllowed:false}};
 }

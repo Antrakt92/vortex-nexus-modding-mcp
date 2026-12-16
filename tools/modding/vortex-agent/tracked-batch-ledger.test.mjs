@@ -172,9 +172,10 @@ test('archive-only evidence cannot borrow a released operation ID from another r
   await assert.rejects(read(),/TRACKED_BATCH_OPERATION/);
 });
 
-async function settledFixture(t,patch={},changePlan=()=>{}){
-  const gameId='cyberpunk2077',manifest=hash('manifest'),stateSHA=hash('after');
-  const context={gameId,profileId,gamePath:'D:\\Synthetic\\Game',downloadPath:'D:\\Synthetic\\Downloads',stagingPath:stage,
+async function settledFixture(t,patch={},changePlan=()=>{},disk){
+  const gameId='cyberpunk2077',manifest=hash('manifest');
+  let stateSHA=hash('after');
+  const context=disk?.context??{gameId,profileId,gamePath:'D:\\Synthetic\\Game',downloadPath:'D:\\Synthetic\\Downloads',stagingPath:stage,
     filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'1:4'}};
   const requestIds=['previous-0','previous-1','previous-2'];
   const state={automation:{deploy:false}},stateSHA256=hash(JSON.stringify(state));
@@ -182,6 +183,12 @@ async function settledFixture(t,patch={},changePlan=()=>{}){
   const {root,plan,emit,results,launchSHA256,file,read}=await fixture(t,
     ['released','command_sealed','no_intent_observed'],{patch,async prepare(p,write){
       changePlan(p);
+      if(disk){
+        const {before,after}=await disk.prepare(p);
+        baseline.state=before;
+        baseline.stateSHA256=hash(JSON.stringify(before));
+        stateSHA=hash(JSON.stringify(after));
+      }
       const manifestSHA256=await write('PAYLOAD.json',{packages:p.rows.map(r=>({
         nexusModId:r.selection.nexusModId,nexusFileId:r.selection.nexusFileId,archiveSHA256:r.archiveSHA256,
         archiveBytes:r.selection.size,archiveMD5:r.selection.md5,version:r.selection.version,files:r.files}))});
@@ -190,7 +197,7 @@ async function settledFixture(t,patch={},changePlan=()=>{}){
         archiveBytes:s.size,downloadId:s.downloadId,archiveSHA256,archiveGenerationSHA256,
         manifestSHA256,occupied:false,expectedEnabled:false}));
       const preflightSHA256=await write('baseline.json',{schema:'tracked-side-by-side-window-observation/1',
-        baseline,planned,context,autoDeploy:false,protectedStateSHA256:stateSHA256,deploymentManifestSHA256:manifest});
+        baseline,planned,context,autoDeploy:false,protectedStateSHA256:baseline.stateSHA256,deploymentManifestSHA256:manifest});
       Object.assign(p,{preflightSHA256,deploymentManifestSHA256:manifest,game:context.gamePath,
         downloads:context.downloadPath,filesystemIds:context.filesystemIds});
     }});
@@ -214,7 +221,7 @@ async function settledFixture(t,patch={},changePlan=()=>{}){
   const snapshot={context,main,stateSHA,manifest,dialogs:[]};
   const prior=plan.rows[0].selection;
   const readback={snapshot,comparison:{schema:'tracked-owner-persisted-readback/1',gameId,profileId,
-    beforeStateSHA256:stateSHA256,afterStateSHA256:stateSHA,deploymentManifestSHA256:manifest,profilesUnchanged:true,
+    beforeStateSHA256:baseline.stateSHA256,afterStateSHA256:stateSHA,deploymentManifestSHA256:manifest,profilesUnchanged:true,
     existingModsAndRulesUnchanged:true,otherDownloadsUnchanged:true,installed:[{ownerId:prior.ownerId,
       downloadId:prior.downloadId,nexusModId:101,nexusFileId:997,enabled:false}]},
     staging:{schema:'tracked-owner-staging-readback/1',stagedPayloadsVerified:true,owners:[{ownerId:prior.ownerId,
@@ -235,9 +242,10 @@ async function settledFixture(t,patch={},changePlan=()=>{}){
     ...scope,previousMainPid,previousMainGeneration,mainPid:main.pid,mainGeneration:main.generation,
     stockExecutable:main.exe,heldLockSHA256:lockSHA256,heldDialogLockSHA256:dialogLockSHA256,closeBindingSHA256});
   const q={...scope,operationId:held.operationId,nexusFileId:998,files:2,closeSHA256,beforeSHA256,partialSHA256,
-    source:win32.join(stage,held.destination.leaf),destination:join(recovery,'quarantine','retained-'+held.operationId),
+    source:win32.join(plan.stage,held.destination.leaf),destination:join(recovery,'quarantine','retained-'+held.operationId),
     directoryIdentity:held.destination.directoryIdentity,heldSHA256:hashes[held.operationId+'.held.json']};
-  const intentSHA256=await emit('recovery/quarantine/INTENT.json',{...q,schema:'tracked-quarantine-intent/1',tree:{},held});
+  const tree=disk?await disk.quarantine(q):{};
+  const intentSHA256=await emit('recovery/quarantine/INTENT.json',{...q,schema:'tracked-quarantine-intent/1',tree,held});
   const quarantineSHA256=await emit('recovery/quarantine/RESULT.json',{...q,schema:'tracked-quarantine-result/1',
     status:'quarantined',intentSHA256,destinationVerified:true,sourceAbsent:true});
   const readbackSHA256=await restore('PERSISTED-READBACK',readback);
@@ -253,7 +261,8 @@ async function settledFixture(t,patch={},changePlan=()=>{}){
   }
   const completeSHA256=await emit('settled/COMPLETE.json',{...scope,partialRecovery:true,ordinaryLockArchived:true,
     dialogLockArchived:true,installedDisabled:1,unregisteredQuarantined:998,readbackSHA256,deploymentSHA256});
-  return {file:file('LAUNCH.json'),launchSHA256,recovery,settled,stockSHA256,quarantineSHA256,completeSHA256,requestIds};
+  return {file:file('LAUNCH.json'),launchSHA256,recovery,settled,stockSHA256,quarantineSHA256,completeSHA256,requestIds,
+    ...(disk?{approvedPlan:plan}:{})};
 }
 
 test('remaining review requires an explicit client and the original directory name',async t=>{
@@ -262,6 +271,12 @@ test('remaining review requires an explicit client and the original directory na
   await assert.rejects(reviewRemainingBatch(undefined,wrong),/REMAINING_CLIENT/);
   await assert.rejects(reviewRemainingBatch(()=>assert.fail(),wrong),/REMAINING_FORMAT/);
   const input=await settledFixture(t);
+  await assert.rejects(reviewRemainingBatch(()=>assert.fail(),input),/REMAINING_APPROVED_PLAN/);
+  const plan=JSON.parse(await fs.readFile(input.file,'utf8'));
+  input.approvedPlan={...plan,python:'unapproved'};
+  await assert.rejects(reviewRemainingBatch(()=>assert.fail(),input),/REMAINING_APPROVED_PLAN/);
+  input.approvedPlan=plan;
+  await assert.rejects(reviewRemainingBatch(async()=>({gameId:plan.gameId,profileId}),input),/REMAINING_CONTEXT_CHANGED/);
   await assert.rejects(reviewRemainingBatch(async tool=>{
     assert.equal(tool,'health');
     return {gameId:'cyberpunk2077',profileId:'wrong'};
@@ -296,3 +311,115 @@ for(const [file,change,reason] of [
   const {deriveRemainingReview}=await import('./tracked-remaining-review.mjs');
   await assert.rejects(deriveRemainingReview(await settledFixture(t,{[file]:change})),reason);
 });
+
+// Real files and download receipts in a private fixture, modeled renderer.
+async function settledDisk(t){
+  const {execFileSync}=await import('node:child_process');
+  const {storedZip}=await import('./stored-zip-test-fixture.mjs');
+  const {createOperations,identity:rootId}=await import('./guard.cjs');
+  const {readCollectionReleaseState}=await import('./collection-release-state.cjs');
+  const root=fixtures.fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'remaining-');
+  const python=execFileSync('python',['-I','-S','-B','-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim();
+  const pythonSHA256=hash(await fs.readFile(python));
+  const pin=file=>JSON.parse(execFileSync(python,['-I','-S','-B','-c',
+    'import sys,json,os;s=os.lstat(sys.argv[1]);print(json.dumps(dict(schema="win-file-id128/1",volumeSerialNumber=str(s.st_dev),fileId=str(s.st_ino))))',
+    file],{encoding:'utf8'}));
+  const gamePath=join(root,'game'),downloadPath=join(root,'downloads'),stagingPath=join(root,'stage');
+  for(const name of [gamePath,downloadPath,stagingPath])await fs.mkdir(name);
+  await fs.writeFile(join(gamePath,'vortex.deployment.json'),'manifest',{flag:'wx'});
+  const scope={gameId:'cyberpunk2077',profileId};
+  const context={...scope,gamePath,downloadPath,stagingPath,filesystemIds:{
+    gamePath:rootId(gamePath),downloadPath:rootId(downloadPath),stagingPath:rootId(stagingPath)}};
+  const {gameId}=scope;
+  const files={},mods={existing:{id:'existing',state:'installed',attributes:{modId:101,fileId:100}}};
+  const api={getState:()=>state};
+  const state={settings:{profiles:{nextProfileId:profileId},gameMode:{discovered:{[gameId]:{path:gamePath}}},
+    automation:{deploy:false,enable:false,install:false,start:false,minimized:false}},
+    persistent:{profiles:{[profileId]:{gameId,modState:{}}},mods:{[gameId]:mods},downloads:{files}}};
+  const selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId,discoveryByGame:()=>({path:gamePath}),
+    installPathForGame:()=>stagingPath,downloadPathForGame:()=>downloadPath};
+  const ops=createOperations(api,{},selectors,{receipts:join(root,'receipts'),stopped:()=>{}});
+  const project=()=>readCollectionReleaseState(api,selectors,scope);
+  const patches={};
+  async function prepare(plan){
+    Object.assign(plan,{stage:stagingPath,python,pythonSHA256});
+    for(const [index,row] of plan.rows.entries()){
+      const s=row.selection;
+      const entries=['one','two'].map((key,i)=>[row.files[i].path,Buffer.from(key.slice(0,2)+index)]);
+      const zip=storedZip(entries);
+      row.files=entries.map(([path,data])=>({path,bytes:data.length,sha256:hash(data)}));
+      s.size=zip.length;
+      s.md5=createHash('md5').update(zip).digest('hex');
+      const archive=join(downloadPath,s.fileName);
+      await fs.writeFile(archive,zip,{flag:'wx'});
+      const stat=await fs.lstat(archive,{bigint:true});
+      row.archiveGenerationSHA256=hash([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':'));
+      row.archiveSHA256=hash(zip);
+      row.requestSHA256=hash(JSON.stringify(s));
+      files[s.downloadId]={game:[gameId],state:'finished',size:s.size,localPath:s.fileName,fileMD5:s.md5,
+        modInfo:{source:'nexus',nexus:{ids:{gameId,modId:s.nexusModId,fileId:s.nexusFileId}}}};
+      const result=await ops.download_nexus({...context,requestId:'previous-'+index,nexusModId:s.nexusModId,
+        nexusFileId:s.nexusFileId,size:s.size,sha256:row.archiveSHA256,reuseOnly:false});
+      assert.equal(result.reused,true);
+      if(index===2)continue;
+      const owner=join(stagingPath,s.ownerId);
+      await fs.mkdir(join(owner,'r6'),{recursive:true});
+      for(const [name,data] of entries)await fs.writeFile(join(owner,name),data,{flag:'wx'});
+      const op='op_'+String(index+1).repeat(32);
+      const parentIdentity=pin(stagingPath);
+      patches[op+'.intent.json']={destinationParent:stagingPath,parentIdentity};
+      patches[op+'.held.json']={destination:{parent:stagingPath,parentIdentity,directoryIdentity:pin(owner),leaf:s.ownerId},
+        files:row.files.map(f=>({...f,destinationIdentity:pin(join(owner,f.path))}))};
+    }
+    const before=project();
+    const s=plan.rows[0].selection;
+    mods[s.ownerId]={id:s.ownerId,state:'installed',installationPath:s.ownerId,archiveId:s.downloadId,
+      attributes:{modId:s.nexusModId,fileId:s.nexusFileId,fileMD5:s.md5}};
+    files[s.downloadId].installed={gameId,modId:s.ownerId};
+    return {before,after:project()};
+  }
+  async function quarantine(q){
+    await fs.rename(q.source,q.destination);
+    q.targetParentIdentity=pin(join(q.destination,'..'));
+    return Object.fromEntries(['r6','r6/one.reds','r6/two.reds'].map((name,i)=>{
+      const id=pin(join(q.destination,name));
+      return [name,[id.volumeSerialNumber+':'+id.fileId,i?3:0,1,134417405212697500,134417405212697500,i?32:16]];
+    }));
+  }
+  const fixed={health:context,read_collection_health:{collectionSession:{present:false}},
+    read_native_host_activity:{activity:{available:true,runningToolCount:0,modActivityCount:0,otherActivityCount:0,
+      deploymentPending:false,deploying:false,purging:false}},
+    read_deployment_automation:{...scope,enabled:false,pendingDeployment:false,idle:true,nativeEffects:false,globalSetting:true},
+    read_native_preflight:{appVersion:{available:true,value:'2.12.0'},updater:{available:true,state:'idle',sequence:1}}};
+  async function read(name,args){
+    if(name==='read_collection_release_state')return project();
+    if(name==='read_tracked_nexus_original'||name==='reconcile_operation')return ops[name](args);
+    assert.ok(Object.hasOwn(fixed,name));
+    return structuredClone(fixed[name]);
+  }
+  return {patches,context,prepare,quarantine,read};
+}
+
+test('recheck a settled three-ZIP batch through original receipts, retained bytes and fresh route preflight',
+  {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
+    const {reviewRemainingBatch}=await import('./tracked-remaining-review.mjs');
+    const disk=await settledDisk(t);
+    const input=await settledFixture(t,disk.patches,undefined,disk);
+    const {diskReview,draft,observation}=await reviewRemainingBatch(disk.read,input);
+    assert.deepEqual(draft.packages.map(p=>p.fileId),[998,999]);
+    assert.equal(diskReview.quarantinedFilesVerified,2);
+    assert.equal(diskReview.originalArchivesVerified,3);
+    assert.equal(diskReview.releasedOwnersVerified,1);
+    assert.equal(diskReview.retryAllowed,false);
+    assert.equal(observation.routeReview.payloadFilesVerified,4);
+    let modified=false;
+    await assert.rejects(reviewRemainingBatch(async(name,args)=>{
+      if(name==='read_collection_release_state' && !modified){
+        modified=true;
+        const row=input.approvedPlan.rows[0];
+        await fs.writeFile(join(disk.context.stagingPath,row.selection.ownerId,row.files[0].path),'new');
+      }
+      return disk.read(name,args);
+    },input),/STAGE_GENERATION/);
+    assert.equal(modified,true);
+  });

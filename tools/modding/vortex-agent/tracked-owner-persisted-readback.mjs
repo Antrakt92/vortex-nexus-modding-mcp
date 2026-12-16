@@ -406,15 +406,47 @@ for entry in paths:
             if observed.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ValueError('reparse path')
             cache[item] = observed
+if sys.argv[1:] == ['retained']:
+    import ctypes as c
+    from ctypes import wintypes as w
+    class Stream(c.Structure):
+        _fields_ = [('size', c.c_int64), ('name', w.WCHAR * 296)]
+    k = c.WinDLL('kernel32', use_last_error=True)
+    k.FindFirstStreamW.argtypes = [w.LPCWSTR, w.DWORD, c.POINTER(Stream), w.DWORD]
+    k.FindFirstStreamW.restype = w.HANDLE
+    k.FindNextStreamW.argtypes = [w.HANDLE, c.POINTER(Stream)]
+    k.FindClose.argtypes = [w.HANDLE]
+    with os.scandir(paths[0]) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 20000:
+                raise ValueError('parent limit')
+            if entry.name == Path(paths[1]).name:
+                break
+        else:
+            raise ValueError('retained directory spelling')
+    for target in paths[1:]:
+        data = Stream()
+        directory = stat.S_ISDIR(cache[Path(target)].st_mode)
+        handle = k.FindFirstStreamW(target, 0, c.byref(data), 0)
+        if handle == w.HANDLE(-1).value:
+            if directory and c.get_last_error() == 38:
+                continue
+            raise ValueError('streams unavailable')
+        try:
+            if directory or data.name != '::$DATA' or k.FindNextStreamW(handle, c.byref(data)) or c.get_last_error() != 38:
+                raise ValueError('unexpected stream')
+        finally:
+            if not k.FindClose(handle):
+                raise ValueError('stream close')
 print(json.dumps([{'schema': 'win-file-id128/1', 'volumeSerialNumber': str(cache[Path(target)].st_dev),
                    'fileId': str(cache[Path(target)].st_ino)} for target in paths]))
 `;
 
-async function nativePins(python, pythonStamp, paths) {
+async function nativePins(python, pythonStamp, paths, retained=false) {
   need(stamp(await ordinary(python,false)) === pythonStamp,'TRACKED_READBACK_PYTHON_CHANGED');
   let observed;
   try {
-    const data = execFileSync(python,['-I','-S','-B','-c',nativePinScript],{
+    const data = execFileSync(python,['-I','-S','-B','-c',nativePinScript,...(retained?['retained']:[])],{
       input:JSON.stringify(paths),encoding:'utf8',env:{SystemRoot:process.env.SystemRoot},
       timeout:15000,maxBuffer:4 * 1024 ** 2,windowsHide:true,stdio:['pipe','pipe','pipe'],
     });
@@ -492,12 +524,12 @@ async function observeStageTree(tree,entries,before) {
 
 // Keep each native query within the existing per-tree bounds. The two
 // observations bracket the entire batch, including enumeration of every tree.
-async function observeBatch(stage,python,pythonStamp,trees) {
+async function observeBatch(stage,python,pythonStamp,trees,retained=false) {
   const entries = trees.flatMap(tree=>[
     {path:stage,directory:true,id:tree.parentId},...tree.nodes.values(),
   ]);
   const paths = entries.map(node=>node.path);
-  const before = await nativePins(python,pythonStamp,paths);
+  const before = await nativePins(python,pythonStamp,paths,retained);
   let offset = 0;
   const owners = [];
   for (const tree of trees) {
@@ -505,7 +537,7 @@ async function observeBatch(stage,python,pythonStamp,trees) {
     owners.push(await observeStageTree(tree,entries.slice(offset,end),before.slice(offset,end)));
     offset = end;
   }
-  const after = await nativePins(python,pythonStamp,paths);
+  const after = await nativePins(python,pythonStamp,paths,retained);
   for (const [index,node] of entries.entries()) {
     const stat = await ordinary(node.path,node.directory);
     need(same(before[index],after[index]) && sameNodeIdentity(stat,after[index]) && stamp(stat) === node.generation,
@@ -556,4 +588,51 @@ async function inspectStaging({plan,heldReceipts},retain) {
   retain?.push(...trees);
   return {schema:'tracked-owner-staging-readback/1',nativeIdentityDomain:identitySchema,
     nodeVolumeDomain:'win32-volume-dword',owners,stagedPayloadsVerified:true,nativeEffects:false};
+}
+
+// Trusted SDK only. The caller must independently approve the launch,
+// interpreter and recovery root, and authenticate the quarantine intent.
+export async function inspectRetainedPayload(approvedPlan,index,parent,approvedIntent){
+  const plan=structuredClone(approvedPlan);
+  const {python,pythonSHA256}=plan;
+  const {destination,targetParentIdentity,tree,held}=structuredClone(approvedIntent);
+  const absolute=p=>typeof p==='string' && /^[a-z]:\\/i.test(p) && path.resolve(p)===p;
+  need(process.platform==='win32' && plan.schema==='tracked-owner-launch/1' && plan.gameId===gameId
+    && plan.approved===true && plan.exclusiveWindow===true && absolute(plan.stage)
+    && absolute(parent) && absolute(python) && sha(pythonSHA256) && validIdentity(targetParentIdentity)
+    && Number.isSafeInteger(index) && index>=0 && index<plan.rows.length && plan.rows.length<=8
+    && destination===path.join(parent,'retained-'+held.operationId),'TRACKED_READBACK_RETAINED_SCOPE');
+  const moved=prepareStageTree(plan.stage,plan.rows[index],held);
+  moved.parentId=targetParentIdentity;
+  need(record(tree) && Object.keys(tree).length===moved.nodes.size-1,'TRACKED_READBACK_RETAINED_TREE');
+  for(const [relative,node] of moved.nodes){
+    node.path=path.join(destination,relative);
+    if(!relative)continue;
+    const tuple=tree[relative];
+    // Legacy FILETIME values can exceed Number.MAX_SAFE_INTEGER. Do not
+    // use rounded timestamps as proof of the historical file generation.
+    need(Object.hasOwn(tree,relative) && Array.isArray(tuple) && tuple.length===6
+      && Number.isSafeInteger(tuple[1]) && tuple[1]>=0 && (node.directory || tuple[1]===node.bytes) && tuple[2]===1
+      && tuple.slice(3,5).every(n=>Number.isInteger(n) && n>0)
+      && Number.isSafeInteger(tuple[5]) && tuple[5]>=0 && tuple[5]<=0xffffffff
+      && !(tuple[5]&0x400) && Boolean(tuple[5]&0x10)===node.directory && typeof tuple[0]==='string'
+      && /^\d+:\d+$/.test(tuple[0]),'TRACKED_READBACK_RETAINED_TREE');
+    const [volumeSerialNumber,fileId]=tuple[0].split(':');
+    const pin={schema:identitySchema,volumeSerialNumber,fileId};
+    need(validIdentity(pin) && (!node.id || same(node.id,pin)),'TRACKED_READBACK_RETAINED_TREE');
+    node.id=pin;
+  }
+  const stat=await ordinary(python,false);
+  need(await hashOrdinaryFile(python,stat,64*1024**2)===pythonSHA256,'TRACKED_READBACK_PYTHON_CHANGED');
+  const [observed]=await observeBatch(parent,python,stamp(stat),[moved],true);
+  const entries=[{path:parent,id:targetParentIdentity,directory:true},...moved.nodes.values()];
+  async function recheck(){
+    const pins=await nativePins(python,stamp(stat),entries.map(n=>n.path),true);
+    for(const [i,node] of entries.entries()){
+      const current=await ordinary(node.path,node.directory);
+      need(same(pins[i],node.id) && sameNodeIdentity(current,pins[i])
+        && (!i || node.generation===stamp(current)),'TRACKED_READBACK_STAGE_GENERATION');
+    }
+  }
+  return {...observed,recheck};
 }

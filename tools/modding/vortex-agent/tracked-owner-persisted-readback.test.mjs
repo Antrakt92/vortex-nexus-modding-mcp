@@ -813,3 +813,61 @@ test('recovery joins original receipts, paged Vortex state and NTFS without repl
       },args),reason);
     }
   });
+
+test('settled recovery binds the renamed quarantine tree to original file identities and bytes',
+  {skip:process.platform!=='win32'},async t=>{
+    const {inspectRetainedPayload}=await import('./tracked-owner-persisted-readback.mjs');
+    const {plan,heldReceipts:[held],bytes}=await stagingFixture(t);
+    const parent=path.join(path.dirname(plan.stage),'quarantine');
+    const old=path.join(plan.stage,held.destination.leaf);
+    const destination=path.join(parent,'retained-'+held.operationId);
+    await fs.mkdir(parent);
+    await fs.rename(old,destination);
+    try{
+      const names=['nested','nested/module.bin','empty.bin'];
+      const [targetParentIdentity,...ids]=JSON.parse(execFileSync(plan.python,
+        ['-I','-S','-B','-c',pythonPins,parent,...names.map(n=>path.join(destination,n))],{encoding:'utf8'}));
+      const tree=Object.fromEntries(names.map((n,i)=>[n,[ids[i].volumeSerialNumber+':'+ids[i].fileId,
+        [4096,bytes.length,0][i],1,134417405212697500,134417405212697500,i===0?16:32]]));
+      const intent={destination,targetParentIdentity,tree,held};
+      const review=(x=intent)=>inspectRetainedPayload(plan,0,parent,x);
+      const proof=await review();
+      assert.equal(proof.files,2);
+      assert.equal(proof.bytes,bytes.length);
+      await proof.recheck();
+      await assert.rejects(review({...intent,destination:old}),/RETAINED_SCOPE/);
+      await assert.rejects(review({...intent,targetParentIdentity:held.destination.parentIdentity}),/STAGE_GENERATION/);
+      const swapId=(key,other)=>({...intent,tree:{...tree,[key]:[tree[other][0],...tree[key].slice(1)]}});
+      await assert.rejects(review(swapId('nested','empty.bin')),/STAGE_GENERATION/);
+      await assert.rejects(review(swapId('empty.bin','nested')),/RETAINED_TREE/);
+      await assert.rejects(review({...intent,tree:{...tree,nested:[tree.nested[0]]}}),/RETAINED_TREE/);
+      const renamed=path.join(parent,path.basename(destination).toUpperCase());
+      await fs.rename(destination,renamed);
+      try{await assert.rejects(review(),/STAGE_NATIVE_PINS/);}finally{await fs.rename(renamed,destination);}
+      for(const entry of [destination,path.join(destination,'nested'),path.join(destination,names[1])]){
+        const beforeStream=await review();
+        const stream=entry+':unexpected';
+        await fs.writeFile(stream,'unexpected',{flag:'wx'});
+        try{
+          await assert.rejects(review(),/STAGE_NATIVE_PINS/);
+          await assert.rejects(beforeStream.recheck(),/STAGE_NATIVE_PINS/);
+        }finally{await fs.unlink(stream);}
+      }
+      const extra=path.join(destination,'extra');
+      await fs.writeFile(extra,'extra',{flag:'wx'});
+      try{await assert.rejects(review(),/STAGE_UNEXPECTED_ENTRY/);}finally{await fs.unlink(extra);}
+      const fresh=await review();
+      const file=path.join(destination,names[1]);
+      await fs.writeFile(file,Buffer.alloc(bytes.length));
+      await assert.rejects(fresh.recheck(),/STAGE_GENERATION/);
+      await assert.rejects(review(),/STAGE_BYTES_CHANGED/);
+      await fs.writeFile(file,bytes);
+      await fs.rename(file,extra);
+      await fs.writeFile(file,bytes,{flag:'wx'});
+      await fs.unlink(extra);
+      await assert.rejects(review(),/STAGE_GENERATION/);
+    }finally{
+      await fs.rename(destination,old);
+      await fs.rmdir(parent);
+    }
+  });

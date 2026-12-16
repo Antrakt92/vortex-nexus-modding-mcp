@@ -780,12 +780,27 @@ Use the private `packages` array only as review input. Offline comparison
 cannot verify the supplied legacy request IDs, current files or running host.
 
 `await reviewRemainingBatch(read,input)` also runs the full ZIP preflight
-with an explicit authenticated client. It checks each remaining
-download receipt, owner name, destination and original archive generation.
-It requires the same context, state digest and deployment manifest observed
-after settlement. Any drift requires investigation. Neither function
-dispatches commands or issues an approval. Recheck protected files and the
-quarantine copy independently. A new approved window needs a fresh session,
+with an explicit authenticated client. In addition to the table above, supply
+`input.approvedPlan`, the complete independently reviewed original launch
+object. Verify the pinned Python interpreter and all root paths first. Never
+take this object from an untrusted request or approve it by reading the same
+launch file on demand.
+
+The SDK verifies the original archives for every row, the released staging
+trees and the absence of all remaining destinations. It checks each remaining
+download receipt and owner name. The quarantine directory must still match
+the retained name, parent, directory and child NTFS identities, file sizes
+and hashes, with no extra entries or named data streams. A final observation
+checks for changes across the review. Historical Windows timestamps may lose
+precision in JSON. The proof covers current files and does not rule out an
+earlier same-byte rewrite of the same file.
+
+The returned `diskReview` includes the number of verified archives, released
+owners, absent destinations and retained files and bytes. It requires the
+same context, state digest and deployment manifest observed after settlement.
+Any drift requires investigation. Neither function dispatches commands or
+issues an approval. Recheck protected deployed files independently. A new
+approved window needs a fresh session,
 renderer qualification, timestamps, request hashes and close binding.
 Never reuse the old launch or run a historical example against a live profile.
 
