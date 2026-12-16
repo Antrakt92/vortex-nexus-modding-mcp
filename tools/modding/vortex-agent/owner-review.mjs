@@ -6,7 +6,7 @@ import {previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from '
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
 import {previewOwnerConflicts,previewSwitchConflicts,prepareSwitchSelection} from './owner-conflict-review.mjs';
-import {previewDeployedRollback,verifyOwnerRestoration,reviewInterruptedDisk,verifyInterruptedRestoration,reviewParkedDisk,verifyParkedRestoration} from './owner-deployed-rollback.mjs';
+import {previewDeployedRollback,verifyOwnerRestoration,reviewInterruptedDisk,verifyInterruptedRestoration,reviewParkedDisk,verifyParkedRestoration,reviewStoppedUndo,verifyRecoveredUndo} from './owner-deployed-rollback.mjs';
 import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
 import {reviewRecordInput,reviewRecordRoundtrip,reviewRecordReopen} from './owner-record-restore.mjs';
@@ -22,6 +22,8 @@ const modes = new Map([
   ['removal',['before','modId','archive']],
   ['update',['before','pairs','requestPrefix']],
   ['interrupted',['before','pairs','requestPrefix','reviewed','completion','history','after']],
+  ['undo-stopped',['check','proposal','completion','history','stopped','stoppedProof','receipts']],
+  ['undo-recovered',['stop','recovery','completion','history','restored','restoredProof','receipts']],
   ['parked-check',['forward','priorProof','parkedProof','receipts']],
   ['parked-restored',['check','proposal','completion','history','restored','restoredProof','receipts']],
   ['interrupted-check',['forward','priorProof','stoppedProof','receipts']],
@@ -59,6 +61,8 @@ export async function reviewOwnerInput(argv,stream) {
   if (mode==='removal') return previewOwnerRemoval(input);
   if (mode==='update') return previewOwnerUpdate(input);
   if (mode==='interrupted') return previewInterruptedUpdate(input);
+  if (mode==='undo-stopped') return reviewStoppedUndo(input);
+  if (mode==='undo-recovered') return verifyRecoveredUndo(input);
   if (mode==='parked-check') return reviewParkedDisk(input);
   if (mode==='parked-restored') return verifyParkedRestoration(input);
   if (mode==='interrupted-check') return reviewInterruptedDisk(input);

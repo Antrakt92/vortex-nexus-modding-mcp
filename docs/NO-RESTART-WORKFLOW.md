@@ -498,6 +498,29 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   The result covers these observations only. The game can still require
   deployment even after the original selection has been restored. Do not
   automatically deploy, clear pending state or re-enable auto deployment.
+- `undo-stopped` covers cancellation of the parked reverse plan after
+  disabling the replacements, before recording an intent to enable the
+  original owners. Both sets must now be disabled. Keep the same `check`
+  and `proposal` as for parked-restored, and the actual reverse `completion`
+  and `history`. Require a stopped journal with exactly one verified step.
+  Call `await captureStoppedUndoReceipts(read,check)` from the same module
+  in an exclusive window. Keep the returned snapshot as `stopped` and the
+  returned `receipts`. Capture fresh `stoppedProof` after the read.
+  The six earlier IDs and the reserved `<prefix>-recover` ID are checked
+  together. The original two changes and the first reverse step need
+  terminal receipts. All other IDs must be unused. The result proposes
+  only enabling the original owners under the separate recovery ID.
+  Recheck conflicts, current activity and eligibility before any separately
+  approved action. Never resubmit the cancelled plan.
+- `undo-recovered` takes the entire undo-stopped input as `stop`, the exact
+  proposal returned by undo-stopped as `recovery`, and the one-step recovery
+  plan's `completion` and `history`. Repeat the seven-ID capture with
+  `stop.check` and supply the snapshot as `restored`, the `receipts` and
+  subsequent `restoredProof`. The two Deploy IDs and the cancelled plan's
+  enable ID must still be unused. The original hardlinks and manifest
+  must remain unchanged across all four observations. A pending deployment
+  is still expected. The same limits on concurrency and independent checks
+  apply as for parked-restored.
 - `interrupted-check` binds that proposed one-step restoration to actual
   receipts and unchanged deployment files. Its input has four fields.
   Use the entire `interrupted` input as `forward` and the paired-tree proof

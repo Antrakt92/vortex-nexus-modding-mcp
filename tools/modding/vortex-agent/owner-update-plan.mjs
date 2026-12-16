@@ -230,6 +230,11 @@ function verifyDelta(before, after, pairs, switched) {
 export function previewInterruptedUpdate({before, pairs, requestPrefix, reviewed, completion, history, after}) {
   const original = previewOwnerUpdate({before,pairs,requestPrefix});
   need(same(original,reviewed), 'REVIEW');
+  checkSingleDisable(original,completion,history);
+  return restorePriorFlags(before,after,pairs,original.plan.steps[0],requestPrefix+'-restore');
+}
+
+function checkSingleDisable(original,completion,history) {
   const [first,second] = original.plan.steps;
   const {planId} = original;
   need(completion?.status === 'stopped' && completion.code === 'PLAN_CANCELLED' && completion.planId === planId
@@ -249,10 +254,23 @@ export function previewInterruptedUpdate({before, pairs, requestPrefix, reviewed
       {index:0,operation:first.operation,requestId:first.requestId,state:'adapter_completed',remoteChecked:true},
       {index:1,operation:second.operation,requestId:second.requestId,state:'intent_not_recorded',remoteChecked:false},
     ]), 'HISTORY');
+}
+
+// A stopped inverse disabled the replacements. The next step must restore
+// the original owners, not re-enable the replacements or reuse the undo ID.
+export function previewStoppedUndo(forward,inverse,completion,history,stopped) {
+  const expected=previewParkedUpdate(forward);
+  need(same(expected.plan,inverse?.plan) && expected.planId===inverse.planId,'REVIEW');
+  checkSingleDisable(expected,completion,history);
+  const reverse=forward.pairs.map(({priorId,nextId})=>({priorId:nextId,nextId:priorId}));
+  return restorePriorFlags(forward.after,stopped,reverse,expected.plan.steps[1],forward.requestPrefix+'-recover');
+}
+
+function restorePriorFlags(before,after,pairs,stepToEnable,requestId) {
   need(same(before.context,after.context) && before.deploymentManifestSHA256 === after.deploymentManifestSHA256,'DRIFT');
   inspect(after,pairs,false);
   verifyDelta(before,after,pairs,false);
-  const step = {...first,enabled:true,requestId:requestPrefix+'-restore'};
+  const step = {...stepToEnable,enabled:true,requestId};
   const plan = validatePlan({version:1,context:after.context,steps:[step],deploy:null});
   return {status:'review_required',nativeEffects:false,plan,planId:canonicalPlanId(plan),
     stateSHA256:after.stateSHA256,lifecycleSHA256:digest(after.lifecycle),

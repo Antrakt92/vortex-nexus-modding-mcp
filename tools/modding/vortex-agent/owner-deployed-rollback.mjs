@@ -6,7 +6,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import schema from './receipts.cjs';
 import {planQueue} from './plan-contract.mjs';
 import {ownerKey,safeComponent} from './owner-context.mjs';
-import {previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection,previewParkedUpdate,checkFlagHistory} from './owner-update-plan.mjs';
+import {previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection,previewParkedUpdate,checkFlagHistory,previewStoppedUndo} from './owner-update-plan.mjs';
 import {reviewedDiskSource,LIMITS} from './capture-disk-baseline.mjs';
 import {parseStrictJSON} from './strict-json.cjs';
 
@@ -280,6 +280,16 @@ export async function captureInterruptedReceipts(read,forward) {
   return captureFlags(read,input,[...input.reviewed.plan.steps,...inverse.plan.steps],false);
 }
 
+// Capture the reserved recovery ID even before a recovery is proposed.
+// Never infer that an unrecorded journal intent implies an unused request.
+export async function captureStoppedUndoReceipts(read,check) {
+  const packet=structuredClone(check);
+  const inverse=reviewParkedDisk(packet);
+  const requests=parkedQueue(packet.forward,inverse).map(item=>item.args);
+  requests.push({requestId:packet.forward.requestPrefix+'-recover'});
+  return captureFlags(read,packet.forward,requests,true);
+}
+
 function parkedQueue(input,inverse) {
   const withDeploy=(plan,prefix)=>planQueue({...plan,deploy:{requestId:prefix+'-deploy'}});
   return [...withDeploy(input.reviewed.plan,input.requestPrefix),...withDeploy(inverse.plan,input.requestPrefix+'-undo')];
@@ -442,6 +452,51 @@ export function verifyParkedRestoration({check,proposal,completion,history,resto
   return {status:'evidence_matched',planId:inverse.planId,stateSHA256:restored.stateSHA256,
     manifestSHA256:restored.deploymentManifestSHA256,
     proofSHA256:hash(JSON.stringify({proposal,completion,history,restored,restoredProof,receipts})),
+    nativeEffects:false,retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,
+    pendingDeployment:true,conflictRefreshRequired:true,deploymentAuthorized:false};
+}
+
+function undoEvidence(check,inverse,recovery,capture,snapshot,current,stop) {
+  const {forward}=check;
+  const {before,pairs}=forward;
+  const queue=flagEvidence([...parkedQueue(forward,inverse),...planQueue(recovery.plan)],capture,snapshot,current);
+  parkedAutomation(before.context,capture.automation);
+  need(snapshot.deploymentManifestSHA256===before.deploymentManifestSHA256,'MANIFEST');
+  const replies=capture.rows.map(row=>row.response);
+  for(const i of [2,4,5]) unused(replies[i]);
+  if(!stop) unused(replies[6]);
+  for(const i of stop?[0,1,3]:[0,1]){
+    const {attempt,completion}=(stop??check).receipts.rows[i].response;
+    need(same(replies[i].attempt,attempt) && same(replies[i].completion,completion),'RECEIPT');
+    terminal(replies[i],queue[i],0,i===0 && !!stop);
+  }
+  const i=stop?6:3;
+  need(clock(replies[i].completion?.at)<=clock(capture.observedAtUTC),'CHRONOLOGY');
+  unchangedDeployment(before,pairs,stop?stop.stoppedProof:check.parkedProof,current,[[replies[i],queue[i]]]);
+}
+
+export function reviewStoppedUndo({check,proposal,completion,history,stopped,stoppedProof,receipts}) {
+  const inverse=reviewParkedDisk(check);
+  need(same(inverse,proposal),'PROPOSAL');
+  const recovery=previewStoppedUndo(check.forward,inverse,completion,history,stopped);
+  undoEvidence(check,inverse,recovery,receipts,stopped,stoppedProof);
+  return {...recovery,originalPlanId:check.forward.reviewed.planId,stoppedPlanId:inverse.planId,
+    proofSHA256:hash(JSON.stringify({proposal,completion,history,stopped,stoppedProof,receipts})),
+    retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,pendingDeployment:true,
+    conflictRefreshRequired:true,deploymentAuthorized:false};
+}
+
+export function verifyRecoveredUndo({stop,recovery,completion,history,restored,restoredProof,receipts}) {
+  const reviewed=reviewStoppedUndo(stop);
+  need(same(reviewed,recovery),'PROPOSAL');
+  checkFlagHistory(reviewed,completion,history);
+  const {forward}=stop.check;
+  verifyInterruptedSelection(stop.stopped,restored,forward.pairs);
+  verifyRestoredSelection(forward.after,restored,forward.pairs);
+  undoEvidence(stop.check,stop.proposal,reviewed,receipts,restored,restoredProof,stop);
+  return {status:'evidence_matched',planId:reviewed.planId,stateSHA256:restored.stateSHA256,
+    manifestSHA256:restored.deploymentManifestSHA256,
+    proofSHA256:hash(JSON.stringify({recovery,completion,history,restored,restoredProof,receipts})),
     nativeEffects:false,retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,
     pendingDeployment:true,conflictRefreshRequired:true,deploymentAuthorized:false};
 }

@@ -780,6 +780,87 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
       mutate(changed);
       await assert.rejects(review('parked-restored',changed),/OWNER_/);
     }
+    // Cancel during the first inverse action, after a fresh ordinary switch.
+    const {captureStoppedUndoReceipts}=await import('./owner-deployed-rollback.mjs');
+    const flow={before:back.snapshot,pairs,requestPrefix:'z'.repeat(60),after:x.after};
+    flow.reviewed=previewOwnerUpdate(flow);
+    await pause();
+    flow.completion=await runPlan(flow.reviewed.plan,{apply:true,journal,call:invoke});
+    flow.history=await inspectPlan(flow.reviewed.planId,{journal,call:invoke});
+    const observed=await captureParkedReceipts(parkedRead,flow);
+    assert.deepEqual(observed.snapshot,flow.after);
+    await pause();
+    const baseline={forward:flow,priorProof:done.restoredProof,parkedProof:recapture('again'),receipts:observed.receipts};
+    const inverse=await review('parked-check',baseline);
+    const stopUndo=new AbortController();
+    await pause();
+    const partial=await runPlan(inverse.plan,{apply:true,journal,signal:stopUndo.signal,call:async(name,args)=>{
+      const result=await invoke(name,args);
+      if(name==='set_mods_enabled')stopUndo.abort();
+      return result;
+    }});
+    const partialHistory=await inspectPlan(inverse.planId,{journal,call:invoke});
+    assert.equal(partial.code,'PLAN_CANCELLED');
+    assert.equal(partial.completed.length,1);
+    assert.deepEqual([flags['Old 0'].enabled,flags['New 0'].enabled],[false,false]);
+    const bothOff=await captureStoppedUndoReceipts(parkedRead,baseline);
+    await pause();
+    const stop={check:baseline,proposal:inverse,completion:partial,history:partialHistory,stopped:bothOff.snapshot,
+      stoppedProof:recapture('both-disabled'),receipts:bothOff.receipts};
+    const {previewStoppedUndo}=await import('./owner-update-plan.mjs');
+    const foreign=structuredClone(inverse);
+    foreign.plan.steps[1].modIds=['Shared'];
+    assert.throws(()=>previewStoppedUndo(flow,foreign,partial,partialHistory,stop.stopped),/OWNER_UPDATE_REVIEW/);
+    const recovery=await review('undo-stopped',stop);
+    assert.deepEqual(recovery.plan.steps,[{operation:'set_mods_enabled',enabled:true,modIds:['Old 0'],
+      requestId:flow.requestPrefix+'-recover'}]);
+    assert.equal(recovery.plan.deploy,null);
+    assert.equal(recovery.deploymentAuthorized,false);
+    for(const mutate of [
+      y=>y.history.steps[1].state='uncertain',
+      y=>y.history.journalState='running',
+      y=>y.completion.invocationAttempted=true,
+      y=>y.receipts.rows[0].response.enabledFlags[0].enabled=true,
+      y=>y.receipts.rows[1].response.completion.at=y.receipts.atUTC,
+      y=>y.receipts.rows[2].response.attempt={},
+      y=>y.receipts.rows[3].response.failure={},
+      y=>y.receipts.rows[4].response.interlock={},
+      y=>y.receipts.rows[5].response.completion={},
+      y=>y.receipts.rows[6].response.attempt={},
+      y=>y.receipts.rows[6].requestId='wrong',
+      y=>y.stoppedProof=y.check.parkedProof,
+      y=>y.stoppedProof.disk.settings[0].sha256=digest('other'),
+      y=>y.stopped=y.check.forward.after,
+    ]){
+      const changed=structuredClone(stop);
+      mutate(changed);
+      await assert.rejects(review('undo-stopped',changed),/OWNER_/);
+    }
+    await pause();
+    const repaired=await runPlan(recovery.plan,{apply:true,journal,call:invoke});
+    const repairedHistory=await inspectPlan(recovery.planId,{journal,call:invoke});
+    const oldOn=await captureStoppedUndoReceipts(parkedRead,baseline);
+    await pause();
+    const recovered={stop,recovery,completion:repaired,history:repairedHistory,restored:oldOn.snapshot,
+      restoredProof:recapture('old-enabled'),receipts:oldOn.receipts};
+    assert.deepEqual([flags['Old 0'].enabled,flags['New 0'].enabled],[true,false]);
+    const evidence=await review('undo-recovered',recovered);
+    assert.equal(evidence.status,'evidence_matched');
+    assert.equal(evidence.pendingDeployment,true);
+    for(const mutate of [
+      y=>y.recovery.plan.steps[0].modIds=['New 0'],
+      y=>y.history.journalAdvanced=true,
+      y=>y.receipts.rows[0].response.enabledFlags[0].requestedFlagObserved=true,
+      y=>y.receipts.rows[3].response.completion.at=y.receipts.atUTC,
+      y=>y.receipts.rows[4].response.attempt={},
+      y=>y.receipts.rows[6].response.failure={},
+      y=>y.restoredProof=y.stop.stoppedProof,
+      y=>y.receipts.automation.pendingDeployment=false,
+    ]){
+      const changed=structuredClone(recovered);
+      mutate(changed);
+      await assert.rejects(review('undo-recovered',changed),/OWNER_/);
+    }
   }
   x.receipts=makeReceipts(x.reviewed.plan,x.requestPrefix);
   fs.unlinkSync(game);
