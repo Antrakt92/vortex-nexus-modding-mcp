@@ -8,10 +8,15 @@ import {assertTrackedArchiveGeneration} from './tracked-owner-host.mjs';
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_ZIP_'+code);};
 const hash=data=>createHash('sha256').update(data).digest('hex');
 
+function requireDense(rows){
+  for(let i=0;i<rows.length;i++)check(Object.hasOwn(rows,i),'MISSING_ROW');
+}
+
 // The manifest digest covers the entire original document including whitespace.
 export function bindZipReview(packages,bytes){
   check(Buffer.isBuffer(bytes) && bytes.length<=16*1024*1024 && Array.isArray(packages)
     && packages.length>=1 && packages.length<=8,'INPUT');
+  requireDense(packages);
   const pin=hash(bytes);
   check(packages.every(p=>p.format==='zip' && p.manifestSHA256===pin),'MANIFEST_PIN');
   const doc=parseStrictJSON(bytes,{maxBytes:16*1024*1024,maxTokens:1000000});
@@ -33,8 +38,14 @@ export function bindZipReview(packages,bytes){
 
 // Never run more than two stock decoders. Wait for both private directories
 // to be cleaned up on error and never start the next pair after a failed row.
-export async function inspectZipReview(downloadPath,planned,rows){
-  check(rows.length===planned.length && rows.length>=1 && rows.length<=8,'COUNT');
+export async function inspectZipReview(downloadPath,planned,rows,signal){
+  signal?.throwIfAborted();
+  check(Array.isArray(rows) && Array.isArray(planned) && rows.length===planned.length
+    && rows.length>=1 && rows.length<=8,'COUNT');
+  rows=structuredClone(rows);
+  planned=structuredClone(planned);
+  requireDense(rows);
+  requireDense(planned);
   const summaries=[];
   for(let offset=0;offset<rows.length;offset+=2){
     const results=await Promise.allSettled(rows.slice(offset,offset+2).map(async(row,j)=>{
@@ -44,12 +55,13 @@ export async function inspectZipReview(downloadPath,planned,rows){
         && p.nexusModId===row.selection.nexusModId && p.archiveBytes===row.selection.size,'BINDING');
       const file=path.join(downloadPath,p.archiveName);
       assertTrackedArchiveGeneration(file,p.archiveGenerationSHA256);
-      const {proof,verifiedOnly}=await proveTrackedOwnerZip(file,row);
+      const {proof,verifiedOnly}=await proveTrackedOwnerZip(file,row,signal);
       assertTrackedArchiveGeneration(file,p.archiveGenerationSHA256);
       return {index,archiveSHA256:proof.archiveSHA256,filesVerified:proof.files.length,
         bytesVerified:proof.total,managedFiles:row.files.length,verifiedOnly,
         proofSHA256:hash(JSON.stringify(proof)),decoderSHA256:proof.decoderSHA256};
     }));
+    signal?.throwIfAborted();
     for(const [j,out] of results.entries()){
       if(out.status==='rejected'){
         const code=out.reason?.message;

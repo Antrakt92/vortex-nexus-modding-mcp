@@ -48,7 +48,7 @@ async function fixture(t) {
       return repeat && Object.hasOwn(after,name) ? after[name] : answers[name];
     });
   };
-  return {downloadPath, archive, packageRow, archiveGenerationSHA256, inspect};
+  return {downloadPath, archive, packageRow, archiveGenerationSHA256, inspect, answers};
 }
 
 test('preflight joins the supplied filename to the exact tracked archive generation', async t => {
@@ -102,4 +102,118 @@ test('preflight refuses newly active host, collection or updater state after pro
     {read_collection_health:{collectionSession:{present:true}}},
     {read_native_preflight:{appVersion:{available:true,value:'2.11.0'},updater:{available:true,state:'downloaded',sequence:1}}},
   ]) await assert.rejects(inspect(packageRow,after), /TRACKED_WINDOW_NATIVE_DRIFT/);
+});
+
+test('failed archive drains outstanding reads, preserves the first error and skips later groups',async t=>{
+  const {packageRow,answers}=await fixture(t);
+  const rows=Array.from({length:8},(_,i)=>({...packageRow,fileId:200+i,downloadId:'download-'+i,
+    archiveFilename:'Archive '+i+'.zip'}));
+  const calls=[];
+  let outstanding=0;
+  const read=async(name,args)=>{
+    if(name!=='read_tracked_nexus_original')return answers[name];
+    calls.push(args.downloadId);
+    if(args.nexusFileId===201)throw Error('SECOND_ORIGINAL_FAILED');
+    outstanding++;
+    await new Promise(resolve=>setImmediate(resolve));
+    outstanding--;
+    throw Error('SLOW_FAILURE');
+  };
+  await assert.rejects(inspectTrackedOwnerWindow(rows,'exact-profile',read),/SECOND_ORIGINAL_FAILED/);
+  assert.equal(outstanding,0);
+  assert.deepEqual(calls,['download-0','download-1','download-2']);
+});
+
+test('failed native observation drains nested host and metadata reads before returning',async t=>{
+  const {packageRow,answers}=await fixture(t);
+  const done=[];
+  const read=async name=>{
+    if(name==='read_native_host_activity')throw Error('HOST_READ_FAILED');
+    if(name!=='health'){
+      await new Promise(resolve=>setImmediate(resolve));
+      done.push(name);
+    }
+    return answers[name];
+  };
+  await assert.rejects(inspectTrackedOwnerWindow([packageRow],'exact-profile',read),/HOST_READ_FAILED/);
+  assert.deepEqual(done.sort(),['read_collection_health','read_collection_release_state','read_deployment_automation','read_native_preflight']);
+});
+
+test('caller cancellation before and during archive review prevents follow-up observations',async t=>{
+  const {packageRow,answers}=await fixture(t);
+  for(const early of [true,false]){
+    const controller=new AbortController();
+    const calls=[];
+    if(early)controller.abort(new Error('STOP_REVIEW'));
+    const read=async name=>{
+      calls.push(name);
+      if(name==='read_tracked_nexus_original')controller.abort(new Error('STOP_REVIEW'));
+      return answers[name];
+    };
+    await assert.rejects(inspectTrackedOwnerWindow([packageRow],'exact-profile',read,{signal:controller.signal}),/STOP_REVIEW/);
+    assert.equal(calls.filter(n=>n==='health').length,early?0:1);
+    assert.equal(calls.at(-1),early?undefined:'read_tracked_nexus_original');
+  }
+});
+
+test('synchronous cancellation inside a native read drains its siblings and starts no more MCP calls',async t=>{
+  const {packageRow,answers}=await fixture(t);
+  const controller=new AbortController();
+  const calls=[];
+  await assert.rejects(inspectTrackedOwnerWindow([packageRow],'exact-profile',name=>{
+    calls.push(name);
+    if(name==='read_native_host_activity')controller.abort(Error('STOP_NOW'));
+    return answers[name];
+  },{signal:controller.signal}),/STOP_NOW/);
+  assert.deepEqual(calls,['health','read_collection_release_state','read_native_host_activity']);
+  await new Promise(resolve=>setImmediate(resolve));
+});
+
+test('eight originals keep order, caller inputs and bounded in-flight hash reads',async t=>{
+  const {packageRow,answers,downloadPath}=await fixture(t);
+  const proofs=new Map();
+  const rows=[];
+  for(let i=0;i<8;i++){
+    const archiveFilename='Review '+i+'.zip',downloadId='file-'+i;
+    const bytes=Buffer.from('fixture '+i);
+    const file=path.join(downloadPath,archiveFilename);
+    await fs.writeFile(file,bytes,{flag:'wx'});
+    const {dev,ino,size,mtimeNs,ctimeNs}=await fs.stat(file,{bigint:true});
+    rows.push({...packageRow,fileId:200+i,modId:100+i,downloadId,archiveFilename,bytes:bytes.length,sha256:digest(bytes)});
+    proofs.set(downloadId,{...answers.read_tracked_nexus_original,archiveFilenameSHA256:digest(archiveFilename),
+      archiveGenerationSHA256:digest([dev,ino,size,mtimeNs,ctimeNs].join(':'))});
+  }
+  let active=0,peak=0;
+  const ids=rows.map(row=>row.downloadId);
+  const task=inspectTrackedOwnerWindow(rows,'exact-profile',async(name,args)=>{
+    if(name!=='read_tracked_nexus_original')return answers[name];
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setTimeout(resolve,8-ids.indexOf(args.downloadId)));
+    active--;
+    return proofs.get(args.downloadId);
+  });
+  rows.reverse();
+  rows[0].archiveFilename='changed.zip';
+  const observation=await task;
+  assert.equal(peak,3);
+  assert.equal(active,0);
+  assert.deepEqual(observation.planned.map(row=>row.downloadId),ids);
+  assert.equal(observation.approved,false);
+});
+
+test('ordinary manifest read receives cancellation and settles before the SDK rejects',async t=>{
+  const {packageRow,answers}=await fixture(t);
+  const controller=new AbortController();
+  const readFile=fs.readFile;
+  let observed=false;
+  t.mock.method(fs,'readFile',async function(file,options){
+    if(path.basename(file)==='vortex.deployment.json'){
+      controller.abort(Error('MANIFEST_STOP'));
+      observed=options?.signal?.aborted===true;
+    }
+    return readFile(file,options);
+  });
+  await assert.rejects(inspectTrackedOwnerWindow([packageRow],'exact-profile',name=>answers[name],
+    {signal:controller.signal}),/MANIFEST_STOP/);
+  assert.equal(observed,true);
 });

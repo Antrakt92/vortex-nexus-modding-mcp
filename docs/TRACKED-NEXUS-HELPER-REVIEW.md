@@ -736,6 +736,15 @@ the supplied payload manifest, check ZIP members or authorize installation.
 For ZIP, `payloadFilesVerified` is zero. Runtime pins, exclusion of other
 writers, a stopped game and the separate launch approvals remain mandatory.
 
+Preflight reads up to three originals together, preserving package order.
+A failed read stops later groups. The SDK accepts an optional `signal` in
+the options argument to `inspectTrackedOwnerWindow`. Ctrl+C during CLI
+inspection requests the same cancellation. The default reader aborts
+its own HTTP requests. An injected reader must settle its outstanding calls
+before preflight returns. The ZIP and RAR checks also wait for their own
+decoder children and private copy cleanup. No partial observation can be
+used as a baseline. A disconnected transport cannot prove host quiescence.
+
 For a full ZIP check before restart use
 `node tracked-owner-preflight.mjs ABSOLUTE_PACKAGES PROFILE --review-payload ABSOLUTE_PAYLOAD`.
 The SDK equivalent adds `payloadBytes` (the raw Buffer) to the options

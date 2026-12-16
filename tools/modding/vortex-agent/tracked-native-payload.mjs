@@ -420,13 +420,13 @@ export function reviewedOwnerFiles(row,files){
   return staged;
 }
 
-export async function proveTrackedOwnerZip(source,row){
+export async function proveTrackedOwnerZip(source,row,signal){
   const {selection,archiveSHA256,format,files}=structuredClone(row);
   require(format==='zip','TRACKED_PAYLOAD_INVALID_INPUT');
   const projected=inputLoaderProjection('2.12.0',{selection,archiveSHA256,format,files});
   const all=projected?[...files,...cacheMembers]:files;
   reviewedOwnerFiles({selection,archiveSHA256,format},all);
-  const proof=await proveTrackedPayload212(source,{format,sha256:archiveSHA256,bytes:selection.size},all);
+  const proof=await proveTrackedPayload212(source,{format,sha256:archiveSHA256,bytes:selection.size},all,signal);
   const record={proof,stagedPaths:files.map(f=>f.path),verifiedOnly:projected?cacheMembers.map(f=>f.path):[]};
   if(projected)verifyInputLoaderReceipt({selection,archiveSHA256,format,files},record);
   return record;

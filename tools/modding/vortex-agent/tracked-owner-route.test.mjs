@@ -50,7 +50,7 @@ async function fixture(t,p=zip,zipBytes){
     read_deployment_automation:{...scope,enabled:false,pendingDeployment:false,idle:true,nativeEffects:false,globalSetting:true},
     read_native_preflight:{appVersion:{available:true,value:'2.12.0'},updater:{available:true,state:'idle',sequence:1}}};
   const calls=[];
-  const run=(edit=()=>{},payloadBytes)=>inspectTrackedOwnerWindow([p],profileId,async(name,args)=>{
+  const run=(edit=()=>{},payloadBytes,signal)=>inspectTrackedOwnerWindow([p],profileId,async(name,args)=>{
     calls.push(name);
     let response;
     if(name==='read_collection_release_state')response=readCollectionReleaseState(api,selectors,args);
@@ -58,7 +58,7 @@ async function fixture(t,p=zip,zipBytes){
     else {assert.ok(Object.hasOwn(fixed,name));response=structuredClone(fixed[name]);}
     await edit(name,response,calls);
     return response;
-  },{reviewRoute:true,includeBaseline:true,payloadBytes});
+  },{reviewRoute:true,includeBaseline:true,payloadBytes,signal});
   return {run,state,calls,gamePath,stagingPath,downloadPath};
 }
 
@@ -223,4 +223,54 @@ test('a reader reusing its response cannot rewrite the initial snapshot',{skip:!
     if(!shared)shared=value;
     else shared.raw.mods[0].state=value.raw.mods[0].state='installing';
   }),/WINDOW_DRIFT/);
+});
+
+for(const format of ['zip','rar5']){
+  test('cancel '+format+' route during private copy, release handles and omit final observation',
+    {skip:!windows || (format==='rar5'&&!process.env.VORTEX_JINGUJI_RAR5_FIXTURE)},async t=>{
+      const {p,bytes,payload}=format==='zip'?sample():{p:jinguji};
+      const {run,state,calls,downloadPath}=await fixture(t,p,bytes);
+      const before=structuredClone(state);
+      const controller=new AbortController();
+      const open=fs.open;
+      const privateName=format==='zip'?'original.zip':'original.rar';
+      let copied;
+      t.mock.method(fs,'open',async function(file,flags,...rest){
+        const handle=await open(file,flags,...rest);
+        if(flags==='wx' && path.basename(file)===privateName){
+          copied={handle,dir:path.dirname(file)};
+          controller.abort(Error('STOP_PRIVATE_COPY'));
+        }
+        return handle;
+      });
+      await assert.rejects(run(undefined,payload,controller.signal),/STOP_PRIVATE_COPY/);
+      assert.equal(copied.handle.fd,-1);
+      await assert.rejects(fs.lstat(copied.dir),{code:'ENOENT'});
+      assert.equal(hash(await fs.readFile(path.join(downloadPath,p.archiveFilename))),p.sha256);
+      assert.equal(calls.filter(n=>n==='health').length,1);
+      assert.equal(calls.filter(n=>n==='reconcile_operation').length,1);
+      assert.deepEqual(state,before);
+    });
+}
+
+test('direct ZIP review cannot drop a later invalid row by shrinking the input arrays',
+  {skip:!windows||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
+    const {p,bytes,payload}=sample();
+    const {run,downloadPath}=await fixture(t,p,bytes);
+    const {planned}=await run();
+    const {inspectZipReview}=await import('./tracked-zip-review.mjs');
+    const [row]=bindZipReview([p],payload);
+    const rows=[row,row,row];
+    planned.push(planned[0],{...planned[0],archiveSHA256:hash('wrong')});
+    const pending=inspectZipReview(downloadPath,planned,rows);
+    rows.length=planned.length=2;
+    await assert.rejects(pending,/TRACKED_ZIP_2_TRACKED_ZIP_BINDING/);
+  });
+
+test('sparse ZIP batches are rejected before opening any archive',async()=>{
+  const {inspectZipReview}=await import('./tracked-zip-review.mjs');
+  const hole=new Array(1);
+  assert.throws(()=>bindZipReview(hole,Buffer.from('{"packages":[{}]}')),/TRACKED_ZIP_MISSING_ROW/);
+  for(const [planned,rows] of [[[{}],hole],[hole,[{}]],[[{},{},{}],[{},{},,]]])
+    await assert.rejects(inspectZipReview('unused',planned,rows),/TRACKED_ZIP_MISSING_ROW/);
 });

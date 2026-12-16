@@ -7,6 +7,8 @@ import {parseStrictJSON} from './strict-json.cjs';
 import {ownerKey,persistentSegment,reviewContext,safeComponent} from './owner-context.mjs';
 import {verifyDownloadReceipt} from './tracked-owner-markers.mjs';
 import { createToolCaller } from './session.mjs';
+import { remote } from './bridge.mjs';
+import { groupedReviewReads } from './plan-contract.mjs';
 import { assertTrackedArchiveGeneration, assertTrackedOwnerRoots } from './tracked-owner-host.mjs';
 
 const require = (condition, code) => { if (!condition) throw Error(code); };
@@ -79,9 +81,37 @@ function checkOriginal(context,row,ownerId,proof,raw){
 }
 
 /** Read-only observation. This never approves a renderer or starts file custody. */
-export async function inspectTrackedOwnerWindow(packages, profileId, call = createToolCaller(), {includeBaseline=false,reviewRoute=false,payloadBytes}={}) {
+export async function inspectTrackedOwnerWindow(packages, profileId, reader, {includeBaseline=false,reviewRoute=false,payloadBytes,signal:caller}={}) {
+  const stop=new AbortController();
+  const signal=caller?AbortSignal.any([caller,stop.signal]):stop.signal;
+  signal.throwIfAborted();
+  // Abort only this observation's HTTP requests. An injected reader may
+  // ignore cancellation, so drain every started read before returning.
+  require(reader===undefined || typeof reader==='function','TRACKED_WINDOW_READER');
+  const read=reader??createToolCaller((method,params)=>remote(method,params,undefined,undefined,signal));
+  async function guarded(fn){
+    signal.throwIfAborted();
+    try{
+      const value=await fn();
+      signal.throwIfAborted();
+      return value;
+    }catch(error){
+      stop.abort(error);
+      throw signal.reason;
+    }
+  }
+  async function join(promises){
+    // The promises are already running. Attach handlers even if a reader
+    // synchronously aborted while the argument array was being constructed.
+    const results=await Promise.all(promises.map(p=>p.catch(error=>stop.abort(error))));
+    signal.throwIfAborted();
+    return results;
+  }
+  const call=(tool,args)=>guarded(async()=>structuredClone(await read(tool,structuredClone(args))));
+
   require(downloadId(profileId) && Array.isArray(packages) && packages.length >= 1 && packages.length <= 8,
     'TRACKED_WINDOW_SCOPE');
+  packages=structuredClone(packages);
   require(new Set(packages.map(row=>row.downloadId)).size === packages.length
     && new Set(packages.map(row=>row.fileId)).size === packages.length,
     'TRACKED_WINDOW_DUPLICATE');
@@ -103,9 +133,6 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
       require(Buffer.isBuffer(payloadBytes) && payloadBytes.length<=16*1024*1024,'TRACKED_WINDOW_PAYLOAD_INPUT');
       payloadBytes=Buffer.from(payloadBytes);
     }
-    const read=call;
-    call=async(tool,args)=>structuredClone(await read(tool,structuredClone(args)));
-    packages=structuredClone(packages);
     reviewPackageScope(packages,ownerIds,profileId);
     route=(await import('./tracked-owner-start.mjs')).plainRenderer212(packages);
     if(payloadBytes!==undefined){
@@ -127,7 +154,8 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
   const manifestPath=path.join(context.gamePath,'vortex.deployment.json');
   let manifestGeneration;
   const readManifest=async()=>{
-    if(!route)return digest(await fs.readFile(manifestPath));
+    signal.throwIfAborted();
+    if(!route)return digest(await fs.readFile(manifestPath,{signal}));
     const {observeOrdinary}=await import('./tracked-owner-close-readiness.mjs');
     const {buffer,sha256,generation}=await observeOrdinary(manifestPath,16*1024*1024);
     require(buffer.length>0 && (manifestGeneration===undefined || manifestGeneration===generation),
@@ -137,17 +165,17 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
   };
   const readAutomation=()=>call('read_deployment_automation',scope);
   const readNativeStatus=async()=>{
-    const [host,collection,native]=await Promise.all([
+    const [host,collection,native]=await join([
       call('read_native_host_activity',scope),call('read_collection_health',{}),call('read_native_preflight',{}),
     ]);
     return {activity:host.activity,activeCollection:collection.collectionSession?.present,
       updater:native.updater,appVersion:native.appVersion};
   };
-  const [before,manifest,nativeBefore,automation]=await Promise.all([
+  const [before,manifest,nativeBefore,automation]=await join([
     readState(),readManifest(),readNativeStatus(),readAutomation(),
   ]);
   if(route)checkRouteState(context,before,nativeBefore,automation);
-  const planned=await Promise.all(packages.map(async (row,index)=>{
+  const planned=await groupedReviewReads(packages,(row,index)=>guarded(async()=>{
     const proof=await call('read_tracked_nexus_original',{...context,downloadId:row.downloadId,
       nexusModId:row.modId,nexusFileId:row.fileId,size:row.bytes,sha256:row.sha256});
     require(proof.archiveSha256Verified === true && proof.format === row.format && sha(proof.archiveGenerationSHA256),
@@ -167,7 +195,7 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
     const occupied=before.raw.mods.some(owner=>owner.archiveId===row.downloadId
       || (Number(owner.attributes?.modId)===row.modId && Number(owner.attributes?.fileId)===row.fileId)
       || [owner.id,owner.installationPath].some(name=>name?.toLowerCase()===ownerId.toLowerCase()));
-    const present=await Promise.all(['','.installing'].map(suffix=>fs.lstat(path.join(context.stagingPath,ownerId+suffix))
+    const present=await join(['','.installing'].map(suffix=>fs.lstat(path.join(context.stagingPath,ownerId+suffix))
       .then(()=>true,error=>{if(error.code==='ENOENT')return false;throw error;})));
     return {ownerId,nexusModId:row.modId,nexusFileId:row.fileId,archiveName:row.archiveFilename,downloadId:row.downloadId,
       archiveSHA256:row.sha256,archiveBytes:row.bytes,archiveGenerationSHA256:proof.archiveGenerationSHA256,
@@ -178,7 +206,7 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
     require(planned.every(row=>!row.occupied),'TRACKED_WINDOW_OCCUPIED');
     if(zipRows){
       const {inspectZipReview}=await import('./tracked-zip-review.mjs');
-      route.archives=await inspectZipReview(context.downloadPath,planned,zipRows);
+      route.archives=await inspectZipReview(context.downloadPath,planned,zipRows,signal);
       route.manifestSHA256=packages[0].manifestSHA256;
       route.decoderSHA256=route.archives[0].decoderSHA256;
     }
@@ -187,14 +215,14 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
       const source=path.join(context.downloadPath,row.archiveFilename);
       assertTrackedArchiveGeneration(source,planned[0].archiveGenerationSHA256);
       const {proveTrackedPayload212}=await import('./tracked-native-payload.mjs');
-      const proof=await proveTrackedPayload212(source,{bytes:row.bytes,sha256:row.sha256,format:row.format},route.files);
+      const proof=await proveTrackedPayload212(source,{bytes:row.bytes,sha256:row.sha256,format:row.format},route.files,signal);
       require(proof.archivePayloadVerified===true && proof.files.length===2
         && proof.decoderSHA256==='9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9',
         'TRACKED_WINDOW_DECODER');
       route.decoderSHA256=proof.decoderSHA256;
     }
   }
-  const [after,newManifest,afterHealth,afterAutomation,nativeAfter]=await Promise.all([
+  const [after,newManifest,afterHealth,afterAutomation,nativeAfter]=await join([
     readState(),readManifest(),call('health',{}),readAutomation(),readNativeStatus(),
   ]);
   require(isDeepStrictEqual(nativeBefore,nativeAfter),'TRACKED_WINDOW_NATIVE_DRIFT');
@@ -225,6 +253,7 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
     payloadFilesVerified:route.archives?.reduce((n,r)=>n+r.filesVerified,0)??route.files?.length??0,installationApproved:false,nativeEffects:false};
   if(includeBaseline) observation.baseline={context,state:before,stateSHA256:protectedStateSHA256,
     deploymentManifestSHA256:manifest};
+  signal.throwIfAborted();
   return observation;
 }
 
@@ -243,8 +272,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'TRACKED_WINDOW_REVIEW_INPUT');
     const payloadBytes=full?(await (await import('./tracked-owner-close-readiness.mjs'))
       .observeOrdinary(extra[0],16*1024*1024)).buffer:undefined;
-    console.log(JSON.stringify(await inspectTrackedOwnerWindow(document.packages,profileId,undefined,
-      {includeBaseline:option!==undefined,reviewRoute,payloadBytes}),null,2));
+    const controller=new AbortController();
+    const cancel=()=>controller.abort(Error('TRACKED_WINDOW_CANCELLED'));
+    process.on('SIGINT',cancel);
+    try {
+      const result=await inspectTrackedOwnerWindow(document.packages,profileId,undefined,
+        {includeBaseline:option!==undefined,reviewRoute,payloadBytes,signal:controller.signal});
+      controller.signal.throwIfAborted();
+      console.log(JSON.stringify(result,null,2));
+    } finally { process.off('SIGINT',cancel); }
   } catch (error) {
     console.error(/^[A-Z][A-Z0-9_]{1,96}$/.test(error.message)?error.message:'TRACKED_WINDOW_PREFLIGHT_FAILED');
     process.exitCode=1;
