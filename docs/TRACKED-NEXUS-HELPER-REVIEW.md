@@ -588,6 +588,28 @@ same source repository. Use only the candidate ASAR pinned in startup.json
 for new launches. The earlier 2.12 renderer remains recognizable for
 close and stock restoration only.
 
+For new 2.12 launches, keep `tracked-owner-start.mjs`,
+`tracked-owner-window.mjs` and `tracked-persistence-ready.mjs` together.
+The launcher binds the empty exclusive `host-start.log` handle to its
+observed Main process in `start-observed.json`. The window checks the
+reviewed version, Main persistence initialization, query readiness with
+two queries and completion of persistence setup before acquiring locks.
+The query and setup completion messages may arrive in either order. The
+first observation waits at most three seconds within the launch deadline.
+The window checks the same growing log again before file custody and
+before sealing each renderer command. It rejects a replaced log, changes
+to an observed prefix, ambiguous events, failure or shutdown signals and
+incomplete evidence. The log limit is 8 MiB and 65,535 complete lines.
+Do not add a log identity to an older receipt or replay a held command.
+
+`persistenceStartup` in the intent and `lastPreDispatchStartup` in the
+dispatch receipt identify the sampled prefixes. These are startup
+diagnostics from the child process output stream, which descendants may
+share. They cannot authenticate the writer of each line or prove a commit.
+Keep the process, executable, source and custody checks. Always verify the
+owner and installed marker after reopening. See the [transaction
+fixture](NATIVE-LEVEL-PIVOT-TRANSACTIONS.md) for the interrupted batch case.
+
 A quiet host can still be building its initial staging inventory.
 Publishing a directory during that scan can cause a manual-change prompt
 after registration. The renderer waits for the active profile's stock

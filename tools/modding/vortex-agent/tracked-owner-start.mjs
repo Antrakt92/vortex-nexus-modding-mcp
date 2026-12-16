@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import {initialLogIdentity} from './tracked-persistence-ready.mjs';
 import {isPatchedNG212} from './tracked-ng-212.mjs';
 import {isPatchedDDR212} from './tracked-ddr-212.mjs';
 import hosts from './official-vortex-hosts.cjs';
@@ -378,15 +379,16 @@ export async function observeTrackedStartupHost(child,exe,deadline,
   throw Error('TRACKED_START_IDENTITY_UNPROVEN');
 }
 
-async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterlocks,onSpawn) {
+async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterlocks,onSpawn,bindLog=false) {
   const log=await fs.open(logFile,'wx');
-  let child;
+  let child,hostLogIdentity;
   try {
     await recheck();
     const timeoutMs=censusTimeLeft(deadline,Date.now);
     require(timeoutMs>0,'TRACKED_START_PROOF_EXPIRED');
     require(readTrackedStartupProcesses({timeoutMs}).length===0,'TRACKED_START_COMPETING_PROCESS');
     await checkInterlocks(log);
+    if(bindLog)hostLogIdentity=await initialLogIdentity(logFile,log);
     require(Date.now()<deadline,'TRACKED_START_PROOF_EXPIRED');
     // Stock takes a separate custom-persistence branch for --user-data, even
     // for the ordinary path. Preserve the existing default behavior.
@@ -400,7 +402,8 @@ async function launchObservedHost(exe,logFile,deadline,env,recheck,checkInterloc
     child?.unref();
     await log.close();
   }
-  return observeTrackedStartupHost(child,exe,deadline);
+  const observed=await observeTrackedStartupHost(child,exe,deadline);
+  return bindLog?{...observed,hostLogIdentity}:observed;
 }
 
 async function start(launchFile,launchSHA256,closeBindingSHA256) {
@@ -440,7 +443,7 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
       && digest(await observe(path.join(plan.resources,'app.asar'),512*1024*1024))===plan.appAsarSHA256
       && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
     'TRACKED_START_PINS_CHANGED');
-  },()=>assertReceiptPathsAbsent(receipts,lockNames));
+  },()=>assertReceiptPathsAbsent(receipts,lockNames),undefined,plan.appVersion==='2.12.0');
   const result={launchSHA256,sessionId:plan.sessionId,...observeHost,closeBindingSHA256,stockExeSHA256,stockAppAsarSHA256,
     retainedBundleSHA256:close.retainedBundleSHA256};
   await writeOnce(path.join(root,'start-observed.json'),result);

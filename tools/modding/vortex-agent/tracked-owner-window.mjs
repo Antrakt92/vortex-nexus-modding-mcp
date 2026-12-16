@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { persistenceGuard } from './tracked-persistence-ready.mjs';
 import { inputLoaderProjection, withTrackedOwnerArchive } from './tracked-native-payload.mjs';
 import { assertTrackedOwnerRoots, assertTrackedArchiveGeneration } from './tracked-owner-host.mjs';
 import { withTrackedOwnerCustody } from './tracked-owner-custody.mjs';
@@ -142,7 +143,11 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
   const {value:ready}=await waitJSON(path.join(root,'renderer-ready.json'),plan.deadline);
   require(ready.sessionId===plan.sessionId && ready.count===plan.rows.length,'TRACKED_WINDOW_READY_SCOPE');
   const rendererGeneration=assertProcess(plan,start,ready.pid);
+  const readiness=plan.appVersion==='2.12.0'?persistenceGuard(root,start,plan.deadline):undefined;
+  const startup=await readiness?.();
+  if(readiness)assertProcess(plan,start,ready.pid,rendererGeneration);
   assertTrackedOwnerRoots(plan);
+  require(Date.now()<plan.deadline,'TRACKED_WINDOW_TIMEOUT');
   const dialogRoot=path.join(receiptsPath,'native-dialog-control');
   await fs.mkdir(dialogRoot,{recursive:true});
   require((await fs.lstat(dialogRoot)).isDirectory() && path.relative(await fs.realpath(dialogRoot),dialogRoot)==='',
@@ -153,6 +158,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
   await writeOnce(path.join(root,'window-intent.json'),{
     schema:'tracked-owner-window-intent/1',launchSHA256,sessionId:plan.sessionId,startSHA256,
     rendererPid:ready.pid,rendererGeneration,ordinaryLock:lock,dialogLock,atUTC:new Date().toISOString(),
+    ...(startup?{persistenceStartup:startup}:{}),
   });
   // Dialog cancellation takes the control mutex before any ordinary mutation.
   // Retain both ledgers until the same window is independently reconciled.
@@ -174,6 +180,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
     }),'TRACKED_WINDOW_UNRESOLVED');
   }
   const results=[];
+  let lastReady;
   for(const [index,row] of plan.rows.entries()){
     assertProcess(plan,start,ready.pid,rendererGeneration);
     assertTrackedOwnerRoots(plan);
@@ -189,23 +196,42 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
       const [sourceIdentity,parentIdentity]=JSON.parse(execFileSync(plan.python,
         ['-I','-S','-B','-c',nativePinsScript,sourceRoot,plan.stage],
         {windowsHide:true,timeout:8000,env:{SystemRoot:process.env.SystemRoot}}));
+      const requestSHA256=row.requestSHA256;
+      if(readiness){
+        assertProcess(plan,start,ready.pid,rendererGeneration);
+        await readiness();
+      }
       assertTrackedOwnerRoots(plan);
       assertTrackedArchiveGeneration(archive,row.archiveGenerationSHA256);
-      const requestSHA256=row.requestSHA256;
+      require(Date.now()<plan.deadline,'TRACKED_WINDOW_TIMEOUT');
       return withTrackedOwnerCustody(plan.python,root,{
         schema:'tracked-owner-custody/1',operationId,requestSHA256,
         sourceRoot,sourceIdentity,destinationParent:plan.stage,parentIdentity,ownerId:row.selection.ownerId,
         files:files.map(({sourceRelative,path,bytes,sha256})=>({sourceRelative,path,bytes,sha256})),
       },async (held,signal)=>{
+        if(readiness)await readiness(signal);
         assertProcess(plan,start,ready.pid,rendererGeneration);
         const heldBytes=await plain(path.join(root,operationId+'.held.json'),2*1024*1024);
         const heldReceiptSHA256=digest(heldBytes);
         require(JSON.stringify(JSON.parse(heldBytes))===JSON.stringify(held),'TRACKED_WINDOW_HELD_CHANGED');
         require(held.destination.leaf===row.selection.ownerId,'TRACKED_WINDOW_HELD_SCOPE');
+        if(readiness){
+          assertTrackedOwnerRoots(plan);
+          assertTrackedArchiveGeneration(archive,row.archiveGenerationSHA256);
+        }
+        require(Date.now()<plan.deadline,'TRACKED_WINDOW_TIMEOUT');
         const command=path.join(root,'command-'+index+'.json');
         signal.throwIfAborted();
         await writeOnce(command,{sessionId:plan.sessionId,index,operationId,requestSHA256,heldReceiptSHA256});
+        // The mailbox waits for the seal, so failures while syncing the
+        // command leave an unsealed intent and never authorize dispatch.
+        if(readiness){
+          lastReady=await readiness(signal);
+          assertTrackedOwnerRoots(plan);
+          assertTrackedArchiveGeneration(archive,row.archiveGenerationSHA256);
+        }
         signal.throwIfAborted();
+        require(Date.now()<plan.deadline,'TRACKED_WINDOW_TIMEOUT');
         const seal=await fs.open(command+'.ready','wx');
         try { await seal.sync(); }
         finally { await seal.close(); }
@@ -223,6 +249,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
     results.push({fileId:row.selection.nexusFileId,operationId,terminal:result.terminal});
   }
   const receipt={schema:'tracked-owner-window-dispatched/1',sessionId:plan.sessionId,launchSHA256,results,
+    ...(lastReady?{lastPreDispatchStartup:lastReady}:{}),
     persistenceVerified:false,retainedMutationLock:lock,retainedDialogLock:dialogLock};
   await writeOnce(path.join(root,'window-dispatched.json'),receipt);
   return receipt;
