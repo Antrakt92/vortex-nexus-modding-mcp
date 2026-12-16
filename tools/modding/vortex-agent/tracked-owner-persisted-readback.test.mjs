@@ -549,11 +549,11 @@ test('strict readback rejects duplicate plan digests, busy aliases and earlier a
   }
 });
 
-test('partial ledger verifies only the held prefix on NTFS and rejects changed bytes',
+test('partial recovery verifies all originals, the held prefix and unoccupied suffix on NTFS',
   {skip:process.platform!=='win32'},async t=>{
     const {fixtureDirectory}=await import('./test-fixture-directory.cjs');
     const {fileURLToPath}=await import('node:url');
-    const {inspectHeldStaging}=await import('./tracked-batch-ledger.mjs');
+    const {inspectHeldStaging,inspectBatchRecovery}=await import('./tracked-batch-ledger.mjs');
     const root=fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'held-prefix-');
     const {plan,heldReceipts:[held],target,bytes}=await stagingFixture(t);
     const {operationId,requestSHA256}=held;
@@ -568,6 +568,27 @@ test('partial ledger verifies only the held prefix on NTFS and rejects changed b
       return hashBytes(data);
     };
     const file=path.join(root,'LAUNCH.json');
+    const game=path.join(root,'game'),downloads=path.join(root,'downloads');
+    await fs.mkdir(game);
+    await fs.mkdir(downloads);
+    const manifest=path.join(game,'vortex.deployment.json');
+    await fs.writeFile(manifest,'{}');
+    const identity=async file=>{
+      const s=await fs.lstat(file,{bigint:true});
+      return s.dev+':'+s.ino;
+    };
+    Object.assign(plan,{game,downloads,deploymentManifestSHA256:hashBytes('{}'),filesystemIds:{
+      gamePath:await identity(game),stagingPath:await identity(plan.stage),downloadPath:await identity(downloads)}});
+    for(const [index,row] of plan.rows.entries()){
+      const data=Buffer.from('original-'+index);
+      const fileName=row.selection.ownerId+'.zip';
+      const source=path.join(downloads,fileName);
+      await fs.writeFile(source,data);
+      const s=await fs.lstat(source,{bigint:true});
+      Object.assign(row.selection,{fileName,size:data.length});
+      row.archiveSHA256=hashBytes(data);
+      row.archiveGenerationSHA256=hashBytes([s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':'));
+    }
     const launchSHA256=await write('LAUNCH.json',plan);
     const startSHA256=await write('start-observed.json',{sessionId,launchSHA256,mainPid:3,mainGeneration:'134410176000000000'});
     const receipts=path.join(root,'local-state','vortex-agent-build','receipts');
@@ -578,6 +599,49 @@ test('partial ledger verifies only the held prefix on NTFS and rejects changed b
       destinationParent:plan.stage,ownerId:held.destination.leaf,parentIdentity:held.destination.parentIdentity,
       files:plan.rows[0].files.map((f,i)=>({...f,sourceRelative:'member-000'+i}))});
     await write(operationId+'.held.json',held);
+    const review=()=>inspectBatchRecovery(file,launchSHA256,plan);
+    const {inspectRecoveryDisk}=await import('./tracked-owner-persisted-readback.mjs');
+    const tail={...plan,rows:plan.rows.slice(1)};
+    const empty=await inspectRecoveryDisk(tail,[],[]);
+    assert.deepEqual(empty.owners,[]);
+    await empty.recheck();
+    const wrong=structuredClone(tail);
+    wrong.rows[0].archiveSHA256=digest('other');
+    await assert.rejects(inspectRecoveryDisk(wrong,[],[]),/DISK_ARCHIVE/);
+    await assert.rejects(inspectRecoveryDisk(tail,[],[held.destination.directoryIdentity]),/DISK_PARENT/);
+    wrong.rows[0].selection.fileName='../escape.zip';
+    await assert.rejects(inspectRecoveryDisk(wrong,[],[]),/DISK_ROW/);
+    const late=path.join(plan.stage,'Missing Owner');
+    let reads=0;
+    const open=fs.open;
+    const mock=t.mock.method(fs,'open',async (file,...args)=>{
+      if(file===manifest && ++reads===2)await fs.mkdir(late);
+      return open(file,...args);
+    });
+    try{await assert.rejects(review(),/STAGE_OCCUPIED|DISK_CHANGED/);}
+    finally{
+      mock.mock.restore();
+      if(reads>=2)await fs.rmdir(late);
+    }
+    const evidence=await review();
+    assert.equal(evidence.originalArchivesVerified,2);
+    assert.equal(evidence.absentDestinationsObserved,1);
+    assert.equal(evidence.heldFilesVerified,2);
+    assert.equal(evidence.deploymentManifestVerified,true);
+    assert.equal(evidence.retryAllowed,false);
+    assert.equal(evidence.settlementAllowed,false);
+    assert.match(evidence.diskGenerationSHA256,/^[a-f0-9]{64}$/);
+    for(const name of ['Missing Owner','Missing Owner.installing','Missing OwnerXinstalling','Fixture Owner.installing']){
+      const collision=path.join(plan.stage,name);
+      await fs.mkdir(collision);
+      try{await assert.rejects(review(),/STAGE_OCCUPIED/);}
+      finally{await fs.rmdir(collision);}
+    }
+    await fs.writeFile(manifest,'[]');
+    await assert.rejects(review(),/DISK_MANIFEST/);
+    await fs.writeFile(manifest,'{}');
+    await fs.writeFile(path.join(downloads,'Missing Owner.zip'),'original-2');
+    await assert.rejects(review(),/ARCHIVE_GENERATION_CHANGED/);
     await assert.rejects(inspectHeldStaging(file,launchSHA256,{...plan,stage:root}),/PLAN_CHANGED/);
     const report=await inspectHeldStaging(file,launchSHA256,plan);
     assert.deepEqual(report.items.map(r=>r.phase),['held','no_intent_observed']);

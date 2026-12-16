@@ -1,5 +1,6 @@
-// Read only the pinned launch and its sibling protocol records. Never execute
-// paths in the plan or consult the live staging, download or receipts roots.
+// The CLI and inspectTrackedBatchLedger read only the launch and its sibling
+// records. The trusted disk SDKs below additionally use approved local roots
+// and a separately verified Python interpreter.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -7,7 +8,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
-import {prepareStageTree,diagnoseTrackedOwnerProgress,verifyTrackedOwnerPersistedStaging} from './tracked-owner-persisted-readback.mjs';
+import {inspectRecoveryDisk,prepareStageTree,diagnoseTrackedOwnerProgress,verifyTrackedOwnerPersistedStaging} from './tracked-owner-persisted-readback.mjs';
 import {inputLoaderProjection,verifyInputLoaderReceipt} from './tracked-native-payload.mjs';
 import {ownerKey} from './owner-context.mjs';
 
@@ -81,7 +82,7 @@ function inspect(plan,launchSHA256,records){
     operations.set(intent.operationId,intent.requestSHA256);
     map.set(intent.requestSHA256,intent.operationId);
   }
-  const heldReceipts=[];
+  const heldReceipts=[],parentPins=[];
   function trace({selection:s,requestSHA256,files},index){
     const operationId=ids.get(requestSHA256);
     const proofId=proofs.get(requestSHA256);
@@ -101,6 +102,7 @@ function inspect(plan,launchSHA256,records){
       && intent.ownerId===s.ownerId && intent.files.every((x,i)=>x.sourceRelative==='member-'+String(i).padStart(4,'0'))
       && new Set(files.map(x=>x.path.toLowerCase())).size===files.length
       && same(sorted(intent.files),sorted(files)));
+    parentPins.push(intent.parentIdentity);
     const heldReceiptSHA256=records.get(prefix+'held.json')?.sha256;
     if(!heldReceiptSHA256)return 'custody_intent';
     const held=take(prefix+'held.json');
@@ -162,10 +164,15 @@ function inspect(plan,launchSHA256,records){
     windowPhase='dispatched';
   }
   check(records.size===0,'UNCONSUMED');
-  return {heldReceipts,items,windowPhase};
+  return {heldReceipts,parentPins,items,windowPhase};
 }
 
 export async function inspectTrackedBatchLedger(file,launchSHA256,packet) {
+  const {heldReceipts,report}=await readLedger(file,launchSHA256,packet);
+  return {heldReceipts,report};
+}
+
+async function readLedger(file,launchSHA256,packet) {
   check(sha(launchSHA256) && path.isAbsolute(file) && path.resolve(file)===file
     && /^launch\.json$/i.test(path.basename(file)),'INPUT');
   const launch=await observeOrdinary(file,16*1024*1024);
@@ -173,7 +180,7 @@ export async function inspectTrackedBatchLedger(file,launchSHA256,packet) {
   const plan=parseStrictJSON(launch.buffer,{maxBytes:16*1024*1024,maxTokens:1000000});
   const root=path.dirname(file);
   const {records,stamp}=await capture(root);
-  const {heldReceipts,items,windowPhase}=inspect(plan,launchSHA256,records);
+  const {heldReceipts,parentPins,items,windowPhase}=inspect(plan,launchSHA256,records);
   const second=await capture(root);
   const end=await observeOrdinary(file,16*1024*1024);
   check(second.stamp===stamp && end.generation===launch.generation && end.sha256===launchSHA256,'CHANGED');
@@ -183,7 +190,7 @@ export async function inspectTrackedBatchLedger(file,launchSHA256,packet) {
     progress=diagnoseTrackedOwnerProgress(packet);
     for(const item of items)item.projection=progress.items[item.index].projection;
   }
-  return {heldReceipts,report:{status:'held',code:'TRACKED_BATCH_EVIDENCE_ONLY',launchSHA256,
+  return {heldReceipts,parentPins,report:{status:'held',code:'TRACKED_BATCH_EVIDENCE_ONLY',launchSHA256,
     ledgerSHA256:stamp,windowPhase,items,projectionSHA256:progress?.projectionSHA256??null,
     filesVerified:false,persistenceVerified:false,retryAllowed:false,settlementAllowed:false,nativeEffects:false}};
 }
@@ -191,18 +198,31 @@ export async function inspectTrackedBatchLedger(file,launchSHA256,packet) {
 // SDK only. The caller must independently approve the exact plan including
 // the pinned Python interpreter and staging root. Never run from a CLI packet.
 export async function inspectHeldStaging(file,launchSHA256,approvedPlan,packet){
+  return inspectDisk(file,launchSHA256,approvedPlan,packet,false);
+}
+
+// Same trusted boundary, additionally requires approved game and download roots.
+export async function inspectBatchRecovery(file,launchSHA256,approvedPlan,packet){
+  return inspectDisk(file,launchSHA256,approvedPlan,packet,true);
+}
+
+async function inspectDisk(file,launchSHA256,approvedPlan,packet,full){
   const plan=structuredClone(approvedPlan);
-  const first=await inspectTrackedBatchLedger(file,launchSHA256,packet);
+  const first=await readLedger(file,launchSHA256,packet);
   const launch=await observeOrdinary(file,16*1024*1024);
   check(launch.sha256===launchSHA256 && same(plan,parseStrictJSON(launch.buffer,
     {maxBytes:16*1024*1024,maxTokens:1000000})),'PLAN_CHANGED');
   const {heldReceipts,report}=first;
-  check(heldReceipts.length>0,'NO_HELD');
-  const observed=await verifyTrackedOwnerPersistedStaging({
+  check(full || heldReceipts.length>0,'NO_HELD');
+  if(full && packet)check(same(plan.filesystemIds,packet.after.context.filesystemIds),'ROOTS');
+  const observed=full?await inspectRecoveryDisk(plan,heldReceipts,first.parentPins):await verifyTrackedOwnerPersistedStaging({
     plan:{...plan,rows:plan.rows.slice(0,heldReceipts.length)},heldReceipts});
-  const last=await inspectTrackedBatchLedger(file,launchSHA256,packet);
+  const last=await readLedger(file,launchSHA256,packet);
   check(same(first,last),'CHANGED');
-  return {...report,heldTreesVerified:observed.owners.length,
+  if(full)await observed.recheck();
+  return {...report,...(full?{diskGenerationSHA256:observed.diskGenerationSHA256,
+    originalArchivesVerified:plan.rows.length,absentDestinationsObserved:plan.rows.length-heldReceipts.length,
+    deploymentManifestVerified:true}:{}),heldTreesVerified:observed.owners.length,
     heldFilesVerified:observed.owners.reduce((total,x)=>total+x.files,0),
     heldTreesSHA256:hash(observed.owners)};
 }

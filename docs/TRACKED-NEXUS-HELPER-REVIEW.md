@@ -492,7 +492,23 @@ the actual NTFS identities, trees and bytes for the consecutive rows with
 held records, then rechecks the ledger. Retain the summary digest
 `heldTreesSHA256` together with `launchSHA256` and `ledgerSHA256`. Files outside
 that prefix and the archive inputs still require independent checks.
-Neither entry point grants permission to repeat, close or settle.
+
+To check all destinations and original archives in the same review, independently
+approve the game and download roots as well. Call the trusted SDK function
+`inspectBatchRecovery(file,launchSHA256,approvedPlan,packet)` instead.
+It compares the deployment manifest, physical root identities and all available
+custody parent IDs, streams each original against the launch digest, checks
+the held prefix and looks for unexpected directories and discovery aliases
+in the remaining rows. Missing or changed originals and occupied destinations
+stop this check. Preserve the ledger and investigate before doing anything else.
+
+Retain `diskGenerationSHA256`, `originalArchivesVerified` and
+`absentDestinationsObserved` with the ledger summary. Without the optional
+packet there is no comparison against Vortex metadata. The manifest digest
+does not verify deployed game files. Observations require exclusive access
+and confirmed worker quiescence. They cannot exclude concurrent writes or
+establish that a prior command never ran. All results remain held and grant
+no permission to repeat, close or settle.
 
 After a verified normal close of the candidate, place the close binding and
 original helper receipts in the task's `restore` directory. The binding must

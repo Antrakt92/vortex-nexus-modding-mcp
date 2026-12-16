@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
-import { ownerKey } from './owner-context.mjs';
+import { ownerKey, reviewContext, persistentSegment } from './owner-context.mjs';
 import { validateContext } from './plan-contract.mjs';
 
 const gameId = 'cyberpunk2077';
@@ -293,6 +293,98 @@ async function hashOrdinaryFile(target, stat, maxBytes) {
   } finally { await file.close(); }
 }
 
+// The approved launch pins inputs for every row, even if custody never
+// produced a receipt. A missing ledger entry alone proves nothing on disk.
+async function inspectStageNames(stage,ids,heldCount){
+  const found=new Set();
+  let count=0;
+  for await(const entry of await fs.opendir(stage)){
+    need(++count<=20000 && entry.name.isWellFormed() && !entry.name.includes('\ufffd'),
+      'TRACKED_READBACK_STAGE_LIST');
+    // Match stock refreshMods, including its wildcard before "installing".
+    const leaf=entry.name.replace(/.installing$/i,'');
+    for(const [index,id] of ids.entries()){
+      if(ownerKey(leaf)!==ownerKey(id) && leaf.toLowerCase()!==id.toLowerCase())continue;
+      need(index<heldCount && entry.name===id && !found.has(id),'TRACKED_READBACK_STAGE_OCCUPIED');
+      found.add(id);
+    }
+  }
+  need(found.size===heldCount,'TRACKED_READBACK_STAGE_MISSING');
+  for(const [index,id] of ids.entries()){
+    for(const suffix of index<heldCount?['.installing']:['','.installing']){
+      const absent=await fs.lstat(path.join(stage,id+suffix)).then(()=>false,e=>e.code==='ENOENT');
+      need(absent,'TRACKED_READBACK_STAGE_OCCUPIED');
+    }
+  }
+}
+
+// Trusted SDK only. The caller must independently verify the interpreter,
+// launch bytes and every root before calling. This never repairs a directory.
+export async function inspectRecoveryDisk(plan,heldReceipts,parentPins){
+  const {stage,downloads,game,profileId,filesystemIds,python,pythonSHA256,rows}=plan;
+  need(process.platform==='win32' && plan.gameId===gameId && plan.approved===true && plan.exclusiveWindow===true
+    && [stage,downloads,game,python].every(p=>typeof p==='string' && /^[a-z]:\\/i.test(p) && path.resolve(p)===p)
+    && sha(pythonSHA256) && sha(plan.deploymentManifestSHA256) && Array.isArray(rows)
+    && rows.length>=1 && rows.length<=8 && heldReceipts.length<=rows.length,'TRACKED_READBACK_DISK_PLAN');
+  reviewContext({gameId,profileId,filesystemIds,gamePath:game,downloadPath:downloads,stagingPath:stage},
+    'TRACKED_READBACK_DISK_ROOTS');
+  const ids=rows.map(({selection:s,archiveSHA256,archiveGenerationSHA256})=>{
+    need(name(s.ownerId) && persistentSegment(s.ownerId) && safeComponent(s.ownerId)
+      && !s.ownerId.startsWith('.') && !/.installing$/i.test(s.ownerId)
+      && ownerKey(s.ownerId)!=='__FOLDER_MANAGED_BY_VORTEX'
+      && name(s.fileName) && safeComponent(s.fileName) && /\.(zip|rar|7z)$/i.test(s.fileName)
+      && positive(s.size) && s.size<=MAX_TREE_BYTES && sha(archiveSHA256) && sha(archiveGenerationSHA256),
+      'TRACKED_READBACK_DISK_ROW');
+    return s.ownerId;
+  });
+  need(new Set(ids.map(ownerKey)).size===rows.length
+    && new Set(rows.map(r=>ownerKey(r.selection.fileName))).size===rows.length,'TRACKED_READBACK_DISK_ALIAS');
+  const stat=await ordinary(python,false);
+  need(await hashOrdinaryFile(python,stat,64*1024**2)===pythonSHA256,'TRACKED_READBACK_PYTHON_CHANGED');
+  const manifest=path.join(game,'vortex.deployment.json');
+  const archives=rows.map(r=>path.join(downloads,r.selection.fileName));
+  const roots=[stage,downloads,game];
+  const paths=[...roots,manifest,...archives];
+  const {assertTrackedOwnerRoots,assertTrackedArchiveGeneration}=await import('./tracked-owner-host.mjs');
+  async function snapshot(){
+    const pins=await nativePins(python,stamp(stat),paths);
+    need(parentPins.every(pin=>same(pin,pins[0])),'TRACKED_READBACK_DISK_PARENT');
+    assertTrackedOwnerRoots(plan);
+    const stats=await Promise.all(paths.map((p,i)=>ordinary(p,i<roots.length)));
+    need(stats.every((s,i)=>sameNodeIdentity(s,pins[i])),'TRACKED_READBACK_DISK_IDENTITY');
+    await inspectStageNames(stage,ids,heldReceipts.length);
+    for(const [i,file] of archives.entries()){
+      assertTrackedArchiveGeneration(file,rows[i].archiveGenerationSHA256);
+      need(stats[i+4].size===BigInt(rows[i].selection.size),'TRACKED_READBACK_DISK_SIZE');
+    }
+    need(stats[3].size>0n && await hashOrdinaryFile(manifest,stats[3],16*1024**2)===plan.deploymentManifestSHA256,
+      'TRACKED_READBACK_DISK_MANIFEST');
+    return {pins,stats};
+  }
+  const first=await snapshot();
+  for(const [index,file] of archives.entries()){
+    need(await hashOrdinaryFile(file,first.stats[index+4],MAX_TREE_BYTES)===rows[index].archiveSHA256,
+      'TRACKED_READBACK_DISK_ARCHIVE');
+  }
+  const trees=[];
+  const {owners}=heldReceipts.length?await inspectStaging({
+    plan:{...plan,rows:rows.slice(0,heldReceipts.length)},heldReceipts},trees):{owners:[]};
+  const last=await snapshot();
+  const proof=({pins,stats})=>hashState([pins,stats.map(stamp)]);
+  need(proof(first)===proof(last),'TRACKED_READBACK_DISK_CHANGED');
+  async function recheck(){
+    for(const tree of trees){
+      for(const node of tree.nodes.values()){
+        need(stamp(await ordinary(node.path,node.directory))===node.generation,'TRACKED_READBACK_STAGE_GENERATION');
+      }
+    }
+    await inspectStageNames(stage,ids,heldReceipts.length);
+    const stats=await Promise.all(paths.map((p,i)=>ordinary(p,i<roots.length)));
+    need(proof({pins:last.pins,stats})===proof(first),'TRACKED_READBACK_DISK_CHANGED');
+  }
+  return {owners,diskGenerationSHA256:proof(last),recheck};
+}
+
 // Python 3.12+ exposes full-width FILE_ID_INFO on Windows. The pinned
 // executable observes every admitted path and refuses reparse ancestry.
 const nativePinScript = `
@@ -428,7 +520,11 @@ async function observeBatch(stage,python,pythonStamp,trees) {
  * corresponding renderer receipt before passing it here. No handles survive
  * the read and this does not prove that the restarted renderer hydrated.
  */
-export async function verifyTrackedOwnerPersistedStaging({plan,heldReceipts}) {
+export async function verifyTrackedOwnerPersistedStaging(input) {
+  return inspectStaging(input);
+}
+
+async function inspectStaging({plan,heldReceipts},retain) {
   const {stage,python,pythonSHA256} = plan ?? {};
   const absolute = value=>typeof value === 'string' && /^[a-z]:\\/i.test(value) && path.resolve(value) === value;
   need(process.platform === 'win32' && ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan?.schema)
@@ -457,6 +553,7 @@ export async function verifyTrackedOwnerPersistedStaging({plan,heldReceipts}) {
     size += 1 + tree.nodes.size;
   }
   owners.push(...await observeBatch(stage,python,pythonStamp,batch));
+  retain?.push(...trees);
   return {schema:'tracked-owner-staging-readback/1',nativeIdentityDomain:identitySchema,
     nodeVolumeDomain:'win32-volume-dword',owners,stagedPayloadsVerified:true,nativeEffects:false};
 }
