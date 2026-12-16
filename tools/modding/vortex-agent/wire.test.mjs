@@ -166,10 +166,16 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints', 'read_tracked_nexus_install_readiness',
       'read_private_collection_install_specs',
-      'rebind_private_collection_ordering',
+      'rebind_private_collection_ordering','read_reviewed_after_rule','add_reviewed_after_rule',
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    const reviewAfter = list.tools.find(tool => tool.name === 'read_reviewed_after_rule');
+    const addAfter = list.tools.find(tool => tool.name === 'add_reviewed_after_rule');
+    assert.equal(reviewAfter.annotations.readOnlyHint, true);
+    assert.equal(addAfter.annotations.destructiveHint, true);
+    for (const key of ['installRequestId','ruleOwnerId','priorId','targetId','conflictPath','requestId','reviewSHA256'])
+      assert(addAfter.inputSchema.required.includes(key));
     const originalTool = list.tools.find(tool => tool.name === 'read_tracked_nexus_original');
     const readiness = list.tools.find(tool => tool.name === 'read_tracked_nexus_install_readiness');
     assert.equal(readiness.annotations.readOnlyHint, true);

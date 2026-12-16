@@ -22,6 +22,7 @@ const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
 const {readCollectionReleaseState} = require('./collection-release-state.cjs');
 const {readNativeInstallSpecs} = require('./native-install-specs.cjs');
+const {reviewedAfterRule} = require('./reviewed-after.cjs');
 const {rebindPrivateCollectionOrdering} = require('./private-order-rebind.cjs');
 const { proveTrackedDownloads } = require('./collection-wizard-tracked.cjs');
 const { createCollectionDialogController } = require('./collection-dialog-controller.cjs');
@@ -108,6 +109,8 @@ function register(server, api, options = {}) {
   const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, privateDialog, updatePrompt,
     setDeploymentAutomation:(args,effect,verify)=>setDeploymentAutomation(api,actions,selectors,util,args,
       createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
+    reviewedAfterRule:(args,original,effect,verify)=>reviewedAfterRule(api,actions,selectors,util,args,original,
+      createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
     rebindPrivateCollectionOrdering:(args,effect,verify)=>rebindPrivateCollectionOrdering(api,actions,selectors,util,args,
       createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
     cloneActiveProfile: (args,effect,verify) => cloneActiveCyberpunkProfile(api,actions,selectors,util,args,
@@ -184,7 +187,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const statusFields = { protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'retire_download']),
+    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'add_reviewed_after_rule', 'retire_download']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
@@ -215,6 +218,7 @@ function register(server, api, options = {}) {
     protectedStatePreserved: z.literal(true).optional(),
     pauseCountBefore: z.number().int().nonnegative().optional(), pauseCountAfter: z.number().int().positive().optional(),
     manifestSHA256: pins.sha256.optional(), count: z.number().int().nonnegative().optional(),
+    reviewSHA256:pins.sha256.optional(),addedCount:z.literal(1).optional(),
     ruleOwnerId:z.string().min(1).max(512).optional(), replacedCount:z.literal(2).optional(),
     previousRulesSHA256:pins.sha256.optional(), rulesSHA256:pins.sha256.optional(),
     hasUnsolvedConflicts: z.boolean().optional(), recalculationVerified: z.literal(true).optional(),
@@ -354,6 +358,13 @@ function register(server, api, options = {}) {
   add('set_deployment_automation',{...write,gameId:z.literal('cyberpunk2077'),expectedEnabled:z.boolean(),enabled:z.boolean()},
     operations.set_deployment_automation,true,
     'Change only the stock global auto-apply flag from the expected value. Enabling refuses pending deployment.');
+  const afterId = z.string().min(1).max(512);
+  const afterTarget = {gameId:z.literal('cyberpunk2077'), installRequestId:write.requestId,
+    priorId:afterId,ruleOwnerId:afterId,targetId:afterId,conflictPath:afterId};
+  add('read_reviewed_after_rule',{...contextPins,...afterTarget},operations.read_reviewed_after_rule,false,
+    'Review a single inherited after rule for a disabled own ZIP on Vortex 2.12.0. Requires auto deploy off. May query native metadata.');
+  add('add_reviewed_after_rule',{...write,...afterTarget,reviewSHA256:pins.sha256},operations.add_reviewed_after_rule,true,
+    'Apply one reviewed after rule to a disabled own ZIP. Use a fresh review digest. Never enables, disables or deploys.');
   add('rebind_private_collection_ordering',{...write,gameId:z.literal('cyberpunk2077'),
     modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), downloadId:z.string().min(1).max(512),
     trackedReviewSHA256:pins.sha256,ruleOwnerId:z.string().min(1).max(512),

@@ -10,6 +10,7 @@ Command paths below are relative to this directory.
 | Public Nexus metadata | [CLI wrapper](nexus-cli/README.md) `nexus-cli/nexusmods.ps1` | Check status, errors and pagination. Partial JSON results may exit 0. |
 | Running Vortex inspection | `inspect_session` or `node vortex-agent/session.mjs inspect` | Curated authenticated reads without a restart. |
 | Reviewed private collection | [Workflow CLI](../../docs/COLLECTION-RELEASES.md#register-and-resume-by-workflow-id) `vortex-agent/collection-workflow.mjs` | Compare plans with `--changes`, inspect interruptions with `--status` and append `--report` for timing. Only apply an authorized plan. |
+| Inherit a local ZIP ordering rule | [Review and apply one after rule](../../docs/STOCK-LOCAL-INSTALL.md#inherit-one-ordering-rule) | Stock 2.12.0 only. Requires the prior winner still deployed and an installed, disabled replacement. No activation or deployment. |
 | Live plan checks | `preflight_mod_plan` | Checks context, request IDs and interlocks without creating a journal or reserving IDs. |
 | [Reviewed plans](../../docs/NO-RESTART-WORKFLOW.md) | `run_mod_plan` or `node vortex-agent/session.mjs plan FILE` | Validates offline by default. For authorized execution set `apply` to `true` or append `--apply`. Keep stable request IDs and verify receipts. |
 | Interrupted plan | `inspect_mod_plan` or `node vortex-agent/session.mjs plan-status FULL_PLAN_ID` | Use the original full plan ID. Existing journals provide historical evidence only. Never replay or resume them. |

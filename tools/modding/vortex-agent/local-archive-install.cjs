@@ -356,4 +356,4 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     else active.uncertain = true;
   }
 }
-module.exports = { installLocalArchive, packageProof, noNexus };
+module.exports = { installLocalArchive, packageProof, noNexus, verifyStagedPayload };

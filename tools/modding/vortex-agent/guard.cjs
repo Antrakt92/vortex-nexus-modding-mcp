@@ -554,7 +554,16 @@ function createOperations(api, actions, selectors, options = {}) {
       return {gameId:args.gameId,...result};
     });
   };
-  return {
+  async function afterRule(args,effect,verify) {
+    check(args);
+    insist(typeof options.reviewedAfterRule === 'function','REVIEWED_AFTER_UNAVAILABLE');
+    const original = await operations.reconcile_operation({requestId:args.installRequestId});
+    check(args);
+    return options.reviewedAfterRule(args,original,effect,verify);
+  }
+  const operations = {
+    read_reviewed_after_rule: args => afterRule(args),
+    add_reviewed_after_rule: args => mutate('add_reviewed_after_rule',args,(effect,verify)=>afterRule(args,effect,verify)),
     read_native_dialog: args => dialogs().read_native_dialog(args),
     respond_native_dialog: args => dialogs().respond_native_dialog(args),
     read_native_dialog_operation: args => dialogs().read_native_dialog_operation(args),
@@ -969,5 +978,6 @@ function createOperations(api, actions, selectors, options = {}) {
         instruction: 'Read-only reconciliation. An unresolved effect is never auto-cleared; primary must reconcile Vortex UI/log and disk evidence, stop Vortex, then explicitly archive the exact interlock with its receipts.' };
     },
   };
+  return operations;
 }
 module.exports = { PROTOCOL, RECEIPTS, safe, processNames, stopped, stoppedAsync, context, assertContext, exclusive, createOperations, insist, normalized, identity, durable, commitCompletion };

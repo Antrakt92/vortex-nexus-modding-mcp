@@ -3,7 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
-const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'retire_download']);
+const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'add_reviewed_after_rule', 'retire_download']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value);
 const dialogIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
@@ -64,6 +64,9 @@ function validParameters(a, operation) {
     ? ['gameId', 'profileId', 'requestId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds', 'modId', 'downloadId', 'trackedReviewSHA256', 'manifestSHA256']
     : operation === 'set_deployment_automation'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','expectedEnabled','enabled']
+    : operation === 'add_reviewed_after_rule'
+    ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds',
+      'installRequestId','priorId','ruleOwnerId','targetId','conflictPath','reviewSHA256']
     : operation === 'rebind_private_collection_ordering'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','modId','downloadId',
       'trackedReviewSHA256','ruleOwnerId','expectedRulesSHA256','manifestSHA256','edgeIndexes','oldTargetIds']
@@ -99,6 +102,13 @@ function validParameters(a, operation) {
     && /^[a-f0-9]{64}$/.test(a.manifestSHA256))) return false;
   if (operation === 'set_deployment_automation' && !(a.gameId === 'cyberpunk2077' && typeof a.enabled === 'boolean'
     && typeof a.expectedEnabled === 'boolean' && a.enabled !== a.expectedEnabled)) return false;
+  if (operation === 'add_reviewed_after_rule') {
+    const ids = [a.priorId,a.ruleOwnerId,a.targetId];
+    return a.gameId==='cyberpunk2077' && ids.every(orderId) && new Set(ids).size===3
+      && requestId(a.installRequestId) && a.installRequestId.toLowerCase()!==a.requestId.toLowerCase()
+      && digest(a.reviewSHA256) && dialogIdentity(a.conflictPath)
+      && !/[\\:]/.test(a.conflictPath) && a.conflictPath.split('/').every(part=>part && part!=='.' && part!=='..');
+  }
   if (operation === 'rebind_private_collection_ordering' && !(a.gameId==='cyberpunk2077'
     && typeof a.modId==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId) && validDownloadId(a.downloadId)
     && digest(a.trackedReviewSHA256) && validRebindParameters(a))) return false;
@@ -200,6 +210,10 @@ function validCompletion(value, attempt) {
   if (value.operation === 'set_deployment_automation') return keys(value,[...fields,'enabled','previousEnabled','globalSetting','deploymentManifestPreserved'])
     && value.enabled === a.enabled && value.previousEnabled === a.expectedEnabled
     && value.globalSetting === true && value.deploymentManifestPreserved === true;
+  if (value.operation === 'add_reviewed_after_rule') return keys(value,[...fields,'ruleOwnerId','reviewSHA256',
+    'rulesSHA256','manifestSHA256','profilesPreserved','enabled','addedCount'])
+    && value.ruleOwnerId===a.ruleOwnerId && value.reviewSHA256===a.reviewSHA256 && value.addedCount===1
+    && digest(value.rulesSHA256) && digest(value.manifestSHA256) && value.profilesPreserved===true && value.enabled===false;
   if (value.operation === 'rebind_private_collection_ordering') return keys(value,[...fields,'ruleOwnerId','replacedCount',
     'previousRulesSHA256','rulesSHA256','manifestSHA256','profilesPreserved'])
     && value.ruleOwnerId===a.ruleOwnerId && value.replacedCount===2 && value.previousRulesSHA256===a.expectedRulesSHA256

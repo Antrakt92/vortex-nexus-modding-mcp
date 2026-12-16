@@ -811,3 +811,154 @@ for (const [entry, why] of [
   await assert.rejects(installLocalArchive(f.api, f.args, f.services), why);
   assert.deepEqual(f.calls, []);
 });
+
+async function localAfterFixture(t, { failAfterDispatch = false } = {}) {
+  const { reviewedAfterRule } = await import('./reviewed-after.cjs');
+  const f = guardedFixture(t);
+  const { api, state, args, dir } = f;
+  const { gamePath, stagingPath, downloadPath, filesystemIds } = args;
+  const mods = state.persistent.mods[G];
+  const rule = { type: 'after', reference: { id: 'target', idHint: 'target', archiveId: 'target-archive' } };
+  mods.target = { id: 'target', state: 'installed', installationPath: 'target', archiveId: 'target-archive' };
+  Object.assign(mods.previous, { archiveId: 'older', rules: [structuredClone(rule)] });
+  state.persistent.profiles[P].modState.target = { enabled: true };
+  for (const id of ['previous', 'target']) {
+    const file = path.join(stagingPath, id, payloadPath);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, id);
+  }
+  const gameFile = path.join(gamePath, payloadPath);
+  fs.mkdirSync(path.dirname(gameFile), { recursive: true });
+  fs.linkSync(path.join(stagingPath, 'previous', payloadPath), gameFile);
+  const manifest = path.join(gamePath, 'vortex.deployment.json');
+  fs.writeFileSync(manifest, JSON.stringify({ gameId: G, targetPath: gamePath, stagingPath,
+    deploymentMethod: 'hardlink_activator', files: [{ relPath: payloadPath, source: 'previous' }] }));
+  await f.operations.install_local_archive(args);
+  Object.assign(state.settings, { automation: { deploy: false }, profiles: { nextProfileId: P } });
+  Object.assign(state.session, { base: { activity: {}, toolsRunning: {} }, collections: {}, notifications: { dialogs: [] } });
+  state.persistent.deployment = { needToDeploy: { [G]: false } };
+  const actions = { addModRule: (gameId, modId, rule) => ({ type: 'ADD_MOD_RULE', payload: { gameId, modId, rule } }) };
+  const selectors = { activeGameId: () => G, activeProfileId: s => s.session.activeProfileId,
+    installPathForGame: () => stagingPath, downloadPathForGame: () => downloadPath };
+  const util = { getVortexPath: () => gamePath, testModReference: (mod, ref) => mod.id === ref.id };
+  const admit = async () => ({ hostVersion: '2.12.0', sourceAdmitted: true });
+  admit.revalidate = () => {};
+  const dispatched = [];
+  api.store = { dispatch(action) {
+    dispatched.push(action);
+    const { persistent } = state;
+    const updated = { ...persistent.mods[G][ID], rules: [action.payload.rule] };
+    state.persistent = { ...persistent, mods: { ...persistent.mods, [G]: { ...persistent.mods[G], [ID]: updated } },
+      deployment: { needToDeploy: { [G]: true } } };
+    if (failAfterDispatch) throw Error('SYNTHETIC_REPLY_LOST');
+  } };
+  const ops = guard.createOperations(api, actions, selectors, {
+    receipts: dir, stopped: () => {},
+    reviewedAfterRule: (input, original, effect, beforeCompletion) =>
+      reviewedAfterRule(api, actions, selectors, util, input, original, admit, effect, beforeCompletion),
+  });
+  const readArgs = { gameId: G, profileId: P, gamePath, stagingPath, downloadPath, filesystemIds,
+    installRequestId: args.requestId, priorId: 'previous', ruleOwnerId: ID, targetId: 'target', conflictPath: payloadPath };
+  const review = guard.safe(await ops.read_reviewed_after_rule(readArgs), api, 'read_reviewed_after_rule');
+  assert.match(review.reviewSHA256, /^[a-f0-9]{64}$/);
+  assert.equal(dispatched.length, 0);
+  const requestId = 'local_after_test_001';
+  const write = (extra = {}) => ops.add_reviewed_after_rule({ ...readArgs, requestId, reviewSHA256: review.reviewSHA256, ...extra });
+  return { ...f, ops, dispatched, rule, requestId, write, manifest, gameFile, readArgs };
+}
+
+test('local ZIP receipt authorizes only one after rule on the disabled replacement', async t => {
+  const f = await localAfterFixture(t);
+  const expected = structuredClone(f.state.persistent);
+  expected.mods[G][ID].rules = [f.rule];
+  expected.deployment.needToDeploy[G] = true;
+  const before = fs.readFileSync(f.manifest);
+  const done = guard.safe(await f.write(), f.api, 'add_reviewed_after_rule');
+  assert.equal(done.operationCompleted, true);
+  assert.equal(done.addedCount, 1);
+  assert.equal(done.enabled, false);
+  assert.deepEqual(f.dispatched, [{ type: 'ADD_MOD_RULE', payload: { gameId: G, modId: ID, rule: f.rule } }]);
+  assert.deepEqual(f.state.persistent, expected);
+  assert.deepEqual(fs.readFileSync(f.manifest), before);
+  assert.equal(fs.readFileSync(f.gameFile, 'utf8'), 'previous');
+  await assert.rejects(f.write(), error => error.code === 'EEXIST');
+  const replay = await f.ops.reconcile_operation({ requestId: f.requestId });
+  assert.equal(replay.terminalOperationVerified, true);
+  await assert.rejects(f.write({ requestId: 'local_after_another_001' }));
+  assert.equal(f.dispatched.length, 1);
+});
+
+for (const [label, change] of [
+  ['wrong review', () => ({ reviewSHA256: '0'.repeat(64) })],
+  ['alias of owner stage', f => { f.state.persistent.mods[G].alias = { installationPath: ID.toUpperCase() }; }],
+  ['another record for ZIP', f => { f.state.persistent.mods[G].alias = { archiveId: 'newdownload' }; }],
+  ['missing install receipt', () => ({ installRequestId: 'no_such_install_001' })],
+  ['newly pending deployment', f => { f.state.persistent.deployment.needToDeploy[G] = true; }],
+  ['auto deploy enabled', f => { f.state.settings.automation.deploy = true; }],
+  ['manifest bytes changed', f => { fs.appendFileSync(f.manifest, ' '); }],
+  ['postimage changed', f => { fs.appendFileSync(path.join(f.args.stagingPath, ID, payloadPath), '!'); }],
+  ['target record changed', f => { f.state.persistent.mods[G].target.customName = 'new name'; }],
+  ['prior rule removed', f => { f.state.persistent.mods[G].previous.rules = []; }],
+  ['another profile enables new owner', f => { f.state.persistent.profiles.other.modState[ID] = { enabled: true }; }],
+  ['imported ZIP changed', f => { fs.appendFileSync(path.join(f.args.downloadPath, ID + '.zip'), '!'); }],
+  ['active profile changed', f => { f.state.session.activeProfileId = 'other'; }],
+]) {
+  test('local after refuses before dispatch on ' + label, async t => {
+    const f = await localAfterFixture(t);
+    await assert.rejects(f.write(change(f)));
+    assert.equal(f.dispatched.length, 0);
+    assert.equal(fs.existsSync(path.join(f.dir, 'unresolved.json')), false);
+  });
+}
+
+test('local after loses a native reply and reconciles without replay', async t => {
+  const f = await localAfterFixture(t, { failAfterDispatch: true });
+  await assert.rejects(f.write());
+  const result = await f.ops.reconcile_operation({ requestId: f.requestId });
+  assert.equal(result.terminalOperationVerified, false);
+  assert.equal(result.interlock.requestId, f.requestId);
+  await assert.rejects(f.write({ requestId: 'local_after_test_002' }), /UNRESOLVED_OPERATION_INTERLOCK/);
+  assert.equal(f.dispatched.length, 1);
+});
+
+test('local after sees an indirect cycle in native lookup rules before checking a stale review', async t => {
+  const f = await localAfterFixture(t);
+  const md5 = 'b'.repeat(32);
+  f.state.persistent.mods[G].middle = { id: 'middle', state: 'installed', installationPath: 'middle',
+    attributes: { fileMD5: md5 } };
+  f.state.persistent.profiles[P].modState.middle = { enabled: true };
+  f.api.lookupModMeta = async ({ fileMD5 }) => fileMD5 === md5 ? [{ value: { rules: [
+    { type: 'after', reference: { id: ID } }, { type: 'before', reference: { id: 'target' } },
+  ] } }] : [];
+  await assert.rejects(f.write(), /REVIEWED_AFTER_CYCLE/);
+  assert.equal(f.dispatched.length, 0);
+  assert.equal(fs.existsSync(path.join(f.dir, 'unresolved.json')), false);
+});
+
+test('after review never requests a native file hash, which would update the download', async t => {
+  const f = await localAfterFixture(t);
+  f.state.persistent.mods[G].target.attributes = {fileName:'target.zip'};
+  let calls = 0;
+  f.api.lookupModMeta = async () => { calls++; return []; };
+  await assert.rejects(f.ops.read_reviewed_after_rule(f.readArgs), /METADATA_HASH_REQUIRED/);
+  assert.equal(calls,0);
+  assert.equal(f.dispatched.length,0);
+});
+
+test('after review bounds stuck metadata and a late response cannot write', {timeout:5000}, async t => {
+  const f = await localAfterFixture(t);
+  f.state.persistent.mods[G].target.attributes = {fileMD5:'a'.repeat(32)};
+  let release, signal;
+  const observed = new Promise(resolve=>{ release=resolve; });
+  const started = new Promise(resolve=>{ signal=resolve; });
+  f.api.lookupModMeta = () => { signal(); return observed; };
+  t.mock.timers.enable({apis:['setTimeout']});
+  const rejected = assert.rejects(f.write(),/REVIEWED_AFTER_DEADLINE/);
+  await started;
+  t.mock.timers.tick(30000);
+  await rejected;
+  release([]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.dispatched.length,0);
+  assert.equal(fs.existsSync(path.join(f.dir,'unresolved.json')),false);
+});

@@ -11,6 +11,48 @@ The stock event/callback approach was investigated from
 [Doodlebot](https://github.com/doodlum/vortex-doodlebot/tree/3b78fdfba1d1d07858908fffea53b32d46033df1).
 Its automatic dialog and FOMOD responders are not included.
 
+## Inherit one ordering rule
+
+On an admitted stock Vortex 2.12.0, use this optional step **after** a successful
+`install_local_archive` and **before** switching owners. Check the running tool
+list for both commands. The source change alone does not update a loaded client.
+Use an exclusive maintenance window with the game closed, automatic deployment
+off, no active transfer, session, dialog or tool, and the previous winner still
+enabled and deployed. Keep the replacement disabled.
+
+1. Pass the six context fields from the installation (game and profile IDs,
+   three paths and `filesystemIds`, excluding its request ID) to
+   `read_reviewed_after_rule`. Supply `installRequestId` from the completed
+   installation, `priorId` for the previous winner, `ruleOwnerId` for the new
+   own ZIP, `targetId` for the other enabled provider and `conflictPath` as a
+   game-relative path with forward slashes.
+2. Check the returned manifest, file and rule hashes against the intended change.
+   The new rule applies to the whole mod. The file is evidence of overlap and
+   does not limit ordering to that file. Review other collisions first.
+3. For an authorized change, call `add_reviewed_after_rule` with the same inputs,
+   the returned `reviewSHA256` and one new stable `requestId`. The adapter
+   repeats the checks and dispatches a single stock `ADD_MOD_RULE`. Only
+   the replacement's rules can change. Vortex may mark deployment pending.
+4. After a lost reply or duplicate ID, call `reconcile_operation` with the
+   original write ID. Never resend under another ID to bypass uncertainty.
+   Check the enabled flags and the replacement's single rule with
+   `list_mod_rules`. Activation, deployment, conflict refresh and independent
+   disk verification remain separate steps under their own authorization.
+
+This route requires an exact non-ignored prior after reference, an empty new
+rule list, default deployment types, no file overrides on these three records,
+a unique staging folder per owner and the prior manifest winner hardlinked to
+the game. The original managed ZIP must still match its installation receipt
+and the entire new staging tree. Shared replacement profiles are refused.
+
+The graph checks persisted rules including disabled owners and native metadata
+for enabled mods plus the replacement. Native metadata lookup may use cache or
+network. A filename without MD5 stops review before Vortex can emit a download
+hash update. A reverse path, ambiguous match, changed review, stale receipt or
+unknown context stops the operation. This proves the proposed edge for the
+observed state only. Recheck conflicts before using a different profile or set
+of enabled mods.
+
 ## Before installation
 
 1. Read `health` and retain the active game/profile, three canonical paths and

@@ -323,7 +323,7 @@ async function cancelPendingReadiness(tool) {
     assert.equal(observed,undefined);
   } finally {release.resolve(reply({ready:true})); await pending;}
 }
-for (const tool of ['read_download_retirement_readiness', 'read_tracked_nexus_install_readiness']) {
+for (const tool of ['read_download_retirement_readiness', 'read_tracked_nexus_install_readiness', 'read_reviewed_after_rule']) {
   test('cancelling ' + tool + ' settles while the read transport is still pending', {timeout: 2000},
     () => cancelPendingReadiness(tool));
 }
