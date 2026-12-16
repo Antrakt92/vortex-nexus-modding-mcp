@@ -300,6 +300,17 @@ test('preflight overlaps at most two lifecycle reads and preserves order, partia
   };
   await run(false);
   await assert.rejects(run(true), /COLLECTION_WORKFLOW_CONTEXT_DIFFERS/);
+  let dispatched=0,drained=false;
+  await assert.rejects(preflightCollectionWorkflow({workflowId,workspace:f.workspace,call:async(name,args)=>{
+    if(name==='health')return f.health;
+    if(name==='list_downloads')return [];
+    if(++dispatched===1)throw new DOMException('cancelled','AbortError');
+    await new Promise(resolve=>setImmediate(resolve));
+    drained=true;
+    return {...f.context,effectsAllowed:false,mods:args.modIds.map(id=>({id,profiles:[],incomingRequires:[]}))};
+  }}), {name:'AbortError'});
+  assert.equal(dispatched,2);
+  assert.equal(drained,true);
 });
 
 test('pending start observes disabled to enabled transitions before the five second ticket expires', async t => {
@@ -526,4 +537,82 @@ test('preflight joins the second page and rejects partial legacy catalogs and ca
   assert.equal((await check('stable')).files[0].candidates[0].downloadId,'archive500');
   await assert.rejects(check('drift'),/CONTEXT_DIFFERS/);
   await assert.rejects(check('legacy'),/INVENTORY_LIMIT_REACHED/);
+});
+
+test('patched preflight uses two read slots, drains errors and retains requested order',async t=>{
+  const f=fixture(t);
+  const dir=path.join(f.workspace,'local-state','vortex-agent-build','collection-review');
+  const template=JSON.parse(fs.readFileSync(path.join(dir,f.plan.root.trackedReviewSHA256+'.json')));
+  const required=Array.from({length:245},(_,i)=>({tag:'m'+String(i).padStart(3,'0'),modId:i+1,fileId:i+2,
+    originalSHA256:sha('member'+i),archiveBytes:100}));
+  const patches=required.slice(0,95).map(({tag,modId,fileId})=>({tag,modId,fileId,
+    assetPath:'patches/'+tag+'.diff',assetSHA256:sha(tag),targetSHA256:sha(tag+'-target')}));
+  const data=JSON.stringify({...template,required,patches,stagedRootFiles:{...template.stagedRootFiles,
+    ...Object.fromEntries(patches.map(p=>[p.assetPath,p.assetSHA256]))}});
+  const trackedReviewSHA256=sha(data);
+  fs.writeFileSync(path.join(dir,trackedReviewSHA256+'.json'),data);
+  const dialogApprovals=required.slice(0,120).map(({tag,modId,fileId})=>({...f.approval,memberKey:'requires_'+tag,
+    nexusModId:modId,nexusFileId:fileId,downloadId:'d'+tag,oldModId:'old'+tag}));
+  const {workflowId}=await f.registration({...f.plan,dialogApprovals,root:{...f.plan.root,trackedReviewSHA256}});
+  const bench=process.env.VORTEX_WORKFLOW_TIMING==='1';
+  async function run(fail) {
+    let pending=0,peak=0,overlap=false,early=false,health=0,inventory=false,first=false;
+    const calls=[];
+    const call=async(name,args)=>{
+      if(name==='health'){ assert.equal(pending,0); health++; return f.health; }
+      peak=Math.max(peak,++pending);
+      calls.push(name);
+      const wait=async ms=>bench?new Promise(r=>setTimeout(r,ms)):new Promise(r=>setImmediate(r));
+      try {
+        if(name==='list_downloads'){
+          inventory=true;
+          await wait(12);
+          inventory=false;
+          if(fail===name) throw Error('INVENTORY_ERROR');
+          return [];
+        }
+        if(name==='read_collection_release_state'){
+          overlap=inventory;
+          await wait(12);
+          if(fail===name) throw Error('STATE_ERROR');
+          return {gameId:f.context.gameId,profileId:f.context.profileId,nativeEffects:false,raw:{mods:[]}};
+        }
+        assert.equal(name,'read_mod_lifecycle');
+        if(args.modIds[0]==='oldm000'){
+          first=true;
+          for(let i=0;i<5;i++) await wait(6);
+          first=false;
+        }else{
+          if(args.modIds[0]==='oldm040') early=first;
+          await wait(5);
+        }
+        return {...f.context,effectsAllowed:false,mods:args.modIds.slice().reverse().map(id=>({id,profiles:[],incomingRequires:[]}))};
+      } finally {pending--;}
+    };
+    const start=performance.now();
+    const result=preflightCollectionWorkflow({workflowId,workspace:f.workspace,call});
+    if(fail) await assert.rejects(result, fail==='list_downloads'?/INVENTORY_ERROR/:/STATE_ERROR/);
+    else {
+      const row=await result;
+      assert.deepEqual(row.lifecycle.map(m=>m.modId),dialogApprovals.map(d=>d.oldModId));
+      assert.ok(row.lifecycle.every(m=>m.status==='observed'));
+      assert.equal(row.files.length,245);
+    }
+    assert.equal(pending,0);
+    assert.equal(health,fail?1:2);
+    return {ms:performance.now()-start,peak,overlap,early,calls};
+  }
+  if(bench) {
+    const times=[];
+    for(let i=0;i<12;i++){const {ms}=await run(); if(i>=2)times.push(ms);}
+    t.diagnostic(JSON.stringify({medianMs:(times.sort((a,b)=>a-b)[4]+times[5])/2,times}));
+  }
+  const row=await run();
+  assert.equal(row.peak,2);
+  assert.equal(row.overlap,true);
+  assert.equal(row.early,true);
+  for(const name of ['list_downloads','read_collection_release_state']){
+    const failed=await run(name);
+    assert.deepEqual(failed.calls,['list_downloads','read_collection_release_state']);
+  }
 });

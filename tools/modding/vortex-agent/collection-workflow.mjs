@@ -166,28 +166,42 @@ function scopeFrom(state) {
 
 async function observeLifecycle(call,context,oldIds) {
   const lifecycle = [];
+  let cancellation;
   async function observeOwners(modIds) {
     try {
       const observed = await call('read_mod_lifecycle',{gameId:context.gameId,modIds});
       need(observed?.gameId === context.gameId && observed.profileId === context.profileId
         && observed.effectsAllowed === false && Array.isArray(observed.mods)
-        && observed.mods.length === modIds.length && new Set(observed.mods.map(row => row.id)).size === modIds.length
-        && observed.mods.every(row => modIds.includes(row.id) && Array.isArray(row.incomingRequires)
-          && Array.isArray(row.profiles)), 'COLLECTION_WORKFLOW_LIFECYCLE_INVALID');
-      return observed.mods.map(row => ({modId:row.id,status:'observed',
-        incomingRequires:row.incomingRequires,profiles:row.profiles}));
+        && observed.mods.length === modIds.length, 'COLLECTION_WORKFLOW_LIFECYCLE_INVALID');
+      const byId = new Map(observed.mods.map(row => [row.id,row]));
+      return modIds.map(modId => {
+        const row = byId.get(modId);
+        need(row && Array.isArray(row.incomingRequires) && Array.isArray(row.profiles),
+          'COLLECTION_WORKFLOW_LIFECYCLE_INVALID');
+        return {modId,status:'observed',incomingRequires:row.incomingRequires,profiles:row.profiles};
+      });
     } catch (error) {
+      if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
+        cancellation ??= error;
+        return [];
+      }
       const code = /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '') ? error.message : 'LIFECYCLE_UNAVAILABLE';
       return modIds.map(modId => ({modId,status:'unavailable',code}));
     }
   }
-  // Overlap transport only for independent observations, never a native mutation.
-  // Wait for each pair (including failures) before the next pair and final health check.
-  for (let offset = 0; offset < oldIds.length; offset += 40) {
-    const reads = [observeOwners(oldIds.slice(offset, offset + 20))];
-    if (offset + 20 < oldIds.length) reads.push(observeOwners(oldIds.slice(offset + 20, offset + 40)));
-    for (const rows of await Promise.all(reads)) lifecycle.push(...rows);
+  // Keep two independent read slots busy, but report rows in plan order.
+  // Ordinary errors are diagnostic rows. On cancellation drain the other read.
+  let cursor=0;
+  async function reader() {
+    while(!cancellation && cursor<oldIds.length) {
+      const offset=cursor;
+      cursor+=20;
+      const rows=await observeOwners(oldIds.slice(offset,offset+20));
+      for(const [i,row] of rows.entries()) lifecycle[offset+i]=row;
+    }
   }
+  await Promise.all([reader(),reader()]);
+  if (cancellation) throw cancellation;
   return lifecycle;
 }
 
@@ -196,8 +210,15 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
   const {context,paged} = await readContextWithCapabilities(workflow,call);
   const review = workflowReview(workspace,plan);
   const inventoryLimit = paged ? 10000 : 500;
-  const inventory = paged ? await readInventoryPages(call,context.gameId,'list_downloads')
-    : await call('list_downloads',{gameId:context.gameId,limit:500});
+  // A read of installed patch owners is independent of the download pages.
+  // Drain both on rejection before returning control to the caller.
+  const downloads = async () => paged ? readInventoryPages(call,context.gameId,'list_downloads')
+    : call('list_downloads',{gameId:context.gameId,limit:500});
+  const patchState = async () => review.patches.length
+    ? call('read_collection_release_state',{gameId:context.gameId,profileId:context.profileId}) : null;
+  const [inventoryRead,patchRead] = await Promise.allSettled([downloads(),patchState()]);
+  if (inventoryRead.status==='rejected') throw inventoryRead.reason;
+  const inventory=inventoryRead.value;
   need(paged || inventory?.length !== 500,'INVENTORY_LIMIT_REACHED');
   need(Array.isArray(inventory) && inventory.length <= inventoryLimit && new Set(inventory.map(row => row?.id)).size === inventory.length,
     'COLLECTION_WORKFLOW_DOWNLOADS_INVALID');
@@ -210,18 +231,19 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
     if (!index.has(pair)) index.set(pair,[]);
     index.get(pair).push({downloadId:row.id,state:row.state});
   }
+  const approved=new Set(plan.downloadApprovals);
   const files = review.required.map(row => {
     need(id(row.tag) && positive(row.modId) && positive(row.fileId),'COLLECTION_WORKFLOW_REVIEW_MEMBER_INVALID');
     const candidates = index.get(`${row.modId}:${row.fileId}`) ?? [];
-    return {tag:row.tag,nexusModId:row.modId,nexusFileId:row.fileId,downloadApproved:plan.downloadApprovals?.includes(row.tag) === true,
+    return {tag:row.tag,nexusModId:row.modId,nexusFileId:row.fileId,downloadApproved:approved.has(row.tag),
       observation:candidates.length > 1 ? 'ambiguous' : candidates.length === 0 ? 'not_observed' : candidates[0].state,
       candidates};
   });
   const oldIds = [...new Set(plan.dialogApprovals.map(row => row.oldModId))];
-  const lifecycle = await observeLifecycle(call,context,oldIds);
+  if (patchRead.status==='rejected') throw patchRead.reason;
   let patchedOwners = [];
   if (review.patches.length) {
-    const state = await call('read_collection_release_state',{gameId:context.gameId,profileId:context.profileId});
+    const state = patchRead.value;
     need(state?.gameId === context.gameId && state.profileId === context.profileId && state.nativeEffects === false
       && Array.isArray(state.raw?.mods),'COLLECTION_WORKFLOW_PATCH_OWNERS_UNAVAILABLE');
     const installed = new Map(), patched = new Map();
@@ -239,6 +261,7 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
     }
     patchedOwners = [...patched.values()];
   }
+  const lifecycle = await observeLifecycle(call,context,oldIds);
   const latest = await call('health');
   need(latest?.protocol === 'vortex-agent/1' && (latest.inventoryPageVersion === 1) === paged
     && same(canonical(scopeFrom(latest)),canonical(context)),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
@@ -589,8 +612,9 @@ async function inspectChanges({workflowId,previous,workspace,call}) {
   workflowReview(workspace,{root:{trackedReviewSHA256:previous}});
   workflowReview(workspace,workflow.plan);
   const observed = new Set(lifecycle.filter(row => row.status === 'observed').map(row => row.modId));
+  const covered=new Set(approvals.filter(row=>observed.has(row.oldModId)).map(row=>row.nexusModId));
   return {...compared,lifecycle,scope:'changed_approved_owners_only',approvedOwnerCount:new Set(approvals.map(row=>row.oldModId)).size,
-    unobservedProjects:[...projects].filter(id => !approvals.some(row => row.nexusModId === id && observed.has(row.oldModId))),
+    unobservedProjects:[...projects].filter(id => !covered.has(id)),
     unavailableOwners:lifecycle.filter(row => row.status !== 'observed').length};
 }
 

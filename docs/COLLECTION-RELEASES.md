@@ -94,6 +94,16 @@ node tools/modding/vortex-agent/collection-workflow.mjs --run WORKFLOW_ID
 node tools/modding/vortex-agent/collection-workflow.mjs --status WORKFLOW_ID
 ```
 
+Preflight uses two concurrent reads at most. When patches are present it
+reads installed owners while reading the download inventory. Each subsequent
+inventory page depends on the first generation digest. Lifecycle requests
+cover up to 20 owners each. As one finishes the next batch can start, and
+results retain the reviewed order. Check unavailable rows and the final
+context. This read-only comparison is not an atomic snapshot. For a synthetic
+timing run with 245 members and 95 patches, set `VORTEX_WORKFLOW_TIMING=1`
+for the collection-workflow test process. Compare production timings through
+`--preflight WORKFLOW_ID --report` in a separately authorized window.
+
 For an already reviewed and explicitly authorized full operation, register and
 advance with one command. It uses the same canonical workflow ID, journal,
 host checks, patch checks and deployment proof as the two-step route.
