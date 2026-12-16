@@ -55,6 +55,19 @@ absent on reopen. Queue completion alone cannot distinguish that rollback.
 The test records a change in immediate owner order even when hydration
 returns the original order. Native row order is not guaranteed by SQL.
 
+A second ordering case puts the disabled owner last in both observed orders.
+It uses the same pinned persistence queue with a separate NTFS fixture and
+requires Python for the [keeper rehearsal](OWNED-FILE-TRANSFER.md#disabled-owner-restore-rehearsal).
+It moves the original test tree aside, checks absence on reopen after removal,
+rejects an empty replacement directory and copies the fixture file from
+the rehearsed copy. After the injected database failure the file must
+still exist without its record. A separate fixture write recreates the
+record without copying the file again. Both subsequent hydrations must
+preserve order, payload and the new tree identity. Every database visit
+checks the keeper generation and the other mod's deployed hardlink,
+bytes and manifest. The comparisons are observations at checkpoints.
+They do not establish atomicity across the filesystem and database.
+
 These tests run without a renderer or IPC transport. Error reporting and
 query notifications use test callbacks. Context, settings, archive bytes
 and deployment manifest are fixture inputs. The pinned persistence middleware

@@ -376,7 +376,7 @@
     },
     {
       "path": "docs/NATIVE-LEVEL-PIVOT-TRANSACTIONS.md",
-      "sha256_lf": "bcc678f1205ce4ed99f16770e1bccc1f27c9b401a20c9008506247568bac0e27"
+      "sha256_lf": "784d469fde85699e82a2610dd4b61f662ea6d2686925b6c4348b85eb61bdef58"
     },
     {
       "path": "docs/NATIVE-LIFECYCLE-GATES.md",
@@ -1656,7 +1656,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-level-pivot-transaction.test.mjs",
-      "sha256_lf": "7d815053639d3eff58956d7b176c8d7f0428201113c5dd78572e5f258cf07e71"
+      "sha256_lf": "dd62cee7fe01142a05b1ab7e1c2244d5c04900327d2d3f55b7116dfa33cb343f"
     },
     {
       "path": "tools/modding/vortex-agent/native-lifecycle-handler-patch.test.mjs",

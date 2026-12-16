@@ -358,15 +358,30 @@ async function persistencePipeline(registration = "") {
   return { ...pipeline, pins, errors };
 }
 
-test('2.12 persisted owner diff survives hydration and a failed restore is distinguishable from queue drain', {
+for (const last of [false, true]) test(last
+  ? '2.12 last owner recovers both NTFS payload and original order after persistence rollback and reopen'
+  : '2.12 persisted owner diff survives hydration and a failed restore is distinguishable from queue drain', {
   skip: skip || (!process.env.VORTEX_212_SOURCE_REPO && 'Set VORTEX_212_SOURCE_REPO'),
   timeout: 60000,
 }, async t => {
-  const { ownerFixture, ownerSnapshot } = await import('./owner-restore-fixture.mjs');
+  const { ownerFixture, ownerSnapshot, rehearsalFixture } = await import('./owner-restore-fixture.mjs');
+  const { prepareRemovalRehearsal } = await import('./owner-removal-review.mjs');
   const { reconstructPlainOwner, reviewRecordReopen } = await import('./owner-record-restore.mjs');
   const { Level, levelPin } = await stockLevel();
   const { ReduxPersistorIPC, SubPersistor, diff, errors, pins } = await persistencePipeline();
-  const { input, native, selection, fingerprints } = ownerFixture();
+  const { input, native, selection, fingerprints } = ownerFixture(true, (owner, state) => {
+    if (!last) return;
+    // Keep staging name Other, but use an ID that sorts before Original
+    // both in memory and on hydration. Preserve the active deployment.
+    const { mods, profiles } = state.persistent;
+    const earlier = { ...mods.cyberpunk2077.Other, id: 'Earlier', installationPath: 'Other' };
+    mods.cyberpunk2077 = { Earlier: earlier, [owner.id]: owner };
+    for (const profile of Object.values(profiles)) {
+      delete profile.modState.Other;
+      profile.modState.Earlier = { enabled: true };
+    }
+  });
+  const disk = last && rehearsalFixture(t, input);
   const { modId, before: { context: { gameId } } } = input;
   const before = native.persistent, absent = structuredClone(before);
   delete absent.mods[gameId][modId];
@@ -374,7 +389,39 @@ test('2.12 persisted owner diff survives hydration and a failed restore is disti
   restored.mods[gameId][modId] = reconstructPlainOwner(input, selection, fingerprints);
   const f = prepare(t), db = path.join(f.run, 'own-leveldb'), observations = [];
   const snapshots = [];
-  let immediate;
+  let immediate, physical;
+  function keeperGeneration() {
+    const folder = disk.proof.keeper.path;
+    const data = path.join(folder, 'data');
+    assert.deepEqual(fs.readdirSync(folder), ['data']);
+    assert.deepEqual(fs.readdirSync(data), ['file.reds']);
+    const pins = [folder, data, path.join(data, 'file.reds')].map((file, i) => {
+      const stat = fs.lstatSync(file, { bigint: true });
+      assert.ok(i === 2 ? stat.isFile() : stat.isDirectory());
+      if (i === 2) {
+        assert.equal(stat.nlink, 1n);
+        assert.equal(sha(fs.readFileSync(file)), disk.entry.sha256);
+      }
+      return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs].map(String);
+    });
+    return sha(JSON.stringify(pins));
+  }
+  function activeDeployment() {
+    const { gamePath, stagingPath } = input.before.context;
+    const files = [path.join(gamePath, 'other.reds'), path.join(stagingPath, 'Other', 'other.reds')];
+    const rows = files.map(file => {
+      const stat = fs.lstatSync(file, { bigint: true });
+      assert.ok(stat.isFile());
+      assert.equal(stat.nlink, 2n);
+      const digest = sha(fs.readFileSync(file));
+      assert.equal(digest, sha('other'));
+      return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, digest].map(String);
+    });
+    assert.deepEqual(rows[0], rows[1]);
+    const manifest = sha(fs.readFileSync(path.join(gamePath, 'vortex.deployment.json')));
+    assert.equal(manifest, input.before.deploymentManifestSHA256);
+    return sha(JSON.stringify([manifest, rows]));
+  }
   async function visit(expected, next, { inject = false, together = false } = {}) {
     await using(await f.open(db, observations.length === 0), async c => {
       const storage = new Level(c, 'fixture'), queue = new ReduxPersistorIPC();
@@ -389,7 +436,43 @@ test('2.12 persisted owner diff survives hydration and a failed restore is disti
       const sample = { stateSHA256: sha(JSON.stringify(state)), order };
       observations.push(sample);
       if (state.mods) snapshots.push(ownerSnapshot(input, { ...native, persistent: state }));
+      if (disk) {
+        sample.deploymentSHA256 = activeDeployment();
+        assert.equal(sample.deploymentSHA256, observations[0].deploymentSHA256);
+        sample.keeperSHA256 = keeperGeneration();
+        assert.equal(sample.keeperSHA256, observations[0].keeperSHA256);
+        if (physical?.rebuilt && expected === absent) {
+          // No native record exists yet. Check the orphan directly on disk.
+          const { captureDetachedOwnerTree } = await import('./capture-disk-baseline.mjs');
+          const { ownerKey } = await import('./owner-context.mjs');
+          const tree = captureDetachedOwnerTree(input.before.context, modId, disk.packet.deploymentManifestSHA256,
+            new Map([[ownerKey(disk.entry.relativePath), disk.entry]]));
+          sample.orphanTreeSHA256 = sha(JSON.stringify(tree));
+          assert.equal(sample.orphanTreeSHA256, physical.rebuilt);
+        } else if (physical?.rebuilt) {
+          const checked = prepareRemovalRehearsal({ ...input, before: snapshots.at(-1) }, disk.reviewed, [disk.entry]);
+          assert.equal(checked.payloadSHA256, disk.packet.payloadSHA256);
+          assert.equal(checked.treeSHA256, physical.rebuilt);
+          sample.restoredTreeSHA256 = checked.treeSHA256;
+        }
+      }
       if (!next) return;
+      if (disk && next === absent) {
+        const reopened = disk.recheck();
+        assert.equal(reopened.treeSHA256, disk.packet.treeSHA256);
+        assert.equal(reopened.receiptSHA256, sha(JSON.stringify(disk.proof)));
+        physical = { reopened, original: disk.packet.treeSHA256 };
+        fs.renameSync(path.join(input.before.context.stagingPath, modId), path.join(disk.root, 'retained-original'));
+      }
+      if (disk && expected === absent && inject) {
+        assert.equal(fs.existsSync(disk.file), false);
+        fs.mkdirSync(path.join(input.before.context.stagingPath, modId));
+        assert.throws(() => prepareRemovalRehearsal(input, disk.reviewed, [disk.entry]), /DISK_BASELINE_OWNER_ENTRIES/);
+        fs.mkdirSync(path.dirname(disk.file));
+        fs.copyFileSync(path.join(disk.proof.restored.path, disk.entry.relativePath), disk.file, fs.constants.COPYFILE_EXCL);
+        physical.rebuilt = prepareRemovalRehearsal(input, disk.reviewed, [disk.entry]).treeSHA256;
+        assert.notEqual(physical.rebuilt, physical.original);
+      }
       const { ops, updated } = diff(hydrated, JSON.stringify(next), gameId, modId, together);
       assert.deepEqual(structuredClone(updated), next);
       if (next === restored && !inject && !together) immediate = ownerSnapshot(input, { ...native, persistent: updated });
@@ -440,11 +523,19 @@ test('2.12 persisted owner diff survives hydration and a failed restore is disti
     assert.deepEqual(snapshots[1], snapshots[2]);
     const comparison = reviewRecordReopen({ input, selection, fingerprints, removed: snapshots[1],
       restored: immediate, reopened: snapshots[3] });
-    assert.equal(comparison.immediateOrderPreserved, false);
+    assert.equal(comparison.immediateOrderPreserved, last);
     assert.equal(comparison.reopenedOrderPreserved, true);
-    assert.equal(comparison.status, 'held');
+    assert.equal(comparison.status, last ? 'review_required' : 'held');
+    if (disk) {
+      assert.ok(physical.rebuilt);
+      assert.equal(observations[3].orphanTreeSHA256, physical.rebuilt);
+      assert.deepEqual(observations.slice(4).map(row => row.restoredTreeSHA256), [physical.rebuilt, physical.rebuilt]);
+      physical.payloadSHA256 = disk.packet.payloadSHA256;
+      physical.reviewSHA256 = disk.packet.reviewSHA256;
+      physical.nativeRestorationVerified = false;
+    }
     checkPins(f.pins);
-    write(path.join(f.run, 'RESULT.json'), { ...f.meta, status: 'passed', observations, pins, comparison,
+    write(path.join(f.run, 'RESULT.json'), { ...f.meta, status: 'passed', observations, pins, comparison, physical,
       stockCommit: sourceCommit, levelPersistSHA256: levelPin, rendererVerified: false, replayAllowed: false });
   } catch (e) {
     write(path.join(f.run, 'FAILED.json'), { ...f.meta, status: 'held', observations, replayAllowed: false });
