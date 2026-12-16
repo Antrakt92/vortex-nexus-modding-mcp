@@ -298,7 +298,7 @@ test('2.12 owner subtree roundtrip preserves siblings, flags and archive across 
 
 // Run the stock diff, hive adapter, queue, transaction and hydration in a
 // single JS realm. IPC transport and application shutdown are not started.
-async function persistencePipeline() {
+async function persistencePipeline(registration = "") {
   const { execFileSync } = await import('node:child_process');
   const { stripTypeScriptTypes } = await import('node:module');
   const { Script } = await import('node:vm');
@@ -325,7 +325,7 @@ async function persistencePipeline() {
   // Preserve structural sharing as the mod reducer does. Two independent
   // JSON parses would also mark unchanged array references as writes.
   const script = bodies.join('\n') + `
-    ;({ReduxPersistorIPC, SubPersistor, diff:(state, nextText, game, id, together)=>{
+    ;({ReduxPersistorIPC, SubPersistor, ${registration} diff:(state, nextText, game, id, together)=>{
       const next = JSON.parse(nextText), messages = [];
       const send = (hive, ops)=>messages.push({hive,ops});
       const middleware = createPersistDiffMiddleware(()=>({sendDiff:send,sendDiffSync:send}));
@@ -348,6 +348,7 @@ async function persistencePipeline() {
     }})
   `;
   const pipeline = new Script(stripTypeScriptTypes(script, { mode: 'transform' })).runInNewContext({
+    nodeTypes: (await import('node:util')).types,
     setTimeout: (_fn, ms) => { assert.equal(ms, 100); return 1; },
     clearTimeout: timer => assert.equal(timer, 1),
     getErrorMessageOrDefault: e => e.message,
@@ -447,6 +448,208 @@ test('2.12 persisted owner diff survives hydration and a failed restore is disti
       stockCommit: sourceCommit, levelPersistSHA256: levelPin, rendererVerified: false, replayAllowed: false });
   } catch (e) {
     write(path.join(f.run, 'FAILED.json'), { ...f.meta, status: 'held', observations, replayAllowed: false });
+    throw e;
+  }
+});
+
+// Execute only pinned source-map routines in the same realm as the persistence
+// middleware. No Electron, actual IPC, mailbox, custody or live database.
+function registrationSource(file) {
+  assert.ok(path.isAbsolute(file));
+  ordinary(file,true);
+  assert.equal(fs.statSync(file).size,281095002);
+  const bytes=fs.readFileSync(file);
+  const spec=JSON.parse(fs.readFileSync(path.join(directory,'native-patches/vortex-2.12.0/jinguji.json')));
+  assert.equal(sha(bytes),spec.candidateAsarSHA256);
+  const header=JSON.parse(bytes.subarray(16,16+bytes.readUInt32LE(12)));
+  const entry=header.files['renderer.js.map'];
+  const start=8+bytes.readUInt32LE(4)+Number(entry.offset);
+  const raw=bytes.subarray(start,start+entry.size);
+  assert.equal(sha(raw),spec.replacementSHA256['renderer.js.map']);
+  const map=JSON.parse(raw);
+  function source(name,from,to) {
+    const matches=map.sources.flatMap((s,i)=>s.endsWith('/'+name+'.ts')?[i]:[]);
+    assert.equal(matches.length,1,name);
+    const text=map.sourcesContent[matches[0]], begin=text.indexOf(from);
+    const end=to?text.indexOf(to,begin+from.length):text.length;
+    assert.ok(begin>=0 && end>begin,name);
+    return text.slice(begin,end).replace('export default testModReference;','').replace(/^export /gm,'');
+  }
+  const util='extensions/mod_management/util/';
+  const code=[
+    source(util+'isFuzzyVersion','const fuzzyVersionCache'),
+    source(util+'testModReference','export function downloadReferenceTags'),
+    source(util+'findModByRef','export function findModByRef'),
+    source('util/storeHelper','export function setSafe<T extends object>','\n/**'),
+    source('reducers/index','const trackedOwnerRegistrationType','function reducers(extensionReducers'),
+  ].join('\n');
+  return {spec,code};
+}
+
+const registrationAdapter=String.raw`
+  const selection=JSON.parse(input);
+  const settings={profiles:{activeProfileId:selection.profileId,nextProfileId:selection.profileId}};
+  let state={settings,persistent};
+  const read=()=>readTrackedNexusOwnerForCustody(state,selection).status;
+  if (!binding) return read();
+  const messages=[];
+  const send=(hive,ops)=>messages.push({hive,ops});
+  const middleware=createPersistDiffMiddleware(()=>({sendDiff:send,sendDiffSync:send}));
+  const reduce=withTrackedNexusOwnerRegistration(s=>s);
+  const getState=()=>state;
+  const dispatch=middleware({getState})(action=>{
+    if(action.type==='__background'){
+      const background=Object.fromEntries(Array.from({length:254},(_,i)=>['row'+i,i]));
+      state={...state,persistent:{...state.persistent,background}};
+    }else state=reduce(state,action);
+  });
+  dispatch({type:'__hydrate'});
+  if(coalesce) dispatch({type:'__background'});
+  const receipt=registerTrackedNexusOwnerForCustody({getState,dispatch},selection,binding);
+  if(messages.length) throw Error('unexpected immediate write');
+  flushPendingDiffsSync();
+  if(messages.length!==1 || messages[0].hive!=='persistent') throw Error('unexpected persist batch');
+  return {receipt,status:read(),ops:messages[0].ops,updated:state.persistent};
+`;
+
+const candidate=process.env.VORTEX_JINGUJI_CANDIDATE_ASAR;
+const archive=process.env.VORTEX_JINGUJI_RAR5_FIXTURE;
+test('2.12 Jinguji RAR5 owner and marker require transaction wiring for rollback on reopen', {
+  skip:skip || (!process.env.VORTEX_212_SOURCE_REPO || !candidate || !archive
+    ? 'Set source, Jinguji candidate ASAR and RAR5 fixture paths' : false),
+  timeout:60000,
+},async t=>{
+  const {row}=await import('./jinguji-test-fixture.mjs');
+  const {withTrackedOwnerArchive}=await import('./tracked-native-payload.mjs');
+  assert.ok(path.isAbsolute(archive));
+  const {spec,code}=registrationSource(candidate);
+  const {Level,levelPin}=await stockLevel();
+  const registration='register:(persistent,input,binding,coalesce)=>{\n'+code+'\n'+registrationAdapter+'},';
+  const {ReduxPersistorIPC,SubPersistor,diff,errors,pins,register}=await persistencePipeline(registration);
+  const gameId='cyberpunk2077',profileId='primary',downloadId='fixture-rar',ownerId='Fixture Tracked 8318-139622';
+  const selection={...row.selection,profileId,downloadId,ownerId,installTime:'2026-01-01T00:00:00.000Z'};
+  const input=JSON.stringify(selection);
+  const binding={operationId:'op_'+'1'.repeat(32),requestSHA256:sha(input),heldReceiptSHA256:sha('simulated')};
+  const {nexusModId:modId,nexusFileId:fileId,size,md5,fileName}=selection;
+  const profile=id=>({id,gameId,modState:{old:{enabled:true}}});
+  const seed={profiles:{primary:profile(profileId),rollback:profile('rollback')},
+    mods:{[gameId]:{old:{id:'old',state:'installed',attributes:{modId,fileId:111}},
+      root:{id:'root',state:'installed',type:'collection',rules:[{type:'requires',reference:{id:'old'}}]}}},
+    downloads:{files:{[downloadId]:{state:'finished',game:[gameId],size,fileMD5:md5,localPath:fileName,
+      modInfo:{source:'nexus',nexus:{ids:{gameId,modId,fileId}}}}}}};
+  const f=prepare(t),observations=[];
+  const evidence={...f.meta,candidate:spec.candidateAsarSHA256,rendererMap:spec.replacementSHA256['renderer.js.map'],
+    levelPin,sourcePins:pins,sourceCommit212:sourceCommit,observations,archiveSHA256:row.archiveSHA256,
+    syntheticBackgroundRows:254,ipcTransportVerified:false,fixtureRowSHA256:sha(JSON.stringify(row)),
+    syntheticCustody:true,rendererVerified:false,replayAllowed:false};
+  // A separate synthetic Redux action in the same debounce interval fills
+  // 254 slots. The marker fills two more. Stock IPC chooses the boundary.
+  const background=Object.fromEntries(Array.from({length:254},(_,i)=>['row'+i,i]));
+  let written;
+  async function visit(phase,wired) {
+    const db=path.join(f.run,wired?'wired':'unwired');
+    await using(await f.open(db,phase==='seed'),async c=>{
+      const storage=new Level(c,'fixture'),queue=new ReduxPersistorIPC(),hive=new SubPersistor(storage,'persistent');
+      const notices=[];
+      if(wired) queue.setQueryInvalidator(storage,{notifyDirtyTables:rows=>notices.push(rows.length)});
+      const current=await queue.insertPersistor('persistent',hive);
+      const sample={phase,wired,stateSHA256:sha(JSON.stringify(current))};
+      observations.push(sample);
+      if(phase==='partial'){
+        const expected=structuredClone(seed);
+        expected.background=background;
+        expected.downloads.files[downloadId].installed={gameId,modId:ownerId};
+        assert.deepEqual(structuredClone(current),expected);
+        sample.readback=register(current,input);
+        assert.equal(sample.readback,'conflict');
+        return;
+      }
+      assert.deepEqual(structuredClone(current),phase==='seed'?{}:phase==='verify'?written:seed);
+      if(phase==='verify'){
+        assert.equal(register(current,input),'registered-disabled');
+        for(const half of ['mods','downloads']){
+          const partial=structuredClone(current);
+          partial[half]=seed[half];
+          assert.equal(register(partial,input),'conflict');
+        }
+        sample.readback='registered-disabled';
+        sample.reopened=true;
+        return;
+      }
+      let ops;
+      if(phase==='seed') ({ops}=diff(current,JSON.stringify(seed)));
+      else {
+        assert.equal(register(current,input),'absent');
+        const result=register(current,input,binding,phase==='interrupt');
+        assert.equal(result.status,'registered-disabled');
+        assert.equal(result.receipt.persistenceVerified,false);
+        const updated=structuredClone(result.updated);
+        const copy=structuredClone(updated);
+        assert.deepEqual(copy.downloads.files[downloadId].installed,{gameId,modId:ownerId});
+        delete copy.downloads.files[downloadId].installed;
+        delete copy.mods[gameId][ownerId];
+        if(phase==='interrupt'){
+          assert.deepEqual(copy.background,background);
+          delete copy.background;
+        }
+        assert.deepEqual(copy,seed);
+        if(phase==='commit') written=updated;
+        ops=result.ops;
+        const groups=new Set();
+        for(const op of ops){
+          assert.equal(op.type,'set');
+          if(phase==='interrupt' && op.path[0]==='background') continue;
+          const expected=op.path[0]==='mods'?['mods',gameId,ownerId]:['downloads','files',downloadId,'installed'];
+          assert.deepEqual(Array.from(op.path).slice(0,expected.length),expected);
+          groups.add(op.path[0]);
+        }
+        assert.equal(groups.size,2);
+      }
+      if(phase==='interrupt'){
+        const bulk=hive.bulkSetItem.bind(hive);
+        sample.chunks=[];
+        hive.bulkSetItem=async items=>{
+          assert.equal(storage.inTransaction,wired);
+          sample.chunks.push(items.length);
+          if(sample.chunks.length===1){
+            assert.equal(items.length,256);
+            assert.ok(items.slice(0,254).every(item=>item.key[0]==='background'));
+            assert.ok(items.slice(254).every(item=>item.key[0]==='downloads'));
+            await bulk(items);
+            sample.partialGroup='downloads';
+            return;
+          }
+          assert.ok(items.every(item=>item.key[0]==='mods'));
+          sample.injectedBeforeOwner=true;
+          throw Error('interrupted before second IPC chunk');
+        };
+      }
+      queue.applyDiffOperations('persistent',ops);
+      await queue.finalizeWrite();
+      assert.equal(storage.inTransaction,false);
+      assert.deepEqual(errors.splice(0),phase==='interrupt'?['Failed to process persistence operations']:[]);
+      if(phase==='interrupt'){
+        assert.equal(sample.partialGroup,'downloads');
+        assert.equal(sample.injectedBeforeOwner,true);
+        assert.deepEqual(sample.chunks,[256,ops.length-256]);
+      }
+      assert.deepEqual(notices,wired && phase!=='interrupt'?[1]:[]);
+      sample.operations=ops.length;
+    });
+  }
+  try {
+    await withTrackedOwnerArchive(archive,'2.12.0',row,async payload=>{
+      assert.equal(payload.proof.archivePayloadVerified,true);
+      assert.deepEqual(payload.files.map(({path,bytes,sha256})=>({path,bytes,sha256})),row.files);
+      evidence.files=row.files;
+      evidence.decoderSHA256=payload.proof.decoderSHA256;
+    });
+    for(const phase of ['seed','interrupt','partial']) await visit(phase,false);
+    for(const phase of ['seed','interrupt','commit','verify']) await visit(phase,true);
+    checkPins(f.pins);
+    write(path.join(f.run,'RESULT.json'),{...evidence,status:'passed'});
+  } catch(e) {
+    write(path.join(f.run,'FAILED.json'),{...evidence,status:'held'});
     throw e;
   }
 });

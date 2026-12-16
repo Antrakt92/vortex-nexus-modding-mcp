@@ -64,6 +64,32 @@ persisted absence. This test does not measure timer latency or process crash
 recovery. Retain both immediate and reloaded observations for
 [`record-reopen`](NO-RESTART-WORKFLOW.md).
 
+For the optional [Jinguji RAR5](TRACKED-NEXUS-HELPER-REVIEW.md#jinguji-rar5-on-vortex-2120)
+case also set `VORTEX_JINGUJI_CANDIDATE_ASAR` to the absolute reviewed candidate
+ASAR and `VORTEX_JINGUJI_RAR5_FIXTURE` to an isolated original. The test checks
+the ASAR and renderer source map hashes, extracts registration and readback
+functions and verifies both decoded members. Custody identifiers and the
+profile are synthetic. It never loads Electron or installs a mod.
+
+A single registration produces 17 set operations in this fixture. To test a
+real chunk boundary, a synthetic background action supplies 254 more changes
+in the same debounce interval. Stock ReduxPersistorIPC issues chunks of 256
+and 15. The fixture lets the first bulk write finish and injects a failure
+before the second. It opens separate scratch databases for these cases.
+
+- With `setQueryInvalidator`, the first write rolls back. The next open
+  confirms the exact seed before a separate successful registration. Another
+  reopen must confirm the disabled owner, marker, profiles and old rules.
+- Without that wiring, the first chunk persists. Readback must report
+  `conflict` for the orphaned marker. The opposite partial state is also
+  checked in memory. Never repeat the original request on either result.
+
+Vortex 2.12 initializes its query system asynchronously in
+`src/main/src/store/mainPersistence.ts`. Missing queries or an initialization
+error can leave the invalidator unset. Renderer readiness alone cannot
+establish transactional rollback or a successful commit. This test does not
+establish the wiring of any running host or the frequency of such failures.
+
 Without the API and extension inputs, native cases skip and metadata checks still run.
 A supplied invalid path or mismatched binary fails. Native cases require Windows
 AMD64. The test loads the exact absolute binary with autoinstall/autoload disabled

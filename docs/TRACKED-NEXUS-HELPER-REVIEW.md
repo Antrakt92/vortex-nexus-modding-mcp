@@ -665,6 +665,11 @@ Mixed batches, other RAR files, patched payloads and collection specs are exclud
    `VORTEX_JINGUJI_RAR5_FIXTURE` set to an absolute, isolated copy of the
    original RAR. Without that archive the decoder test skips. Require the exact
    stock 7z executable and DLL pair checked by the test.
+   Run the [isolated storage checks](NATIVE-LEVEL-PIVOT-TRANSACTIONS.md)
+   with the same archive and candidate. Require independent evidence of
+   transaction wiring for the exact Main process before relying on rollback.
+   A ready renderer or a drained queue is insufficient. A marker without
+   its matching owner requires reconciliation before any further attempt.
 3. For an authorized window use the same `tracked-owner-preflight.mjs`
    command above with one `format` of `rar5`. It calls
    `read_tracked_nexus_original`. The separate

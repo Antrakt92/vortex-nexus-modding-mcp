@@ -376,7 +376,7 @@
     },
     {
       "path": "docs/NATIVE-LEVEL-PIVOT-TRANSACTIONS.md",
-      "sha256_lf": "acac947f9671098a060588d997501324cda2e71343c7f8168351c264c57988b3"
+      "sha256_lf": "41969c9019cbe4534052637ac9135dbc47935e053192d4971b122b43afce88b3"
     },
     {
       "path": "docs/NATIVE-LIFECYCLE-GATES.md",
@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "6e10f1bacac0859017829e406c73886b441fca6fe2e47dea55d0ec56e1dcb1b2"
+      "sha256_lf": "10a971c1323ccf3735960192385afb6a323bf71749936ac9b08cdcec022812bb"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -1227,6 +1227,10 @@
       "sha256_lf": "7e4dfafc1c9e54ee789fc374bbd765d8144e9410270c1839b0396cf1ccaaa93c"
     },
     {
+      "path": "tools/modding/vortex-agent/jinguji-test-fixture.mjs",
+      "sha256_lf": "aeb62abac0f75bab365fcfa87a8e3670212e57f0f04b314e1dccb1bf6ca417d0"
+    },
+    {
       "path": "tools/modding/vortex-agent/keeper.mjs",
       "sha256_lf": "b990bfa0548156573e1c63cda793f0a0c20497a732127d8d62978b781029c5af"
     },
@@ -1648,7 +1652,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-level-pivot-transaction.test.mjs",
-      "sha256_lf": "91b56fddd2abfad0214d101a80f7f8281132c9c2cbba213166619f49b4c52f61"
+      "sha256_lf": "306936060c265571169857f758d719a01e2cb6d466c282a8e8cf5f841e658ed2"
     },
     {
       "path": "tools/modding/vortex-agent/native-lifecycle-handler-patch.test.mjs",
@@ -3756,7 +3760,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-jinguji.test.mjs",
-      "sha256_lf": "ad78c8ef1399c5c8d96f7bab098360399fdde15b1970bcd39ffcf348b02a652a"
+      "sha256_lf": "66e2e6443f801639392cfb60ce831b514222732675b5739104b30b852ceaf764"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-native-payload.mjs",
