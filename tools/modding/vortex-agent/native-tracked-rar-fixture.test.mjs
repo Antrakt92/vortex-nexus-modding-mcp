@@ -297,6 +297,10 @@ with ZipFile(argv[1], 'x') as output:
     permission_only = ZipInfo('r6/permissions.reds')
     permission_only.create_system = 0
     output.writestr(permission_only, b'owned FAT fixture')
+    unindexed = ZipInfo('r6/unindexed.archive')
+    unindexed.create_system = 0
+    unindexed.external_attr = 0x2020
+    output.writestr(unindexed, b'owned FAT fixture')
 `;
   execFileSync(process.env.VORTEX_TRACKED_TRANSFER_PYTHON ?? 'python',
     ['-c',generate,archive],{windowsHide:true,timeout:10000});
@@ -304,9 +308,10 @@ with ZipFile(argv[1], 'x') as output:
   const bytes=await fs.readFile(archive);
   const expected={format:'zip',bytes:bytes.length,sha256:sha(bytes)};
   const data=Buffer.from('owned FAT fixture');
-  const members=['r6/fat.reds','r6/permissions.reds'].map(path=>({path,bytes:data.length,sha256:sha(data)}));
+  const members=['r6/fat.reds','r6/permissions.reds','r6/unindexed.archive'].map(path=>({path,bytes:data.length,sha256:sha(data)}));
   const listing=execFileSync(path.join(decoderDirectory,'7z.exe'),
     ['l','-slt','-bd','--',archive],{cwd,windowsHide:true,timeout:5000}).toString().replaceAll('\r\n','\n');
+  assert.match(listing,/^Attributes = AI$/m);
   assert.match(listing,/^Attributes = XU 81A40000$/m);
   assert.match(listing,/^Attributes = DvXPUM 41A40000$/m);
   assert.match(listing,/^Attributes =  01800000$/m);
@@ -327,6 +332,20 @@ with ZipFile(argv[1], 'x') as output:
     assert.throws(()=>parseTrackedPayloadListing(modified,'zip',expected.bytes,approved),
       /TRACKED_PAYLOAD_ENTRY_REFUSED/);
   }
+});
+
+test('AI is specific to ordinary FAT ZIP files', async()=>{
+  const {parseTrackedPayloadListing}=await import('./tracked-native-payload.mjs');
+  const reviewed=new Map([['a.txt',{bytes:1,sha256:'b'.repeat(64)}]]);
+  const listing='--\nType = zip\nPhysical Size = 99\n----------\nPath = a.txt\nFolder = -\n'
+    +'Size = 1\nAttributes = AI\nHost OS = FAT\nEncrypted = -\nCRC = D3D99E8B\n';
+  const parse=(text,format='zip')=>parseTrackedPayloadListing('header\n'+text,format,99,reviewed);
+  assert.equal(parse(listing).files.length,1);
+  for(const [from,to] of [['Folder = -','Folder = +'],['Folder = -\n',''],['FAT','Unix'],
+    ['AI','IA'],['AI','AIL'],['Encrypted = -','Encrypted = +'],['AI','AI\nSymbolic Link = target']]){
+    assert.throws(()=>parse(listing.replace(from,to)),/TRACKED_PAYLOAD_ENTRY_REFUSED/);
+  }
+  assert.throws(()=>parse(listing.replace('Type = zip','Type = Rar5'),'rar5'),/TRACKED_PAYLOAD_ENTRY_REFUSED/);
 });
 
 test('listing proof refuses extra members, aliases, split/encrypted entries and installer scripts',async()=>{

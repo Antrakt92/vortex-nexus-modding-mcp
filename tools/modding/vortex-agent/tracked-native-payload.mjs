@@ -87,8 +87,8 @@ export function parseTrackedPayloadListing(text, format, size, reviewed) {
     const attributes = row.get('Attributes') ?? '';
     const attr = /^([ADHRS_]*)?(?: ([d-][rwxstST-]{9}))?$/.exec(attributes);
     // The pinned ZIP decoder reports these exact labels for ordinary FAT records
-    // with permission bits in their external attributes. Require its matching kind.
-    const fatZipFile = folder === '-' && (attributes === 'XU 81A40000' || attributes === ' 01800000');
+    // with permission bits or archive + not-content-indexed (0x2020, AI).
+    const fatZipFile = folder === '-' && (attributes === 'AI' || attributes === 'XU 81A40000' || attributes === ' 01800000');
     const fatZipDirectory = folder === '+' && attributes === 'DvXPUM 41A40000';
     const fatZipEntry = format === 'zip' && row.get('Host OS') === 'FAT' && (fatZipFile || fatZipDirectory);
     require((attr || fatZipEntry) && [undefined, '+', '-'].includes(folder), 'TRACKED_PAYLOAD_ENTRY_REFUSED');

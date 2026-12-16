@@ -3196,7 +3196,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-rar-fixture.test.mjs",
-      "sha256_lf": "9bc4ff00ff6db5b3606f9f41632457d5351854b6d3677de494dc7702c9a02726"
+      "sha256_lf": "a1e09a40a1438867c8d3571cf8d90f8e092e9f2a6768ceedf21822407c4581ca"
     },
     {
       "path": "tools/modding/vortex-agent/native-tracked-request-mapping.test.mjs",
@@ -3784,7 +3784,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-native-payload.mjs",
-      "sha256_lf": "a12198d1bbfbc9cd1bfc775ab5e453930352c3588f2c46211f20f735dd5432be"
+      "sha256_lf": "df81eb27cc3c8baccf918331c70625d4b48d0f9ed2be58aa3369e79f676b9ff5"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-nexus-policy.cjs",
