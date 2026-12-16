@@ -459,7 +459,10 @@ of the original per-row receipts, staged destinations, native owner and archive
 markers, and any remaining custody workers. Preserve both locks and the
 original attempt records during that inspection. Reissuing the batch or using
 the completed-window restore contract cannot establish what the interrupted
-operation changed.
+operation changed. For the record and archive marker comparison, follow
+[batch-progress](NO-RESTART-WORKFLOW.md#review-owner-changes-offline).
+This read covers only the observed metadata. Check custody, disk and
+receipts independently, even when both records appear.
 
 After a verified normal close of the candidate, place the close binding and
 original helper receipts in the task's `restore` directory. The binding must

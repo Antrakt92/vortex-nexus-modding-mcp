@@ -395,3 +395,156 @@ test('full inventory marker evidence cannot cross snapshots',async()=>{
       /TRACKED_READBACK_MARKER_SNAPSHOT/);
   }
 });
+
+async function interruptedFixture() {
+  const {native,observation,input}=fixture(599);
+  const {inventoryPage}=await import('./inspection.cjs');
+  const {safe}=await import('./serialization.cjs');
+  const {readTrackedOwnerProgress}=await import('./tracked-owner-markers.mjs');
+  const before=structuredClone(native);
+  const selectors={activeProfile:()=>native.persistent.profiles.live,knownGames:()=>[{id:gameId},{id:'skyrim'}]};
+  const api={getState:()=>native};
+  const calls=[];
+  for(const [index,{selection:s}] of rows.entries()){
+    for(const state of [native,before]){
+      const file=state.persistent.downloads.files[s.downloadId];
+      file.modInfo={name:'private-name',source:'nexus',nexus:{ids:{gameId,modId:s.nexusModId,fileId:s.nexusFileId}}};
+      if(state===before || index===1 || index===3) delete state.persistent.mods[gameId][s.ownerId];
+      if(state===before || index===2 || index===3) delete file.installed;
+      else if(index===4) file.installed.gameId='skyrim';
+    }
+  }
+  native.persistent.nexus={userInfo:{name:'private-name'}};
+  input.before=observation(before);
+  input.after=observation(native);
+  async function run(edit=()=>{}){
+    return readTrackedOwnerProgress(async(tool,args)=>{
+      calls.push(tool);
+      let result;
+      if(tool==='health') result={...structuredClone(context),inventoryPageVersion:1};
+      else if(tool==='read_collection_release_state') result=observation(native).state;
+      else if(tool==='read_inventory_page'){
+        result=JSON.parse(JSON.stringify(safe(inventoryPage(api,selectors,{},args),api,tool)));
+        for(const item of result.rows)
+          if(rows.some(x=>x.selection.downloadId===item.id))assert.equal(item.name,'[redacted]');
+      } else assert.fail('unexpected tool');
+      edit(tool,result,args,calls);
+      return result;
+    },input);
+  }
+  return {input,native,observation,run,calls};
+}
+
+test('interrupted 598-download batch distinguishes half registrations without authorizing replay',async()=>{
+  const {reviewOwnerInput}=await import('./owner-review.mjs');
+  const {run,calls,input}=await interruptedFixture();
+  assert.throws(()=>compareTrackedOwnerPersistedState(input),/INVENTORY_CHANGED/);
+  const {packet,review}=await run();
+  assert.deepEqual(calls,['health','read_collection_release_state','read_inventory_page',
+    'read_inventory_page','read_collection_release_state','health']);
+  assert.deepEqual(review.items.map(x=>x.projection),['both','marker_only','owner_only','neither','conflict']);
+  assert.equal(review.status,'held');
+  for(const k of ['retryAllowed','settlementAllowed','nativeEffects','filesVerified','persistenceVerified'])
+    assert.equal(review[k],false);
+  assert.ok(!JSON.stringify(review).includes('Fixture Mod'));
+  assert.ok(!JSON.stringify(packet.inventoryPageSet).includes('private-name'));
+  assert.deepEqual(await reviewOwnerInput(['batch-progress',digest(packet)],[Buffer.from(JSON.stringify(packet))]),review);
+});
+
+for(const [label,reason,change] of [
+  ['legacy inventory',/PROGRESS_CONTEXT/,(tool,result)=>{if(tool==='health')delete result.inventoryPageVersion;}],
+  ['page drift',/GENERATION_CHANGED/,(tool,result,args)=>{if(args.offset===500)result.generationSHA256=digest(4);}],
+  ['truncated page',/INVALID_INVENTORY_RESPONSE/,(tool,result,args)=>{if(args.offset===500)result.rows.pop();}],
+  ['missing target',/PROGRESS_TARGET/,(tool,result,args)=>{
+    if(args.offset===0)result.rows[0].identityAmbiguous=true;
+  }],
+  ['duplicate pair',/PROGRESS_TARGET/,(tool,result,args)=>{
+    if(args.offset===500)Object.assign(result.rows[0],{nexusModId:100,nexusFileId:200});
+  }],
+  ['late state drift',/PROGRESS_CHANGED/,(tool,result,args,calls)=>{
+    if(tool==='read_collection_release_state' && calls.length>2)result.automation.deploy=true;
+  }],
+  ['late profile drift',/PROGRESS_CONTEXT/,(tool,result,args,calls)=>{
+    if(tool==='health' && calls.length>1)result.profileId='dev';
+  }],
+])test('partial inspection refuses '+label,async()=>{
+  const {run}=await interruptedFixture();
+  await assert.rejects(run(change),reason);
+});
+
+test('batch progress refuses snapshot substitution and a silently changed rollback profile',async()=>{
+  const {diagnoseTrackedOwnerProgress}=await import('./tracked-owner-persisted-readback.mjs');
+  const {run,input,native,observation}=await interruptedFixture();
+  const {packet}=await run();
+  for(const change of [p=>p.rows.pop(),p=>p.rows.reverse(),p=>p.generationSHA256=digest(42),
+    p=>p.rows[0].installedModId='other',p=>p.context.profileId='dev']){
+    const bad=structuredClone(packet);
+    change(bad.inventoryPageSet);
+    assert.throws(()=>diagnoseTrackedOwnerProgress(bad),/PROGRESS_INVENTORY/);
+  }
+  native.persistent.profiles.rollback.modState['Old Mod'].enabled=false;
+  input.after=observation(native);
+  await assert.rejects(run(),/PROFILES_CHANGED/);
+});
+
+test('strict comparison refuses a prior owner with the same installation directory',()=>{
+  const {input}=fixture();
+  for(const snapshot of [input.before,input.after]){
+    snapshot.state.raw.mods.find(x=>x.id==='Old Mod').installationPath='fIXTURE mOD 0';
+    snapshot.stateSHA256=digest(snapshot.state);
+  }
+  assert.throws(()=>compareTrackedOwnerPersistedState(input),/DISABLED_OWNER_MISMATCH/);
+});
+
+test('positive markers on a later page survive inferred domain rows and privacy filtering',async()=>{
+  const {input,run,native,observation}=await interruptedFixture();
+  const extra=native.persistent.downloads.files['extra-6'];
+  delete extra.game;
+  extra.modInfo={nexus:{ids:{gameId,modId:900,fileId:998}}};
+  for(const [id,d] of Object.entries(native.persistent.downloads.files))
+    if(id.startsWith('extra-'))d.startTime=5;
+  input.after=observation(native);
+  const old=input.before.state.raw, current=input.after.state.raw;
+  old.gameDownloads=current.gameDownloads;
+  old.downloads=old.downloads.map(row=>row.id.startsWith('extra-')?current.downloads.find(x=>x.id===row.id):row);
+  input.before.stateSHA256=digest(input.before.state);
+  const {packet,review}=await run();
+  assert.ok(packet.inventoryPageSet.rows.findIndex(x=>x.id===rows[0].selection.downloadId)>=500);
+  assert.equal(review.pageRows,598);
+  assert.equal(review.explicitGameRows,597);
+  assert.equal(review.items[0].projection,'both');
+});
+
+for(const [label,edit] of [
+  ['foreign target archive',(mod,s)=>{mod.archiveId=s.downloadId;}],
+  ['foreign target stage',(mod,s)=>{mod.installationPath=s.ownerId+'.installing';}],
+  ['foreign target digest',(mod,s)=>{mod.attributes.fileMD5=s.md5.toUpperCase();}],
+  ['competing download marker',(mod,s,download)=>{download.installed.modId=s.ownerId;}],
+])test('partial inspection refuses to report neither for '+label,async()=>{
+  const {input,run,native,observation}=await interruptedFixture();
+  edit(native.persistent.mods[gameId][rows[0].selection.ownerId],rows[3].selection,
+    native.persistent.downloads.files[rows[0].selection.downloadId]);
+  input.after=observation(native);
+  const {review}=await run();
+  assert.equal(review.items[3].projection,'conflict');
+  assert.equal(review.items[0].projection,'conflict');
+});
+
+test('strict readback rejects duplicate plan digests, busy aliases and earlier archive digests',()=>{
+  const duplicate=fixture().input;
+  duplicate.plan.rows[1].selection.md5=duplicate.plan.rows[0].selection.md5;
+  assert.throws(()=>compareTrackedOwnerPersistedState(duplicate),/READBACK_PLAN/);
+  for(const change of [
+    old=>{old.attributes.fileMD5=rows[0].selection.md5.toUpperCase();},
+    old=>{old.installationPath='Fixture Mod 0.installing';},
+    (old,raw)=>{raw.profiles[0].modState['Fixture Mod 0.installing']={enabled:false};},
+  ]){
+    const {input}=fixture();
+    for(const snapshot of [input.before,input.after]){
+      const raw=snapshot.state.raw;
+      change(raw.mods.find(x=>x.id==='Old Mod'),raw);
+      snapshot.stateSHA256=digest(snapshot.state);
+    }
+    assert.throws(()=>compareTrackedOwnerPersistedState(input),/DISABLED_OWNER_MISMATCH/);
+  }
+});

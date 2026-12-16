@@ -111,3 +111,42 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
    inventorySHA256:digest(JSON.stringify(inventory)),inventoryCount:ids.length,
    source:'release-state+reconcile_operation+tracked-original+installed-markers'};
 }
+
+// Diagnostic only. Use complete pages even when the expected owner is
+// missing. Never infer absence from the older capped download listing.
+export async function readTrackedOwnerProgress(read,{plan,before,after}) {
+  const {diagnoseTrackedOwnerProgress}=await import('./tracked-owner-persisted-readback.mjs');
+  const {readInventoryPages}=await import('./session.mjs');
+  const context=structuredClone(validateContext(after.context));
+  const {gameId,profileId}=context;
+  assert(gameId==='cyberpunk2077' && plan.gameId===gameId && plan.profileId===profileId
+    && same(before.context,context) && digest(JSON.stringify(after.state))===after.stateSHA256,
+    'TRACKED_READBACK_PROGRESS_CONTEXT');
+  const health=async()=>{
+    const h=await read('health',{});
+    assert(h.inventoryPageVersion===1 && Object.keys(context).every(k=>same(h[k],context[k])),
+      'TRACKED_READBACK_PROGRESS_CONTEXT');
+  };
+  const snapshot=async()=>{
+    const state=await read('read_collection_release_state',{gameId,profileId});
+    assert(digest(JSON.stringify(state))===after.stateSHA256,'TRACKED_READBACK_PROGRESS_CHANGED');
+  };
+  await health();
+  await snapshot();
+  let generationSHA256,total;
+  const visible=await readInventoryPages(async(tool,args)=>{
+    const page=await read(tool,args);
+    if(args.offset===0)({generationSHA256,total}=page);
+    return page;
+  },gameId,'list_downloads');
+  await snapshot();
+  await health();
+  // The host cursor hashes pre-redaction names. Bind the exact private
+  // operational projection separately, without retaining display names.
+  const rows=visible.map(({id,state,gameId,nexusModId,nexusFileId,size,identityVerified,identityAmbiguous,installedModId})=>
+    ({id,state,gameId,nexusModId,nexusFileId,size,identityVerified,identityAmbiguous,installedModId}));
+  const stateSHA256=after.stateSHA256;
+  const projectionSHA256=digest(JSON.stringify([context,stateSHA256,generationSHA256,total,rows]));
+  const packet={plan,before,after,inventoryPageSet:{context,stateSHA256,generationSHA256,total,rows,projectionSHA256}};
+  return {packet,review:diagnoseTrackedOwnerProgress(packet)};
+}

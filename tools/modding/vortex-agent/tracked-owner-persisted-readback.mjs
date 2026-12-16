@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
+import { ownerKey } from './owner-context.mjs';
 import { validateContext } from './plan-contract.mjs';
 
 const gameId = 'cyberpunk2077';
@@ -85,12 +86,7 @@ function requireOtherDownloadsUnchanged(before,after,targets) {
   }
 }
 
-/**
- * Compare the curated stock readback to a pinned, independently captured baseline.
- * The caller supplies the observed stock generation and disk proof outside this comparison.
- * It does not open a database, acquire files, authorize a retry or advance an interlock.
- */
-export function compareTrackedOwnerPersistedState({plan,before,after,downloadMarkers}) {
+function observations({plan,before,after}) {
   need(['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan?.schema)
     && plan.gameId === gameId && name(plan.profileId)
     && sha(plan.deploymentManifestSHA256) && Array.isArray(plan.rows) && plan.rows.length >= 1
@@ -104,6 +100,9 @@ export function compareTrackedOwnerPersistedState({plan,before,after,downloadMar
   const targetDownloads = new Set(rows.map(row=>row.downloadId));
   const targetPairs = new Set(rows.map(row=>row.nexusModId+':'+row.nexusFileId));
   need([targetOwners,targetDownloads,targetPairs].every(set=>set.size === rows.length)
+    && new Set(rows.map(row=>row.md5)).size === rows.length
+    && rows.every(row=>!/.installing$/i.test(row.ownerId))
+    && new Set(rows.map(row=>ownerKey(row.ownerId))).size === rows.length
     && new Set(rows.map(row=>row.ownerId.toLowerCase())).size === rows.length,'TRACKED_READBACK_PLAN');
 
   const initial = inspectObservation(before,plan.profileId);
@@ -116,6 +115,97 @@ export function compareTrackedOwnerPersistedState({plan,before,after,downloadMar
   need(same(initial.state.raw.profiles,persisted.state.raw.profiles),'TRACKED_READBACK_PROFILES_CHANGED');
   need(same(initial.state.otherGames,persisted.state.otherGames)
     && same(initial.state.automation,persisted.state.automation),'TRACKED_READBACK_PROTECTED_STATE_CHANGED');
+  return {initial,persisted,rows,targetOwners,targetDownloads};
+}
+
+function claimsName(id,ownerId) {
+  if(typeof id!=='string')return false;
+  const leaf=id.replace(/.installing$/i,'');
+  return ownerKey(leaf)===ownerKey(ownerId) || leaf.toLowerCase()===ownerId.toLowerCase();
+}
+
+function unclaimed(initial,persisted,{ownerId,downloadId,nexusModId,nexusFileId,md5}) {
+  const competes=mod=>mod.state==='installing' || claimsName(mod.id,ownerId)
+    || claimsName(mod.installationPath,ownerId) || mod.archiveId===downloadId
+    || (mod.attributes?.fileMD5!==undefined && (typeof mod.attributes.fileMD5!=='string'
+      || mod.attributes.fileMD5.toLowerCase()===md5))
+    || Number(mod.attributes?.modId)===nexusModId && Number(mod.attributes?.fileId)===nexusFileId;
+  return ![...initial.mods.values()].some(competes)
+    && ![...persisted.mods.values()].some(mod=>mod.id!==ownerId && competes(mod))
+    && ![...initial.profiles.values()].some(profile=>Object.keys(profile.modState).some(id=>claimsName(id,ownerId)));
+}
+
+function disabledOwnerMatches(initial,persisted,row) {
+  const {ownerId,downloadId,nexusModId,nexusFileId,md5,version}=row;
+  const owner=persisted.mods.get(ownerId), tag=persisted.tags.get(ownerId);
+  return unclaimed(initial,persisted,row)
+    && owner?.archiveId===downloadId && owner.state==='installed' && owner.type===''
+    && owner.installationPath===ownerId && owner.enabled===false
+    && same(owner.attributes,{modId:nexusModId,fileId:nexusFileId,fileMD5:md5,version,source:'nexus',downloadGame:gameId})
+    && same(owner.rules,[]) && owner.ruleHash===emptyRulesSHA256
+    && same(owner.fileOverrides,[]) && owner.fileOverridesSHA256===emptyRulesSHA256
+    && same(tag,{id:ownerId,referenceTag:null,referenceTags:[]});
+}
+
+// A failed registration can leave only the archive marker, only the
+// owner, both or neither. No projection authorizes a retry or settlement.
+export function diagnoseTrackedOwnerProgress({plan,before,after,inventoryPageSet}) {
+  const {initial,persisted,rows,targetOwners,targetDownloads}=observations({plan,before,after});
+  const context=persisted.context;
+  need(same(inventoryPageSet?.context,context) && inventoryPageSet.stateSHA256===after.stateSHA256
+    && Array.isArray(inventoryPageSet.rows) && inventoryPageSet.rows.length<=10000
+    && inventoryPageSet.rows.length===inventoryPageSet.total
+    && inventoryPageSet.total>=persisted.state.raw.gameDownloads
+    && sha(inventoryPageSet.generationSHA256)
+    && inventoryPageSet.projectionSHA256===hashState([context,after.stateSHA256,
+      inventoryPageSet.generationSHA256,inventoryPageSet.total,inventoryPageSet.rows]),
+    'TRACKED_READBACK_PROGRESS_INVENTORY');
+  const visible=inventory(inventoryPageSet.rows,x=>x.id,x=>name(x?.id)
+    && persisted.downloads.has(x.id) && persisted.downloads.get(x.id).state===x.state);
+  need(persisted.downloads.size===initial.downloads.size
+    && persisted.state.raw.gameDownloads===initial.state.raw.gameDownloads
+    && [...persisted.mods.keys()].every(id=>initial.mods.has(id)||targetOwners.has(id)),
+    'TRACKED_READBACK_INVENTORY_CHANGED');
+  unchanged(initial.mods,persisted.mods,new Set(),'TRACKED_READBACK_OLD_MOD_CHANGED');
+  unchanged(initial.tags,persisted.tags,new Set(),'TRACKED_READBACK_OLD_TAG_CHANGED');
+  requireOtherDownloadsUnchanged(initial.downloads,persisted.downloads,targetDownloads);
+  const items=rows.map((row,index)=>{
+    const {downloadId,ownerId,nexusModId,nexusFileId,size}=row;
+    const original=initial.downloads.get(downloadId), settled=persisted.downloads.get(downloadId);
+    const item=visible.get(downloadId);
+    const matches=inventoryPageSet.rows.filter(x=>x.nexusModId===nexusModId && x.nexusFileId===nexusFileId);
+    need(original?.state==='finished' && !original.recordKeys.includes('installed')
+      && settled?.state==='finished' && item?.gameId===gameId && item.size===size
+      && item.identityVerified===true && item.identityAmbiguous===false
+      && matches.length===1 && matches[0]===item,'TRACKED_READBACK_PROGRESS_TARGET');
+    const hasOwner=persisted.mods.has(ownerId);
+    const exactOwner=hasOwner && disabledOwnerMatches(initial,persisted,row);
+    const hasMarker=settled.recordKeys.includes('installed');
+    const exactMarker=hasMarker && item.installedModId===ownerId
+      && original.recordSHA256!==settled.recordSHA256
+      && same(settled.recordKeys,[...original.recordKeys,'installed'].sort());
+    let projection='conflict';
+    const competingMarker=inventoryPageSet.rows.some(x=>x.id!==downloadId && claimsName(x.installedModId,ownerId));
+    if(!competingMarker && (hasOwner?exactOwner:unclaimed(initial,persisted,row))
+      && (hasMarker?exactMarker:item.installedModId===undefined && same(original,settled))) {
+      projection=hasOwner?(hasMarker?'both':'owner_only'):(hasMarker?'marker_only':'neither');
+    }
+    return {index,nexusModId,nexusFileId,projection};
+  });
+  return {status:'held',code:'TRACKED_READBACK_PROGRESS_ONLY',items,
+    beforeStateSHA256:before.stateSHA256,afterStateSHA256:after.stateSHA256,
+    generationSHA256:inventoryPageSet.generationSHA256,projectionSHA256:inventoryPageSet.projectionSHA256,
+    planSHA256:hashState(plan),pageRows:inventoryPageSet.total,explicitGameRows:persisted.state.raw.gameDownloads,
+    nativeEffects:false,persistenceVerified:false,filesVerified:false,retryAllowed:false,settlementAllowed:false};
+}
+
+/**
+ * Compare the curated stock readback to a pinned, independently captured baseline.
+ * The caller supplies the observed stock generation and disk proof outside this comparison.
+ * It does not open a database, acquire files, authorize a retry or advance an interlock.
+ */
+export function compareTrackedOwnerPersistedState({plan,before,after,downloadMarkers}) {
+  const {initial,persisted,rows,targetOwners,targetDownloads}=observations({plan,before,after});
   need(persisted.mods.size === initial.mods.size+rows.length && persisted.tags.size === initial.tags.size+rows.length
     && persisted.downloads.size === initial.downloads.size
     && persisted.state.raw.gameDownloads === initial.state.raw.gameDownloads,'TRACKED_READBACK_INVENTORY_CHANGED');
@@ -138,21 +228,8 @@ export function compareTrackedOwnerPersistedState({plan,before,after,downloadMar
   need(markers.size === rows.length,'TRACKED_READBACK_DOWNLOAD_OBSERVATION');
   const installed = [];
   for (const row of rows) {
-    const {ownerId,downloadId,nexusModId,nexusFileId,size,md5,version} = row;
-    const owner = persisted.mods.get(ownerId), tag = persisted.tags.get(ownerId);
-    need(!initial.mods.has(ownerId) && !initial.tags.has(ownerId)
-      && ![...initial.mods.values()].some(mod=>mod.id.toLowerCase() === ownerId.toLowerCase()
-        || mod.archiveId === downloadId || Number(mod.attributes?.modId) === nexusModId
-          && Number(mod.attributes?.fileId) === nexusFileId)
-      && owner?.archiveId === downloadId && owner.state === 'installed' && owner.type === ''
-      && owner.installationPath === ownerId && owner.enabled === false
-      && same(owner.attributes,{modId:nexusModId,fileId:nexusFileId,fileMD5:md5,version,source:'nexus',downloadGame:gameId})
-      && same(owner.rules,[]) && owner.ruleHash === emptyRulesSHA256
-      && same(owner.fileOverrides,[]) && owner.fileOverridesSHA256 === emptyRulesSHA256
-      && ![...persisted.profiles.values()].some(profile=>Object.keys(profile.modState)
-        .some(id=>id.toLowerCase() === ownerId.toLowerCase()))
-      && same(tag,{id:ownerId,referenceTag:null,referenceTags:[]}),
-    'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
+    const {ownerId,downloadId,nexusModId,nexusFileId,size} = row;
+    need(disabledOwnerMatches(initial,persisted,row),'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
     const original = initial.downloads.get(downloadId), settled = persisted.downloads.get(downloadId);
     const marker = markers.get(nexusModId+':'+nexusFileId);
     need(original?.state === 'finished' && !original.recordKeys.includes('installed')
@@ -162,7 +239,7 @@ export function compareTrackedOwnerPersistedState({plan,before,after,downloadMar
       && same(marker.candidates,[{downloadId,state:'finished',size,installedModId:ownerId}]),
     'TRACKED_READBACK_ARCHIVE_MARKER_MISMATCH');
     const installedOwner={ownerId,downloadId,nexusModId,nexusFileId,enabled:false};
-    if(plan.schema==='tracked-owner-patched-launch/1') installedOwner.recordSHA256=owner.recordSHA256;
+    if(plan.schema==='tracked-owner-patched-launch/1') installedOwner.recordSHA256=persisted.mods.get(ownerId).recordSHA256;
     installed.push(installedOwner);
   }
   return {schema:'tracked-owner-persisted-readback/1', gameId, profileId:plan.profileId,

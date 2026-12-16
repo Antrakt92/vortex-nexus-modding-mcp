@@ -354,6 +354,22 @@ $pin = (Get-FileHash -LiteralPath $inputFile).Hash.ToLowerInvariant()
 python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','tools/modding/vortex-agent/owner-review.mjs',sys.argv[1],sys.argv[2]],input=pathlib.Path(sys.argv[3]).read_bytes()).returncode)" $mode $pin $inputFile
 ```
 
+- `batch-progress` diagnoses an interrupted tracked registration. In the
+  authenticated reader, call `readTrackedOwnerProgress(read,{plan,before,after})`
+  from `tracked-owner-markers.mjs` with the original launch plan and both
+  persisted-readback observations (context, state, stateSHA256 and
+  deploymentManifestSHA256). Pin the returned private `packet` as JSON for
+  offline replay of this **diagnosis only**. It includes the three inputs
+  and `inventoryPageSet`. A legacy client, incomplete pages, a changed
+  generation or a different release state during capture blocks the read.
+  The host generation covers names before redaction. A separate digest binds
+  the returned operational fields without display names. Game resolution
+  via Nexus can make `pageRows` larger than `explicitGameRows`.
+  Each position reports `both`, `owner_only`, `marker_only`, `neither` or
+  `conflict` for the expected disabled mod record and download marker.
+  Even `both` is held (exit 2). The projection cannot verify archive bytes,
+  staging directories, durable writes or operation receipts. Keep the
+  interlock and original evidence. Never retry, close or settle based on it.
 - `missing-download` takes `before` and `after` from the two release state
   captures, their matching `beforeDisk` and `afterDisk` ledger objects and
   the exact `downloadId`. Preserve the original JSON key order for hash checks.
