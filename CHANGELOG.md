@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.26.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.26.0) | 2026-12-16 | Faster inventory and collection checks, safer version switches and interrupted batch recovery |
 | [0.25.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.25.0) | 2026-12-16 | Review and transfer one ordering rule to a disabled local ZIP replacement |
 | [0.24.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.24.0) | 2026-12-15 | Resumable collection updates, faster patch preparation and stricter publication checks |
 | [0.23.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.23.0) | 2026-12-15 | Tracked ZIP checks and side-by-side installation on Vortex 2.12, faster verification and recovery for large catalogs |
@@ -39,6 +40,25 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.26.0 — 2026-12-16
+
+### Updates and recovery
+
+- Inspect large mod and download catalogs with fewer requests. Older adapters still use smaller pages.
+- Check staged replacements together before switching versions. The review identifies conflicting paths and protects disabled variants used by other profiles.
+- Compare receipts and files after an interrupted batch or a rollback. A late local ZIP response can be reconciled without repeating the installation.
+- Distinguish an idle Vortex session from changes waiting for manual deployment. Check missing download evidence separately from deployed files.
+
+### Collections
+
+- Run independent collection checks in parallel and reuse rule lookups within a scan. Cancellation waits for outstanding checks to finish.
+- Check Nexus page visibility separately from file listings and verify the publication evidence against the selected revision.
+
+### Compatibility
+
+- Targets Vortex 2.12.0. The suite version is 0.26.0. The embedded adapter retains its 1.1.0 compatibility label.
+- RAR5 readiness covers only the reviewed Jinguji archive. General archive installation and live mod removal remain unavailable. Offline recovery reviews never apply changes.
 
 ## 0.25.0 — 2026-12-16
 
