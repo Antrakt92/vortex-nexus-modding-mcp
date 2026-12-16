@@ -6,7 +6,8 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {inspectBatchRecovery,inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
-import {readTrackedOwnerProgress,verifyTrackedOriginal} from './tracked-owner-markers.mjs';
+import {groupedReviewReads} from './plan-contract.mjs';
+import {readTrackedOwnerProgress,prepareTrackedOriginal} from './tracked-owner-markers.mjs';
 import {reviewContext} from './owner-context.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_RECOVERY_'+code);};
@@ -27,7 +28,7 @@ export function bindRecoveryBaseline(plan,bytes,requestIds){
   reviewContext(before.context,'TRACKED_RECOVERY_ROOTS');
   check(Array.isArray(requestIds) && requestIds.length===plan.rows.length
     && new Set(requestIds).size===requestIds.length
-    && requestIds.every(id=>typeof id==='string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id))
+    && Array.from(requestIds).every(id=>typeof id==='string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id))
     && (doc.routeReview===undefined || same(doc.routeReview?.requestIds,requestIds)),'REQUESTS');
   check(Array.isArray(doc.planned) && doc.planned.length===plan.rows.length && doc.planned.every((item,i)=>{
     const row=plan.rows[i],s=row.selection;
@@ -61,21 +62,24 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   check(observed.sha256===plan.deploymentManifestSHA256,'MANIFEST');
   const after={context,state,stateSHA256:hash(state),deploymentManifestSHA256:observed.sha256};
   const {packet}=await readTrackedOwnerProgress(read,{plan,before,after});
-  const proofs=[];
-  for(const [index,row] of plan.rows.entries()){
+  const proofs=await groupedReviewReads(plan.rows,async(row,index)=>{
     let phase='SELECTION';
     const originalRead=async(tool,args)=>{
-      phase=tool==='reconcile_operation'?'RECEIPT':'ORIGINAL';
-      const result=structuredClone(await read(tool,structuredClone(args)));
+      if(tool==='reconcile_operation')phase='RECEIPT';
+      const result=structuredClone(await read(tool,args));
       if(tool==='reconcile_operation' && result?.interlock!=null)phase='INTERLOCK';
       return result;
     };
     try{
-      const data=await verifyTrackedOriginal(originalRead,context,row,ids[index]);
-      check(data.proof.nativeEffects===false && data.proof.installSupported===false,'ORIGINAL');
-      proofs.push(hash(data));
+      return await prepareTrackedOriginal(originalRead,context,row,ids[index]);
     }catch{throw Error('TRACKED_RECOVERY_'+phase+'_'+index);}
-  }
+  },async(verify,index)=>{
+    try{
+      const data=await verify();
+      check(data.proof.nativeEffects===false && data.proof.installSupported===false,'ORIGINAL');
+      return hash(data);
+    }catch{throw Error('TRACKED_RECOVERY_ORIGINAL_'+index);}
+  });
   const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet);
   check(disk.ledgerSHA256===initial.report.ledgerSHA256,'LEDGER_CHANGED');
   check(hash(await read('read_collection_release_state',{gameId,profileId}))===after.stateSHA256,'STATE_CHANGED');

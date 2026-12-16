@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {win32} from 'node:path';
 import {isDeepStrictEqual as same} from 'node:util';
 import schema from './receipts.cjs';
-import {planQueue} from './plan-contract.mjs';
+import {planQueue,groupedReviewReads} from './plan-contract.mjs';
 import {ownerKey,safeComponent} from './owner-context.mjs';
 import {previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection,previewParkedUpdate,checkFlagHistory,previewStoppedUndo} from './owner-update-plan.mjs';
 import {reviewedDiskSource,LIMITS} from './capture-disk-baseline.mjs';
@@ -328,10 +328,9 @@ async function captureFlags(read,input,requests,parked) {
   const modIds=input.before.lifecycle.mods.map(m=>m.id);
   const lifecycle=structuredClone(await read('read_mod_lifecycle',{gameId,modIds,expectedStateSHA256:stateSHA256}));
   const lifecycleSHA256=hash(JSON.stringify(lifecycle));
-  const receipts=[];
-  for(const {requestId} of requests){
-    receipts.push({requestId,response:structuredClone(await read('reconcile_operation',{requestId}))});
-  }
+  const receipts=await groupedReviewReads(requests,async({requestId})=>({
+    requestId,response:structuredClone(await read('reconcile_operation',{requestId})),
+  }));
   need(hash(JSON.stringify(await read('read_collection_release_state',{gameId,profileId})))===stateSHA256,'STATE');
   await checkContext();
   if(parked) parkedAutomation(context,await automation());

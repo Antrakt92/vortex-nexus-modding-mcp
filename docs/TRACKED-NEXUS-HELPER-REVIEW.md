@@ -933,12 +933,20 @@ It grants no authority to activate or deploy.
 ### Selected archive markers in large inventories
 
 Before closing the ordinary host, check visibility of each finished, uninstalled
-download in the current game's 500-row list. Retain the original download-only
+download. Use the complete page sequence on hosts advertising inventory
+page version 1. A legacy listing only covers the first 500 rows. Never fall
+back to it after a page error. Retain the original download-only
 Nexus request IDs in launch order. After registration use
 `readTrackedOwnerMarkers(read, plan, baseline, requestIds)` from
 `tracked-owner-markers.mjs` with the authenticated tool caller and the original
 preflight baseline. Pass its result as `downloadMarkers` to
 `compareTrackedOwnerPersistedState` for the same release-state snapshot.
+
+The marker and batch recovery readers issue up to three independent reads
+at once. Use an authenticated client supporting concurrent reads. For each
+group, every download receipt must match before any original in that group
+is hashed. Failure waits for outstanding reads and stops later groups.
+The result keeps launch order. This does not schedule concurrent writes.
 
 The list supplies positive installed markers only. Reconciliation checks the
 original request against the full inventory for duplicate Nexus identities.

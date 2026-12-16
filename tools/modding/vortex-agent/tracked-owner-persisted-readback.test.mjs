@@ -347,7 +347,7 @@ function largeCatalog(count) {
       default:throw Error('unexpected tool '+tool);
     }
   }
-  data.run=()=>readTrackedOwnerMarkers(read,input.plan,input.before,requests);
+  data.run=(wrap=fn=>fn)=>readTrackedOwnerMarkers(wrap(read),input.plan,input.before,requests);
   return data;
 }
 
@@ -871,3 +871,97 @@ test('settled recovery binds the renamed quarantine tree to original file identi
       await fs.rmdir(parent);
     }
   });
+
+test('five marker checks drain bounded receipt groups before hashing in launch order',async()=>{
+  for(const failure of ['none','receipt','original']){
+    const data=largeCatalog(598);
+    let active=0,peak=0;
+    const calls=[],done=[];
+    const pending=data.run(read=>async(tool,args)=>{
+      if(!['reconcile_operation','read_tracked_nexus_original'].includes(tool)){
+        assert.equal(active,0);
+        return read(tool,args);
+      }
+      const phase=tool==='reconcile_operation'?'receipt':'original';
+      const index=Number((args.requestId??args.downloadId).split('-').at(-1));
+      calls.push(phase+index);
+      peak=Math.max(peak,++active);
+      try {
+        await new Promise(resolve=>setTimeout(resolve,index===0?10:1));
+        if(phase===failure && index!==2)throw Error('refusal-'+index);
+        return await read(tool,args);
+      }finally{active--;done.push(phase+index);}
+    });
+    if(failure==='none')assert.deepEqual((await pending).files,data.input.downloadMarkers.files);
+    else await assert.rejects(pending,/refusal-0/);
+    assert.equal(active,0);
+    assert.equal(peak,3);
+    const expected=['receipt0','receipt1','receipt2'];
+    if(failure!=='receipt')expected.push('original0','original1','original2');
+    if(failure==='none')expected.push('receipt3','receipt4','original3','original4');
+    assert.deepEqual(calls,expected);
+    assert.equal(done.length,expected.length);
+  }
+});
+
+test('marker batches retain original selections and IDs across a delayed third receipt',async()=>{
+  const data=largeCatalog(598);
+  const expected=structuredClone(data.input.downloadMarkers.files);
+  const result=await data.run(read=>async(tool,args)=>{
+    const value=await read(tool,args);
+    if(tool==='reconcile_operation' && args.requestId==='test-download-2'){
+      const rows=data.input.plan.rows;
+      rows[0].archiveSHA256=digest('replacement');
+      rows[1].archiveGenerationSHA256=digest('changed');
+      [rows[0],rows[1]]=[rows[1],rows[0]];
+      data.requests.reverse();
+      data.input.before.context.filesystemIds.gamePath='8:1';
+    }
+    return value;
+  });
+  assert.deepEqual(result.files,expected);
+  assert.deepEqual(result.context,context);
+});
+
+test('prepared archive read rejects reuse and cannot follow caller changes',async()=>{
+  const {prepareTrackedOriginal}=await import('./tracked-owner-markers.mjs');
+  const data=largeCatalog(598);
+  const target=data.input.plan.rows[0];
+  const calls=[];
+  const verify=await prepareTrackedOriginal(async(tool,args)=>{
+    calls.push(tool);
+    if(tool==='reconcile_operation')return data.receipt;
+    assert.equal(args.sha256,data.proof.sha256);
+    return data.proof;
+  },data.input.before.context,target,data.requests[0]);
+  target.archiveSHA256=digest('other');
+  target.archiveGenerationSHA256=digest('other');
+  data.receipt.completion.operationCompleted=false;
+  const first=verify();
+  await assert.rejects(verify(),/TRACKED_ORIGINAL_ALREADY_READ/);
+  const result=await first;
+  assert.equal(result.completion.operationCompleted,true);
+  result.completion.operationCompleted=false;
+  await assert.rejects(verify(),/TRACKED_ORIGINAL_ALREADY_READ/);
+  assert.deepEqual(calls,['reconcile_operation','read_tracked_nexus_original']);
+});
+
+test('marker review refuses sparse batches and never hashes unbound rows',async()=>{
+  for(const field of ['rows','requests']){
+    const data=largeCatalog(598);
+    delete (field==='rows'?data.input.plan.rows:data.requests)[1];
+    let calls=0;
+    await assert.rejects(data.run(read=>(...args)=>{calls++;return read(...args);}),assert.AssertionError);
+    assert.equal(calls,0);
+  }
+});
+
+test('review groups preserve the entire queue even if the caller truncates it',async()=>{
+  const {groupedReviewReads}=await import('./plan-contract.mjs');
+  const ids=['a','b','c','d','e'];
+  const original=ids.slice();
+  assert.deepEqual(await groupedReviewReads(ids,async id=>{
+    ids.length=3;
+    return id;
+  }),original);
+});

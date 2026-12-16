@@ -81,3 +81,23 @@ export function planQueue(input, options) {
   if (plan.deploy !== null) queue.push({operation: 'deploy_mods', args: {...plan.context, requestId: plan.deploy.requestId}});
   return queue;
 }
+
+// Independent, read-only observations only. Drain in-flight calls on refusal.
+// A second phase (e.g. original hashes) requires the whole group's receipts.
+export async function groupedReviewReads(items,first,second) {
+  insist(Array.isArray(items) && items.length>0 && items.length<=8,'INVALID_REVIEW_BATCH');
+  for(let i=0;i<items.length;i++)insist(Object.hasOwn(items,i),'INVALID_REVIEW_BATCH');
+  items=items.slice();
+  const values=[];
+  async function phase(group,offset,read) {
+    const settled=await Promise.allSettled(group.map(async(item,i)=>read(item,offset+i)));
+    const failure=settled.find(row=>row.status==='rejected');
+    if(failure) throw failure.reason;
+    return settled.map(row=>row.value);
+  }
+  for(let offset=0;offset<items.length;offset+=3) {
+    const initial=await phase(items.slice(offset,offset+3),offset,first);
+    values.push(...(second?await phase(initial,offset,second):initial));
+  }
+  return values;
+}

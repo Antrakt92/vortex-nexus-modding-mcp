@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "79c9635a3a1609383cfefea301ca8502158c90dec6c879cacc99b6999c0d336d"
+      "sha256_lf": "4ae475060d2137ddbce80ce4289b58745e97717a2dbd1335a0b54eaf064dbd6a"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -3352,7 +3352,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-deployed-rollback.mjs",
-      "sha256_lf": "fcfc912ebb3a758845f4af58ebb1b213c4063c9766d984ab3f329349542e5304"
+      "sha256_lf": "7239a30ab3b9b152e379a0dd0549cd11194aec394d71f3733b0377de2928357d"
     },
     {
       "path": "tools/modding/vortex-agent/owner-destinations.mjs",
@@ -3444,7 +3444,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/plan-contract.mjs",
-      "sha256_lf": "9a717689cb5b8b390c40fd11825caf2c1049890fbfb27b134f577729f58d9b6b"
+      "sha256_lf": "e562589091d41a2c4560b392325c22ab132d35b17961f7b644e60d49fdae04d6"
     },
     {
       "path": "tools/modding/vortex-agent/plan-journal.mjs",
@@ -3856,7 +3856,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-markers.mjs",
-      "sha256_lf": "d3e8659bfa0373544b48c48f107cf8e55cc9923c04ed4cfbb4e796b3bac44ff0"
+      "sha256_lf": "0a08ae1088ece41741563230b6f1148b546e3cc240507c9797cfa381abeb2e76"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-markers.test.mjs",
@@ -3892,7 +3892,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-persisted-readback.test.mjs",
-      "sha256_lf": "ac99f6b0bb8784abc9ec09b515bc43f62f5ea97df0466669f41f76dd82b0e499"
+      "sha256_lf": "b6fe08bc60d0d3a0ffaa4c14693b0cbffd352e0b2a2b73d63723218002a6eba2"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-preflight.mjs",
@@ -3932,7 +3932,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-recovery-capture.mjs",
-      "sha256_lf": "98994c6d0c84f1d07eeb6a1c54872ed28e0c2adb36dca2036d7a33444fc29e9d"
+      "sha256_lf": "e9a86912669233a5becf4264145709b8fb21b310ddde42753dcdc5b912055960"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-remaining-review.mjs",

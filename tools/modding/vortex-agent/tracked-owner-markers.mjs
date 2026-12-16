@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createHash} from 'node:crypto';
-import {validateContext} from './plan-contract.mjs';
+import {validateContext,groupedReviewReads} from './plan-contract.mjs';
 
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const hash=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
@@ -26,44 +26,64 @@ export function verifyDownloadReceipt(rec,context,requestId,{downloadId,size,sha
 }
 
 export async function verifyTrackedOriginal(read,context,row,requestId){
+  const verify=await prepareTrackedOriginal(read,context,row,requestId);
+  return verify();
+}
+
+export async function prepareTrackedOriginal(read,context,row,requestId){
+  context=structuredClone(context);
+  const {archiveSHA256,archiveGenerationSHA256,format}=row;
   const {downloadId,nexusModId,nexusFileId,ownerId,size,fileName,md5}=row.selection;
   const {gameId,profileId}=context;
   assert.equal(row.selection.profileId,profileId);
-  assert(hash(row.archiveGenerationSHA256) && hash(row.archiveSHA256));
+  assert(hash(archiveGenerationSHA256) && hash(archiveSHA256));
   assert([nexusModId,nexusFileId,size].every(n=>Number.isSafeInteger(n) && n>0));
   assert([ownerId,downloadId,fileName].every(v=>typeof v==='string' && v.length>0));
   assert(typeof md5==='string' && /^[0-9a-f]{32}$/.test(md5));
-  assert(['zip','rar4','rar5','7z'].includes(row.format));
-  const rec=await read('reconcile_operation',{requestId});
-  verifyDownloadReceipt(rec,context,requestId,{downloadId,size,sha256:row.archiveSHA256,nexusModId,nexusFileId});
-  const proof=await read('read_tracked_nexus_original',{...context,downloadId,nexusModId,nexusFileId,size,sha256:row.archiveSHA256});
-  assert(proof.archiveSha256Verified===true &&
-    proof.archiveGenerationSHA256===row.archiveGenerationSHA256 &&
-    proof.archiveFilenameSHA256===digest(fileName));
-  assert(proof.gameId===gameId &&
-    proof.profileId===profileId &&
-    proof.nexusFileId===nexusFileId &&
-    proof.nexusModId===nexusModId &&
-    proof.downloadId===downloadId &&
-    proof.sha256===row.archiveSHA256 &&
-    proof.size===size &&
-    proof.format===row.format &&
-    proof.md5===md5);
-  return {attempt:rec.attempt,completion:rec.completion,download:rec.download,proof};
+  assert(['zip','rar4','rar5','7z'].includes(format));
+  const rec=structuredClone(await read('reconcile_operation',{requestId}));
+  verifyDownloadReceipt(rec,context,requestId,{downloadId,size,sha256:archiveSHA256,nexusModId,nexusFileId});
+  let started=false;
+  return async()=>{
+    assert(!started,'TRACKED_ORIGINAL_ALREADY_READ');
+    started=true;
+    const proof=structuredClone(await read('read_tracked_nexus_original',{
+      ...context,downloadId,nexusModId,nexusFileId,size,sha256:archiveSHA256}));
+    assert(proof.archiveSha256Verified===true &&
+      proof.archiveGenerationSHA256===archiveGenerationSHA256 &&
+      proof.archiveFilenameSHA256===digest(fileName));
+    assert(proof.gameId===gameId &&
+      proof.profileId===profileId &&
+      proof.nexusFileId===nexusFileId &&
+      proof.nexusModId===nexusModId &&
+      proof.downloadId===downloadId &&
+      proof.sha256===archiveSHA256 &&
+      proof.size===size &&
+      proof.format===format &&
+      proof.md5===md5);
+    return {attempt:rec.attempt,completion:rec.completion,download:rec.download,proof};
+  };
 }
 
 // The list is only a positive marker witness. Full-pair uniqueness comes from
 // reconciliation of each original download request, never from the capped list.
 export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
- const {gameId,profileId}=plan,context=validateContext(baseline.context);
+ const {gameId,profileId}=plan,context=structuredClone(validateContext(baseline.context));
  assert.equal(gameId,context.gameId);
  assert.equal(profileId,context.profileId);
  assert(Array.isArray(plan.rows) && plan.rows.length>=1 && plan.rows.length<=8);
  assert(Array.isArray(requestIds) && requestIds.length===plan.rows.length && unique(requestIds));
+ for(let i=0;i<plan.rows.length;i++)assert(Object.hasOwn(plan.rows,i) && Object.hasOwn(requestIds,i),
+   'TRACKED_MARKER_SPARSE_SELECTION');
  assert(requestIds.every(id=>typeof id==='string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id)));
  for(const key of ['downloadId','ownerId','nexusFileId']) assert(unique(plan.rows.map(r=>r.selection[key])));
- const scope={gameId,profileId};
- const snapshot=()=>read('read_collection_release_state',scope);
+ const rows=plan.rows.map(({selection,archiveSHA256,archiveGenerationSHA256,format})=>({
+   selection:structuredClone(selection),archiveSHA256,archiveGenerationSHA256,format,
+ }));
+ const requests=requestIds.slice();
+ const {gameDownloads,mods,downloads}=baseline.state.raw;
+ const expectedMods=mods.length+rows.length,expectedIds=downloads.map(d=>d.id).sort();
+ const snapshot=()=>read('read_collection_release_state',{gameId,profileId});
  const health=async()=>{
   const h=await read('health',{});
   assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
@@ -71,14 +91,14 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
   return h.inventoryPageVersion;
  };
  const pageVersion=await health();
- const inventory=await snapshot(),raw=inventory.raw;
+ const inventory=structuredClone(await snapshot()),raw=inventory.raw;
  assert(inventory.gameId===gameId && inventory.profileId===profileId && inventory.nativeEffects===false,
    'TRACKED_MARKER_SNAPSHOT_SCOPE');
- assert.equal(raw.gameDownloads,baseline.state.raw.gameDownloads);
- assert.equal(raw.mods.length,baseline.state.raw.mods.length+plan.rows.length);
+ assert.equal(raw.gameDownloads,gameDownloads);
+ assert.equal(raw.mods.length,expectedMods);
  const ids=raw.downloads.map(d=>d.id);
  assert(ids.every(id=>typeof id==='string' && id.length>0) && unique(ids));
- assert(same(ids.slice().sort(),baseline.state.raw.downloads.map(d=>d.id).sort()),
+ assert(same(ids.slice().sort(),expectedIds),
    'TRACKED_MARKER_INVENTORY_CHANGED');
  // Keep the legacy standalone reader independent of the paged client modules.
  // Once paging is advertised, a failed page must never trigger a prefix read.
@@ -88,10 +108,8 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  assert(Array.isArray(list) && list.length<=(pageVersion===1 ? 10000 : 500) && new Set(list.map(x=>x.id)).size===list.length);
  const states=new Map(raw.downloads.map(d=>[d.id,d.state]));
  assert(list.every(x=>states.has(x.id) && states.get(x.id)===x.state));
- const files=[];
- for(const [index,row] of plan.rows.entries()){
+ const files=rows.map(row=>{
   const {downloadId,nexusModId,nexusFileId,ownerId,size}=row.selection;
-  await verifyTrackedOriginal(read,context,row,requestIds[index]);
   const owners=raw.mods.filter(m=>m.id===ownerId || m.archiveId===downloadId ||
     (Number(m.attributes?.modId)===nexusModId && Number(m.attributes?.fileId)===nexusFileId));
   assert.equal(owners.length,1);
@@ -112,9 +130,11 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
     x.size===size &&
     x.state==='finished' &&
     x.installedModId===ownerId);
-  files.push({nexusModId,nexusFileId,availability:x.state,duplicateCandidates:false,
-    candidates:[{downloadId:x.id,state:x.state,size:x.size,installedModId:x.installedModId}]});
- }
+  return {nexusModId,nexusFileId,availability:x.state,duplicateCandidates:false,
+    candidates:[{downloadId:x.id,state:x.state,size:x.size,installedModId:x.installedModId}]};
+ });
+ await groupedReviewReads(rows,(row,index)=>prepareTrackedOriginal(read,context,row,requests[index]),
+   async verify=>{await verify();});
  assert(same(await snapshot(),inventory),'TRACKED_MARKER_STATE_CHANGED');
  assert.equal(await health(),pageVersion,'TRACKED_MARKER_CONTEXT_CHANGED');
  return {status:'ok',observationComplete:true,errors:[],gameId,context,files,
