@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.25.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.25.0) | 2026-12-16 | Review and transfer one ordering rule to a disabled local ZIP replacement |
 | [0.24.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.24.0) | 2026-12-15 | Resumable collection updates, faster patch preparation and stricter publication checks |
 | [0.23.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.23.0) | 2026-12-15 | Tracked ZIP checks and side-by-side installation on Vortex 2.12, faster verification and recovery for large catalogs |
 | [0.22.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.22.0) | 2026-12-11 | Official Vortex 2.12.0 support and reliable early collection pauses |
@@ -38,6 +39,25 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.25.0 — 2026-12-16
+
+### Added
+
+- Use `read_reviewed_after_rule` to check whether a disabled replacement installed
+  from your own local ZIP can inherit one ordering rule from the deployed version.
+- Use `add_reviewed_after_rule` to apply the reviewed rule to that replacement.
+  The previous version stays enabled and its rules stay intact. Switching versions
+  and deploying remain separate steps.
+
+### Compatibility
+
+- Close the game and turn automatic deployment off before using the
+  [ordering workflow](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.25.0/docs/STOCK-LOCAL-INSTALL.md#inherit-one-ordering-rule).
+- This source release targets Vortex 2.12.0. The suite version is 0.25.0.
+  The embedded adapter retains its 1.1.0 compatibility label.
+
+Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.25.0/docs/RESTORE.md) to update an installed adapter.
 
 ## 0.24.0 — 2026-12-15
 
