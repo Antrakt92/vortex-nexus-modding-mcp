@@ -981,6 +981,44 @@ test('missing finished record compares exact captures without inferring quaranti
     change(altered);
     await assert.rejects(inspect(altered),/OWNER_/);
   }
+  const sha=text=>createHash('sha256').update(text).digest('hex');
+  const archive={gameId,profileId,downloadId,nexusModId:1,nexusFileId:1,size:42,sha256:sha('archive'),
+    format:'zip',md5:'a'.repeat(32),trackedMD5Verified:true,archiveFilesystemId:'2:9',
+    archiveGenerationSHA256:sha('generation'),archiveFilenameSHA256:sha('Example.zip'),
+    archiveSha256Verified:true,archivePayloadVerified:false,nativeEffects:false,installSupported:false};
+  const detection={ThreatStatusID:3,ThreatStatusErrorCode:0,ActionSuccess:true,
+    InitialDetectionTime:'1970-01-01T00:00:01.100Z',RemediationTime:'1970-01-01T00:00:01.210Z',
+    Resources:['file:_D:\\Downloads\\Example.zip']};
+  afterDisk.observedAtUTC='1970-01-01T00:00:01.8000000Z';
+  await inspect(input);
+  const evidence={...input,archive,detection};
+  const correlate=x=>reviewOwnerInput(['missing-download-defender',digest(x)],[Buffer.from(JSON.stringify(x))]);
+  const result=await correlate(evidence);
+  assert.deepEqual(result,{...await inspect(input),defender:{status:'quarantined_at_archive_path',
+    remediationUTC:detection.RemediationTime,fileGenerationMatched:false,reviewedArchiveSHA256:archive.sha256,detectionSHA256:digest(detection)}});
+  for (const change of [
+    ...['COM0.zip','LPT0 .zip','x'.repeat(194)+'.zip'].map(name=>x=>{
+      x.archive.archiveFilenameSHA256=sha(name);
+      x.detection.Resources[0]='file:_D:\\Downloads\\'+name;
+    }),
+    x=>x.detection.RemediationTime='1970-01-01T00:00:01.800Z',
+    x=>x.detection.RemediationTime='1970-01-01T00:00:01.900Z',
+    x=>x.archive.extra=true, x=>x.archive.nexusFileId++, x=>x.archive.nexusModId++,
+    x=>x.archive.downloadId+='2', x=>x.archive.profileId='other', x=>x.archive.archiveFilesystemId='1:9',
+    x=>x.archive.archiveFilesystemId='2:4', x=>x.archive.archiveSha256Verified=false,
+    x=>x.archive.archiveFilenameSHA256=digest('other'), x=>x.archive.archiveGenerationSHA256=null,
+    x=>x.archive.format='rar5', x=>x.detection.ActionSuccess=false, x=>x.detection.ThreatStatusErrorCode=1,
+    x=>x.detection.ThreatStatusID=102, x=>x.detection.ThreatStatusID=4,
+    x=>x.detection.Resources.push(x.detection.Resources[0]), x=>x.detection.DomainUser='secret',
+    x=>x.detection.Resources[0]+=':other', x=>x.detection.Resources[0]='file:_F:\\Game\\Example.zip',
+    x=>x.detection.InitialDetectionTime=x.before.atUTC, x=>x.detection.RemediationTime=x.afterDisk.atUTC,
+    x=>x.detection.InitialDetectionTime='1970-01-01T00:00:01.300Z',
+    x=>x.afterDisk.settings.push({}), x=>x.after.state.raw.downloads.push(x.before.state.raw.downloads[0]),
+  ]) {
+    const altered=structuredClone(evidence);
+    change(altered);
+    await assert.rejects(correlate(altered),/OWNER_/);
+  }
   beforeDisk.records[0].bytes++;
   await assert.rejects(inspect(input,false),/OWNER_MISSING_DISK/);
 });

@@ -384,6 +384,21 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   current disk contents or tell whether the archive was quarantined. Confirm
   any cause separately against an independent event for that exact file and
   time interval. No download or recovery is authorized by this result.
+- `missing-download-defender` takes the same inputs plus the retained
+  `archive` from `read_tracked_nexus_original` for that ID and one private
+  `detection` projection from
+  [MSFT_MpThreatDetection](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/defender/msft-mpthreatdetection).
+  Include only `ActionSuccess` (true), `ThreatStatusID` (3), `ThreatStatusErrorCode`
+  (0), `InitialDetectionTime` and `RemediationTime` (UTC ISO with milliseconds),
+  and the complete `Resources` array. The sole resource must equal
+  `file:_<absolute Windows path>` under the exact download directory. Do not
+  trim a multi-resource detection or send account names, process names or logs.
+  Both times must fall strictly between the before snapshot and the second
+  disk input observation (`observedAtUTC`). Check provenance privately before pinning the input. Matching the
+  path and time corroborates quarantine at that location. It cannot identify
+  the bytes Defender moved or prove why Vortex removed a record. The result
+  stays held (exit 2), with no retry. Without these receipts use the base
+  comparison. Neither mode reads system logs or changes Defender.
 - `update` takes `before`, `pairs` (one to ten objects with priorId and nextId)
   and `requestPrefix` (8 to 60 lowercase letters, digits, hyphens or underscores).
   Each pair must already be installed with distinct archives and staging paths,

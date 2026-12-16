@@ -11,7 +11,7 @@ import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
 import {reviewRecordInput,reviewRecordRoundtrip,reviewRecordReopen} from './owner-record-restore.mjs';
 import {diagnoseTrackedOwnerProgress} from './tracked-owner-persisted-readback.mjs';
-import {diagnoseMissingDownload} from './owner-missing-download.mjs';
+import {diagnoseMissingDownload,correlateDefenderDetection} from './owner-missing-download.mjs';
 
 const modes = new Map([
   ['record-check',['input','selection','fingerprints']],
@@ -19,6 +19,7 @@ const modes = new Map([
   ['record-compare',['input','selection','fingerprints','removed','restored']],
   ['batch-progress',['plan','before','after','inventoryPageSet']],
   ['missing-download',['before','after','beforeDisk','afterDisk','downloadId']],
+  ['missing-download-defender',['before','after','beforeDisk','afterDisk','downloadId','archive','detection']],
   ['removal',['before','modId','archive']],
   ['update',['before','pairs','requestPrefix']],
   ['interrupted',['before','pairs','requestPrefix','reviewed','completion','history','after']],
@@ -58,6 +59,7 @@ export async function reviewOwnerInput(argv,stream) {
   if (mode==='record-compare') return reviewRecordRoundtrip(input);
   if (mode==='batch-progress') return diagnoseTrackedOwnerProgress(input);
   if (mode==='missing-download') return diagnoseMissingDownload(input);
+  if (mode==='missing-download-defender') return correlateDefenderDetection(input);
   if (mode==='removal') return previewOwnerRemoval(input);
   if (mode==='update') return previewOwnerUpdate(input);
   if (mode==='interrupted') return previewInterruptedUpdate(input);
