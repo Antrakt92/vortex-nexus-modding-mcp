@@ -90,6 +90,37 @@ error can leave the invalidator unset. Renderer readiness alone cannot
 establish transactional rollback or a successful commit. This test does not
 establish the wiring of any running host or the frequency of such failures.
 
+### Compiled Jinguji registration and custody
+
+The same opt-in inputs also run a separate
+[compiled fixture](../tools/modding/vortex-agent/jinguji-compiled-fixture.mjs).
+Use an isolated copy of the exact RAR. The fixture retains a private copy,
+the two staged members, a synthetic launch plan and its receipts under the
+new test directory. Keep all of these out of version control.
+
+The fixture verifies the complete ASAR and renderer.js digests before
+evaluating the webpack factory table in Node. It exposes the private registration
+wrapper inside the test and only loads the reviewed modules. It uses real
+Node filesystem calls with fresh test paths. It never runs entry 66438.
+The test supplies synthetic game and profile state, a fake persistence API
+and explicit startup signals. A pending dialog must block registration
+before any mailbox command. The normal case must produce one registration
+action and exactly 17 unique leaf writes under the owner and marker.
+
+Keep the compiled middleware, reducer and synthetic state in the same
+JavaScript realm. The stock diff checks Object.prototype identity. A state
+created in another realm can appear as a single leaf instead of nested
+updates. The test synchronously flushes the changes and passes the captured
+batch to the pinned persistence queue after custody release. It verifies
+the entire persistent hive on reopen, checks both missing halves with a
+fresh module instance and verifies both NTFS identities and file hashes.
+The recorded receipts bind the custody worker to the renderer result.
+
+This test cannot establish Electron startup, extension listeners, real IPC
+scheduling, live transaction wiring or authority to install. An isolated
+profile alone still allows the application's system protocol registrations.
+Use an independently isolated OS for full application testing.
+
 Without the API and extension inputs, native cases skip and metadata checks still run.
 A supplied invalid path or mismatched binary fails. Native cases require Windows
 AMD64. The test loads the exact absolute binary with autoinstall/autoload disabled

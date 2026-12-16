@@ -744,6 +744,10 @@ through restart under synthetic IDs. The production candidate was rebuilt
 and checked offline. Its source map differs from the reviewed ZIP build only
 in the host module and the generated startup module ID. This does not establish
 a production launch, a live registration or permission to activate or deploy.
+The [compiled registration fixture](NATIVE-LEVEL-PIVOT-TRANSACTIONS.md#compiled-jinguji-registration-and-custody)
+exercises the candidate mailbox, reducer and persistence middleware with
+real NTFS custody and an isolated LevelDB reopen. The Electron application
+entry stays disabled throughout that check.
 
 ### Input Loader 0.2.7 on Vortex 2.12.0
 

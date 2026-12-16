@@ -376,7 +376,7 @@
     },
     {
       "path": "docs/NATIVE-LEVEL-PIVOT-TRANSACTIONS.md",
-      "sha256_lf": "41969c9019cbe4534052637ac9135dbc47935e053192d4971b122b43afce88b3"
+      "sha256_lf": "bcc678f1205ce4ed99f16770e1bccc1f27c9b401a20c9008506247568bac0e27"
     },
     {
       "path": "docs/NATIVE-LIFECYCLE-GATES.md",
@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "823fc709cccdb60db713aa3c32b244da91601280b8dd6631ebe59f64181a3d58"
+      "sha256_lf": "9c86e99a772be975a171aa8f552ac1fb7b51adf07dc6d2ecd0a2fb0986fd6d5d"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -1227,6 +1227,10 @@
       "sha256_lf": "7e4dfafc1c9e54ee789fc374bbd765d8144e9410270c1839b0396cf1ccaaa93c"
     },
     {
+      "path": "tools/modding/vortex-agent/jinguji-compiled-fixture.mjs",
+      "sha256_lf": "5f002f79ecd7ba4062c1206e90ac4d5baa27cde3d9a81a356b3cd7612e3965bc"
+    },
+    {
       "path": "tools/modding/vortex-agent/jinguji-test-fixture.mjs",
       "sha256_lf": "aeb62abac0f75bab365fcfa87a8e3670212e57f0f04b314e1dccb1bf6ca417d0"
     },
@@ -1652,7 +1656,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-level-pivot-transaction.test.mjs",
-      "sha256_lf": "306936060c265571169857f758d719a01e2cb6d466c282a8e8cf5f841e658ed2"
+      "sha256_lf": "7d815053639d3eff58956d7b176c8d7f0428201113c5dd78572e5f258cf07e71"
     },
     {
       "path": "tools/modding/vortex-agent/native-lifecycle-handler-patch.test.mjs",

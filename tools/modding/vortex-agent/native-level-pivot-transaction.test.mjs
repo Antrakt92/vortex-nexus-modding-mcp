@@ -653,3 +653,196 @@ test('2.12 Jinguji RAR5 owner and marker require transaction wiring for rollback
     throw e;
   }
 });
+
+test('compiled Jinguji mailbox and reducer survive NTFS handoff and a fresh level_pivot reopen', {
+  skip:skip || (!process.env.VORTEX_212_SOURCE_REPO || !candidate || !archive
+    ? 'Set source, Jinguji candidate ASAR and RAR5 fixture paths' : false),
+  timeout:60000,
+},async t=>{
+  const {compiledJinguji}=await import('./jinguji-compiled-fixture.mjs');
+  const {row:original}=await import('./jinguji-test-fixture.mjs');
+  const {withTrackedOwnerArchive}=await import('./tracked-native-payload.mjs');
+  const {withTrackedOwnerCustody}=await import('./tracked-owner-custody.mjs');
+  const {verifyTrackedOwnerPersistedStaging}=await import('./tracked-owner-persisted-readback.mjs');
+  const {execFileSync}=await import('node:child_process');
+  assert.ok(path.isAbsolute(candidate) && path.isAbsolute(archive));
+  ordinary(candidate,true);
+  ordinary(archive,true);
+  assert.equal(fs.statSync(candidate).size,281095002);
+  assert.equal(fs.statSync(archive).size,original.selection.size);
+  const bytes=fs.readFileSync(archive);
+  assert.equal(sha(bytes),original.archiveSHA256);
+  const messages=[];
+  const send=(hive,ops)=>messages.push({hive,ops});
+  const asar=fs.readFileSync(candidate);
+  const {host,startup,registration,loaded,rendererSHA256,middleware}=compiledJinguji(asar,
+    {sendDiff:send,sendDiffSync:send});
+  const {Level,levelPin}=await stockLevel();
+  const pipeline=await persistencePipeline();
+  const f=prepare(t),db=path.join(f.run,'compiled');
+  const evidence={...f.meta,rendererSHA256,loaded,levelPin,sourcePins:pipeline.pins,candidate:sha(asar),
+    adapterSHA256:sha(fs.readFileSync(path.join(directory,'jinguji-compiled-fixture.mjs'))),
+    sourceCommit212:sourceCommit,syntheticState:true,rendererEntryExecuted:false,
+    ipcTransportVerified:false,nativeValidated:false,replayAllowed:false};
+  const gameId='cyberpunk2077',profileId='primary',downloadId='fixture-rar',ownerId='Fixture Tracked 8318-139622';
+  const selection={...original.selection,profileId,downloadId,ownerId,installTime:'2026-01-01T00:00:00.000Z'};
+  const {nexusModId:modId,nexusFileId:fileId,size,md5,fileName}=selection;
+  const profile=id=>({id,gameId,modState:{old:{enabled:true}}});
+  const seed={profiles:{primary:profile(profileId),rollback:profile('rollback')},
+    deployment:{needToDeploy:{[gameId]:false}},
+    mods:{[gameId]:{old:{id:'old',state:'installed',attributes:{modId,fileId:111}},
+      root:{id:'root',state:'installed',type:'collection',rules:[{type:'requires',reference:{id:'old'}}]}}},
+    downloads:{files:{[downloadId]:{state:'finished',game:[gameId],size,fileMD5:md5,localPath:fileName,
+      modInfo:{source:'nexus',nexus:{ids:{gameId,modId,fileId}}}}}}};
+  const mkdir=name=>{const folder=path.join(f.run,name);fs.mkdirSync(folder);return folder;};
+  const stage=mkdir('stage'),game=mkdir('game'),downloads=mkdir('downloads'),ledger=mkdir('ledger');
+  const actual={stage,game,downloads,userData:mkdir('user-data'),resources:mkdir('resources'),appVersion:'2.12.0'};
+  const rar=path.join(downloads,fileName),manifest=path.join(game,'vortex.deployment.json');
+  const fileHash=file=>sha(fs.readFileSync(file));
+  const stat=file=>fs.lstatSync(file,{bigint:true});
+  const id=file=>stat(file).dev+':'+stat(file).ino;
+  fs.writeFileSync(rar,bytes,{flag:'wx',flush:true});
+  write(manifest,{synthetic:true});
+  const s=stat(rar),sessionId=crypto.randomBytes(16).toString('hex'),operationId='op_'+crypto.randomBytes(16).toString('hex');
+  const requestSHA256=sha(JSON.stringify(selection));
+  const row={...original,selection,requestSHA256,archiveGenerationSHA256:sha([s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':'))};
+  const py=(exe,script,...args)=>execFileSync(exe,['-I','-S','-B','-c',script,...args],
+    {windowsHide:true,encoding:'utf8',timeout:8000}).trim();
+  const python=py('python','import sys;print(sys.executable)');
+  const plan={...actual,schema:'tracked-owner-launch/1',approved:true,exclusiveWindow:true,sessionId,
+    rows:[row],gameId,profileId,deadline:Date.now()+30000,deploymentPending:false,python,pythonSHA256:fileHash(python),
+    filesystemIds:{gamePath:id(game),stagingPath:id(stage),downloadPath:id(downloads)},deploymentManifestSHA256:fileHash(manifest)};
+  const launchFile=path.join(ledger,'fixture-plan.json');
+  write(launchFile,plan);
+  const launchSHA256=fileHash(launchFile);
+  const receipt=phase=>path.join(ledger,operationId+'.'+phase+'.json');
+  const record=phase=>JSON.parse(fs.readFileSync(receipt(phase)));
+  let state={settings:{profiles:{activeProfileId:profileId,nextProfileId:profileId},automation:{deploy:false}},
+    session:{base:{activity:{},toolsRunning:{}},collections:{},notifications:{dialogs:[]}},persistent:seed};
+  const getState=()=>state;
+  const readback=input=>registration.readTrackedNexusOwnerForCustody(state,input);
+  const reduce=registration.wrap(s=>s);
+  const actions=[];
+  const dispatch=middleware.persistDiffMiddleware({getState})(action=>{
+    actions.push(action.type);
+    state=reduce(state,action);
+  });
+  const register=(input,binding)=>{
+    const response=registration.registerTrackedNexusOwnerForCustody({getState,dispatch},input,binding);
+    assert.equal(messages.length,0);
+    middleware.flushPendingDiffsSync();
+    return response;
+  };
+  const options={launchFile,launchSHA256,actual:()=>actual,getState,readback,register};
+  const before=structuredClone(state);
+  try{
+    startup.begin(profile(profileId),gameId);
+    startup.finish(stage);
+    await startup.wait(plan);
+    dispatch({type:'__hydrate'});
+    state.session.notifications.dialogs.push({id:'busy'});
+    await assert.rejects(host.runTrackedOwnerHost(options),/TRACKED_HOST_BUSY_OR_PROFILE_CHANGED/);
+    state.session.notifications.dialogs.pop();
+    assert.deepEqual(fs.readdirSync(ledger),['fixture-plan.json']);
+    assert.deepEqual(actions,['__hydrate']);
+    assert.deepEqual(state,before);
+    assert.equal(readback(selection).status,'absent');
+    const result=await withTrackedOwnerArchive(rar,plan.appVersion,row,async({sourceRoot,files,proof})=>{
+      evidence.decoderSHA256=proof.decoderSHA256;
+      const [sourceIdentity,parentIdentity]=JSON.parse(py(python,
+        'import json,sys; from pathlib import Path; print(json.dumps([{"schema":"win-file-id128/1","volumeSerialNumber":str(s.st_dev),"fileId":str(s.st_ino)} for s in (Path(x).stat() for x in sys.argv[1:])]))',
+        sourceRoot,stage));
+      return withTrackedOwnerCustody(python,ledger,{schema:'tracked-owner-custody/1',operationId,requestSHA256,
+        sourceRoot,sourceIdentity,destinationParent:stage,parentIdentity,ownerId,
+        files:files.map(({sourceRelative,path,bytes,sha256})=>({sourceRelative,path,bytes,sha256}))},async (held,signal)=>{
+        signal.throwIfAborted();
+        assert.equal(held.files.length,2);
+        assert.deepEqual(record('held'),held);
+        const heldReceiptSHA256=fileHash(receipt('held'));
+        const command=path.join(ledger,'command-0.json');
+        const binding={sessionId,index:0,operationId,requestSHA256,heldReceiptSHA256};
+        write(command,binding);
+        signal.throwIfAborted();
+        assert.ok(Date.now()<plan.deadline);
+        fs.writeFileSync(command+'.ready','',{flag:'wx',flush:true});
+        const [response]=await host.runTrackedOwnerHost(options);
+        signal.throwIfAborted();
+        assert.deepEqual(record('dispatch-intent'),binding);
+        assert.equal(fileHash(receipt('held')),heldReceiptSHA256);
+        assert.deepEqual(response,{schema:'tracked-owner-renderer-registration/1',operationId,requestSHA256,
+          heldReceiptSHA256,ownerId,downloadId,nexusModId:modId,nexusFileId:fileId,profileId,disabled:true,
+          archiveMarkerMatched:true,protectedStateUnchanged:true,persistenceVerified:false});
+        assert.deepEqual(record('renderer'),response);
+        ordinary(receipt('renderer')+'.ready',true);
+        assert.equal(fs.statSync(receipt('renderer')+'.ready').size,0);
+        return {...response,nativeReceiptSHA256:fileHash(receipt('renderer'))};
+      },{deadline:plan.deadline});
+    });
+    const control={operationId,requestSHA256,action:'release',registrationReceiptSHA256:fileHash(receipt('registration'))};
+    assert.deepEqual(record('registration'),{operationId,requestSHA256,nativeReceiptSHA256:fileHash(receipt('renderer')),
+      ownerId,disabled:true,archiveMarkerMatched:true});
+    assert.deepEqual(record('release-intent'),control);
+    assert.deepEqual(result.terminal,{phase:'released',...control});
+    assert.deepEqual(record('released'),result.terminal);
+    assert.deepEqual(actions,['__hydrate','VORTEX_INTERNAL_REGISTER_TRACKED_NEXUS_DISABLED_OWNER']);
+    evidence.registrationActions=actions.length-1;
+    assert.equal(readback(selection).status,'registered-disabled');
+    assert.equal(messages.length,1);
+    for(const op of messages[0].ops){
+      const prefix=op.path[0]==='mods'?['mods',gameId,ownerId]:['downloads','files',downloadId,'installed'];
+      assert.equal(op.type,'set');
+      assert.ok(op.path.length>prefix.length);
+      assert.deepEqual(op.path.slice(0,prefix.length),prefix);
+    }
+    assert.equal(messages[0].ops.length,17);
+    assert.equal(new Set(messages[0].ops.map(op=>JSON.stringify(op.path))).size,17);
+    evidence.leafWrites=messages[0].ops.length;
+    assert.deepEqual(new Set(messages[0].ops.map(op=>op.path[0])),new Set(['downloads','mods']));
+    assert.equal(messages[0].hive,'persistent');
+    const expected=structuredClone(state),rest=structuredClone(state);
+    delete rest.persistent.mods[gameId][ownerId];
+    delete rest.persistent.downloads.files[downloadId].installed;
+    assert.deepEqual(rest,before);
+    for(const phase of ['seed','commit','reopen']){
+      await using(await f.open(db,phase==='seed'),async c=>{
+        const storage=new Level(c,'fixture'),queue=new pipeline.ReduxPersistorIPC();
+        const notices=[];
+        queue.setQueryInvalidator(storage,{notifyDirtyTables:rows=>notices.push(rows.length)});
+        const current=await queue.insertPersistor('persistent',new pipeline.SubPersistor(storage,'persistent'));
+        assert.deepEqual(structuredClone(current),phase==='seed'?{}:phase==='commit'?before.persistent:expected.persistent);
+        if(phase==='reopen'){
+          state={...state,persistent:structuredClone(current)};
+          assert.equal(readback(selection).status,'registered-disabled');
+          const fresh=compiledJinguji(asar).registration;
+          assert.notEqual(fresh,registration);
+          assert.equal(fresh.readTrackedNexusOwnerForCustody(state,selection).status,'registered-disabled');
+          for(const half of ['mods','downloads']){
+            const damaged=structuredClone(state);
+            damaged.persistent[half]=before.persistent[half];
+            assert.equal(fresh.readTrackedNexusOwnerForCustody(damaged,selection).status,'conflict');
+          }
+          evidence.freshReadback='registered-disabled';
+          evidence.reopenedStateSHA256=sha(JSON.stringify(current));
+          return;
+        }
+        const ops=phase==='seed'?pipeline.diff(current,JSON.stringify(before.persistent)).ops:messages[0].ops;
+        queue.applyDiffOperations('persistent',ops);
+        await queue.finalizeWrite();
+        assert.equal(storage.inTransaction,false);
+        assert.deepEqual(notices,[1]);
+        assert.deepEqual(pipeline.errors,[]);
+      });
+    }
+    const proof=await verifyTrackedOwnerPersistedStaging({plan,heldReceipts:[result.held]});
+    assert.equal(proof.owners[0].files,2);
+    assert.equal(fileHash(rar),original.archiveSHA256);
+    assert.equal(fileHash(manifest),plan.deploymentManifestSHA256);
+    checkPins(f.pins);
+    write(path.join(f.run,'RESULT.json'),{...evidence,status:'passed',launchSHA256,operationId,
+      files:proof.owners[0].files,archiveSHA256:fileHash(rar),rendererReceiptSHA256:fileHash(receipt('renderer')),
+      releaseSHA256:fileHash(receipt('released')),busyRefused:true,existingStatePreserved:true});
+  }catch(error){
+    write(path.join(f.run,'FAILED.json'),{...evidence,status:'held'});
+    throw error;
+  }
+});
