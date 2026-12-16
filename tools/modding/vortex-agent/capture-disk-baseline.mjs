@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import strictJSON from './strict-json.cjs';
-import {safeComponent} from './owner-context.mjs';
+import {safeComponent,ownerKey} from './owner-context.mjs';
 import physicalProof from './physical-proof.cjs';
 
 const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
@@ -269,9 +269,41 @@ export function captureOwnerTrees(health, directories, manifestSHA256) {
     && new Set(directories.map(name=>name.normalize('NFC').toUpperCase())).size === directories.length
     && directories.every(name=>relative(name).length === 1 && !/\.installing$/i.test(name))
     && digest(manifestSHA256), 'DISK_BASELINE_OWNER_SELECTION');
+  return sampleOwners(health,directories,manifestSHA256,false);
+}
+
+// Separate from paired rollback sampling. A disabled owner can still be deployed.
+export function captureDetachedOwnerTree(health, directory, manifestSHA256, expected) {
+  validateHealth(health);
+  need(safeComponent(directory) && relative(directory).length===1 && !directory.includes('~')
+    && !/\.installing$/i.test(directory) && digest(manifestSHA256),'DISK_BASELINE_OWNER_SELECTION');
+  return sampleOwners(health,[directory],manifestSHA256,true,expected).owners[0];
+}
+
+function sampleOwners(health,directories,manifestSHA256,detached,expected) {
   const observed = rootPins(health), seen = new Set(), buffer = Buffer.alloc(LIMITS.chunkBytes);
-  const manifest = sampleFile(path.join(health.gamePath,'vortex.deployment.json'),LIMITS.manifestBytes);
-  need(hashObservedFile(manifest,buffer) === manifestSHA256,'DISK_BASELINE_MANIFEST_SHA_DIFFERS');
+  const file=path.join(health.gamePath,'vortex.deployment.json');
+  const packet=detached ? readStable(file,LIMITS.manifestBytes) : null;
+  const manifest=packet?.observation ?? sampleFile(file,LIMITS.manifestBytes);
+  need((packet ? sha(packet.bytes) : hashObservedFile(manifest,buffer))===manifestSHA256,
+    'DISK_BASELINE_MANIFEST_SHA_DIFFERS');
+  if (detached) {
+    need(manifest.stat.nlink===1n,'DISK_BASELINE_MANIFEST_ALIAS');
+    const deployment=parseDeployment(packet.bytes,health);
+    const destinations=new Set();
+    for(const row of deployment.files) {
+      need(row && (row.target===undefined || row.target===''),'DISK_BASELINE_CUSTOM_TARGET_REFUSED');
+      const rel=relative(row.relPath),source=relative(row.source);
+      need(source.length===1 && safeComponent(source[0]) && !source[0].includes('~')
+        && ownerKey(source[0])!==ownerKey(directories[0]),'DISK_BASELINE_OWNER_DEPLOYED');
+      const game=path.join(health.gamePath,...rel),stage=path.join(health.stagingPath,...source,...rel);
+      need(!destinations.has(norm(game)),'DISK_BASELINE_DUPLICATE_MANIFEST_PATH');
+      destinations.add(norm(game));
+      const left=sampleFile(game),right=sampleFile(stage);
+      need(left.generation===right.generation && left.stat.nlink>=2n,'DISK_BASELINE_NOT_EXPECTED_HARDLINK');
+      observed.push(left,right);
+    }
+  }
   observed.push(manifest);
   seen.add(node(manifest.stat));
   let entries=0, total=0;
@@ -292,8 +324,13 @@ export function captureOwnerTrees(health, directories, manifestSHA256) {
       const child=fs.lstatSync(file,{bigint:true});
       if(child.isDirectory() && !child.isSymbolicLink()) {walk(file,next,files);continue;}
       const obs=sampleFile(file);
+      if (expected) {
+        const name=next.join('/');
+        const pin=expected.get(ownerKey(name));
+        need(pin?.relativePath===name && BigInt(pin.bytes)===obs.stat.size,'OWNER_REMOVAL_PAYLOAD_CHANGED');
+      }
       total+=Number(obs.stat.size);
-      need(total<=LIMITS.totalBytes && !seen.has(node(obs.stat)) && [1n,2n].includes(obs.stat.nlink),
+      need(total<=LIMITS.totalBytes && !seen.has(node(obs.stat)) && (detached ? obs.stat.nlink===1n : [1n,2n].includes(obs.stat.nlink)),
         'DISK_BASELINE_OWNER_ALIAS');
       seen.add(node(obs.stat));
       observed.push(obs);
@@ -310,6 +347,15 @@ export function captureOwnerTrees(health, directories, manifestSHA256) {
   for (const obs of observed) checkObservation(obs);
   return {schema:'owner-staging-trees/1',health:structuredClone(health),manifestSHA256,
     atUTC:new Date().toISOString(),owners,noManagedWrites:true};
+}
+
+function parseDeployment(bytes,health) {
+  const deployment = strictJSON.parseStrictJSON(bytes, {maxBytes: LIMITS.manifestBytes, maxTokens: 2000000});
+  need(deployment.gameId === health.gameId && deployment.deploymentMethod === 'hardlink_activator' && typeof deployment.targetPath === 'string'
+    && typeof deployment.stagingPath === 'string' && norm(absolute(deployment.targetPath)) === norm(health.gamePath)
+    && norm(absolute(deployment.stagingPath)) === norm(health.stagingPath) && Array.isArray(deployment.files)
+    && deployment.files.length > 0 && deployment.files.length <= LIMITS.pairs, 'DISK_BASELINE_MANIFEST_REFUSED');
+  return deployment;
 }
 
 export function captureDiskBaseline({input, inputSHA256, output, apply = false}) {
@@ -329,11 +375,7 @@ export function captureDiskBaseline({input, inputSHA256, output, apply = false})
   const observedRoots = rootPins(health), manifestPath = path.join(health.gamePath, 'vortex.deployment.json');
   const manifest = readStable(manifestPath, LIMITS.manifestBytes);
   need(sha(manifest.bytes) === value.manifestSHA256, 'DISK_BASELINE_MANIFEST_SHA_DIFFERS');
-  const deployment = strictJSON.parseStrictJSON(manifest.bytes, {maxBytes: LIMITS.manifestBytes, maxTokens: 2000000});
-  need(deployment.gameId === health.gameId && deployment.deploymentMethod === 'hardlink_activator' && typeof deployment.targetPath === 'string'
-    && typeof deployment.stagingPath === 'string' && norm(deployment.targetPath) === norm(health.gamePath)
-    && norm(deployment.stagingPath) === norm(health.stagingPath) && Array.isArray(deployment.files)
-    && deployment.files.length > 0 && deployment.files.length <= LIMITS.pairs, 'DISK_BASELINE_MANIFEST_REFUSED');
+  const deployment = parseDeployment(manifest.bytes,health);
   const observations = new Map([[input, packet.observation], [manifestPath, manifest.observation]]), unique = new Map();
   const register = file => {
     const current = sampleFile(file); const old = observations.get(file);

@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
-import {captureDiskBaseline, captureOwnerTrees, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
+import {captureDiskBaseline, captureDetachedOwnerTree, captureOwnerTrees, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
 import fixtureDirectories from './test-fixture-directory.cjs';
 
 const scratch = fileURLToPath(new URL('../../../local-state/', import.meta.url));
@@ -487,4 +487,53 @@ test('one capture reuses a bounded hash buffer without hashing stale bytes after
   assert.equal(ledger.records[0].sha256, hash(contents));
   for (const row of ledger.settings) assert.equal(row.sha256, hash(fs.readFileSync(row.path)));
   assert.equal(buffers.size, 1);
+});
+
+test('detached owner requires a complete unlinked tree and no manifest use',t=>{
+  const f=ownerFixture(t);
+  const sample=(name='Replacement')=>captureDetachedOwnerTree(f.value.health,name,f.value.manifestSHA256);
+  const tree=sample();
+  assert.equal(tree.directory,'Replacement');
+  assert.equal(tree.files.length,1);
+  assert.equal(tree.files[0].links,1);
+  assert.equal(tree.files[0].sha256,hash('new payload'));
+  assert.throws(()=>sample('Owner'),/OWNER_DEPLOYED/);
+  assert.throws(()=>sample('../Replacement'),/OWNER_SELECTION/);
+  fs.linkSync(f.replacement,path.join(f.root,'alias'));
+  assert.throws(()=>sample(),/OWNER_ALIAS/);
+});
+
+test('detached sampling refuses manifest aliases, stale hardlinks and a racing owner', t=>{
+  const f=ownerFixture(t);
+  const sample=()=>captureDetachedOwnerTree(f.value.health,'Replacement',f.value.manifestSHA256);
+  for(const source of ['REPLACEMENT','Replacement/child','REPLAC~1']) {
+    f.manifest.files[0].source=source;
+    f.refresh();
+    assert.throws(sample,/OWNER_DEPLOYED/);
+  }
+  f.manifest.files[0].source='Owner';
+  f.refresh();
+  duringRead({deployed:f.replacement},()=>write(path.join(f.stage,'Replacement','new-file'),'extra'),
+    ()=>assert.throws(sample,/FILE_CHANGED/));
+  f.manifest.files[0].relPath='elsewhere';
+  write(path.join(f.stage,'Owner','elsewhere'),'same');
+  write(path.join(f.game,'elsewhere'),'same');
+  f.refresh();
+  assert.throws(sample,/NOT_EXPECTED_HARDLINK/);
+});
+
+test('relative roots and a deployed manifest cannot support a detached sample', t=>{
+  const f=ownerFixture(t);
+  const sample=()=>captureDetachedOwnerTree(f.value.health,'Replacement',f.value.manifestSHA256);
+  for(const field of ['stagingPath','targetPath']) {
+    const saved=f.manifest[field];
+    f.manifest[field]=path.relative(process.cwd(),saved);
+    f.refresh();
+    assert.throws(sample,/ABSOLUTE_PATH_REQUIRED/);
+    f.manifest[field]=saved;
+  }
+  fs.linkSync(f.manifestPath,path.join(f.stage,'Owner','vortex.deployment.json'));
+  f.manifest.files.push({source:'Owner',target:'',relPath:'vortex.deployment.json'});
+  f.refresh();
+  assert.throws(sample,/MANIFEST_ALIAS/);
 });

@@ -413,6 +413,8 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   staged files directly and rewrite the activation timestamp even for a
   disabled mod. Preserve a verified keeper and do not infer disk safety from
   an empty profile flag or a successful callback.
+  For a separate, internal Windows [byte restore rehearsal](OWNED-FILE-TRANSFER.md#disabled-owner-restore-rehearsal),
+  preserve the reviewed metadata and an independently verified file list.
 - `drift` takes `plan`, `before` and `after` from the persisted tracked owner
   comparison plus `archiveProofText` (exact UTF-8 text), `archiveProofSHA256`
   and `rendererLog` from the verified process window. Each independent proof

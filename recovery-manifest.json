@@ -436,7 +436,7 @@
     },
     {
       "path": "docs/NO-RESTART-WORKFLOW.md",
-      "sha256_lf": "dcfca1ab0ea26e4656adb436b23ecbb9841053f7c97e1290041cbfd434b80551"
+      "sha256_lf": "827b0edfba65a400c63d046af3e98da80626e60d0097cf41b24d506f6f15b8bc"
     },
     {
       "path": "docs/OWN-LOCAL-BINDER.md",
@@ -448,7 +448,7 @@
     },
     {
       "path": "docs/OWNED-FILE-TRANSFER.md",
-      "sha256_lf": "730dadc3ac66413e1f60b489c7eeead408c7e7bff5cffd4a339130c1f0429c99"
+      "sha256_lf": "9108efc87520c011208408e54bfe902865346d4d32ff54bb9c906a34d60fa5d2"
     },
     {
       "path": "docs/OWNED-ZIP-EXTRACTOR.md",
@@ -820,11 +820,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.mjs",
-      "sha256_lf": "6fba83f28d221de576011f3d9c498057d826f55abc389112c761d397a13067af"
+      "sha256_lf": "fa8354b9578bbea7e94037bee09b3618b3b98c6fe0c4dc8c624d1e180b31c128"
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.test.mjs",
-      "sha256_lf": "4e532794e6504cd09624507e5546c8a979d887c703ef25b1db2a3c42dc80323a"
+      "sha256_lf": "77d2306da2d5f7f772526b27e1de4aec4d4b2cbd4c603244dbfdddfb99768546"
     },
     {
       "path": "tools/modding/vortex-agent/catalog-snapshot.test.mjs",
@@ -3352,11 +3352,19 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-removal-review.mjs",
-      "sha256_lf": "442bbef56d3c3285b3101afab9a364a1ee2eee17200c491c7f312b289b394f99"
+      "sha256_lf": "dac87f1e89c9276ea0c046e0725f182da7b76e040771db5b2863df3e420bf62d"
     },
     {
       "path": "tools/modding/vortex-agent/owner-removal-review.test.mjs",
-      "sha256_lf": "f97dbf34baf4dc1ecb7fcbbe783c4170e0f7767033826bf1a8504e8053ba3412"
+      "sha256_lf": "27e449db4140085a9c32e19512580976c751879361e4f3bb2cdb3e01952e7f7e"
+    },
+    {
+      "path": "tools/modding/vortex-agent/owner-restore-rehearsal.py",
+      "sha256_lf": "8ec513fb861deea759ce904deba0568685848efb22bc5041c2f0fdba661cc8a7"
+    },
+    {
+      "path": "tools/modding/vortex-agent/owner-restore-rehearsal.test.py",
+      "sha256_lf": "f2bad64b49721fccd291fb48e4bf717aa41848bf1aa5fe402f3c65ab81893c13"
     },
     {
       "path": "tools/modding/vortex-agent/owner-review.mjs",

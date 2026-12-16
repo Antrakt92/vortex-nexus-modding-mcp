@@ -121,3 +121,42 @@ handoff, registration/cleanup ownership, and complete isolated Vortex acceptance
 The current legacy extraction/removal paths cannot be made compatible by
 releasing handles early or falling back to pathname copying/deletion. No native
 installation or end-to-end speedup is established by this component.
+
+## Disabled owner restore rehearsal
+
+This is an internal Windows NTFS check for one reviewed, disabled Nexus owner.
+It does not remove a mod, register it in Vortex or grant permission to do so.
+The [metadata review](NO-RESTART-WORKFLOW.md) remains offline and reads no paths
+from standard input. Run the disk checks separately, only on approved roots.
+
+1. Retain the exact input and output of `previewOwnerRemoval`. Independently
+   review the full installed payload as rows of `relativePath` (forward slashes),
+   `bytes` and lowercase `sha256`. Include any approved postimages.
+2. Call `prepareRemovalRehearsal(input, reviewed, payload)` in
+   [owner-removal-review.mjs](../tools/modding/vortex-agent/owner-removal-review.mjs).
+   It checks the on-disk manifest against the review, samples the deployed
+   hardlink pairs and requires a separate single-link staging tree. It hashes
+   that tree. It does not rehash unrelated deployed files or read the archive.
+3. Preserve the exact packet and key order. In a trusted local caller use
+   [owner-restore-rehearsal.py](../tools/modding/vortex-agent/owner-restore-rehearsal.py)
+   with `rehearse(packet['context'], packet['modId'], packet['tree'], attempt_id)`.
+   Use a new 8–80 character ASCII identifier with letters, digits, hyphens or
+   underscores. The only destinations are new `local-state/owner-keeper-ID`
+   and `local-state/owner-restored-ID` directories. The second copy comes from
+   the keeper. All paths must satisfy the ASCII transfer contract. The upper
+   bounds are 4,096 files and 256 MiB per tree. All three trees must fit
+   within the available handle budget. The reader rejects different drive
+   letters mapped to the same volume before copying.
+4. Retain the receipt with the input packet. Compare `treeSHA256` and
+   `contextSHA256` with that packet. The observation covers file names and
+   ordinary data bytes during the run. ACLs, alternate streams, restart
+   persistence, metadata restoration and native installation remain unproved.
+   On interruption preserve both directories and reconcile before any new
+   attempt. Never merge partial trees or repeat the same attempt.
+
+Test with synthetic directories from the repository root.
+
+```powershell
+node --test tools/modding/vortex-agent/owner-removal-review.test.mjs tools/modding/vortex-agent/capture-disk-baseline.test.mjs
+python -B tools/modding/vortex-agent/owner-restore-rehearsal.test.py
+```

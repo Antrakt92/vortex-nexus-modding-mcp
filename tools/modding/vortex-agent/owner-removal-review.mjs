@@ -1,5 +1,6 @@
 // Read-only candidate filter. This produces neither a mutation plan nor an
 // approval. The projected state omits native fields and is not an atomic read.
+import {captureDetachedOwnerTree} from './capture-disk-baseline.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {reviewContext,ownerKey as key,safeComponent} from './owner-context.mjs';
@@ -96,6 +97,9 @@ export function previewOwnerRemoval({before,modId,archive}) {
     && archive.archiveSha256Verified===true && sha(archive.sha256) && sha(archive.archiveFilenameSHA256)
     && sha(archive.archiveGenerationSHA256) && typeof archive.archiveFilesystemId==='string'
     && /^\d+:[1-9]\d*$/.test(archive.archiveFilesystemId) && ['zip','7z','rar4','rar5'].includes(archive.format)
+    && archive.size>=({zip:4,'7z':6,rar4:7,rar5:8})[archive.format]
+    && archive.archiveFilesystemId.split(':')[0]===context.filesystemIds.downloadPath.split(':')[0]
+    && !Object.values(context.filesystemIds).includes(archive.archiveFilesystemId)
     && archive.nativeEffects===false && archive.installSupported===false && archive.archivePayloadVerified===false,'ARCHIVE');
   need(lifecycle?.protocol==='vortex-agent/1' && lifecycle.stateSHA256===before.stateSHA256 && lifecycle.gameId===gameId && lifecycle.profileId===profileId
     && lifecycle.metadataOnly===true && lifecycle.effectsAllowed===false && lifecycle.removalSupported===false
@@ -123,4 +127,33 @@ export function previewOwnerRemoval({before,modId,archive}) {
       'recheck_all_profiles_other_mods_download_records_archive_bytes_and_settings',
       'verify_deployed_bytes_links_and_both_manifests_allow_only_deployment_time',
       'reconcile_any_partial_result_before_retry']};
+}
+
+// Internal disk reader only. The stdin metadata tool cannot select a path to read.
+// payload must come from an independent review of the intended installed bytes.
+export function prepareRemovalRehearsal(input, reviewed, payload) {
+  const review=previewOwnerRemoval(input);
+  need(same(review,reviewed),'REVIEW_CHANGED');
+  need(Array.isArray(payload) && payload.length>0 && payload.length<=4096,'PAYLOAD');
+  const portable=part=>safeComponent(part) && /^[\x20-\x7e]+$/.test(part)
+    && !part.includes('~') && part===part.trim() && !/^(?:com0|lpt0) *(?:\.|$)/i.test(part);
+  need(portable(review.modId),'REHEARSAL_OWNER');
+  const expected=new Map();
+  let total=0;
+  for(const entry of payload) {
+    const {relativePath,bytes,sha256}=entry;
+    need(typeof relativePath==='string' && relativePath.length<=512 && relativePath.split('/').length<=32
+      && relativePath.split('/').every(portable)
+      && !expected.has(key(relativePath)) && sha(sha256) && Number.isSafeInteger(bytes) && bytes>=0
+      && (total+=bytes)<=256*1024**2,'PAYLOAD');
+    expected.set(key(relativePath),{relativePath,bytes,sha256});
+  }
+  const context=structuredClone(input.before.context);
+  const tree=captureDetachedOwnerTree(context,review.modId,review.deploymentManifestSHA256,expected);
+  need(tree.files.length===expected.size && tree.files.every(({relativePath,bytes,sha256})=>
+    same(expected.get(key(relativePath)),{relativePath,bytes,sha256})),'PAYLOAD_CHANGED');
+  return {schema:'owner-restore-input/1',context,modId:review.modId,tree,
+    atUTC:new Date().toISOString(),deploymentManifestSHA256:review.deploymentManifestSHA256,
+    contextSHA256:review.contextSHA256,reviewSHA256:digest(review),treeSHA256:digest(tree),payloadSHA256:digest(payload),
+    nativeEffects:false,removalSupported:false};
 }
