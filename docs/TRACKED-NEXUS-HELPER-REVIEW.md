@@ -538,6 +538,9 @@ or a failed original check at zero-based row N. Preserve all locks and
 use the offline ledger if the profile or authenticated client is unavailable.
 This read cannot confirm persistence after restart or authorize any writes.
 
+For a settled partial ZIP batch on 2.12.0, see
+[preparing a new review](#prepare-a-new-review-after-partial-settlement).
+
 After a verified normal close of the candidate, place the close binding and
 original helper receipts in the task's `restore` directory. The binding must
 pin the original candidate start, completed window and both owned locks.
@@ -730,6 +733,42 @@ staging and close readiness checks, use a new reverse close binding with
 flags, existing rules and deployment against the baseline. Each phase needs
 its own evidence. Reconcile any uncertain result before proceeding.
 
+
+### Prepare a new review after partial settlement
+
+Only use this route after an independently verified normal return to stock,
+quarantine and settlement of both locks. It covers plain ZIP batches with one
+or more released rows followed by exactly one sealed command without a dispatch
+receipt. Later rows must have no observed intent. Preserve all original records.
+
+From the trusted SDK, import `deriveRemainingReview` and `reviewRemainingBatch`
+from [tracked-remaining-review.mjs](../tools/modding/vortex-agent/tracked-remaining-review.mjs).
+Provide absolute canonical paths and independently reviewed SHA-256 values.
+
+| Input | Meaning |
+| --- | --- |
+| `file`, `launchSHA256` | Original LAUNCH.json and digest, beside baseline.json, PAYLOAD.json, PROTECTED-DEPLOY-BASELINE.json and the original ledger |
+| `recovery` | Directory containing partial.json and the quarantine and restore directories |
+| `settled` | Directory containing both archived locks, their intents, results and COMPLETE.json |
+| `stockSHA256`, `quarantineSHA256`, `completeSHA256` | Digests of restore/stock-start-observed.json, quarantine/RESULT.json and settled COMPLETE.json respectively |
+| `requestIds` | Original download request IDs for the entire batch in launch order |
+
+`await deriveRemainingReview(input)` compares retained evidence offline.
+It excludes the confirmed disabled owners, keeps the quarantined row first
+and recalculates the payload digest over the remaining rows in order. The
+private `payloadText` is exact UTF-8 JSON without a BOM or trailing newline.
+Use the private `packages` array only as review input. Offline comparison
+cannot verify the supplied legacy request IDs, current files or running host.
+
+`await reviewRemainingBatch(read,input)` also runs the read-only route
+review with an explicit authenticated client. It checks each remaining
+download receipt, owner name, destination and original archive generation.
+It requires the same context, state digest and deployment manifest observed
+after settlement. Any drift requires investigation. Neither function
+dispatches commands or issues an approval. Recheck protected files and the
+quarantine copy independently. A new approved window needs a fresh session,
+renderer qualification, timestamps, request hashes and close binding.
+Never reuse the old launch or run a historical example against a live profile.
 
 ### Interrupted return to stock
 
