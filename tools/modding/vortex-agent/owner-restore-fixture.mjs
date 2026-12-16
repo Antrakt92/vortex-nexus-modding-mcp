@@ -5,6 +5,73 @@ import {readModLifecycle} from './lifecycle-inspection.cjs';
 import {readCollectionReleaseState} from './collection-release-state.cjs';
 import {readModRecordFingerprints} from './mod-record-fingerprints.cjs';
 
+import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import fixtures from './test-fixture-directory.cjs';
+import assert from 'node:assert/strict';
+import {prepareRemovalRehearsal,previewOwnerRemoval} from './owner-removal-review.mjs';
+
+export function rehearsalFixture(t,input) {
+  assert.equal(input.modId,'Original 1.0');
+  const digest=v=>hash(JSON.stringify(v));
+  const scratch=fileURLToPath(new URL('../../../local-state/',import.meta.url));
+  const root=fixtures.fixtureDirectory(t,scratch,'removal-rehearsal-');
+  const {modId,before:{context:c}}=input, {gameId}=c;
+  for(const name of ['gamePath','stagingPath','downloadPath']) {
+    c[name]=path.join(root,name);
+    fs.mkdirSync(c[name]);
+    const st=fs.statSync(c[name],{bigint:true});
+    c.filesystemIds[name]=st.dev+':'+st.ino;
+  }
+  input.archive.archiveFilesystemId=c.filesystemIds.downloadPath.split(':')[0]+':98';
+  const file=path.join(c.stagingPath,modId,'data','file.reds');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,'example');
+  const active=path.join(c.stagingPath,'Other','other.reds');
+  fs.mkdirSync(path.dirname(active));
+  fs.writeFileSync(active,'other');
+  fs.linkSync(active,path.join(c.gamePath,'other.reds'));
+  const manifest={gameId,deploymentMethod:'hardlink_activator',targetPath:c.gamePath,stagingPath:c.stagingPath,
+    files:[{relPath:'other.reds',source:'Other',target:''}]};
+  fs.writeFileSync(path.join(c.gamePath,'vortex.deployment.json'),JSON.stringify(manifest));
+  input.before.deploymentManifestSHA256=digest(manifest);
+  const reviewed=previewOwnerRemoval(input);
+  const entry={relativePath:'data/file.reds',bytes:7,sha256:createHash('sha256').update('example').digest('hex')};
+  const packet=prepareRemovalRehearsal(input,reviewed,[entry]);
+  const output=path.join(root,'scratch');
+  fs.mkdirSync(output);
+  function invoke(packet,receipt,receiptSHA256) {
+    const program=`
+import importlib.util,json,sys
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('rehearsal',sys.argv[1])
+r=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+r._SCRATCH=Path(sys.argv[2])
+p=json.loads(sys.stdin.buffer.read())
+args=p['context'],p['modId'],p['tree']
+result=(r.verify_rehearsal(*args,p['receipt'],p['receiptSHA256']) if 'receipt' in p
+        else r.rehearse(*args,'restore-test'))
+print(json.dumps(result))
+`;
+    const run=spawnSync('python',['-I','-S','-B','-c',program,
+      fileURLToPath(new URL('./owner-restore-rehearsal.py',import.meta.url)),output],
+      {encoding:'utf8',maxBuffer:8388608,input:JSON.stringify({...packet,receipt,receiptSHA256}),timeout:20000,windowsHide:true});
+    assert.equal(run.status,0,run.stderr);
+    return JSON.parse(run.stdout);
+  }
+  const proof=invoke(packet),pin=digest(proof);
+  const reopened=invoke(packet,proof,pin);
+  assert.equal(reopened.reopenedVerified,true);
+  assert.equal(reopened.contextSHA256,packet.contextSHA256);
+  assert.equal(reopened.treeSHA256,packet.treeSHA256);
+  assert.equal(reopened.receiptSHA256,pin);
+  assert.equal(reopened.removalAuthorized,false);
+  return {root,file,packet,reviewed,entry,proof,recheck:()=>invoke(packet,proof,pin)};
+}
+
 const hash=s=>createHash('sha256').update(s).digest('hex');
 export function inventory(native) {
   const api={getState:()=>native},gameId='cyberpunk2077';

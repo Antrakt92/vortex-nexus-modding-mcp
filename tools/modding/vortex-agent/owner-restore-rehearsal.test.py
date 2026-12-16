@@ -68,6 +68,110 @@ class Rehearsal(unittest.TestCase):
     def run_copy(self):
         return module.rehearse(self.context, OWNER, self.tree, ATTEMPT)
 
+    def reopen(self, receipt):
+        return module.verify_rehearsal(self.context, OWNER, self.tree, receipt, module._digest(receipt))
+
+    def test_reopen_three_trees_against_js_receipt_without_copy_or_authority(self):
+        receipt = self.run_copy()
+        pin = subprocess.check_output(['node', '-e', """
+            const r=JSON.parse(require('fs').readFileSync(0,'utf8'));
+            process.stdout.write(require('crypto').createHash('sha256').update(JSON.stringify(r)).digest('hex'))
+        """], timeout=15, input=json.dumps(receipt).encode()).decode()
+        self.assertEqual(pin, module._digest(receipt))
+        for key in ('source', 'keeper', 'restored'):
+            rows = receipt['treePins'][key]
+            self.assertEqual([r['relativePath'] for r in rows], ['', 'empty.txt', 'nested', 'nested/a.bin'])
+            self.assertEqual([r['directory'] for r in rows], [True, False, True, False])
+            self.assertTrue(all(r['changedTicks'].isdigit() and r['writtenTicks'].isdigit() for r in rows))
+        with patch.object(module, '_copy', side_effect=AssertionError('unexpected copy')):
+            result = module.verify_rehearsal(self.context, OWNER, self.tree, receipt, pin)
+            self.assertEqual(result, self.reopen(receipt))
+        self.assertTrue(result['reopenedVerified'])
+        self.assertEqual((result['receiptSHA256'], result['contextSHA256'], result['treeSHA256'],
+                          result['attemptId']), (pin, self.context_sha, self.tree_sha, ATTEMPT))
+        for key in ('nativeRestorationVerified', 'managedWrites', 'durabilityVerified', 'removalAuthorized'):
+            self.assertIs(result[key], False)
+
+    def test_reopen_rejects_replaced_identical_files(self):
+        for index, folder in enumerate((self.keeper, self.restored, self.source)):
+            attempt = ATTEMPT + str(index)
+            receipt = module.rehearse(self.context, OWNER, self.tree, attempt)
+            target = (folder if folder == self.source else folder.with_name(folder.name + str(index))) / 'nested/a.bin'
+            retained = self.root / attempt
+            target.rename(retained)
+            target.write_bytes(retained.read_bytes())
+            with self.subTest(folder=folder), self.assertRaisesRegex(ValueError, 'REOPEN_DRIFT|GENERATION'):
+                self.reopen(receipt)
+
+    def test_reopen_refuses_nested_directory_replacement_with_original_file(self):
+        receipt = self.run_copy()
+        folder = self.keeper / 'nested'
+        old = self.root / 'old'
+        folder.rename(old)
+        folder.mkdir()
+        (old / 'a.bin').rename(folder / 'a.bin')
+        with self.assertRaisesRegex(ValueError, 'REOPEN_DRIFT'):
+            self.reopen(receipt)
+
+    def test_reopen_in_place_same_bytes_but_generation_changed(self):
+        receipt = self.run_copy()
+        file = self.restored / 'nested/a.bin'
+        stamp = file.stat()
+        os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns - 1000000000))
+        self.assertEqual(file.stat().st_ino, stamp.st_ino)
+        with self.assertRaisesRegex(ValueError, 'REOPEN_DRIFT'):
+            self.reopen(receipt)
+
+    def test_reopen_never_creates_missing_output(self):
+        receipt = self.run_copy()
+        self.restored.rename(self.root / 'retained-copy')
+        with self.assertRaises(module._tx.OwnedTransferError):
+            self.reopen(receipt)
+        self.assertFalse(self.restored.exists())
+
+    def test_reopen_hash_and_link_counts_are_checked_independently(self):
+        receipt = self.run_copy()
+        (self.restored / 'nested/a.bin').write_bytes(b'xyz' * 30000)
+        with self.assertRaisesRegex(ValueError, 'HASH'):
+            self.reopen(receipt)
+        os.link(self.keeper / 'empty.txt', self.root / 'alias')
+        with self.assertRaisesRegex(ValueError, 'LINK_OR_SIZE'):
+            self.reopen(receipt)
+
+    def test_reopen_refuses_late_change_to_already_scanned_source(self):
+        receipt = self.run_copy()
+        original = module._tx._hash
+        count = 0
+
+        def inject(handle, length):
+            nonlocal count
+            result = original(handle, length)
+            count += 1
+            if count == 3 * receipt['files']:
+                (self.source / 'late.txt').write_bytes(b'late')
+            return result
+
+        with patch.object(module._tx, '_hash', inject), self.assertRaisesRegex(ValueError, 'EXTRA'):
+            self.reopen(receipt)
+        self.assertEqual(count, 6)
+
+    def test_reopen_checks_receipt_pin_and_observed_full_snapshot(self):
+        receipt = self.run_copy()
+        pin = module._digest(receipt)
+        for change in (lambda r: r['treePins']['source'].pop(2),
+                       lambda r: r['keeper'].update(path=str(self.source)),
+                       lambda r: r.update(removalAuthorized=True),
+                       lambda r: r['rootIdentities']['stagingPath'].update(fileId='1')):
+            altered = copy.deepcopy(receipt)
+            change(altered)
+            with self.assertRaisesRegex(ValueError, 'RECEIPT'), patch.object(module, '_Reader', side_effect=AssertionError):
+                module.verify_rehearsal(self.context, OWNER, self.tree, altered, pin)
+            with self.assertRaisesRegex(ValueError, 'REOPEN_DRIFT'):
+                self.reopen(altered)
+        self.context['profileId'] = 'another'
+        with patch.object(module, '_Reader', side_effect=AssertionError), self.assertRaisesRegex(ValueError, 'REOPEN_DRIFT'):
+            self.reopen(receipt)
+
     def test_roundtrip_keeps_three_disjoint_trees_and_never_reuses_attempt(self):
         result = self.run_copy()
         self.assertEqual((result['files'], result['bytes']), (2, 90000))

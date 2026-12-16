@@ -80,6 +80,9 @@ export function previewOwnerRemoval({before,modId,archive}) {
     && state.raw?.serializationSchema==='sorted-object-keys-arrays-ordered-Date-ISO-v1','CONTEXT');
   const {raw}=state;
   const mods=indexed(raw.mods),profiles=indexed(raw.profiles),downloads=indexed(raw.downloads),tags=indexed(state.tags);
+  // LevelPersist joins path segments with ### and removes whole subtrees.
+  // Even a trailing single # shifts the next delimiter on hydration.
+  for(const id of mods.keys()) need(id.isWellFormed() && !/###|#$|\ufffd/.test(id),'PERSISTENCE_KEY');
   const target=mods.get(modId);
   need(target?.type==='' && target.enabled===false && target.state==='installed'
     && same(target.rules,[]) && same(target.fileOverrides,[]) && target.ruleHash===digest([])

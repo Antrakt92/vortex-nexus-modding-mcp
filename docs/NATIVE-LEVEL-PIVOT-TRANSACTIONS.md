@@ -36,10 +36,19 @@ dependency upgrades require their separate dependency review.
 ```powershell
 $env:VORTEX_NATIVE_DUCKDB_NODE_API = 'C:/reviewed/node_modules/@duckdb/node-api'
 $env:VORTEX_NATIVE_LEVEL_PIVOT_EXTENSION = 'C:/reviewed/level_pivot.duckdb_extension'
+$env:VORTEX_212_SOURCE_REPO = 'C:/reviewed/vortex-2.12.0'
 node --test tools/modding/vortex-agent/native-level-pivot-transaction.test.mjs
 ```
 
-Without both explicit inputs, native cases skip and metadata checks still run.
+The optional source checkout enables the owner roundtrip case. This runs
+hash-pinned Vortex 2.12.0 LevelPersist methods with a scratch connection.
+It tests both a single JSON record and separate field rows, preserving a
+similarly named sibling, download and profile flag at every reopen. These
+are synthetic rows. The test does not run Redux hydration or a renderer.
+The removal preview rejects ambiguous mod keys because the store separates
+path components with `###` and deletes entire subtrees by prefix.
+
+Without the API and extension inputs, native cases skip and metadata checks still run.
 A supplied invalid path or mismatched binary fails. Native cases require Windows
 AMD64. The test loads the exact absolute binary with autoinstall/autoload disabled
 and verifies those settings. Runtime input hashes are checked before and after.

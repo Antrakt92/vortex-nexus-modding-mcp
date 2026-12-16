@@ -222,3 +222,71 @@ for (const [name, mode, count] of [ ['real LevelDB rollback/reopen has no mod or
     }
   });
 }
+
+// Storage-only boundary. Use the actual 2.12 methods against the synthetic
+// database above. No renderer, global database or stock path resolution.
+test('2.12 owner subtree roundtrip preserves siblings, flags and archive across reopens', {
+  skip: skip || (!process.env.VORTEX_212_SOURCE_REPO && 'Set VORTEX_212_SOURCE_REPO'),
+  timeout: 60000,
+}, async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { stripTypeScriptTypes } = await import('node:module');
+  const { Script } = await import('node:vm');
+  const { ownerFixture } = await import('./owner-restore-fixture.mjs');
+  const { reconstructPlainOwner } = await import('./owner-record-restore.mjs');
+  const repo = process.env.VORTEX_212_SOURCE_REPO;
+  assert.ok(path.isAbsolute(repo));
+  const sourceCommit = 'a1de492abd5e1a6a93c3ff53fe042023e1537167';
+  const raw = execFileSync('git', ['--no-replace-objects', '-C', repo, 'show',
+    sourceCommit + ':src/main/src/store/LevelPersist.ts'], { windowsHide: true });
+  assert.equal(sha(raw), '742929670876a79c7332a13d16381cf2098ee55f57f838e3e35668853d1455a1');
+  const src = raw.toString('utf8');
+  const ts = src.match(/const SEPARATOR: [^;]+;/)[0] + src.match(/const SLOW_WRITE_THRESHOLD_MS = [0-9]+;/)[0]
+    + 'class LevelPersist {' + src.slice(src.indexOf('#mConnection: DuckDBConnection;'), src.indexOf('export default LevelPersist;'))
+    + '\nLevelPersist';
+  const Level = new Script(stripTypeScriptTypes(ts, { mode: 'transform' })).runInNewContext({
+    traceWritesEnabled: () => false, log: () => {},
+  }, { timeout: 1000 });
+  const { input, native, selection, fingerprints } = ownerFixture();
+  const { gameId, profileId } = input.before.context;
+  const { modId } = input;
+  const key = ['persistent', 'mods', gameId, modId];
+  const owner = native.persistent.mods[gameId][modId];
+  const rebuilt = reconstructPlainOwner(input, selection, fingerprints);
+  const item = (key, value) => ({ key, value: JSON.stringify(value) });
+  const guard = [
+    item(['persistent', 'profiles', profileId, 'modState', modId], native.persistent.profiles[profileId].modState[modId]),
+    item(['persistent', 'downloads', 'files', owner.archiveId], native.persistent.downloads.files[owner.archiveId]),
+    item(['persistent', 'mods', gameId, modId + '.1', 'id'], modId + '.1'),
+  ];
+  const f = prepare(t), db = path.join(f.run, 'own-leveldb');
+  const snapshots = [];
+  const visit = async (create, expected, writeRows) => using(await f.open(db, create), async c => {
+    const store = new Level(c, 'fixture');
+    const actual = structuredClone(await store.getAllKVs());
+    const sorted = rows => rows.slice().sort((a,b) => keySort([a.key.join('###')], [b.key.join('###')]));
+    assert.deepEqual(sorted(actual), sorted(expected));
+    snapshots.push(sha(JSON.stringify(sorted(actual))));
+    if (!writeRows) return;
+    await store.beginTransaction();
+    if (writeRows.length) await store.bulkSetItem(writeRows);
+    else await store.bulkRemoveItem([key]);
+    await store.commitTransaction();
+  });
+  const leaves = record => Object.entries(record).map(([field, value]) => item([...key, field], value));
+  const initial = [...guard, ...leaves(owner)];
+  try {
+    await visit(true, [], initial);
+    await visit(false, initial, []);
+    await visit(false, guard, [item(key, rebuilt)]);
+    await visit(false, [...guard, item(key, owner)], []);
+    await visit(false, guard, leaves(rebuilt));
+    await visit(false, initial);
+    checkPins(f.pins);
+    write(path.join(f.run, 'RESULT.json'), { ...f.meta, status: 'passed', snapshots,
+      stockCommit: sourceCommit, levelPersistSHA256: sha(raw), rendererVerified: false, replayAllowed: false });
+  } catch (e) {
+    write(path.join(f.run, 'FAILED.json'), { ...f.meta, status: 'held', snapshots, replayAllowed: false });
+    throw e;
+  }
+});

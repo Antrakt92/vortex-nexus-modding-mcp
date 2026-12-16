@@ -376,7 +376,7 @@
     },
     {
       "path": "docs/NATIVE-LEVEL-PIVOT-TRANSACTIONS.md",
-      "sha256_lf": "60f6773e97f6db02f73aab9df52b807005c77a77c12e07fdf511f059e05acf73"
+      "sha256_lf": "430fc87c0bccdb83ff4130beda1529ffb5a3fc5485ad4491a10b2f51034614a4"
     },
     {
       "path": "docs/NATIVE-LIFECYCLE-GATES.md",
@@ -448,7 +448,7 @@
     },
     {
       "path": "docs/OWNED-FILE-TRANSFER.md",
-      "sha256_lf": "9108efc87520c011208408e54bfe902865346d4d32ff54bb9c906a34d60fa5d2"
+      "sha256_lf": "e6d5ccf78d06b802c53ef1653d2a22d87d95fb1bce9e3b3e31c0572aa9cc5c34"
     },
     {
       "path": "docs/OWNED-ZIP-EXTRACTOR.md",
@@ -1648,7 +1648,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-level-pivot-transaction.test.mjs",
-      "sha256_lf": "007ecf5529cb11b0ea49ab6b67eec2670a6bd1c0a0f51ac9c68b0cb6dc027e1c"
+      "sha256_lf": "8e7decbfb5b0367a23f9e76f8ac23452e7f5afbea596bdc9661def00771f3d05"
     },
     {
       "path": "tools/modding/vortex-agent/native-lifecycle-handler-patch.test.mjs",
@@ -3360,27 +3360,27 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-removal-review.mjs",
-      "sha256_lf": "dac87f1e89c9276ea0c046e0725f182da7b76e040771db5b2863df3e420bf62d"
+      "sha256_lf": "d4a0769e64409fe6beee8680c8db43ceea98668ec4a188e49f022d33690d563f"
     },
     {
       "path": "tools/modding/vortex-agent/owner-removal-review.test.mjs",
-      "sha256_lf": "27e449db4140085a9c32e19512580976c751879361e4f3bb2cdb3e01952e7f7e"
+      "sha256_lf": "c42f346a319943addf27978a61ad4398bd231a2814a5d63f4fcadd659b06423f"
     },
     {
       "path": "tools/modding/vortex-agent/owner-restore-fixture.mjs",
-      "sha256_lf": "0434f01d5173279739785114c3665e5a37b41e87f8c3e6008fe10f61404da135"
+      "sha256_lf": "8e45d3c4755607d14b844bad4118380800293c54b4943ac7d5c46ed8f9f955cd"
     },
     {
       "path": "tools/modding/vortex-agent/owner-restore-rehearsal.py",
-      "sha256_lf": "8ec513fb861deea759ce904deba0568685848efb22bc5041c2f0fdba661cc8a7"
+      "sha256_lf": "aeae744344c0cdb4e566ac51410b0ad01fd0777b0103979bb60a67510d89172c"
     },
     {
       "path": "tools/modding/vortex-agent/owner-restore-rehearsal.test.py",
-      "sha256_lf": "f2bad64b49721fccd291fb48e4bf717aa41848bf1aa5fe402f3c65ab81893c13"
+      "sha256_lf": "3e76595b2c335248a9fabea1b2a911dabc458ba52a47de5326be0fd7d64bb976"
     },
     {
       "path": "tools/modding/vortex-agent/owner-restore-stock.test.mjs",
-      "sha256_lf": "e17daff0b493654026132efdaf3545c33edf4bf0d5363420426d71253adbe84a"
+      "sha256_lf": "0b129879619f937571330ccc7a16a1ceb99cd8fd015f9966dc511983201ef90f"
     },
     {
       "path": "tools/modding/vortex-agent/owner-review.mjs",

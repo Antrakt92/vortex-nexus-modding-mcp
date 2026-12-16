@@ -6,7 +6,9 @@ import path from 'node:path';
 import test from 'node:test';
 import {Script} from 'node:vm';
 import {reconstructPlainOwner,reviewRecordRoundtrip} from './owner-record-restore.mjs';
-import {inventory,ownerFixture} from './owner-restore-fixture.mjs';
+import fs from 'node:fs';
+import {prepareRemovalRehearsal,previewOwnerRemoval} from './owner-removal-review.mjs';
+import {inventory,ownerFixture,rehearsalFixture} from './owner-restore-fixture.mjs';
 import {readCollectionReleaseState} from './collection-release-state.cjs';
 import {readModLifecycle} from './lifecycle-inspection.cjs';
 import {readModRecordFingerprints} from './mod-record-fingerprints.cjs';
@@ -55,13 +57,14 @@ function stockScript() {
   return script;
 }
 
-function model(present=true,fault='') {
+function model(present=true,fault='',diskTest) {
   const {input,selection,fingerprints,native}=ownerFixture(present,(owner,state)=>{
     if(fault==='last') {
       const mods=state.persistent.mods.cyberpunk2077;
       state.persistent.mods.cyberpunk2077={Other:mods.Other,[owner.id]:owner};
     }
   });
+  const disk=diskTest && rehearsalFixture(diskTest,input);
   const {modId,before:{context:{gameId,profileId,stagingPath}}}=input;
   const state=structuredClone(native), original=structuredClone(state);
   const record=()=>state.persistent.mods[gameId][modId];
@@ -103,10 +106,12 @@ function model(present=true,fault='') {
     fs:{removeAsync:async target=>{
       assert.equal(target,directory);
       if(fault==='remove')throw Error('remove');
+      if(disk) fs.renameSync(directory,path.join(disk.root,'retained-original'));
       staged=false;
     },ensureDirAsync:async target=>{
       assert.equal(target,directory);
       if(fault==='ensure')throw Error('ensure');
+      if(disk) fs.mkdirSync(directory);
       staged=true;
     }},
   },{timeout:1000});
@@ -149,9 +154,32 @@ function model(present=true,fault='') {
   }
   const compare=removed=>reviewRecordRoundtrip({input,selection,fingerprints,removed,restored:snapshot()});
   return {state,original,record,profile,modId,profileId,events,remove,restore,staged:()=>staged,
-    snapshot,compare,
+    snapshot,compare,input,disk,directory,
     sanitize:()=>h.sanitizeProfile(store,profile())};
 }
+
+if(process.platform==='win32') stock('2.12 record recreation alone leaves a missing payload on NTFS',async t=>{
+  const m=model(true,'last',t);
+  const {entry,packet,proof}=m.disk;
+  assert.equal(await m.remove(),null);
+  const removed=m.snapshot();
+  assert.equal(fs.existsSync(m.directory),false);
+  assert.equal(await m.restore(),null);
+  const restored={...m.input,before:m.snapshot()};
+  const review=previewOwnerRemoval(restored);
+  const read=()=>prepareRemovalRehearsal(restored,review,[entry]);
+  assert.equal(m.compare(removed).metadataMatched,true);
+  assert.deepEqual(fs.readdirSync(m.directory),[]);
+  assert.throws(read,/^Error: DISK_BASELINE_OWNER_ENTRIES$/);
+  // Only the synthetic directory inside this test receives the verified bytes.
+  fs.mkdirSync(path.dirname(m.disk.file));
+  fs.copyFileSync(path.join(proof.restored.path,entry.relativePath),m.disk.file,fs.constants.COPYFILE_EXCL);
+  const after=read();
+  assert.equal(after.payloadSHA256,packet.payloadSHA256);
+  assert.equal(after.reviewSHA256,packet.reviewSHA256);
+  assert.notEqual(after.treeSHA256,packet.treeSHA256);
+  assert.equal(m.compare(removed).nativeRestorationVerified,false);
+});
 
 for(const present of [false,true]) stock('2.12 remove and recreate retains '+(present?'disabled timestamps':'absent flag'),async()=>{
   const m=model(present);

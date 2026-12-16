@@ -153,6 +153,15 @@ from standard input. Run the disk checks separately, only on approved roots.
    persistence, metadata restoration and native installation remain unproved.
    On interruption preserve both directories and reconcile before any new
    attempt. Never merge partial trees or repeat the same attempt.
+5. Pin the original receipt independently using SHA-256 of compact ASCII JSON
+   in original key order. In a fresh process call
+   `verify_rehearsal(context, mod_id, tree, receipt, receipt_sha256)` before
+   any change to the original. It reopens all three trees from fixed roots
+   and the attempt ID. It checks full volume and file identities, generations,
+   contents and directory membership. A mismatch or missing copy stops the
+   review. The check cannot recreate files or authorize a managed write.
+   This observation covers the three trees only. Recheck deployment and
+   profile state separately.
 
 Test with synthetic directories from the repository root.
 
