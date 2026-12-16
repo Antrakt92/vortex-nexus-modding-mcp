@@ -648,11 +648,11 @@
     },
     {
       "path": "tools/modding/nexus-cli/README.md",
-      "sha256_lf": "fe266d798f2a1cdf8bb078469c5b1e0e876b55cf801c42bc4624994feff56133"
+      "sha256_lf": "4c1536d2dde8f00cc69bc0bb5876d3039c2eb9f5cf1efd829e2db1eae2696398"
     },
     {
       "path": "tools/modding/nexus-cli/check_updates.py",
-      "sha256_lf": "ab19b48266ef8f9405158ccd364f901b5ddc712f45ea2c168555e5bf5ca2d57b"
+      "sha256_lf": "78afc34a0fccc69f58393df64d737021ec0db3368d93cd3c42742ce1f5e5aef4"
     },
     {
       "path": "tools/modding/nexus-cli/credential_setup.py",
@@ -668,7 +668,7 @@
     },
     {
       "path": "tools/modding/nexus-cli/test_check_updates.py",
-      "sha256_lf": "b731169e03c2b762ca1a06515f410486c36e1117ccb6a45557a9a9e6c7d042c9"
+      "sha256_lf": "65e931cdf33a988f15c8ed88cb332a3bcaada5ee452b1b1981f35cdb0b0fc724"
     },
     {
       "path": "tools/modding/nexus-cli/test_credential_setup.py",

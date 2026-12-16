@@ -23,7 +23,9 @@ def file(i):
 
 
 def response(batch):
-    return {"data": {f"m{i}": [file(i), file(i+500)] for i in batch}}
+    data = {f"m{i}": [dict(file(i), modId=i), dict(file(i+500), modId=str(i))] for i in batch}
+    data.update({f"p{i}": {"modId": i, "status": "published"} for i in batch})
+    return {"data": data}
 
 
 class UpdateChecks(unittest.TestCase):
@@ -44,12 +46,59 @@ class UpdateChecks(unittest.TestCase):
     def test_multiple_pairs_missing_current_and_missing_alias(self):
         req = request(3)
         req["files"].append(dict(nexusModId=1, nexusFileId=1501))
-        with patch.object(checker, "fetch", return_value={"data": {"m1": [file(1), file(501)], "m2": [file(9)]}}):
+        envelope = response([1, 2, 3])
+        envelope["data"]["m2"] = [dict(file(9), modId=2)]
+        del envelope["data"]["m3"]
+        with patch.object(checker, "fetch", return_value=envelope):
             report = checker.check(req, apply_read=True)
         self.assertEqual(report["status"], "partial")
         self.assertEqual([len(r["newerUploads"]) for r in report["results"]], [1, 0])
         self.assertEqual([i["reason"] for i in report["issues"]],
                          ["current_file_missing", "missing_or_invalid_files"])
+
+    def test_hidden_page_with_main_uploads_does_not_offer_an_update(self):
+        envelope = response([1, 2])
+        envelope["data"]["p1"]["status"] = "hidden"
+        envelope["data"]["p2"]["modId"] = "2"
+        req = request(2)
+        req["files"].append(dict(nexusModId=1, nexusFileId=1501))
+        with patch.object(checker, "fetch", return_value=envelope) as fetch:
+            report = checker.check(req, apply_read=True)
+            fetch.assert_called_once_with([1, 2])
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["issues"], [dict(modIds=[1], reason="mod_not_published", modStatus="hidden",
+                                                 hasValidatedListing=True, downloadAvailability="unknown")])
+        self.assertEqual(report["results"], [dict(nexusModId=2, current=file(2), newerUploads=[file(502)],
+                                                  modStatus="published", hasValidatedListing=True,
+                                                  downloadAvailability="unknown")])
+
+    def test_status_requires_bound_identity_and_known_value(self):
+        for page in [None, {}, {"modId": 1}, {"modId": 1, "status": ["published"]},
+                     {"modId": 1, "status": "untrusted diagnostic"},
+                     *({"modId": value, "status": "published"} for value in (True, 1.0, "01", 2, "2"))]:
+            with self.subTest(page=page):
+                envelope = response([1])
+                envelope["data"]["p1"] = page
+                with patch.object(checker, "fetch", return_value=envelope):
+                    report = checker.check(request(1), apply_read=True)
+                self.assertEqual(report["status"], "partial")
+                self.assertEqual(report["results"], [])
+                self.assertEqual(report["issues"], [dict(modIds=[1], reason="mod_status_unverified",
+                                                         modStatus="unknown", hasValidatedListing=True,
+                                                         downloadAvailability="unknown")])
+
+    def test_listing_alone_or_removed_mod_cannot_claim_complete(self):
+        removed = {"p1": {"modId": 1, "status": "removed"}}
+        for page in [{}, removed]:
+            data = {"m1": [dict(file(1), modId=1)], **page}
+            with patch.object(checker, "fetch", return_value={"data": data}):
+                report = checker.check(request(1), apply_read=True)
+            self.assertEqual(report["status"], "partial")
+            self.assertEqual(report["results"], [])
+        with patch.object(checker, "fetch", return_value={"data": removed}):
+            report = checker.check(request(1), apply_read=True)
+        self.assertEqual(report["issues"][0]["modStatus"], "removed")
+        self.assertFalse(report["issues"][0]["hasValidatedListing"])
 
     def test_total_budget_counts_serialized_rows(self):
         with patch.object(checker, "fetch", side_effect=response), patch.object(checker, "MAX_RESULTS", 500):
@@ -68,15 +117,29 @@ class UpdateChecks(unittest.TestCase):
         self.assertEqual(report["issues"][-1], dict(modIds=list(range(9, 18)), reason="not_requested"))
         self.assertEqual([issue["modIds"] for issue in report["issues"][:-1]], [[i] for i in range(1, 9)])
 
+    def test_wrong_project_file_or_unbound_new_upload_rejects_listing(self):
+        for identity in (True, 1.0, None, "01", 2, "2"):
+            envelope = response([1, 2])
+            envelope["data"]["m1"][1]["modId"] = identity
+            with patch.object(checker, "fetch", return_value=envelope):
+                report = checker.check(request(2), apply_read=True)
+            self.assertEqual(report["status"], "partial")
+            self.assertEqual([r["nexusModId"] for r in report["results"]], [2])
+            self.assertEqual(report["issues"][0]["reason"], "missing_or_invalid_files")
+
     def test_missing_size_remains_unknown(self):
         row = dict(file(1), sizeInBytes=None)
-        self.assertIsNone(checker.index_files([row])[1001]["sizeInBytes"])
+        self.assertIsNone(checker.index_files([dict(row, modId=1)], 1)[1001]["sizeInBytes"])
 
     def test_bad_rows_and_graphql_errors_never_claim_complete(self):
         for rows in [None, [], [file(1), file(1)], [dict(file(1), fileId=True)],
                      [dict(file(1), sizeInBytes=12345)], [dict(file(1), date=None)]]:
-            with patch.object(checker, "fetch", return_value={"data": {"m1": rows}}):
-                self.assertEqual(checker.check(request(1), apply_read=True)["status"], "partial")
+            envelope = response([1])
+            envelope["data"]["m1"] = [dict(r, modId=1) for r in rows] if rows else rows
+            with patch.object(checker, "fetch", return_value=envelope):
+                report = checker.check(request(1), apply_read=True)
+                self.assertEqual(report["status"], "partial")
+                self.assertEqual(report["issues"][0]["reason"], "missing_or_invalid_files")
         bad = dict(response([1]), errors=[{"message": "untrusted diagnostic"}])
         with patch.object(checker, "fetch", return_value=bad):
             result = checker.check(request(1), apply_read=True)
@@ -111,6 +174,8 @@ class UpdateChecks(unittest.TestCase):
             self.assertNotIn("reportLink", query)
             self.assertIn('m6795:modFiles(modId:"6795",gameId:"3333")', query)
             self.assertIn('m7652:modFiles', query)
+            self.assertIn('p6795:mod(modId:"6795",gameId:"3333"){modId status}', query)
+            self.assertIn('p7652:mod(modId:"7652",gameId:"3333"){modId status}', query)
             self.assertIsNone(build.call_args.args[1].redirect_request())
 
     def test_cli_partial_and_rate_limit_stop(self):

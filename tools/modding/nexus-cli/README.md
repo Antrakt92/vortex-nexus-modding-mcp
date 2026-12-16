@@ -61,7 +61,12 @@ failed requests or download files. Each response is capped at 4 MiB. The
 results array has a separate serialized budget below 8 MiB.
 
 - `planned` performs no network access. `complete` means every requested pair
-  was found in the returned listings. It makes no claim about hidden files.
+  was found in a validated listing for a project with published status.
+  The same request reads the page status and checks the project ID on every file.
+  A hidden or unverified project appears in issues even if it lists MAIN files.
+  `modStatus` reports Nexus metadata. `hasValidatedListing` describes the whole
+  nonempty listing and does not guarantee a particular file is present.
+  `downloadAvailability` remains `unknown` because no download is attempted.
 - `partial` exits 2. Check `issues` and preserve successful rows. Resolve only
   the missing pairs before deciding on an update. HTTP 401, 403 and 429 stop
   later batches. Never interpret a missing result as up to date.

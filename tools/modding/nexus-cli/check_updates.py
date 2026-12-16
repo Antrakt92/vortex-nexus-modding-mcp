@@ -11,7 +11,10 @@ import urllib.request
 
 
 URL = "https://api.nexusmods.com/v2/graphql"
-FIELDS = "fileId name version date category groupId sizeInBytes"
+FIELDS = "modId fileId name version date category groupId sizeInBytes"
+# Bound diagnostics to known Nexus values. Never infer publication from a file category.
+MOD_STATUSES = frozenset({"published", "under_moderation", "not_published", "publish_with_game",
+                          "removed", "wastebinned", "hidden"})
 BATCH = 8
 MAX_RESPONSE = 4 * 1024 * 1024
 # Reserve 256 KiB for envelope and bounded diagnostics (at most 500 pairs).
@@ -54,6 +57,7 @@ def pairs_from(request):
 
 def fetch(batch):
     query = "{ " + " ".join(
+        f'p{i}:mod(modId:"{i}",gameId:"3333"){{modId status}} '
         f'm{i}:modFiles(modId:"{i}",gameId:"3333"){{{FIELDS}}}' for i in batch
     ) + " }"
     request = urllib.request.Request(URL, data=json.dumps({"query": query}).encode(),
@@ -75,12 +79,26 @@ def valid_size(size):
                             and size.isascii() and size.isdigit())
 
 
-def index_files(rows):
+def same_mod(identity, mod):
+    return (valid_id(identity) and identity == mod) or identity == str(mod)
+
+
+def mod_status(page, mod):
+    if not isinstance(page, dict) or set(page) != {"modId", "status"}:
+        return "unknown"
+    identity, status = page["modId"], page["status"]
+    if not same_mod(identity, mod):
+        return "unknown"
+    return status if isinstance(status, str) and status in MOD_STATUSES else "unknown"
+
+
+def index_files(rows, mod):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 5000:
         return None
     files = {}
     for row in rows:
         if (not isinstance(row, dict) or set(row) != set(FIELDS.split())
+                or not same_mod(row["modId"], mod)
                 or not valid_id(row["fileId"]) or row["fileId"] in files
                 or not valid_id(row["date"])
                 or (row["groupId"] is not None and not valid_id(row["groupId"]))
@@ -88,7 +106,7 @@ def index_files(rows):
                            for k in ("name", "version", "category"))
                 or not valid_size(row["sizeInBytes"])):
             return None
-        files[row["fileId"]] = row
+        files[row["fileId"]] = {k: v for k, v in row.items() if k != "modId"}
     return files
 
 
@@ -127,11 +145,18 @@ def check(request, *, apply_read=False):
             continue
         if (not isinstance(envelope, dict) or envelope.get("errors", []) != []
                 or not isinstance(envelope.get("data"), dict)
-                or set(envelope["data"]) - {f"m{i}" for i in batch}):
+                or set(envelope["data"]) - {f"{prefix}{i}" for i in batch for prefix in ("p", "m")}):
             issues.append(dict(modIds=batch, reason="graphql_or_unexpected_response"))
             continue
         for mod in batch:
-            files = index_files(envelope["data"].get(f"m{mod}"))
+            status = mod_status(envelope["data"].get(f"p{mod}"), mod)
+            files = index_files(envelope["data"].get(f"m{mod}"), mod)
+            # Anonymous metadata cannot establish permission to download a specific file.
+            evidence = dict(modStatus=status, hasValidatedListing=bool(files), downloadAvailability="unknown")
+            if status != "published":
+                reason = "mod_status_unverified" if status == "unknown" else "mod_not_published"
+                issues.append(dict(modIds=[mod], reason=reason, **evidence))
+                continue
             if not files:
                 issues.append(dict(modIds=[mod], reason="missing_or_invalid_files"))
                 continue
@@ -144,7 +169,7 @@ def check(request, *, apply_read=False):
                     issues.append(dict(modIds=[mod], fileId=file_id, reason="result_limit"))
                     continue
                 newer = [row for row in files.values() if row["date"] > current["date"]]
-                item = dict(nexusModId=mod, current=current, newerUploads=newer)
+                item = dict(nexusModId=mod, current=current, newerUploads=newer, **evidence)
                 # Same ASCII serialization as stdout. Include the array delimiter.
                 size = len(json.dumps(item, separators=(",", ":"))) + 1
                 if size <= byte_budget:
