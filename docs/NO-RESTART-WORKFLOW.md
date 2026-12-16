@@ -465,6 +465,39 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   plan. Confirm exclusive access, current receipts for both IDs, disk contents
   and conflict checks independently before any action. A missing reply or an
   uncertain intent must be reconciled separately.
+- `parked-check` covers both flag changes **before Deploy**, including a
+  cancellation after the second acknowledgement. Supply `forward` (the
+  `rollback` input plus `history` from inspect_mod_plan for the original
+  plan), `priorProof` from before switching, `receipts` and `parkedProof`.
+  Preserve the actual completion. A cancelled plan must show PLAN_CANCELLED
+  with two completed steps and a stopped journal. For ordinary completion
+  the journal must be completed. In both cases inspection must show two
+  verified steps and completed history.
+
+  Call `await captureParkedReceipts(read,forward)` from
+  [owner-deployed-rollback.mjs](../tools/modding/vortex-agent/owner-deployed-rollback.mjs)
+  with the authenticated reader in an exclusive window. Compare the returned
+  snapshot to `forward.after`. Retain the returned `receipts` and collect
+  `parkedProof` in the same format as `priorProof` after that read. The
+  manifest, hardlinks, file generations and settings must still describe the
+  original deployment. Vortex must report idle with automatic deployment off
+  and a pending deployment. Reserve the original and undo request IDs for
+  disable and enable, plus `<prefix>-deploy` and `<prefix>-undo-deploy`.
+  Both Deploy IDs and both undo IDs must be unused. This check cannot
+  exclude other writers or a Deploy under a different request ID.
+  The result only proposes a new flag plan. Check activity, conflicts and
+  eligibility again before any separately authorized action.
+- `parked-restored` verifies a completed reverse switch before Deploy.
+  Supply the entire parked-check input as `check`, its exact result as
+  `proposal`, plus `completion` and `history` for the reverse plan. Repeat
+  the capture with the original `check.forward`, keeping its `snapshot` as
+  `restored` and its `receipts` as `receipts`. Then capture `restoredProof`.
+  The original receipts must remain unchanged, but their requested flags
+  must now differ from the observed flags. Both reverse operations must
+  have matching terminal receipts. Both Deploy IDs must still be unused.
+  The result covers these observations only. The game can still require
+  deployment even after the original selection has been restored. Do not
+  automatically deploy, clear pending state or re-enable auto deployment.
 - `interrupted-check` binds that proposed one-step restoration to actual
   receipts and unchanged deployment files. Its input has four fields.
   Use the entire `interrupted` input as `forward` and the paired-tree proof

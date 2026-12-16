@@ -150,11 +150,39 @@ export function previewOwnerUpdate({before, pairs, requestPrefix}) {
 // Restore *enabled flags* only, before deployment. The active profile digest
 // changes with its flags. This cannot attest to unprojected profile fields or
 // remove a newly created disabled flag. Never apply implicitly.
-export function previewOwnerRollback({before, pairs, requestPrefix, reviewed, completion, after}) {
+export function previewOwnerRollback(input) {
+  return rollbackSelection(input,false);
+}
+
+// inspectPlan describes verified steps. Its journalState separately records
+// cancellation after the last acknowledgement. Preserve both observations.
+export function checkFlagHistory(reviewed,completion,history) {
+  const {plan,planId}=reviewed;
+  const cancelled=completion?.status==='stopped' && completion.code==='PLAN_CANCELLED';
+  need((cancelled || (completion?.status==='completed' && !Object.hasOwn(completion,'code')))
+    && completion.planId===planId && completion.diskDeploymentVerified===false
+    && !['journalIssue','reconciliation','invocationAttempted','operation','requestId'].some(k=>Object.hasOwn(completion,k))
+    && same(completion.completed,plan.steps.map(({operation,requestId})=>({operation,requestId,adapterReceiptVerified:true}))),
+    'RECEIPTS');
+  need(history?.status==='completed' && history.planId===planId && history.journalObserved===true
+    && history.journalState===(cancelled?'stopped':'completed') && history.journalAdvanced===false
+    && history.retryAllowed===false && history.resumeSupported===false && history.diskDeploymentVerified===false
+    && history.currentStateVerified===false && history.snapshotAtomic===false && history.executionLiveness==='unknown'
+    && !['journalIssue','journalUsable','code'].some(k=>Object.hasOwn(history,k))
+    && same(history.steps,plan.steps.map(({operation,requestId},index)=>({
+      index,operation,requestId,state:'adapter_completed',remoteChecked:true}))), 'HISTORY');
+}
+
+export function previewParkedUpdate(input) {
+  return rollbackSelection(input,true);
+}
+
+function rollbackSelection({before, pairs, requestPrefix, reviewed, completion, after, history}, parked) {
   const original = previewOwnerUpdate({before, pairs, requestPrefix});
   need(same(reviewed, original), 'REVIEW');
   const expected = original.plan.steps.map(({operation,requestId}) => ({operation,requestId,adapterReceiptVerified:true}));
-  need(completion?.status === 'completed' && completion.planId === original.planId
+  if (parked) checkFlagHistory(original,completion,history);
+  else need(completion?.status === 'completed' && completion.planId === original.planId
     && completion.diskDeploymentVerified === false && same(completion.completed, expected), 'RECEIPTS');
   need(same(before.context, after.context) && before.deploymentManifestSHA256 === after.deploymentManifestSHA256, 'DRIFT');
   const reverse = pairs.map(({priorId,nextId}) => ({priorId:nextId, nextId:priorId}));

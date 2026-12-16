@@ -6,7 +6,7 @@ import {previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from '
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
 import {previewOwnerConflicts,previewSwitchConflicts,prepareSwitchSelection} from './owner-conflict-review.mjs';
-import {previewDeployedRollback,verifyOwnerRestoration,reviewInterruptedDisk,verifyInterruptedRestoration} from './owner-deployed-rollback.mjs';
+import {previewDeployedRollback,verifyOwnerRestoration,reviewInterruptedDisk,verifyInterruptedRestoration,reviewParkedDisk,verifyParkedRestoration} from './owner-deployed-rollback.mjs';
 import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
 import {reviewRecordInput,reviewRecordRoundtrip,reviewRecordReopen} from './owner-record-restore.mjs';
@@ -22,6 +22,8 @@ const modes = new Map([
   ['removal',['before','modId','archive']],
   ['update',['before','pairs','requestPrefix']],
   ['interrupted',['before','pairs','requestPrefix','reviewed','completion','history','after']],
+  ['parked-check',['forward','priorProof','parkedProof','receipts']],
+  ['parked-restored',['check','proposal','completion','history','restored','restoredProof','receipts']],
   ['interrupted-check',['forward','priorProof','stoppedProof','receipts']],
   ['interrupted-restored',['check','proposal','restored','restoredProof','receipts']],
   ['switch-selection',['before','pairs','requestPrefix']],
@@ -57,6 +59,8 @@ export async function reviewOwnerInput(argv,stream) {
   if (mode==='removal') return previewOwnerRemoval(input);
   if (mode==='update') return previewOwnerUpdate(input);
   if (mode==='interrupted') return previewInterruptedUpdate(input);
+  if (mode==='parked-check') return reviewParkedDisk(input);
+  if (mode==='parked-restored') return verifyParkedRestoration(input);
   if (mode==='interrupted-check') return reviewInterruptedDisk(input);
   if (mode==='interrupted-restored') return verifyInterruptedRestoration(input);
   if (mode==='switch-selection') return prepareSwitchSelection(input);

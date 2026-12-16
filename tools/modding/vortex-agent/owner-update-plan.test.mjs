@@ -686,6 +686,100 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
       mutate(changed);
       await assert.rejects(review('interrupted-restored',changed),/OWNER_/);
     }
+    // A second independent plan on the restored baseline. Cancellation
+    // occurs *after* the final invocation and both receipts must survive.
+    const {captureParkedReceipts}=await import('./owner-deployed-rollback.mjs');
+    const cancel=new AbortController();
+    const switched=createOperations(api,{setModsEnabled:async(_,id,mods,enabled)=>{
+      assert.equal(id,profileId);
+      assert.equal(mods.length,1);
+      const [mod]=mods;
+      assert.ok(['New 0','Old 0'].includes(mod));
+      flags[mod]={enabled};
+      if(mod==='New 0' && enabled)cancel.abort();
+    }},selectors,{receipts:path.join(root,'parked-receipts'),stopped:()=>{}});
+    const {readDeploymentAutomation}=await import('./deployment-automation.cjs');
+    state.persistent.deployment={needToDeploy:{[gameId]:true}};
+    state.session={base:{toolsRunning:{},activity:{}},notifications:{dialogs:[]},collections:{}};
+    const parkedRead=async(name,args)=>{
+      if(name==='read_deployment_automation')return safe(readDeploymentAutomation(api,selectors,{},args),api,name);
+      if(name==='reconcile_operation')return JSON.parse(JSON.stringify(safe(await switched.reconcile_operation(args),api,name)));
+      return read(name,args);
+    };
+    const invoke=(name,args)=>name==='set_mods_enabled'?switched.set_mods_enabled(args):parkedRead(name,args);
+    const parked={before:restoredNow,pairs,requestPrefix:'parked-001',after:x.after};
+    parked.reviewed=previewOwnerUpdate(parked);
+    await pause();
+    parked.completion=await runPlan(parked.reviewed.plan,{apply:true,journal,call:invoke,signal:cancel.signal});
+    parked.history=await inspectPlan(parked.reviewed.planId,{journal,call:invoke});
+    assert.equal(parked.completion.code,'PLAN_CANCELLED');
+    assert.equal(parked.history.status,'completed');
+    assert.equal(parked.history.journalState,'stopped');
+    state.session.collections.activeSession='busy';
+    await assert.rejects(captureParkedReceipts(parkedRead,parked),/OWNER_DEPLOY_AUTOMATION/);
+    delete state.session.collections.activeSession;
+    state.session.notifications.dialogs.push({id:'busy'});
+    await assert.rejects(captureParkedReceipts(parkedRead,parked),/OWNER_DEPLOY_AUTOMATION/);
+    state.session.notifications.dialogs.pop();
+    await assert.rejects(captureParkedReceipts(async(name,args)=>{
+      if(name==='reconcile_operation')state.persistent.deployment.needToDeploy[gameId]=false;
+      return parkedRead(name,args);
+    },parked),/OWNER_DEPLOY_AUTOMATION/);
+    state.persistent.deployment.needToDeploy[gameId]=true;
+    const captured=await captureParkedReceipts(parkedRead,parked);
+    assert.deepEqual(captured.snapshot,parked.after);
+    assert.deepEqual(captured.receipts.rows.map(r=>r.requestId),['disable','enable','deploy','undo-disable','undo-enable',
+      'undo-deploy'].map(id=>parked.requestPrefix+'-'+id));
+    await pause();
+    const packet={forward:parked,priorProof:restoredProof,parkedProof:recapture('parked'),receipts:captured.receipts};
+    const undo=await review('parked-check',packet);
+    assert.equal(undo.plan.deploy,null);
+    assert.equal(undo.deploymentAuthorized,false);
+    for(const mutate of [
+      y=>y.forward.history.journalState='completed',
+      y=>y.forward.completion.invocationAttempted=false,
+      y=>y.forward.history.steps[1].remoteChecked=false,
+      y=>y.receipts.rows[2].response.attempt={},
+      y=>y.receipts.rows[3].response.failure={},
+      y=>y.receipts.rows[4].response.interlock={},
+      y=>y.receipts.rows[5].requestId='wrong',
+      y=>y.receipts.automation.pendingDeployment=false,
+      y=>y.parkedProof=y.priorProof,
+      y=>y.parkedProof.trees.owners[1].files[0].sha256=digest('other'),
+    ]){
+      const changed=structuredClone(packet);
+      mutate(changed);
+      await assert.rejects(review('parked-check',changed),/OWNER_/);
+    }
+    await pause();
+    const completedUndo=await runPlan(undo.plan,{apply:true,journal,call:invoke});
+    const undoHistory=await inspectPlan(undo.planId,{journal,call:invoke});
+    assert.equal(undoHistory.journalState,'completed');
+    const back=await captureParkedReceipts(parkedRead,parked);
+    await pause();
+    const done={check:packet,proposal:undo,completion:completedUndo,history:undoHistory,restored:back.snapshot,
+      receipts:back.receipts,restoredProof:recapture('parked-returned')};
+    const result=await review('parked-restored',done);
+    assert.equal(result.status,'evidence_matched');
+    assert.equal(result.pendingDeployment,true);
+    assert.equal(result.retryAllowed,false);
+    for(const mutate of [
+      y=>y.history.journalAdvanced=true,
+      y=>y.receipts.rows[0].response.completion.at=y.receipts.atUTC,
+      y=>y.receipts.rows[1].response.enabledFlags[0].requestedFlagObserved=true,
+      y=>y.receipts.rows[2].response.interlock={},
+      y=>y.receipts.rows[3].response.failure={},
+      y=>y.receipts.rows[4].response.enabledFlags[0].enabled=false,
+      y=>y.receipts.rows[5].response.completion={},
+      y=>y.restored.deploymentManifestSHA256=digest('changed'),
+      y=>y.restoredProof.disk.settings[0].sha256=digest('other'),
+      y=>y.restoredProof=y.check.parkedProof,
+      y=>y.receipts.automation.enabled=true,
+    ]){
+      const changed=structuredClone(done);
+      mutate(changed);
+      await assert.rejects(review('parked-restored',changed),/OWNER_/);
+    }
   }
   x.receipts=makeReceipts(x.reviewed.plan,x.requestPrefix);
   fs.unlinkSync(game);

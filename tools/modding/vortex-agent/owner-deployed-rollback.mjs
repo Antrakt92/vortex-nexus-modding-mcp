@@ -6,7 +6,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import schema from './receipts.cjs';
 import {planQueue} from './plan-contract.mjs';
 import {ownerKey,safeComponent} from './owner-context.mjs';
-import {previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection} from './owner-update-plan.mjs';
+import {previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection,previewParkedUpdate,checkFlagHistory} from './owner-update-plan.mjs';
 import {reviewedDiskSource,LIMITS} from './capture-disk-baseline.mjs';
 import {parseStrictJSON} from './strict-json.cjs';
 
@@ -277,15 +277,39 @@ export function verifyOwnerRestoration({forward,proposal,restored,restoredProof,
 export async function captureInterruptedReceipts(read,forward) {
   const input=structuredClone(forward);
   const inverse=previewInterruptedUpdate(input);
-  const {context,steps}=input.reviewed.plan;
+  return captureFlags(read,input,[...input.reviewed.plan.steps,...inverse.plan.steps],false);
+}
+
+function parkedQueue(input,inverse) {
+  const withDeploy=(plan,prefix)=>planQueue({...plan,deploy:{requestId:prefix+'-deploy'}});
+  return [...withDeploy(input.reviewed.plan,input.requestPrefix),...withDeploy(inverse.plan,input.requestPrefix+'-undo')];
+}
+
+export async function captureParkedReceipts(read,forward) {
+  const input=structuredClone(forward);
+  const inverse=previewParkedUpdate(input);
+  return captureFlags(read,input,parkedQueue(input,inverse).map(item=>item.args),true);
+}
+
+function parkedAutomation(context,value) {
+  const {gameId,profileId}=context;
+  need(same(value,{gameId,profileId,enabled:false,pendingDeployment:true,idle:true,globalSetting:true,nativeEffects:false}),
+    'AUTOMATION');
+}
+
+async function captureFlags(read,input,requests,parked) {
+  const {context}=input.reviewed.plan;
+  const {gameId,profileId}=context;
+  const automation=async()=>structuredClone(await read('read_deployment_automation',{gameId,profileId}));
   async function checkContext() {
     const health=await read('health',{});
     need(health?.protocol==='vortex-agent/1' && Object.keys(context).every(k=>same(health[k],context[k])),'CONTEXT');
   }
   const observedAtUTC=new Date().toISOString();
   await checkContext();
-  const {gameId,profileId}=context;
   const {observeOrdinary}=await import('./tracked-owner-close-readiness.mjs');
+  const status=parked?await automation():undefined;
+  if(parked) parkedAutomation(context,status);
   const manifest=()=>observeOrdinary(win32.join(context.gamePath,'vortex.deployment.json'),32*1024*1024);
   const initial=await manifest();
   need(initial.sha256===input.before.deploymentManifestSHA256,'MANIFEST');
@@ -295,26 +319,30 @@ export async function captureInterruptedReceipts(read,forward) {
   const lifecycle=structuredClone(await read('read_mod_lifecycle',{gameId,modIds,expectedStateSHA256:stateSHA256}));
   const lifecycleSHA256=hash(JSON.stringify(lifecycle));
   const receipts=[];
-  for(const {requestId} of [...steps,...inverse.plan.steps]){
+  for(const {requestId} of requests){
     receipts.push({requestId,response:structuredClone(await read('reconcile_operation',{requestId}))});
   }
   need(hash(JSON.stringify(await read('read_collection_release_state',{gameId,profileId})))===stateSHA256,'STATE');
   await checkContext();
+  if(parked) parkedAutomation(context,await automation());
   const final=await manifest();
   need(initial.sha256===final.sha256 && initial.generation===final.generation,'MANIFEST');
   const snapshot={context,state,stateSHA256,lifecycle,deploymentManifestSHA256:final.sha256};
   const atUTC=new Date().toISOString();
-  return {snapshot,receipts:{observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts}};
+  return {snapshot,receipts:{observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts,...(parked?{automation:status}:{})}};
 }
 
-function interruptionEvidence(forward,inverse,capture,snapshot,proof) {
+function flagEvidence(queue,capture,snapshot,proof) {
   const {observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts}=capture;
   need(stateSHA256===snapshot.stateSHA256 && lifecycleSHA256===hash(JSON.stringify(snapshot.lifecycle))
     && clock(observedAtUTC)<=clock(atUTC) && clock(atUTC)<=clock(proof.disk.observedAtUTC),'CAPTURE');
-  const queue=[...planQueue(forward.reviewed.plan),...planQueue(inverse.plan)];
-  need(Array.isArray(receipts) && receipts.length===3 && queue.every(({args},i)=>
+  need(Array.isArray(receipts) && receipts.length===queue.length && queue.every(({args},i)=>
     receipts[i]?.requestId===args.requestId),'RECEIPTS');
   return queue;
+}
+
+function interruptionEvidence(forward,inverse,capture,snapshot,proof) {
+  return flagEvidence([...planQueue(forward.reviewed.plan),...planQueue(inverse.plan)],capture,snapshot,proof);
 }
 
 function unused(reply) {
@@ -325,14 +353,14 @@ function unused(reply) {
     && same(reply.enabledFlags,[]) && same(reply.download,[]) && reply.deployment===null,'UNUSED');
 }
 
-function unchangedDeployment(before,pairs,prior,current,receipt,item) {
+function unchangedDeployment(before,pairs,prior,current,steps) {
   // With no deployment, hardlinks still describe the original enabled state.
   // Compare full generations, including link counts and change timestamps.
   need(same(packet(before,prior,pairs),packet(before,current,pairs))
     && same(prior.disk.records,current.disk.records) && same(prior.trees.owners,current.trees.owners)
     && same(prior.manifestText,current.manifestText),'DISK_DRIFT');
   const end=Math.max(clock(prior.disk.atUTC),clock(prior.trees.atUTC));
-  const finished=terminal(receipt,item,end);
+  const finished=steps.reduce((at,[receipt,item])=>terminal(receipt,item,at),end);
   for(const proof of [prior,current]){
     const start=clock(proof.disk.observedAtUTC);
     need(clock(proof.disk.atUTC)>=start && clock(proof.trees.atUTC)>=start,'CHRONOLOGY');
@@ -346,7 +374,7 @@ export function reviewInterruptedDisk({forward,priorProof,stoppedProof,receipts}
   need(clock(receipts.rows[0].response.completion?.at)<=clock(receipts.observedAtUTC),'CHRONOLOGY');
   unused(receipts.rows[1].response);
   unused(receipts.rows[2].response);
-  unchangedDeployment(forward.before,forward.pairs,priorProof,stoppedProof,receipts.rows[0].response,first);
+  unchangedDeployment(forward.before,forward.pairs,priorProof,stoppedProof,[[receipts.rows[0].response,first]]);
   return {...inverse,originalPlanId:forward.reviewed.planId,proofSHA256:hash(JSON.stringify({
     forward,priorProof,stoppedProof,receipts})),retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,
     conflictRefreshRequired:true,deploymentAuthorized:false};
@@ -365,9 +393,55 @@ export function verifyInterruptedRestoration({check,proposal,restored,restoredPr
   const disabled=receipts.rows[0].response;
   need(same(disabled.attempt,prior.attempt) && same(disabled.completion,prior.completion),'RECEIPT');
   terminal(disabled,first,0,true);
-  unchangedDeployment(forward.before,forward.pairs,check.stoppedProof,restoredProof,receipts.rows[2].response,restore);
+  unchangedDeployment(forward.before,forward.pairs,check.stoppedProof,restoredProof,[[receipts.rows[2].response,restore]]);
   return {status:'evidence_matched',planId:inverse.planId,stateSHA256:restored.stateSHA256,
     manifestSHA256:restored.deploymentManifestSHA256,
     proofSHA256:hash(JSON.stringify({proposal,restored,restoredProof,receipts})),
     nativeEffects:false,retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,conflictRefreshRequired:true};
+}
+
+// Both toggles finished. The deployment still belongs to the original owners.
+// Empty Deploy receipts only describe the two reserved IDs, not every writer.
+function parkedEvidence(forward,inverse,capture,snapshot,prior,current,original) {
+  const {before,pairs}=forward;
+  const queue=flagEvidence(parkedQueue(forward,inverse),capture,snapshot,current);
+  parkedAutomation(before.context,capture.automation);
+  need(snapshot.deploymentManifestSHA256===before.deploymentManifestSHA256,'MANIFEST');
+  const replies=capture.rows.map(row=>row.response);
+  for(const i of [2,5]) unused(replies[i]);
+  if(original){
+    for(const i of [0,1]){
+      const {attempt,completion}=original.rows[i].response;
+      need(same(replies[i].attempt,attempt) && same(replies[i].completion,completion),'RECEIPT');
+      terminal(replies[i],queue[i],0,!queue[i].args.enabled);
+    }
+  } else {
+    unused(replies[3]);
+    unused(replies[4]);
+  }
+  const i=original?3:0;
+  need(clock(replies[i+1].completion?.at)<=clock(capture.observedAtUTC),'CHRONOLOGY');
+  unchangedDeployment(before,pairs,prior,current,[[replies[i],queue[i]],[replies[i+1],queue[i+1]]]);
+}
+
+export function reviewParkedDisk({forward,priorProof,parkedProof,receipts}) {
+  const inverse=previewParkedUpdate(forward);
+  parkedEvidence(forward,inverse,receipts,forward.after,priorProof,parkedProof);
+  return {...inverse,originalPlanId:forward.reviewed.planId,proofSHA256:hash(JSON.stringify({
+    forward,priorProof,parkedProof,receipts})),retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,
+    pendingDeployment:true,conflictRefreshRequired:true,deploymentAuthorized:false};
+}
+
+export function verifyParkedRestoration({check,proposal,completion,history,restored,restoredProof,receipts}) {
+  const inverse=reviewParkedDisk(check);
+  need(same(inverse,proposal),'PROPOSAL');
+  checkFlagHistory(inverse,completion,history);
+  const {forward}=check;
+  verifyRestoredSelection(forward.after,restored,forward.pairs);
+  parkedEvidence(forward,inverse,receipts,restored,check.parkedProof,restoredProof,check.receipts);
+  return {status:'evidence_matched',planId:inverse.planId,stateSHA256:restored.stateSHA256,
+    manifestSHA256:restored.deploymentManifestSHA256,
+    proofSHA256:hash(JSON.stringify({proposal,completion,history,restored,restoredProof,receipts})),
+    nativeEffects:false,retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,
+    pendingDeployment:true,conflictRefreshRequired:true,deploymentAuthorized:false};
 }
