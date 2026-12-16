@@ -548,3 +548,77 @@ test('strict readback rejects duplicate plan digests, busy aliases and earlier a
     assert.throws(()=>compareTrackedOwnerPersistedState(input),/DISABLED_OWNER_MISMATCH/);
   }
 });
+
+test('partial ledger verifies only the held prefix on NTFS and rejects changed bytes',
+  {skip:process.platform!=='win32'},async t=>{
+    const {fixtureDirectory}=await import('./test-fixture-directory.cjs');
+    const {fileURLToPath}=await import('node:url');
+    const {inspectHeldStaging}=await import('./tracked-batch-ledger.mjs');
+    const root=fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'held-prefix-');
+    const {plan,heldReceipts:[held],target,bytes}=await stagingFixture(t);
+    const {operationId,requestSHA256}=held;
+    const sessionId='a'.repeat(32);
+    Object.assign(plan,{runtimeWorkspace:root,sessionId,appVersion:'2.12.0',profileId});
+    Object.assign(plan.rows[0].selection,{profileId,nexusModId:1,nexusFileId:2,downloadId:'sample'});
+    plan.rows.push({...structuredClone(plan.rows[0]),requestSHA256:digest(9),
+      selection:{profileId,nexusModId:3,nexusFileId:4,ownerId:'Missing Owner',downloadId:'second'}});
+    const write=async(name,value)=>{
+      const data=JSON.stringify(value);
+      await fs.writeFile(path.join(root,name),data,{flag:'wx'});
+      return hashBytes(data);
+    };
+    const file=path.join(root,'LAUNCH.json');
+    const launchSHA256=await write('LAUNCH.json',plan);
+    const startSHA256=await write('start-observed.json',{sessionId,launchSHA256,mainPid:3,mainGeneration:'134410176000000000'});
+    const receipts=path.join(root,'local-state','vortex-agent-build','receipts');
+    await write('window-intent.json',{schema:'tracked-owner-window-intent/1',sessionId,launchSHA256,startSHA256,
+      rendererPid:4,rendererGeneration:'134410177000000000',ordinaryLock:path.join(receipts,'mutation.lock'),
+      dialogLock:path.join(receipts,'native-dialog-control','mutation.lock')});
+    await write(operationId+'.intent.json',{schema:'tracked-owner-custody/1',operationId,requestSHA256,
+      destinationParent:plan.stage,ownerId:held.destination.leaf,parentIdentity:held.destination.parentIdentity,
+      files:plan.rows[0].files.map((f,i)=>({...f,sourceRelative:'member-000'+i}))});
+    await write(operationId+'.held.json',held);
+    await assert.rejects(inspectHeldStaging(file,launchSHA256,{...plan,stage:root}),/PLAN_CHANGED/);
+    const report=await inspectHeldStaging(file,launchSHA256,plan);
+    assert.deepEqual(report.items.map(r=>r.phase),['held','no_intent_observed']);
+    assert.equal(report.heldTreesVerified,1);
+    assert.equal(report.heldFilesVerified,2);
+    assert.equal(report.settlementAllowed,false);
+    await fs.writeFile(target,Buffer.alloc(bytes.length));
+    await assert.rejects(inspectHeldStaging(file,launchSHA256,plan),/STAGE_BYTES_CHANGED/);
+  });
+
+test('joint ledger preserves contradictory metadata and refuses a different launch',async t=>{
+  const {fixtureDirectory}=await import('./test-fixture-directory.cjs');
+  const {fileURLToPath}=await import('node:url');
+  const {inspectTrackedBatchLedger}=await import('./tracked-batch-ledger.mjs');
+  const root=fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'joint-progress-');
+  const {run,input}=await interruptedFixture();
+  const sessionId='a'.repeat(32),runtimeWorkspace='D:\\Fixture';
+  Object.assign(input.plan,{sessionId,runtimeWorkspace,appVersion:'2.12.0',approved:true,exclusiveWindow:true});
+  for(const [i,row] of input.plan.rows.entries()){
+    row.requestSHA256=digest(i);
+    row.files=[{path:'mod.bin',sha256:digest('payload'),bytes:1}];
+  }
+  const {packet}=await run();
+  const write=async(name,value)=>{
+    const data=JSON.stringify(value);
+    await fs.writeFile(path.join(root,name),data,{flag:'wx'});
+    return hashBytes(data);
+  };
+  const launchSHA256=await write('LAUNCH.json',input.plan);
+  const startSHA256=await write('start-observed.json',{sessionId,launchSHA256,mainPid:3,mainGeneration:'134410176000000000'});
+  const receipts=path.win32.join(runtimeWorkspace,'local-state','vortex-agent-build','receipts');
+  await write('window-intent.json',{schema:'tracked-owner-window-intent/1',sessionId,launchSHA256,startSHA256,
+    rendererPid:4,rendererGeneration:'134410177000000000',ordinaryLock:path.win32.join(receipts,'mutation.lock'),
+    dialogLock:path.win32.join(receipts,'native-dialog-control','mutation.lock')});
+  const file=path.join(root,'LAUNCH.json');
+  const {report}=await inspectTrackedBatchLedger(file,launchSHA256,packet);
+  assert.equal(report.status,'held');
+  assert.equal(report.items[0].phase,'no_intent_observed');
+  assert.equal(report.items[0].projection,'both');
+  assert.equal(report.projectionSHA256,packet.inventoryPageSet.projectionSHA256);
+  const other=structuredClone(packet);
+  other.plan.sessionId='f'.repeat(32);
+  await assert.rejects(inspectTrackedBatchLedger(file,launchSHA256,other),/PLAN_CHANGED/);
+});

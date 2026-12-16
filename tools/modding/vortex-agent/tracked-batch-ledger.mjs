@@ -1,0 +1,221 @@
+// Read only the pinned launch and its sibling protocol records. Never execute
+// paths in the plan or consult the live staging, download or receipts roots.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual as same} from 'node:util';
+import {pathToFileURL} from 'node:url';
+import {parseStrictJSON} from './strict-json.cjs';
+import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
+import {prepareStageTree,diagnoseTrackedOwnerProgress,verifyTrackedOwnerPersistedStaging} from './tracked-owner-persisted-readback.mjs';
+import {inputLoaderProjection,verifyInputLoaderReceipt} from './tracked-native-payload.mjs';
+import {ownerKey} from './owner-context.mjs';
+
+const check=(condition,reason='CHAIN')=>{if(!condition)throw Error('TRACKED_BATCH_'+reason);};
+const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const operation=id=>typeof id==='string' && /^op_[a-f0-9]{32}$/.test(id);
+const relevant=/^(op_|command-|window-|start-observed\.)/i;
+const limit=2*1024*1024;
+
+async function capture(root) {
+  const stat=await fs.lstat(root,{bigint:true});
+  check(stat.isDirectory() && !stat.isSymbolicLink() && path.relative(await fs.realpath(root),root)==='','ROOT');
+  const files=(await fs.readdir(root)).filter(name=>relevant.test(name)).sort();
+  check(files.length<=100,'COUNT');
+  const records=new Map();
+  let total=0;
+  for(const name of files){
+    check(/^(?:op_[a-f0-9]{32}\.(?:intent|held|dispatch-intent|renderer|registration|release-intent|released|archive-proof)|command-[0-7]|window-(?:intent|dispatched|lock-held)|start-observed)\.json(?:\.ready)?$/.test(name),'UNEXPECTED');
+    const data=await observeOrdinary(path.join(root,name),name.endsWith('.ready')?0:limit);
+    check((total+=data.buffer.length)<=32*1024*1024,'SIZE');
+    records.set(name,data);
+  }
+  const stamp=hash([String(stat.dev),String(stat.ino),String(stat.ctimeNs),
+    [...records].map(([key,value])=>[key,value.generation,value.sha256])]);
+  return {records,stamp};
+}
+
+function inspect(plan,launchSHA256,records){
+  const {sessionId,rows,profileId,stage}=plan;
+  check(['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
+    && plan.approved===true && plan.exclusiveWindow===true && plan.gameId==='cyberpunk2077'
+    && [stage,plan.runtimeWorkspace].every(p=>typeof p==='string' && /^[a-z]:\\/i.test(p) && path.win32.normalize(p)===p)
+    && plan.appVersion==='2.12.0' && typeof profileId==='string' && profileId.length>0
+    && typeof sessionId==='string' && /^[a-f0-9]{32}$/.test(sessionId)
+    && Array.isArray(rows) && rows.length>=1 && rows.length<=8
+    && rows.every(r=>sha(r.requestSHA256) && r.selection.profileId===profileId
+      && Number.isSafeInteger(r.selection.nexusFileId) && r.selection.nexusFileId>0
+      && Number.isSafeInteger(r.selection.nexusModId) && r.selection.nexusModId>0
+      && typeof r.selection.downloadId==='string' && r.selection.downloadId.length>0)
+    && [r=>r.requestSHA256,r=>r.selection.downloadId,r=>r.selection.nexusFileId,
+      r=>ownerKey(r.selection.ownerId)].every(key=>new Set(rows.map(key)).size===rows.length),'PLAN');
+  const take=name=>{
+    const value=records.get(name);
+    check(value,'GAP');
+    records.delete(name);
+    return name.endsWith('.ready')?{}:parseStrictJSON(value.buffer,{maxBytes:limit,maxTokens:500000});
+  };
+  const startSHA256=records.get('start-observed.json')?.sha256;
+  const start=take('start-observed.json'), window=take('window-intent.json');
+  check(start.sessionId===sessionId && start.launchSHA256===launchSHA256
+    && window.schema==='tracked-owner-window-intent/1' && window.startSHA256===startSHA256
+    && window.launchSHA256===launchSHA256 && window.sessionId===sessionId,'WINDOW');
+  const lanes=path.win32.join(plan.runtimeWorkspace,'local-state','vortex-agent-build','receipts');
+  const ordinaryLock=path.win32.join(lanes,'mutation.lock');
+  const dialogLock=path.win32.join(lanes,'native-dialog-control','mutation.lock');
+  check(window.ordinaryLock===ordinaryLock && window.dialogLock===dialogLock
+    && start.mainPid!==window.rendererPid
+    && [start.mainPid,window.rendererPid].every(pid=>Number.isSafeInteger(pid) && pid>0)
+    && [start.mainGeneration,window.rendererGeneration].every(g=>typeof g==='string' && /^\d{17,20}$/.test(g)),'HOST');
+  const ids=new Map(),proofs=new Map(),operations=new Map(),results=[];
+  for(const [name,data] of records){
+    const proof=name.endsWith('.archive-proof.json');
+    if(!proof && !name.endsWith('.intent.json'))continue;
+    const intent=parseStrictJSON(data.buffer,{maxBytes:limit,maxTokens:500000});
+    const map=proof?proofs:ids;
+    check(operation(intent.operationId) && name===intent.operationId+(proof?'.archive-proof.json':'.intent.json')
+      && !map.has(intent.requestSHA256),'INTENT');
+    check(sha(intent.requestSHA256) && (!operations.has(intent.operationId)
+      || operations.get(intent.operationId)===intent.requestSHA256),'OPERATION');
+    operations.set(intent.operationId,intent.requestSHA256);
+    map.set(intent.requestSHA256,intent.operationId);
+  }
+  const heldReceipts=[];
+  function trace({selection:s,requestSHA256,files},index){
+    const operationId=ids.get(requestSHA256);
+    const proofId=proofs.get(requestSHA256);
+    if(proofId){
+      const receipt=take(proofId+'.archive-proof.json');
+      check(receipt.schema==='tracked-input-loader-projection/1' && receipt.launchSHA256===launchSHA256
+        && (!operationId || operationId===proofId) && plan.schema==='tracked-owner-launch/1','PROJECTION');
+      verifyInputLoaderReceipt(rows[index],receipt);
+      if(!operationId)return 'archive_proof';
+    }
+    if(!operationId)return 'no_intent_observed';
+    if(plan.schema==='tracked-owner-launch/1' && inputLoaderProjection(plan.appVersion,rows[index]))check(proofId,'PROJECTION');
+    const prefix=operationId+'.', binding={operationId,requestSHA256};
+    const intent=take(prefix+'intent.json');
+    const sorted=list=>list.map(({path,bytes,sha256})=>[path,bytes,sha256]).sort(([a],[b])=>a<b?-1:Number(a>b));
+    check(intent.schema==='tracked-owner-custody/1' && intent.destinationParent===stage
+      && intent.ownerId===s.ownerId && intent.files.every((x,i)=>x.sourceRelative==='member-'+String(i).padStart(4,'0'))
+      && new Set(files.map(x=>x.path.toLowerCase())).size===files.length
+      && same(sorted(intent.files),sorted(files)));
+    const heldReceiptSHA256=records.get(prefix+'held.json')?.sha256;
+    if(!heldReceiptSHA256)return 'custody_intent';
+    const held=take(prefix+'held.json');
+    check(held.operationId===operationId && same(intent.parentIdentity,held.destination?.parentIdentity));
+    prepareStageTree(stage,rows[index],held);
+    heldReceipts.push(held);
+    const command='command-'+index+'.json';
+    if(!records.has(command))return 'held';
+    const expected={sessionId,index,...binding,heldReceiptSHA256};
+    check(same(take(command),expected));
+    if(!records.has(command+'.ready'))return 'command_unsealed';
+    take(command+'.ready');
+    if(!records.has(prefix+'dispatch-intent.json'))return 'command_sealed';
+    check(same(take(prefix+'dispatch-intent.json'),expected));
+    const nativeReceiptSHA256=records.get(prefix+'renderer.json')?.sha256;
+    if(!nativeReceiptSHA256)return 'dispatch_intent';
+    const {ownerId,downloadId,nexusModId,nexusFileId}=s;
+    const observed=take(prefix+'renderer.json');
+    check(same(observed,{schema:'tracked-owner-renderer-registration/1',...binding,heldReceiptSHA256,
+      ownerId,downloadId,nexusModId,nexusFileId,profileId,disabled:true,archiveMarkerMatched:true,
+      protectedStateUnchanged:true,persistenceVerified:false}));
+    if(!records.has(prefix+'renderer.json.ready'))return 'renderer_unsealed';
+    take(prefix+'renderer.json.ready');
+    const registrationReceiptSHA256=records.get(prefix+'registration.json')?.sha256;
+    if(!registrationReceiptSHA256)return 'renderer_sealed';
+    check(same(take(prefix+'registration.json'),{...binding,nativeReceiptSHA256,ownerId,
+      disabled:true,archiveMarkerMatched:true}));
+    if(!records.has(prefix+'release-intent.json'))return 'registration';
+    const control={...binding,action:'release',registrationReceiptSHA256};
+    check(same(take(prefix+'release-intent.json'),control));
+    if(!records.has(prefix+'released.json'))return 'release_intent';
+    const terminal=take(prefix+'released.json');
+    check(same(terminal,{phase:'released',...control}));
+    results.push({fileId:nexusFileId,operationId,terminal});
+    return 'released';
+  }
+  let stopped=false;
+  const items=rows.map((row,index)=>{
+    const phase=trace(row,index);
+    check(!stopped || phase==='no_intent_observed','ORDER');
+    stopped=phase!=='released';
+    return {index,nexusModId:row.selection.nexusModId,nexusFileId:row.selection.nexusFileId,
+      phase,heldFileCount:heldReceipts[index]?.files.length??null};
+  });
+  let windowPhase='intent';
+  if(records.has('window-lock-held.json')){
+    const lock=take('window-lock-held.json');
+    check(items.every(x=>x.phase==='no_intent_observed') && ['busy','uncertain'].includes(lock.ordinaryLane)
+      && same(lock,{schema:'tracked-owner-window-lock-held/1',launchSHA256,sessionId,dialogLock,ordinaryLock,
+        ordinaryLane:lock.ordinaryLane,dispatchAttempted:false,inspectBeforeRetry:true}),'LOCK');
+    windowPhase='lock_held';
+  }
+  if(records.has('window-dispatched.json')){
+    const dispatched=take('window-dispatched.json');
+    check(!stopped && dispatched.schema==='tracked-owner-window-dispatched/1' && dispatched.launchSHA256===launchSHA256
+      && dispatched.sessionId===sessionId && dispatched.persistenceVerified===false
+      && dispatched.retainedMutationLock===ordinaryLock && dispatched.retainedDialogLock===dialogLock
+      && same(dispatched.results,results),'DISPATCHED');
+    windowPhase='dispatched';
+  }
+  check(records.size===0,'UNCONSUMED');
+  return {heldReceipts,items,windowPhase};
+}
+
+export async function inspectTrackedBatchLedger(file,launchSHA256,packet) {
+  check(sha(launchSHA256) && path.isAbsolute(file) && path.resolve(file)===file
+    && /^launch\.json$/i.test(path.basename(file)),'INPUT');
+  const launch=await observeOrdinary(file,16*1024*1024);
+  check(launch.sha256===launchSHA256,'PIN');
+  const plan=parseStrictJSON(launch.buffer,{maxBytes:16*1024*1024,maxTokens:1000000});
+  const root=path.dirname(file);
+  const {records,stamp}=await capture(root);
+  const {heldReceipts,items,windowPhase}=inspect(plan,launchSHA256,records);
+  const second=await capture(root);
+  const end=await observeOrdinary(file,16*1024*1024);
+  check(second.stamp===stamp && end.generation===launch.generation && end.sha256===launchSHA256,'CHANGED');
+  let progress;
+  if(packet!==undefined){
+    check(same(packet.plan,plan),'PLAN_CHANGED');
+    progress=diagnoseTrackedOwnerProgress(packet);
+    for(const item of items)item.projection=progress.items[item.index].projection;
+  }
+  return {heldReceipts,report:{status:'held',code:'TRACKED_BATCH_EVIDENCE_ONLY',launchSHA256,
+    ledgerSHA256:stamp,windowPhase,items,projectionSHA256:progress?.projectionSHA256??null,
+    filesVerified:false,persistenceVerified:false,retryAllowed:false,settlementAllowed:false,nativeEffects:false}};
+}
+
+// SDK only. The caller must independently approve the exact plan including
+// the pinned Python interpreter and staging root. Never run from a CLI packet.
+export async function inspectHeldStaging(file,launchSHA256,approvedPlan,packet){
+  const plan=structuredClone(approvedPlan);
+  const first=await inspectTrackedBatchLedger(file,launchSHA256,packet);
+  const launch=await observeOrdinary(file,16*1024*1024);
+  check(launch.sha256===launchSHA256 && same(plan,parseStrictJSON(launch.buffer,
+    {maxBytes:16*1024*1024,maxTokens:1000000})),'PLAN_CHANGED');
+  const {heldReceipts,report}=first;
+  check(heldReceipts.length>0,'NO_HELD');
+  const observed=await verifyTrackedOwnerPersistedStaging({
+    plan:{...plan,rows:plan.rows.slice(0,heldReceipts.length)},heldReceipts});
+  const last=await inspectTrackedBatchLedger(file,launchSHA256,packet);
+  check(same(first,last),'CHANGED');
+  return {...report,heldTreesVerified:observed.owners.length,
+    heldFilesVerified:observed.owners.reduce((total,x)=>total+x.files,0),
+    heldTreesSHA256:hash(observed.owners)};
+}
+
+if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){
+  try{
+    check(process.argv.length===4,'INPUT');
+    const {report}=await inspectTrackedBatchLedger(process.argv[2],process.argv[3]);
+    console.log(JSON.stringify(report));
+    process.exitCode=2;
+  }catch(error){
+    const code=/^TRACKED_(BATCH|CLOSE|READBACK)_[A-Z_]+$/.test(error?.message)?error.message:'TRACKED_BATCH_INVALID';
+    console.log(JSON.stringify({status:'held',code}));
+    process.exitCode=1;
+  }
+}

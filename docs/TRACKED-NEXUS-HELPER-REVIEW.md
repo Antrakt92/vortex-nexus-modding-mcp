@@ -464,6 +464,36 @@ operation changed. For the record and archive marker comparison, follow
 This read covers only the observed metadata. Check custody, disk and
 receipts independently, even when both records appear.
 
+For a retained 2.12.0 batch, run the following command from the repository
+root with the absolute path to the original LAUNCH.json and its previously
+reviewed SHA-256. Keep the entire private ledger together.
+
+```powershell
+node tools/modding/vortex-agent/tracked-batch-ledger.mjs $launchFile $launchSHA256
+```
+
+The command reads the plan and sibling protocol records twice. It checks
+custody, command seals, dispatch, renderer, registration and release in
+order for each row. It also checks the Input Loader archive proof when
+present. Exit 2 reports the last observed phase for each row. Exit 1 means
+the evidence could not be validated. A sealed command can still be pending.
+Missing evidence cannot establish that an operation never started. A
+released row cannot prove that Vortex persisted it. Preserve all locks.
+
+For a joint comparison, pass the private batch-progress packet as the
+optional third argument to `inspectTrackedBatchLedger(file,launchSHA256,packet)`.
+The returned report keeps the receipt phase and observed metadata in
+separate fields. Reconcile any disagreement against the original records.
+
+Only in the trusted SDK, after confirming worker quiescence and separately
+approving the staging root, interpreter and launch plan, call
+`inspectHeldStaging(file,launchSHA256,approvedPlan,packet)`. This checks
+the actual NTFS identities, trees and bytes for the consecutive rows with
+held records, then rechecks the ledger. Retain the summary digest
+`heldTreesSHA256` together with `launchSHA256` and `ledgerSHA256`. Files outside
+that prefix and the archive inputs still require independent checks.
+Neither entry point grants permission to repeat, close or settle.
+
 After a verified normal close of the candidate, place the close binding and
 original helper receipts in the task's `restore` directory. The binding must
 pin the original candidate start, completed window and both owned locks.

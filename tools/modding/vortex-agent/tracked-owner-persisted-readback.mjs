@@ -334,7 +334,7 @@ async function nativePins(python, pythonStamp, paths) {
   return observed;
 }
 
-function prepareStageTree(stage, row, held) {
+export function prepareStageTree(stage, row, held) {
   const ownerId = row?.selection?.ownerId, destination = held?.destination;
   need(name(ownerId) && safeComponent(ownerId) && !ownerId.startsWith('.') && !/\.installing$/i.test(ownerId)
     && sha(row.requestSHA256) && held?.phase === 'held' && /^op_[a-f0-9]{32}$/.test(held.operationId)

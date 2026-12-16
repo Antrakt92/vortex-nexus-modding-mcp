@@ -15,7 +15,7 @@ const exact=(value,fields)=>value && !Array.isArray(value) && typeof value==='ob
 const operation=value=>typeof value==='string' && /^op_[a-f0-9]{32}$/.test(value);
 const generation=value=>[value.dev,value.ino,value.birthtimeNs,value.ctimeNs].join(':');
 
-async function observeOrdinary(file,maxBytes=16384) {
+export async function observeOrdinary(file,maxBytes=16384) {
   need(canonical(file) && samePath(file,await fs.realpath(file)),'TRACKED_CLOSE_UNSAFE_PATH');
   const before=await fs.lstat(file,{bigint:true});
   need(before.isFile() && !before.isSymbolicLink() && before.ino>0n && before.nlink===1n

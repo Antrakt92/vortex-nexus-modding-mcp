@@ -52,3 +52,22 @@ test('rejects retargeting or changing the stage projection before decoding',()=>
   ])assert.throws(()=>withTrackedOwnerArchive('unused','2.12.0',{...row,...delta},()=>assert.fail()),
     /INPUT_LOADER_SCOPE/);
 });
+
+test('Input Loader evidence binds 2.12 decoder, both excluded members and all staged paths',async()=>{
+  const {verifyInputLoaderReceipt}=await import('./tracked-native-payload.mjs');
+  const caches=[
+    {path:'r6/cache/inputContexts.xml',bytes:122983,sha256:'f2da0221150f3aeba55b29d9d097613f05dbf3f8c92461f83c0fdf98ecb0a085'},
+    {path:'r6/cache/inputUserMappings.xml',bytes:102828,sha256:'e5fdf9f77b7b33e4a0bd16fc610467e1d4e9c46d6ef48c107566b6be6a11cc47'},
+  ];
+  const record={verifiedOnly:caches.map(x=>x.path),stagedPaths:files.map(x=>x.path).reverse(),
+    proof:{archiveSHA256:row.archiveSHA256,format:'zip',archivePayloadVerified:true,
+      decoderSHA256:'9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9',
+      memberNamesSource:'stock-decoder-projection',nativeInstallVerified:false,total:1890980,files:[...caches,...files]}};
+  verifyInputLoaderReceipt(row,record);
+  for(const change of [r=>r.stagedPaths.push(r.verifiedOnly[0]),r=>r.verifiedOnly.pop(),
+    r=>r.proof.files[0].sha256='f'.repeat(64),r=>r.proof.total++,r=>r.proof.decoderSHA256='a'.repeat(64)]){
+    const altered=structuredClone(record);
+    change(altered);
+    assert.throws(()=>verifyInputLoaderReceipt(row,altered),/INPUT_LOADER_RECEIPT/);
+  }
+});

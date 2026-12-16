@@ -348,6 +348,17 @@ export function inputLoaderProjection(appVersion,row) {
   return true;
 }
 
+export function verifyInputLoaderReceipt(row,{proof,verifiedOnly,stagedPaths}) {
+  const members=[...row.files,...cacheMembers];
+  require(inputLoaderProjection('2.12.0',row) && proof.archiveSHA256===row.archiveSHA256
+    && proof.format==='zip' && proof.archivePayloadVerified===true && proof.nativeInstallVerified===false
+    && proof.memberNamesSource==='stock-decoder-projection' && proof.decoderSHA256===decoder212
+    && proof.total===members.reduce((total,x)=>total+x.bytes,0)
+    && Array.isArray(proof.files) && stageDigest(proof.files)===stageDigest(members)
+    && Array.isArray(stagedPaths) && JSON.stringify([...stagedPaths].sort())===JSON.stringify(row.files.map(x=>x.path).sort())
+    && JSON.stringify(verifiedOnly)===JSON.stringify(cacheMembers.map(x=>x.path)),'TRACKED_INPUT_LOADER_RECEIPT');
+}
+
 export function withTrackedOwnerArchive(source,appVersion,row,consume) {
   const projected=inputLoaderProjection(appVersion,row);
   const expected={bytes:row.selection.size,sha256:row.archiveSHA256,format:row.format};
