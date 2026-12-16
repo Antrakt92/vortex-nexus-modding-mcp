@@ -154,16 +154,21 @@ export function previewOwnerRollback(input) {
   return rollbackSelection(input,false);
 }
 
-// inspectPlan describes verified steps. Its journalState separately records
-// cancellation after the last acknowledgement. Preserve both observations.
-export function checkFlagHistory(reviewed,completion,history) {
-  const {plan,planId}=reviewed;
-  const cancelled=completion?.status==='stopped' && completion.code==='PLAN_CANCELLED';
+function checkFlagCompletion({plan,planId},completion,allowCancelled=false) {
+  const cancelled=allowCancelled && completion?.status==='stopped' && completion.code==='PLAN_CANCELLED';
   need((cancelled || (completion?.status==='completed' && !Object.hasOwn(completion,'code')))
     && completion.planId===planId && completion.diskDeploymentVerified===false
     && !['journalIssue','reconciliation','invocationAttempted','operation','requestId'].some(k=>Object.hasOwn(completion,k))
     && same(completion.completed,plan.steps.map(({operation,requestId})=>({operation,requestId,adapterReceiptVerified:true}))),
     'RECEIPTS');
+  return cancelled;
+}
+
+// inspectPlan describes verified steps. Its journalState separately records
+// cancellation after the last acknowledgement. Preserve both observations.
+export function checkFlagHistory(reviewed,completion,history) {
+  const {plan,planId}=reviewed;
+  const cancelled=checkFlagCompletion(reviewed,completion,true);
   need(history?.status==='completed' && history.planId===planId && history.journalObserved===true
     && history.journalState===(cancelled?'stopped':'completed') && history.journalAdvanced===false
     && history.retryAllowed===false && history.resumeSupported===false && history.diskDeploymentVerified===false
@@ -180,10 +185,8 @@ export function previewParkedUpdate(input) {
 function rollbackSelection({before, pairs, requestPrefix, reviewed, completion, after, history}, parked) {
   const original = previewOwnerUpdate({before, pairs, requestPrefix});
   need(same(reviewed, original), 'REVIEW');
-  const expected = original.plan.steps.map(({operation,requestId}) => ({operation,requestId,adapterReceiptVerified:true}));
   if (parked) checkFlagHistory(original,completion,history);
-  else need(completion?.status === 'completed' && completion.planId === original.planId
-    && completion.diskDeploymentVerified === false && same(completion.completed, expected), 'RECEIPTS');
+  else checkFlagCompletion(original,completion);
   need(same(before.context, after.context) && before.deploymentManifestSHA256 === after.deploymentManifestSHA256, 'DRIFT');
   const reverse = pairs.map(({priorId,nextId}) => ({priorId:nextId, nextId:priorId}));
   const rollback = preview(after, reverse, requestPrefix + '-undo');

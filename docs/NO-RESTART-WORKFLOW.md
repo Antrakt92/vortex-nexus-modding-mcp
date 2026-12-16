@@ -577,6 +577,28 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   providers by index in the private scan. The response lacks scope, filter and
   winner evidence. Projected order can include ignored rules. Treat a cycle as
   a reason to review native rules. Even empty results grant no deploy permission.
+- For a new post-Deploy rollback review, prefer `deployed-check`. Keep the
+  original rollback inputs (`before`, `pairs`, `requestPrefix`, `reviewed`,
+  `completion`, `after`) together as `forward`. Call
+  `await captureDeployedReceipts(read,forward,manifestSHA256)` from
+  [owner-deployed-rollback.mjs](../tools/modding/vortex-agent/owner-deployed-rollback.mjs)
+  with the authenticated reader, exclusive access and the independently
+  observed post-Deploy manifest digest. Keep the entire output as `capture`.
+  Collect `currentProof` after that read. Supply `forward`, `priorProof`,
+  `currentProof` and `capture`. Both automation reads require idle with
+  automatic deployment off and no pending deployment. Preserve the three
+  completed forward receipts and the three empty replies for the reserved
+  undo IDs (disable, enable, Deploy). Absence at observation time cannot
+  reserve IDs or exclude another writer. Review conflicts and fresh state
+  separately before considering the proposed inverse flags.
+- `redeployed-check` compares the original deployed-check input as `check`
+  and its result as `proposal` with a second `capture` and `restoredProof`.
+  Repeat the SDK call after the separately authorized reversal and Deploy,
+  with the same forward inputs and the restored manifest digest. Then
+  collect the restored disk and tree proof. The first three attempts and
+  completions must still match with reversed current flags. All three undo
+  receipts must now be terminal. Neither check runs a plan, establishes
+  the undo journal history, authorizes retries or verifies current conflicts.
 - `deployed` takes the rollback inputs including the actual pre-deploy `after`,
   plus `deployed` (same snapshot format taken after Deploy), `priorProof`,
   `currentProof` and `receipts`. Preserve the original flag plan and both

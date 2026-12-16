@@ -406,6 +406,16 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
     return {sourceText:text,disk:JSON.parse(fs.readFileSync(result.file)),manifestText,trees:captureOwnerTrees(c,dirs,manifestSHA256)};
   }
   x.priorProof=capture(0);
+  const recapture=(label,proof=x.priorProof)=>{
+    const {manifestText}=proof;
+    const manifestSHA256=hash(manifestText);
+    const sourceText=JSON.stringify({schema:'read-capture-disk-input/1',health:c,manifestSHA256,
+      observedAtUTC:new Date().toISOString(),preferenceCandidates:[setting]});
+    const input=path.join(root,label+'.json');
+    fs.writeFileSync(input,sourceText,{flag:'wx'});
+    const result=captureDiskBaseline({input,inputSHA256:hash(sourceText),output:path.join(root,label),apply:true});
+    return {manifestText,sourceText,disk:JSON.parse(fs.readFileSync(result.file)),trees:captureOwnerTrees(c,dirs,manifestSHA256)};
+  };
   x.before.deploymentManifestSHA256=x.after.deploymentManifestSHA256=x.priorProof.disk.manifestSHA256;
   const {captureSwitchTrees}=await import('./capture-disk-baseline.mjs');
   const {previewSwitchConflicts}=await import('./owner-conflict-review.mjs');
@@ -573,16 +583,6 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
     Object.assign(after,{context:c,deploymentManifestSHA256:before.deploymentManifestSHA256});
     const forward={before,pairs,requestPrefix,after,reviewed:x.reviewed};
     const [first,second]=forward.reviewed.plan.steps;
-    const recapture=label=>{
-      const {manifestText}=x.priorProof;
-      const manifestSHA256=hash(manifestText);
-      const sourceText=JSON.stringify({schema:'read-capture-disk-input/1',health:c,manifestSHA256,
-        observedAtUTC:new Date().toISOString(),preferenceCandidates:[setting]});
-      const input=path.join(root,label+'.json');
-      fs.writeFileSync(input,sourceText,{flag:'wx'});
-      const result=captureDiskBaseline({input,inputSHA256:hash(sourceText),output:path.join(root,label),apply:true});
-      return {manifestText,sourceText,disk:JSON.parse(fs.readFileSync(result.file)),trees:captureOwnerTrees(c,dirs,manifestSHA256)};
-    };
     const pause=()=>new Promise(resolve=>setTimeout(resolve,10));
     const priorProof=recapture('original');
     await pause();
@@ -872,12 +872,82 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
   assert.equal(proposed.deploymentManifestSHA256,x.deployed.deploymentManifestSHA256);
   assert.deepEqual(proposed.plan.steps.map(s=>s.modIds),[['New 0'],['Old 0']]);
   assert.deepEqual(await reviewOwnerInput(['deployed',digest(x)],[Buffer.from(JSON.stringify(x))]),proposed);
+  const {captureDeployedReceipts}=await import('./owner-deployed-rollback.mjs');
+  const flagPlan={...base,reviewed:x.reviewed,completion:x.completion,after:x.after};
+  const {createOperations}=await import('./guard.cjs');
+  const journalDir=path.join(root,'deployment-receipts');
+  fs.mkdirSync(journalDir);
+  function seed(rows){
+    for(const row of rows) for(const key of ['attempt','completion'])
+      fs.writeFileSync(path.join(journalDir,row.attempt.requestId+'.'+key+'.json'),JSON.stringify(row[key]),{flag:'wx'});
+  }
+  seed(x.receipts);
+  const observe=(view,pending=false)=>async(name,args)=>{
+    if(name==='health')return {...c,protocol:'vortex-agent/1'};
+    if(name==='read_deployment_automation')return {gameId,profileId,enabled:false,pendingDeployment:pending,
+      idle:true,globalSetting:true,nativeEffects:false};
+    if(name==='read_collection_release_state')return view.state;
+    if(name==='read_mod_lifecycle'){
+      assert.equal(args.expectedStateSHA256,view.stateSHA256);
+      return view.lifecycle;
+    }
+    assert.equal(name,'reconcile_operation');
+    const {mods,profiles}=view.state.raw;
+    const index=rows=>Object.fromEntries(rows.map(row=>[row.id,row]));
+    const state={persistent:{profiles:index(profiles),mods:{[gameId]:index(mods)},deployment:{needToDeploy:{[gameId]:pending}}}};
+    return createOperations({getState:()=>state},{},{},{receipts:journalDir}).reconcile_operation(args);
+  };
+  const joined=(mode,input)=>reviewOwnerInput([mode,digest(input)],[Buffer.from(JSON.stringify(input))]);
+  const firstRead=observe(x.deployed);
+  await assert.rejects(captureDeployedReceipts(observe(x.deployed,true),flagPlan,x.deployed.deploymentManifestSHA256),/AUTOMATION/);
+  await assert.rejects(captureDeployedReceipts(firstRead,flagPlan),/MANIFEST/);
+  await assert.rejects(captureDeployedReceipts(firstRead,flagPlan,pin),/MANIFEST/);
+  const deployedCapture=await captureDeployedReceipts(firstRead,flagPlan,x.deployed.deploymentManifestSHA256);
+  assert.deepEqual(deployedCapture.snapshot,x.deployed);
+  const pre={forward:flagPlan,priorProof:x.priorProof,currentProof:recapture('postdeploy',x.currentProof),capture:deployedCapture};
+  const undoProposal=await joined('deployed-check',pre);
+  assert.equal(undoProposal.deploymentAuthorized,false);
+  assert.deepEqual(undoProposal.plan,proposed.plan);
+  for(const change of [
+    p=>p.forward.completion.journalIssue='PLAN_JOURNAL_ERROR',
+    p=>p.forward.completion.code='PLAN_CANCELLED',
+    p=>p.priorProof.trees.atUTC='2000-01-01T00:00:00.000Z',
+    p=>p.currentProof.trees.atUTC=p.capture.receipts.rows[2].response.completion.at,
+    p=>p.capture.receipts.rows[3].response.attempt={},
+    p=>p.capture.receipts.rows[4].response.interlock={},
+    p=>p.capture.receipts.rows[5].response.failure={},
+    p=>p.capture.receipts.rows.reverse(),
+    p=>p.capture.receipts.automation.pendingDeployment=true,
+    p=>p.capture.receipts.observedAtUTC='2000-01-01T00:00:00.000Z',
+    p=>p.capture.snapshot.lifecycle.mods.pop(),
+    p=>p.capture.snapshot.deploymentManifestSHA256=pin,
+  ]){
+    const changed=structuredClone(pre); change(changed);
+    await assert.rejects(joined('deployed-check',changed),/OWNER_/);
+  }
   const receipts=makeReceipts(proposed.plan,x.requestPrefix+'-undo');
   fs.unlinkSync(game);
   const restoredProof=capture(2);
   const restored=fixture(1,z=>{addExternal(z);z.modState['New 0']={enabled:false};}).before;
   restored.context=c;
   restored.deploymentManifestSHA256=restoredProof.disk.manifestSHA256;
+  seed(receipts);
+  const lastRead=observe(restored);
+  const returned=await captureDeployedReceipts(lastRead,flagPlan,restored.deploymentManifestSHA256);
+  const post={check:pre,proposal:undoProposal,capture:returned,restoredProof:recapture('postrestore',restoredProof)};
+  assert.equal((await joined('redeployed-check',post)).status,'evidence_matched');
+  for(const change of [
+    p=>p.capture.receipts.rows[0].response.enabledFlags[0].enabled=false,
+    p=>p.capture.receipts.rows[2].response.attempt.at='2000-01-01T00:00:00.000Z',
+    p=>p.capture.receipts.rows[3].response.completion=null,
+    p=>p.capture.receipts.rows[5].response.deployment.needToDeploy=true,
+    p=>p.capture.receipts.automation.idle=false,
+    p=>p.proposal.proofSHA256=digest('other'),
+    p=>p.restoredProof=p.check.currentProof,
+  ]){
+    const changed=structuredClone(post); change(changed);
+    await assert.rejects(joined('redeployed-check',changed),/OWNER_/);
+  }
   const check={forward:x,proposal:proposed,restored,restoredProof,receipts};
   const read=y=>reviewOwnerInput(['restored',digest(y)],[Buffer.from(JSON.stringify(y))]);
   assert.equal((await read(check)).status,'evidence_matched');

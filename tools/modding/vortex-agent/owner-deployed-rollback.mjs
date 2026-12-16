@@ -255,7 +255,9 @@ function verifySequence(plan,requestPrefix,priorProof,currentProof,receipts) {
   for(const [i,item] of queue.entries()) at=terminal(receipts[i],item,at);
   need(Math.min(clock(currentProof.disk.observedAtUTC),clock(currentProof.trees.atUTC))>=at
     && clock(currentProof.disk.atUTC)>=clock(currentProof.disk.observedAtUTC)
-    && clock(priorProof.disk.atUTC)>=clock(priorProof.disk.observedAtUTC),'CHRONOLOGY');
+    && clock(priorProof.disk.atUTC)>=clock(priorProof.disk.observedAtUTC)
+    && clock(priorProof.trees.atUTC)>=clock(priorProof.disk.observedAtUTC)
+    && clock(currentProof.trees.atUTC)>=clock(currentProof.disk.observedAtUTC),'CHRONOLOGY');
 }
 
 export function verifyOwnerRestoration({forward,proposal,restored,restoredProof,receipts}) {
@@ -277,7 +279,7 @@ export function verifyOwnerRestoration({forward,proposal,restored,restoredProof,
 export async function captureInterruptedReceipts(read,forward) {
   const input=structuredClone(forward);
   const inverse=previewInterruptedUpdate(input);
-  return captureFlags(read,input,[...input.reviewed.plan.steps,...inverse.plan.steps],false);
+  return captureFlags(read,input,[...input.reviewed.plan.steps,...inverse.plan.steps]);
 }
 
 // Capture the reserved recovery ID even before a recovery is proposed.
@@ -285,12 +287,12 @@ export async function captureInterruptedReceipts(read,forward) {
 export async function captureStoppedUndoReceipts(read,check) {
   const packet=structuredClone(check);
   const inverse=reviewParkedDisk(packet);
-  const requests=parkedQueue(packet.forward,inverse).map(item=>item.args);
+  const requests=rollbackQueue(packet.forward,inverse).map(item=>item.args);
   requests.push({requestId:packet.forward.requestPrefix+'-recover'});
-  return captureFlags(read,packet.forward,requests,true);
+  return captureFlags(read,packet.forward,requests,{pending:true});
 }
 
-function parkedQueue(input,inverse) {
+function rollbackQueue(input,inverse) {
   const withDeploy=(plan,prefix)=>planQueue({...plan,deploy:{requestId:prefix+'-deploy'}});
   return [...withDeploy(input.reviewed.plan,input.requestPrefix),...withDeploy(inverse.plan,input.requestPrefix+'-undo')];
 }
@@ -298,16 +300,16 @@ function parkedQueue(input,inverse) {
 export async function captureParkedReceipts(read,forward) {
   const input=structuredClone(forward);
   const inverse=previewParkedUpdate(input);
-  return captureFlags(read,input,parkedQueue(input,inverse).map(item=>item.args),true);
+  return captureFlags(read,input,rollbackQueue(input,inverse).map(item=>item.args),{pending:true});
 }
 
-function parkedAutomation(context,value) {
+function checkAutomation(context,value,pendingDeployment=true) {
   const {gameId,profileId}=context;
-  need(same(value,{gameId,profileId,enabled:false,pendingDeployment:true,idle:true,globalSetting:true,nativeEffects:false}),
+  need(same(value,{gameId,profileId,enabled:false,pendingDeployment,idle:true,globalSetting:true,nativeEffects:false}),
     'AUTOMATION');
 }
 
-async function captureFlags(read,input,requests,parked) {
+async function captureFlags(read,input,requests,{pending,manifestSHA256=input.before.deploymentManifestSHA256}={}) {
   const {context}=input.reviewed.plan;
   const {gameId,profileId}=context;
   const automation=async()=>structuredClone(await read('read_deployment_automation',{gameId,profileId}));
@@ -318,11 +320,11 @@ async function captureFlags(read,input,requests,parked) {
   const observedAtUTC=new Date().toISOString();
   await checkContext();
   const {observeOrdinary}=await import('./tracked-owner-close-readiness.mjs');
-  const status=parked?await automation():undefined;
-  if(parked) parkedAutomation(context,status);
+  const status=pending!==undefined?await automation():undefined;
+  if(pending!==undefined) checkAutomation(context,status,pending);
   const manifest=()=>observeOrdinary(win32.join(context.gamePath,'vortex.deployment.json'),32*1024*1024);
   const initial=await manifest();
-  need(initial.sha256===input.before.deploymentManifestSHA256,'MANIFEST');
+  need(initial.sha256===manifestSHA256,'MANIFEST');
   const state=structuredClone(await read('read_collection_release_state',{gameId,profileId}));
   const stateSHA256=hash(JSON.stringify(state));
   const modIds=input.before.lifecycle.mods.map(m=>m.id);
@@ -333,12 +335,12 @@ async function captureFlags(read,input,requests,parked) {
   }));
   need(hash(JSON.stringify(await read('read_collection_release_state',{gameId,profileId})))===stateSHA256,'STATE');
   await checkContext();
-  if(parked) parkedAutomation(context,await automation());
+  if(pending!==undefined) checkAutomation(context,await automation(),pending);
   const final=await manifest();
   need(initial.sha256===final.sha256 && initial.generation===final.generation,'MANIFEST');
   const snapshot={context,state,stateSHA256,lifecycle,deploymentManifestSHA256:final.sha256};
   const atUTC=new Date().toISOString();
-  return {snapshot,receipts:{observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts,...(parked?{automation:status}:{})}};
+  return {snapshot,receipts:{observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts,...(pending!==undefined?{automation:status}:{})}};
 }
 
 function flagEvidence(queue,capture,snapshot,proof) {
@@ -413,8 +415,8 @@ export function verifyInterruptedRestoration({check,proposal,restored,restoredPr
 // Empty Deploy receipts only describe the two reserved IDs, not every writer.
 function parkedEvidence(forward,inverse,capture,snapshot,prior,current,original) {
   const {before,pairs}=forward;
-  const queue=flagEvidence(parkedQueue(forward,inverse),capture,snapshot,current);
-  parkedAutomation(before.context,capture.automation);
+  const queue=flagEvidence(rollbackQueue(forward,inverse),capture,snapshot,current);
+  checkAutomation(before.context,capture.automation);
   need(snapshot.deploymentManifestSHA256===before.deploymentManifestSHA256,'MANIFEST');
   const replies=capture.rows.map(row=>row.response);
   for(const i of [2,5]) unused(replies[i]);
@@ -458,8 +460,8 @@ export function verifyParkedRestoration({check,proposal,completion,history,resto
 function undoEvidence(check,inverse,recovery,capture,snapshot,current,stop) {
   const {forward}=check;
   const {before,pairs}=forward;
-  const queue=flagEvidence([...parkedQueue(forward,inverse),...planQueue(recovery.plan)],capture,snapshot,current);
-  parkedAutomation(before.context,capture.automation);
+  const queue=flagEvidence([...rollbackQueue(forward,inverse),...planQueue(recovery.plan)],capture,snapshot,current);
+  checkAutomation(before.context,capture.automation);
   need(snapshot.deploymentManifestSHA256===before.deploymentManifestSHA256,'MANIFEST');
   const replies=capture.rows.map(row=>row.response);
   for(const i of [2,4,5]) unused(replies[i]);
@@ -498,4 +500,57 @@ export function verifyRecoveredUndo({stop,recovery,completion,history,restored,r
     proofSHA256:hash(JSON.stringify({recovery,completion,history,restored,restoredProof,receipts})),
     nativeEffects:false,retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,
     pendingDeployment:true,conflictRefreshRequired:true,deploymentAuthorized:false};
+}
+
+// Both directions reserve the same six IDs. Read each once, including
+// unattempted operations whose empty replies carry no request identity.
+export async function captureDeployedReceipts(read,forward,manifestSHA256) {
+  need(digest(manifestSHA256),'MANIFEST');
+  const input=structuredClone(forward);
+  const inverse=previewOwnerRollback(input);
+  const requests=rollbackQueue(input,inverse).map(item=>item.args);
+  return captureFlags(read,input,requests,{pending:false,manifestSHA256});
+}
+
+function deploymentEvidence(forward,capture,proof,previous) {
+  const {snapshot,receipts}=capture;
+  const inverse=previewOwnerRollback(forward);
+  const queue=flagEvidence(rollbackQueue(forward,inverse),receipts,snapshot,proof);
+  checkAutomation(forward.before.context,receipts.automation,false);
+  const replies=receipts.rows.map(row=>row.response);
+  if(previous){
+    for(const i of [0,1,2]){
+      const {attempt,completion}=previous.receipts.rows[i].response;
+      need(same(replies[i]?.attempt,attempt) && same(replies[i]?.completion,completion),'RECEIPT');
+      terminal(replies[i],queue[i],0,i===2?undefined:!queue[i].args.enabled);
+    }
+  } else {
+    for(const row of replies.slice(3)) unused(row);
+  }
+  const active=previous?replies.slice(3):replies.slice(0,3);
+  need(clock(active[2]?.completion?.at)<=clock(receipts.observedAtUTC),'CHRONOLOGY');
+  return active;
+}
+
+function deployedReview({forward,priorProof,currentProof,capture}) {
+  const receipts=deploymentEvidence(forward,capture,currentProof);
+  const input={...forward,priorProof,currentProof,deployed:capture.snapshot,receipts};
+  const inverse=previewDeployedRollback(input);
+  const proposal={...inverse,proofSHA256:hash(JSON.stringify({forward,priorProof,currentProof,capture})),
+    retryAllowed:false,currentStateVerified:false};
+  return {input,inverse,proposal};
+}
+
+export function reviewDeployedSwitch(check) {
+  return deployedReview(check).proposal;
+}
+
+export function verifyRedeployedSwitch({check,proposal,capture,restoredProof}) {
+  const reviewed=deployedReview(check);
+  need(same(reviewed.proposal,proposal),'PROPOSAL');
+  const receipts=deploymentEvidence(check.forward,capture,restoredProof,check.capture);
+  const verified=verifyOwnerRestoration({forward:reviewed.input,proposal:reviewed.inverse,
+    restored:capture.snapshot,restoredProof,receipts});
+  return {...verified,proofSHA256:hash(JSON.stringify({proposal,capture,restoredProof})),
+    retryAllowed:false,currentStateVerified:false};
 }

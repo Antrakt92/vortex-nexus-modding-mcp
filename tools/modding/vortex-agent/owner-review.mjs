@@ -6,7 +6,7 @@ import {previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from '
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
 import {previewOwnerConflicts,previewSwitchConflicts,prepareSwitchSelection} from './owner-conflict-review.mjs';
-import {previewDeployedRollback,verifyOwnerRestoration,reviewInterruptedDisk,verifyInterruptedRestoration,reviewParkedDisk,verifyParkedRestoration,reviewStoppedUndo,verifyRecoveredUndo} from './owner-deployed-rollback.mjs';
+import {reviewDeployedSwitch,verifyRedeployedSwitch,previewDeployedRollback,verifyOwnerRestoration,reviewInterruptedDisk,verifyInterruptedRestoration,reviewParkedDisk,verifyParkedRestoration,reviewStoppedUndo,verifyRecoveredUndo} from './owner-deployed-rollback.mjs';
 import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
 import {reviewRecordInput,reviewRecordRoundtrip,reviewRecordReopen} from './owner-record-restore.mjs';
@@ -33,6 +33,8 @@ const modes = new Map([
   ['pre-switch',['before','pairs','requestPrefix','proof']],
   ['conflicts',['before','pairs','requestPrefix','reviewed','completion','after','scan']],
   ['restored',['forward','proposal','restored','restoredProof','receipts']],
+  ['deployed-check',['forward','priorProof','currentProof','capture']],
+  ['redeployed-check',['check','proposal','capture','restoredProof']],
   ['deployed',['before','pairs','requestPrefix','reviewed','completion','after','deployed','priorProof','currentProof','receipts']],
   ['rollback',['before','pairs','requestPrefix','reviewed','completion','after']],
   ['drift',['plan','before','after','archiveProofText','archiveProofSHA256','rendererLog']],
@@ -73,6 +75,8 @@ export async function reviewOwnerInput(argv,stream) {
   if (mode==='pre-switch') return previewSwitchConflicts(input);
   if (mode==='conflicts') return previewOwnerConflicts(input);
   if (mode==='restored') return verifyOwnerRestoration(input);
+  if (mode==='deployed-check') return reviewDeployedSwitch(input);
+  if (mode==='redeployed-check') return verifyRedeployedSwitch(input);
   if (mode==='deployed') return previewDeployedRollback(input);
   if (mode==='rollback') return previewOwnerRollback(input);
   if(typeof input.archiveProofText!=='string') throw Error('OWNER_REVIEW_PROOF');
