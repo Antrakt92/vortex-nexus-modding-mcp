@@ -724,6 +724,25 @@ the supplied payload manifest, check ZIP members or authorize installation.
 For ZIP, `payloadFilesVerified` is zero. Runtime pins, exclusion of other
 writers, a stopped game and the separate launch approvals remain mandatory.
 
+For a full ZIP check before restart use
+`node tracked-owner-preflight.mjs ABSOLUTE_PACKAGES PROFILE --review-payload ABSOLUTE_PAYLOAD`.
+The SDK equivalent adds `payloadBytes` (the raw Buffer) to the options
+`{reviewRoute:true,includeBaseline:true}`. Each package must pin the SHA-256
+of the same complete PAYLOAD.json, including whitespace. Its only key is
+`packages`, in the same order. Each row has `nexusModId`, `nexusFileId`,
+`archiveSHA256`, `archiveBytes`, `archiveMD5`, `version` and `files`.
+Each file has a forward-slash relative `path`, integer `bytes` and lowercase
+`sha256`. Include all seven Input Loader members even though only five
+are managed. Patched payloads use the separate offline compiler.
+
+The stock 2.12 decoder checks each member by streaming its bytes from a
+temporary copy. At most two decoders run concurrently. No extracted members
+are written or installed. Check `routeReview.archives` in order for the file
+counts, decoded byte totals, proof digests and any `verifiedOnly` paths.
+A decoder failure names the zero-based package index. The final launch must
+still fit 2 MiB including all runtime fields. Recheck originals and decoded
+bytes during custody. The review does not replace installation checks.
+
 For an authorized window, capture a fresh preflight with
 `tracked-owner-preflight.mjs PACKAGES PROFILE --include-baseline`. Require
 the reviewed close binding, run `tracked-owner-start.mjs --apply`, then
@@ -760,8 +779,8 @@ private `payloadText` is exact UTF-8 JSON without a BOM or trailing newline.
 Use the private `packages` array only as review input. Offline comparison
 cannot verify the supplied legacy request IDs, current files or running host.
 
-`await reviewRemainingBatch(read,input)` also runs the read-only route
-review with an explicit authenticated client. It checks each remaining
+`await reviewRemainingBatch(read,input)` also runs the full ZIP preflight
+with an explicit authenticated client. It checks each remaining
 download receipt, owner name, destination and original archive generation.
 It requires the same context, state digest and deployment manifest observed
 after settlement. Any drift requires investigation. Neither function

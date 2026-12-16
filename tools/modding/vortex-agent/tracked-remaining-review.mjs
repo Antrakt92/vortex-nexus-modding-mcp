@@ -6,6 +6,7 @@ import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
 import {bindRecoveryBaseline} from './tracked-recovery-capture.mjs';
+import {bindZipReview} from './tracked-zip-review.mjs';
 import {inspectTrackedOwnerWindow} from './tracked-owner-preflight.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_REMAINING_'+code);};
@@ -49,11 +50,14 @@ export async function deriveRemainingReview(input){
   const baseline=await bytes(root,'baseline.json',plan.preflightSHA256,64*1024*1024);
   const before=bindRecoveryBaseline(plan,baseline,requestIds);
   const {planned}=parseStrictJSON(baseline,{maxBytes:64*1024*1024,maxTokens:2000000});
-  const payload={packages:rows.map(({selection:s,archiveSHA256,files})=>({
-    nexusModId:s.nexusModId,nexusFileId:s.nexusFileId,archiveSHA256,archiveBytes:s.size,
-    archiveMD5:s.md5,version:s.version,files}))};
-  check(planned.every(p=>p.manifestSHA256===planned[0].manifestSHA256)
-    && same(await json(root,'PAYLOAD.json',planned[0].manifestSHA256),payload),'PAYLOAD');
+  const payloadBytes=await bytes(root,'PAYLOAD.json',planned[0].manifestSHA256);
+  const originals=rows.map(({selection:s,archiveSHA256,format},i)=>({
+    modId:s.nexusModId,fileId:s.nexusFileId,downloadId:s.downloadId,archiveFilename:s.fileName,
+    format,bytes:s.size,sha256:archiveSHA256,manifestSHA256:planned[i].manifestSHA256,
+    md5:s.md5,version:s.version,requestId:requestIds[i]}));
+  const checked=bindZipReview(originals,payloadBytes);
+  check(checked.every((row,i)=>same(row.files,rows[i].files)),'PAYLOAD');
+  const payload=parseStrictJSON(payloadBytes,{maxBytes,maxTokens:1000000});
   const restore=path.join(recovery,'restore'), quarantine=path.join(recovery,'quarantine');
   const done=await json(settled,'COMPLETE.json',completeSHA256);
   const stock=await json(restore,'stock-start-observed.json',stockSHA256);
@@ -150,9 +154,7 @@ export async function deriveRemainingReview(input){
   check(same(first,await inspectTrackedBatchLedger(file,launchSHA256)),'CHANGED');
   const payloadText=JSON.stringify({packages:payload.packages.slice(count)});
   const manifestSHA256=digest(payloadText);
-  const packages=rows.slice(count).map(({selection:s,archiveSHA256,format},i)=>({
-    modId:s.nexusModId,fileId:s.nexusFileId,downloadId:s.downloadId,archiveFilename:s.fileName,
-    format,bytes:s.size,sha256:archiveSHA256,manifestSHA256,md5:s.md5,version:s.version,requestId:requestIds[count+i]}));
+  const packages=originals.slice(count).map(p=>({...p,manifestSHA256}));
   return {payloadText,packages,context:before.context,stateSHA256:snapshot.stateSHA,manifest:snapshot.manifest,
     generations:rows.slice(count).map(r=>r.archiveGenerationSHA256),excluded:count,quarantinedFileId:fileId,
     retryAllowed:false,approved:false,nativeEffects:false};
@@ -162,7 +164,7 @@ export async function reviewRemainingBatch(read,input){
   check(typeof read==='function','CLIENT');
   const draft=await deriveRemainingReview(input);
   const observation=await inspectTrackedOwnerWindow(draft.packages,draft.context.profileId,read,
-    {reviewRoute:true,includeBaseline:true});
+    {reviewRoute:true,includeBaseline:true,payloadBytes:Buffer.from(draft.payloadText)});
   check(same(observation.context,draft.context) && observation.protectedStateSHA256===draft.stateSHA256
     && observation.deploymentManifestSHA256===draft.manifest
     && observation.planned.every((r,i)=>r.ownerId===draft.packages[i].archiveFilename.slice(0,-4)

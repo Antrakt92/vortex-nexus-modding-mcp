@@ -71,3 +71,8 @@ test('Input Loader evidence binds 2.12 decoder, both excluded members and all st
     assert.throws(()=>verifyInputLoaderReceipt(row,altered),/INPUT_LOADER_RECEIPT/);
   }
 });
+
+test('full Input Loader proof reaches the original archive check before any extraction',async()=>{
+  const {proveTrackedOwnerZip}=await import('./tracked-native-payload.mjs');
+  await assert.rejects(proveTrackedOwnerZip('not-absolute',row),/TRACKED_PAYLOAD_INVALID_INPUT/);
+});

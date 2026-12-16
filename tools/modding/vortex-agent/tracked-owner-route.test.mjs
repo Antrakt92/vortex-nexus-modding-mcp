@@ -8,6 +8,8 @@ import {fixtureDirectory} from './test-fixture-directory.cjs';
 import {createOperations,identity} from './guard.cjs';
 import {readCollectionReleaseState} from './collection-release-state.cjs';
 import {inspectTrackedOwnerWindow} from './tracked-owner-preflight.mjs';
+import {storedZip} from './stored-zip-test-fixture.mjs';
+import {bindZipReview} from './tracked-zip-review.mjs';
 import {row as rar} from './jinguji-test-fixture.mjs';
 
 const windows=process.platform==='win32';
@@ -18,11 +20,11 @@ const zip={archiveFilename:'Fixture Mod.zip',modId:101,fileId:210,format:'zip',v
 const jinguji={archiveFilename:rar.selection.fileName,modId:8318,fileId:139622,format:'rar5',version:'2.11',
   downloadId,requestId,manifestSHA256:hash('fixture'),bytes:rar.selection.size,sha256:rar.archiveSHA256,md5:rar.selection.md5};
 
-async function fixture(t,p=zip){
+async function fixture(t,p=zip,zipBytes){
   const root=fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'route-test-');
   const gamePath=path.join(root,'game'),downloadPath=path.join(root,'downloads'),stagingPath=path.join(root,'staging');
   for(const dir of [gamePath,downloadPath,stagingPath])await fs.mkdir(dir);
-  const bytes=p.format==='rar5'?await fs.readFile(process.env.VORTEX_JINGUJI_RAR5_FIXTURE):Buffer.from('PK\x03\x04');
+  const bytes=p.format==='rar5'?await fs.readFile(process.env.VORTEX_JINGUJI_RAR5_FIXTURE):zipBytes??Buffer.from('PK\x03\x04');
   assert.equal(hash(bytes),p.sha256);
   await fs.writeFile(path.join(gamePath,'vortex.deployment.json'),'{}',{flag:'wx'});
   await fs.writeFile(path.join(downloadPath,p.archiveFilename),bytes,{flag:'wx'});
@@ -48,7 +50,7 @@ async function fixture(t,p=zip){
     read_deployment_automation:{...scope,enabled:false,pendingDeployment:false,idle:true,nativeEffects:false,globalSetting:true},
     read_native_preflight:{appVersion:{available:true,value:'2.12.0'},updater:{available:true,state:'idle',sequence:1}}};
   const calls=[];
-  const run=(edit=()=>{})=>inspectTrackedOwnerWindow([p],profileId,async(name,args)=>{
+  const run=(edit=()=>{},payloadBytes)=>inspectTrackedOwnerWindow([p],profileId,async(name,args)=>{
     calls.push(name);
     let response;
     if(name==='read_collection_release_state')response=readCollectionReleaseState(api,selectors,args);
@@ -56,8 +58,8 @@ async function fixture(t,p=zip){
     else {assert.ok(Object.hasOwn(fixed,name));response=structuredClone(fixed[name]);}
     await edit(name,response,calls);
     return response;
-  },{reviewRoute:true,includeBaseline:true});
-  return {run,state,calls,gamePath};
+  },{reviewRoute:true,includeBaseline:true,payloadBytes});
+  return {run,state,calls,gamePath,stagingPath,downloadPath};
 }
 
 test('route uses the host manifest checks on both snapshots',{skip:!windows},async t=>{
@@ -140,4 +142,85 @@ test('host, receipts, hashes and inactive owners are independently checked',{ski
     ['reconcile_operation',v=>v.completion.requestId='different',/DOWNLOAD_RECEIPT/],
     ['reconcile_operation',v=>v.interlock={},/DOWNLOAD_RECEIPT/],
   ])await assert.rejects(run((name,value)=>{if(name===tool)change(value);}),reason);
+});
+
+function sample(){
+  const entries=[['r6/scripts/Example.reds',Buffer.from('test')],['archive/pc/mod/Empty.archive',Buffer.alloc(0)]];
+  const bytes=storedZip(entries);
+  const files=entries.map(([path,data])=>({path,bytes:data.length,sha256:hash(data)}));
+  const item={nexusModId:zip.modId,nexusFileId:zip.fileId,archiveSHA256:hash(bytes),archiveBytes:bytes.length,
+    archiveMD5:hash(bytes,'md5'),version:zip.version,files};
+  const payload=Buffer.from(JSON.stringify({packages:[item]}));
+  const p={...zip,bytes:bytes.length,sha256:item.archiveSHA256,md5:item.archiveMD5,manifestSHA256:hash(payload)};
+  return {bytes,payload,p,item};
+}
+
+test('payload review rejects changed identities and unsafe trees before any bridge read',async()=>{
+  const {p,item,payload}=sample();
+  assert.throws(()=>bindZipReview([p],Buffer.concat([payload,Buffer.from('\n')])),/MANIFEST_PIN/);
+  for(const [edit,code] of [
+    [v=>v.archiveBytes++,/ROW_0/],
+    [v=>v.version='wrong',/ROW_0/],
+    [v=>v.patch={},/ROW_0/],
+    [v=>v.files[0].path='r6/COM0.txt',/INVALID_INPUT/],
+    [v=>v.files[0].path='../other',/PATH_REFUSED/],
+    [v=>v.files[0].bytes=256*1024**2+1,/TRANSFER_LIMIT/],
+    [v=>v.files[1].path='R6/test.txt',/PATH_COLLISION/],
+    [v=>v.files[1].path='r6/scripts',/PATH_COLLISION/],
+  ]){
+    const row=structuredClone(item);
+    edit(row);
+    const data=Buffer.from(JSON.stringify({packages:[row]}));
+    await assert.rejects(inspectTrackedOwnerWindow([{...p,manifestSHA256:hash(data)}],profileId,()=>assert.fail(),
+      {reviewRoute:true,payloadBytes:data}),code);
+  }
+});
+
+test('pinned ZIP decoder verifies every member including empty files, no installation',
+  {skip:!windows||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
+    const {p,bytes,payload,item}=sample();
+    const {run,state,downloadPath}=await fixture(t,p,bytes);
+    const {proveTrackedPayload212}=await import('./tracked-native-payload.mjs');
+    const changedPin={format:p.format,bytes:p.bytes,sha256:'a'.repeat(64)};
+    const pending=proveTrackedPayload212(path.join(downloadPath,p.archiveFilename),changedPin,item.files);
+    changedPin.sha256=p.sha256;
+    await assert.rejects(pending,/ORIGINAL_CHANGED/);
+    const initial=structuredClone(state);
+    const {routeReview:review}=await run(undefined,payload);
+    assert.equal(review.payloadFilesVerified,2);
+    assert.equal(review.archives[0].managedFiles,2);
+    assert.equal(review.archives[0].bytesVerified,4);
+    assert.equal(review.installationApproved,false);
+    assert.deepEqual(initial,state);
+    item.files[0].sha256=hash('bad');
+    const changed=Buffer.from(JSON.stringify({packages:[item]}));
+    p.manifestSHA256=hash(changed);
+    await assert.rejects(run(undefined,changed),/TRACKED_ZIP_0_/);
+  });
+
+test('late discovery aliases after the first occupancy check stop review',{skip:!windows},async t=>{
+  const {run,stagingPath}=await fixture(t);
+  await assert.rejects(run(async(name,response,calls)=>{
+    if(name==='health' && calls.filter(n=>n==='health').length===2)
+      await fs.mkdir(path.join(stagingPath,'Fixture ModXinstalling'));
+  }),/STAGE_OCCUPIED/);
+});
+
+test('reject a payload larger than the launcher can carry before any decoding',()=>{
+  const {p,item}=sample();
+  const files=Array.from({length:2000},(_,i)=>({path:'x'.repeat(220)+'/'+i,bytes:1,sha256:hash('a')}));
+  const payload=Buffer.from(JSON.stringify({packages:Array.from({length:4},(_,i)=>({...item,nexusFileId:i+1,files}))}));
+  const pin=hash(payload);
+  const selected=Array.from({length:4},(_,i)=>({...p,fileId:i+1,manifestSHA256:pin}));
+  assert.throws(()=>bindZipReview(selected,payload),/LAUNCH_LIMIT/);
+});
+
+test('a reader reusing its response cannot rewrite the initial snapshot',{skip:!windows},async t=>{
+  const {run}=await fixture(t);
+  let shared;
+  await assert.rejects(run((name,value)=>{
+    if(name!=='read_collection_release_state')return;
+    if(!shared)shared=value;
+    else shared.raw.mods[0].state=value.raw.mods[0].state='installing';
+  }),/WINDOW_DRIFT/);
 });

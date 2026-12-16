@@ -79,7 +79,7 @@ function checkOriginal(context,row,ownerId,proof,raw){
 }
 
 /** Read-only observation. This never approves a renderer or starts file custody. */
-export async function inspectTrackedOwnerWindow(packages, profileId, call = createToolCaller(), {includeBaseline=false,reviewRoute=false}={}) {
+export async function inspectTrackedOwnerWindow(packages, profileId, call = createToolCaller(), {includeBaseline=false,reviewRoute=false,payloadBytes}={}) {
   require(downloadId(profileId) && Array.isArray(packages) && packages.length >= 1 && packages.length <= 8,
     'TRACKED_WINDOW_SCOPE');
   require(new Set(packages.map(row=>row.downloadId)).size === packages.length
@@ -96,11 +96,22 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
   require(new Set(ownerIds.map(id=>id.toLowerCase())).size===ownerIds.length,
     'TRACKED_WINDOW_DUPLICATE_OWNER');
 
-  let route;
+  let route,zipRows;
+  require(payloadBytes===undefined || reviewRoute===true,'TRACKED_WINDOW_PAYLOAD_MODE');
   if(reviewRoute){
+    if(payloadBytes!==undefined){
+      require(Buffer.isBuffer(payloadBytes) && payloadBytes.length<=16*1024*1024,'TRACKED_WINDOW_PAYLOAD_INPUT');
+      payloadBytes=Buffer.from(payloadBytes);
+    }
+    const read=call;
+    call=async(tool,args)=>structuredClone(await read(tool,structuredClone(args)));
     packages=structuredClone(packages);
     reviewPackageScope(packages,ownerIds,profileId);
     route=(await import('./tracked-owner-start.mjs')).plainRenderer212(packages);
+    if(payloadBytes!==undefined){
+      const {bindZipReview}=await import('./tracked-zip-review.mjs');
+      zipRows=bindZipReview(packages,payloadBytes);
+    }
   }
   const health=await call('health',{});
   const scope={gameId:'cyberpunk2077',profileId};
@@ -165,12 +176,18 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
   }));
   if(route){
     require(planned.every(row=>!row.occupied),'TRACKED_WINDOW_OCCUPIED');
+    if(zipRows){
+      const {inspectZipReview}=await import('./tracked-zip-review.mjs');
+      route.archives=await inspectZipReview(context.downloadPath,planned,zipRows);
+      route.manifestSHA256=packages[0].manifestSHA256;
+      route.decoderSHA256=route.archives[0].decoderSHA256;
+    }
     if(route.kind==='jinguji-rar5'){
       const [row]=packages;
       const source=path.join(context.downloadPath,row.archiveFilename);
       assertTrackedArchiveGeneration(source,planned[0].archiveGenerationSHA256);
-      const {proveTrackedNativePayload}=await import('./tracked-native-payload.mjs');
-      const proof=await proveTrackedNativePayload(source,{bytes:row.bytes,sha256:row.sha256,format:row.format},route.files);
+      const {proveTrackedPayload212}=await import('./tracked-native-payload.mjs');
+      const proof=await proveTrackedPayload212(source,{bytes:row.bytes,sha256:row.sha256,format:row.format},route.files);
       require(proof.archivePayloadVerified===true && proof.files.length===2
         && proof.decoderSHA256==='9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9',
         'TRACKED_WINDOW_DECODER');
@@ -187,7 +204,11 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
     && JSON.stringify(automation)===JSON.stringify(afterAutomation)
     && JSON.stringify(context)===JSON.stringify(Object.fromEntries(contextKeys.map(key=>[key,afterHealth[key]]))),
   'TRACKED_WINDOW_DRIFT');
-  if(route)verifyRoots();
+  if(route){
+    verifyRoots();
+    const {inspectStageNames}=await import('./tracked-owner-persisted-readback.mjs');
+    await inspectStageNames(context.stagingPath,ownerIds,0);
+  }
   for (const row of planned) {
     try {
       assertTrackedArchiveGeneration(path.join(context.downloadPath,row.archiveName),row.archiveGenerationSHA256);
@@ -201,7 +222,7 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
     liveTransportVerified:false,approved:false};
   if(route)observation.routeReview={...route,requestIds:packages.map(row=>row.requestId),
     inputSHA256:digest(JSON.stringify(packages)),downloadReceiptsVerified:true,
-    payloadFilesVerified:route.files?.length??0,installationApproved:false,nativeEffects:false};
+    payloadFilesVerified:route.archives?.reduce((n,r)=>n+r.filesVerified,0)??route.files?.length??0,installationApproved:false,nativeEffects:false};
   if(includeBaseline) observation.baseline={context,state:before,stateSHA256:protectedStateSHA256,
     deploymentManifestSHA256:manifest};
   return observation;
@@ -210,15 +231,20 @@ export async function inspectTrackedOwnerWindow(packages, profileId, call = crea
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [input,profileId,option,...extra]=process.argv.slice(2);
-    require(path.isAbsolute(input ?? '') && !extra.length && [undefined,'--include-baseline','--review-route'].includes(option),
-      'Usage: tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID [--include-baseline|--review-route]');
+    const full=option==='--review-payload';
+    const reviewRoute=full || option==='--review-route';
+    require(path.isAbsolute(input ?? '') && (full?extra.length===1 && path.isAbsolute(extra[0])
+      :!extra.length && [undefined,'--include-baseline','--review-route'].includes(option)),
+      'Usage: tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID [--include-baseline|--review-route|--review-payload ABSOLUTE_PAYLOAD]');
     const stat=await fs.lstat(input);
     require(stat.isFile() && !stat.isSymbolicLink() && stat.size<=2*1024*1024,'TRACKED_WINDOW_INPUT');
     const document=parseStrictJSON(await fs.readFile(input),{maxBytes:2*1024*1024});
-    if(option==='--review-route')require(document && isDeepStrictEqual(Object.keys(document),['packages']),
+    if(reviewRoute)require(document && isDeepStrictEqual(Object.keys(document),['packages']),
       'TRACKED_WINDOW_REVIEW_INPUT');
+    const payloadBytes=full?(await (await import('./tracked-owner-close-readiness.mjs'))
+      .observeOrdinary(extra[0],16*1024*1024)).buffer:undefined;
     console.log(JSON.stringify(await inspectTrackedOwnerWindow(document.packages,profileId,undefined,
-      {includeBaseline:option!==undefined,reviewRoute:option==='--review-route'}),null,2));
+      {includeBaseline:option!==undefined,reviewRoute,payloadBytes}),null,2));
   } catch (error) {
     console.error(/^[A-Z][A-Z0-9_]{1,96}$/.test(error.message)?error.message:'TRACKED_WINDOW_PREFLIGHT_FAILED');
     process.exitCode=1;

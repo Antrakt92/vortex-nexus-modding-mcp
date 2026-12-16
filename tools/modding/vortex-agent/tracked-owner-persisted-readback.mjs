@@ -295,7 +295,7 @@ async function hashOrdinaryFile(target, stat, maxBytes) {
 
 // The approved launch pins inputs for every row, even if custody never
 // produced a receipt. A missing ledger entry alone proves nothing on disk.
-async function inspectStageNames(stage,ids,heldCount){
+export async function inspectStageNames(stage,ids,heldCount){
   const found=new Set();
   let count=0;
   for await(const entry of await fs.opendir(stage)){

@@ -241,7 +241,7 @@ async function verifyStream(exe, archive, cwd, files, sink) {
   }
 }
 
-async function inspectPayload(source, expected, reviewedEntries, consume, inputLoader=false) {
+async function inspectPayload(source, expected, reviewedEntries, consume, inputLoader=false, requiredDecoder) {
   const format=formats.get(expected?.format);
   require(format && typeof source === 'string' && path.isAbsolute(source)
     && path.extname(source).toLowerCase() === format.extension && Number.isSafeInteger(expected.bytes)
@@ -265,6 +265,7 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
     const originalStamp=await copyOriginal(source,archive,expected,format);
     const copyStamp=stamp(await ordinary(archive));
     const {exe,verify,decoderSHA256}=await prepareDecoder(cwd,expected.format,expected.sha256);
+    require(requiredDecoder===undefined || decoderSHA256===requiredDecoder,'TRACKED_PAYLOAD_DECODER_CHANGED');
     await verify();
     const {stdout,stderr}=await exec(exe,['l','-slt','-sccUTF-8','-bd','-pNexusTrackedPayloadNoPassword','--',archive],
       {cwd,windowsHide:true,maxBuffer:limits.listing,timeout:limits.milliseconds,encoding:'buffer'})
@@ -319,6 +320,14 @@ export function proveTrackedNativePayload(source, expected, reviewedEntries) {
   return inspectPayload(source,expected,reviewedEntries);
 }
 
+// Route reviews target only 2.12 and must reject the legacy binary before execution.
+export function proveTrackedPayload212(source,expected,files) {
+  expected={format:expected?.format,bytes:expected?.bytes,sha256:expected?.sha256};
+  require(expected?.format==='zip' || (expected?.format==='rar5' && expected.sha256===jingujiSHA),
+    'TRACKED_PAYLOAD_INVALID_INPUT');
+  return inspectPayload(source,expected,files,undefined,false,decoder212);
+}
+
 /** Internal custody handoff. The consumer must independently acquire and verify the source files. */
 export function withTrackedNativePayload(source, expected, reviewedEntries, consume) {
   require(typeof consume === 'function','TRACKED_PAYLOAD_INVALID_INPUT');
@@ -346,6 +355,48 @@ export function inputLoaderProjection(appVersion,row) {
     && stageDigest(row.files)==='363103b6351265c45b263e2ce416d265abd1ef0274eb1656c11c4d0b6dfed3f1',
   'TRACKED_INPUT_LOADER_SCOPE');
   return true;
+}
+
+// PAYLOAD includes both game-generated caches. LAUNCH only contains the
+// five managed files. Never omit any member from the decoder's input.
+export function reviewedOwnerFiles(row,files){
+  require(Array.isArray(files) && files.length>0 && files.length<=limits.entries,'TRACKED_PAYLOAD_INVALID_INPUT');
+  const seen=new Map();
+  let total=0;
+  for(const entry of files){
+    const name=relative(entry?.path);
+    require(name===entry.path && Object.keys(entry).sort().join(',')==='bytes,path,sha256'
+      && Object.keys(entry).length===3 && Number.isSafeInteger(entry.bytes) && entry.bytes>=0
+      && isHash(entry.sha256) && name.split('/').every(part=>!/^(?:com|lpt)0 *(?:\.|$)/i.test(part)),
+      'TRACKED_PAYLOAD_INVALID_INPUT');
+    const parts=name.split('/');
+    for(let i=1;i<=parts.length;i++){
+      const part=parts.slice(0,i).join('/'),key=part.toLowerCase(),directory=i<parts.length;
+      const previous=seen.get(key);
+      require(!previous || directory && previous.directory && part===previous.part,'TRACKED_PAYLOAD_PATH_COLLISION');
+      seen.set(key,{directory,part});
+    }
+    total+=entry.bytes;
+    require(total<=256*1024**2,'TRACKED_PAYLOAD_TRANSFER_LIMIT');
+  }
+  if(row.archiveSHA256!==inputLoaderArchive && String(row.selection.nexusFileId)!=='191443')return files;
+  const staged=files.filter(f=>!cacheMembers.some(cache=>cache.path===f.path));
+  require(inputLoaderProjection('2.12.0',{...row,files:staged}) && files.length===7
+    && cacheMembers.every(c=>files.some(f=>f.path===c.path && f.bytes===c.bytes && f.sha256===c.sha256)),
+    'TRACKED_INPUT_LOADER_CACHE');
+  return staged;
+}
+
+export async function proveTrackedOwnerZip(source,row){
+  const {selection,archiveSHA256,format,files}=structuredClone(row);
+  require(format==='zip','TRACKED_PAYLOAD_INVALID_INPUT');
+  const projected=inputLoaderProjection('2.12.0',{selection,archiveSHA256,format,files});
+  const all=projected?[...files,...cacheMembers]:files;
+  reviewedOwnerFiles({selection,archiveSHA256,format},all);
+  const proof=await proveTrackedPayload212(source,{format,sha256:archiveSHA256,bytes:selection.size},all);
+  const record={proof,stagedPaths:files.map(f=>f.path),verifiedOnly:projected?cacheMembers.map(f=>f.path):[]};
+  if(projected)verifyInputLoaderReceipt({selection,archiveSHA256,format,files},record);
+  return record;
 }
 
 export function verifyInputLoaderReceipt(row,{proof,verifiedOnly,stagedPaths}) {
