@@ -59,6 +59,11 @@ function switchScope(mods,pairs) {
   return {modIds,archives,additional,selected};
 }
 
+// Use the same order for physical rollback samples as for the native read.
+export function protectedSwitchMods(mods,pairs) {
+  return switchScope(mods,pairs).modIds.map(id=>mods.get(id));
+}
+
 export function prepareSwitchScope({state,stateSHA256,pairs}) {
   need(state?.gameId===gameId && id(state.profileId) && digest(state)===stateSHA256
     && state.nativeEffects===false && state.diskDeploymentVerified===false

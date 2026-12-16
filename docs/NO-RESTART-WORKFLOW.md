@@ -421,9 +421,9 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   IDs, archive MD5 and type. The same rule, override and dependency checks
   apply to every additional variant. Other profiles can still use them.
   Only selected pairs appear in the flag plan. The comparison checks the
-  other variants' projected metadata and flags. It does not sample the
-  contents of their inactive staging trees or permit removal or replacement
-  of any shared archive.
+  other variants' projected metadata and flags. The separate disk review
+  below also protects their staged files. Neither permits removal or
+  replacement of a shared archive.
   Keep automatic deployment off. The output is a v1 plan for review with two
   separate flag operations and no deployment. Verify the archive and files,
   inspect conflicts, pin a fresh baseline and check receipts independently.
@@ -460,11 +460,15 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
 - `pre-switch` takes the same fields as `update` plus `proof`. Use it
   before the first flag change. Supply the disk ledger and exact source and
   manifest texts described below. For `proof.trees`, use the read-only
-  `captureSwitchTrees(context, directories, disk.manifestSHA256, runtime)` on reviewed
-  installation paths. Start with each prior/next pair in order. Append every
-  other enabled mod in `before.state.raw.mods` order, including any provider
-  with no current winning files. Up to 500 active and 10 additional owners
-  share one capture window and the usual entry and byte limits.
+  `captureSwitchTrees(context, directories, disk.manifestSHA256, runtime, dormant)`.
+  Start with each prior/next pair in order. Append the other variants of
+  those archives in release inventory order, then every remaining enabled
+  mod in that order, including providers with no winning files. Pass the
+  middle group of reviewed directory names as `dormant`. These trees
+  participate in alias checks and rollback only. They contribute no
+  projected paths or game probes. Limits are 500 active owners, 20 in the
+  first two groups combined and 510 total in one shared capture window.
+  The usual entry and byte limits apply.
   Supply `runtime` from the reviewed local controller as
   `{python, pythonSHA256}` with the absolute Windows Python 3.12+ executable
   and independently pinned lowercase digest. Never take it from the packet.
@@ -473,9 +477,9 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   stops at the first missing or blocked component, and never opens file
   contents at these destinations. With no such names it skips the process.
   Missing evidence for new names holds the review. Occupied path indices
-  refer to the sorted unique names from `unlistedDestinations(trees.owners)`.
-  Preserve the entire packet. To reuse its paired trees for `priorProof`,
-  copy the proof with only the first `2 * pairs.length` tree entries and
+  refer to the sorted unique names from `unlistedDestinations(trees.owners, dormant)`.
+  Preserve the entire packet. To reuse its protected trees for `priorProof`,
+  copy the proof with only the first `before.lifecycle.mods.length` tree entries and
   omit `trees.destinationProbe` from that copy.
   Compare SHA-256 of compact JSON in original key order to
   `rollbackProofSHA256`. Keep the original timestamps.
@@ -563,7 +567,7 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   apply as for parked-restored.
 - `interrupted-check` binds that proposed one-step restoration to actual
   receipts and unchanged deployment files. Its input has four fields.
-  Use the entire `interrupted` input as `forward` and the paired-tree proof
+  Use the entire `interrupted` input as `forward` and the protected-tree proof
   captured before disable as `priorProof` (see `pre-switch` above). From a
   trusted Windows controller with an authenticated read client, call
   `await captureInterruptedReceipts(read,forward)` from
@@ -575,7 +579,7 @@ python -B -c "import subprocess,sys,pathlib; sys.exit(subprocess.run(['node','to
   at capture time. Empty reconciliation responses alone contain no request ID.
   The original disable must be complete, the new-version enable and the
   proposed restore IDs unused. Then collect `stoppedProof` with fresh source,
-  disk and paired trees in the same format as `priorProof`. Disk observations
+  disk and protected trees in the same format as `priorProof`. Disk observations
   must begin after the corresponding operation and cover the unchanged prior
   deployment even though both versions are now disabled in Vortex.
 
@@ -700,7 +704,9 @@ For each deployment proof use the same capture inputs and scope.
 2. In that same stable window use its exported read-only
    `captureOwnerTrees(context, directories, disk.manifestSHA256)` for `trees`.
    Use the reviewed installationPath values in prior/next order for each pair,
-   including disabled owners. Validate paths and the archive inventory before
+   then append all dormant variants from the same archives in release order.
+   Require their complete file generations to remain unchanged, including
+   link count and change time. Validate paths and the archive inventory before
    calling. Preserve the proof locally. This is a separate filesystem read.
 3. Require the exact same staged identities, sizes and hashes across the switch.
    Every selected file must have two links while enabled and one while disabled.

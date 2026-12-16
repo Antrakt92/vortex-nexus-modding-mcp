@@ -564,6 +564,7 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
   x.reviewed=previewOwnerUpdate(x);
   x.completion=completed(1).completion;
   x.completion.planId=x.reviewed.planId;
+  let variant;
   const makeReceipts=(plan,prefix)=>planQueue({...plan,deploy:{requestId:prefix+'-deploy'}}).map(({operation,args})=>{
     const {enabled,modIds,requestId}=args;
     const protocol='vortex-agent/1';
@@ -878,13 +879,34 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
       const lifecycle=await read('read_mod_lifecycle',scope.arguments);
       return {state,stateSHA256,lifecycle,context:c,deploymentManifestSHA256:pin};
     };
-    const variant={before:await variantView(),pairs,requestPrefix:'variant-001'};
-    assert.deepEqual(prepareSwitchSelection(variant).selection.directories,[...dirs,'Shared']);
+    variant={before:await variantView(),pairs,requestPrefix:'variant-001'};
+    {
+      const {selection,selectionSHA256}=prepareSwitchSelection(variant);
+      const dormant='Legacy Variant';
+      assert.deepEqual(selection.directories,[...dirs,dormant,'Shared']);
+      const folder=path.join(c.stagingPath,dormant);
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder,rel),'DEV variant');
+      fs.writeFileSync(path.join(folder,'dev-only.archive'),'Only in DEV');
+      const variantDisk=recapture('variant');
+      const captureVariant=()=>captureSwitchReview({...variant,...variantDisk},{
+        context:c,directories:selection.directories,selectionSHA256,diskSHA256:digest(variantDisk.disk)});
+      const captured=captureVariant();
+      assert.equal(captured.review.status,'review_required');
+      assert.equal(captured.review.projectedOwners,2);
+      assert.equal(captured.review.destinations.count,0);
+      variant.priorProof=captured.priorProof;
+      assert.equal(variant.priorProof.trees.owners.length,3);
+      const partial=structuredClone(captured.packet);
+      partial.proof.trees.owners.splice(2,1);
+      assert.throws(()=>previewSwitchConflicts(partial),/OWNER_DEPLOY_/);
+    }
     variant.reviewed=previewOwnerUpdate(variant);
     variant.completion=await runPlan(variant.reviewed.plan,{apply:true,journal,call:invoke});
     variant.after=await variantView();
     assert.equal(variant.completion.status,'completed');
     assert.deepEqual(state.persistent.profiles.dev,devBefore);
+    variant.receipts=makeReceipts(variant.reviewed.plan,variant.requestPrefix);
     const reverse=previewOwnerRollback(variant);
     const reversed=await runPlan(reverse.plan,{apply:true,journal,call:invoke});
     assert.equal(reversed.status,'completed');
@@ -897,6 +919,18 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
   fs.unlinkSync(game);
   x.currentProof=capture(1);
   x.deployed={...structuredClone(x.after),deploymentManifestSHA256:x.currentProof.disk.manifestSHA256};
+  variant.deployed={...structuredClone(variant.after),deploymentManifestSHA256:x.currentProof.disk.manifestSHA256};
+  const deployedVariant=()=>previewDeployedRollback({...variant,currentProof:{...x.currentProof,
+    trees:captureOwnerTrees(c,[...dirs,'Legacy Variant'],variant.deployed.deploymentManifestSHA256)}});
+  assert.equal(deployedVariant().deploymentAuthorized,false);
+  const devFile=path.join(c.stagingPath,'Legacy Variant',rel);
+  const alias=path.join(root,'unrelated-link');
+  fs.linkSync(devFile,alias);
+  assert.throws(deployedVariant,/OWNER_DEPLOY_FILE/);
+  fs.unlinkSync(alias);
+  assert.throws(deployedVariant,/OWNER_DEPLOY_DRIFT/);
+  fs.writeFileSync(devFile,'DEV changed');
+  assert.throws(deployedVariant,/OWNER_DEPLOY_DRIFT/);
   const proposed=previewDeployedRollback(x);
   assert.equal(proposed.deploymentAuthorized,false);
   assert.equal(proposed.plan.deploy,null);

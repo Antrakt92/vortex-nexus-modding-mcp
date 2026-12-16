@@ -268,20 +268,20 @@ export function captureOwnerTrees(health, directories, manifestSHA256) {
   return captureSelection(health,directories,manifestSHA256,20);
 }
 
-// One observation window across the active set plus disabled replacements.
+// Sample dormant variants too, but never probe their private destinations.
 // Explicit directory allowlist only. Does not resolve names from stdin.
-export function captureSwitchTrees(health, directories, manifestSHA256, runtime) {
-  return captureSelection(health,directories,manifestSHA256,510,runtime);
+export function captureSwitchTrees(health, directories, manifestSHA256, runtime, dormant) {
+  return captureSelection(health,directories,manifestSHA256,510,runtime,dormant);
 }
 
-function captureSelection(health,directories,manifestSHA256,limit,runtime) {
+function captureSelection(health,directories,manifestSHA256,limit,runtime,dormant) {
   validateHealth(health);
   need(Array.isArray(directories) && directories.length >= 2 && directories.length <= limit
     && directories.every(safeComponent)
     && new Set(directories.map(name=>name.normalize('NFC').toUpperCase())).size === directories.length
     && directories.every(name=>relative(name).length === 1 && !/\.installing$/i.test(name))
     && digest(manifestSHA256), 'DISK_BASELINE_OWNER_SELECTION');
-  return sampleOwners(health,directories,manifestSHA256,false,undefined,runtime);
+  return sampleOwners(health,directories,manifestSHA256,false,undefined,runtime,dormant);
 }
 
 // Separate from paired rollback sampling. A disabled owner can still be deployed.
@@ -292,7 +292,7 @@ export function captureDetachedOwnerTree(health, directory, manifestSHA256, expe
   return sampleOwners(health,[directory],manifestSHA256,true,expected).owners[0];
 }
 
-function sampleOwners(health,directories,manifestSHA256,detached,expected,runtime) {
+function sampleOwners(health,directories,manifestSHA256,detached,expected,runtime,dormant) {
   const observed = rootPins(health), seen = new Set(), buffer = Buffer.alloc(LIMITS.chunkBytes);
   const file=path.join(health.gamePath,'vortex.deployment.json');
   const packet=detached ? readStable(file,LIMITS.manifestBytes) : null;
@@ -369,7 +369,7 @@ function sampleOwners(health,directories,manifestSHA256,detached,expected,runtim
         input,encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024,windowsHide:true,stdio:['pipe','pipe','pipe'],
       });
     };
-    const probe=probeDestinations(trees,run,runtime.pythonSHA256);
+    const probe=probeDestinations(trees,run,runtime.pythonSHA256,dormant);
     if(probe) trees.destinationProbe=probe;
   }
   for (const obs of observed) checkObservation(obs);

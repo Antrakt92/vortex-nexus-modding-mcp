@@ -10,9 +10,9 @@ const kinds=new Set(['missing','file','directory','blocked','reparse']);
 
 // The deployment join separately requires each two-link entry to correspond
 // exactly to a current manifest winner. Never fold case or Unicode here.
-export function unlistedDestinations(owners) {
+export function unlistedDestinations(owners,dormant=[]) {
   const managed=new Set(), candidates=new Set();
-  for(const owner of owners) for(const row of owner.files) {
+  for(const owner of owners) if(!dormant.includes(owner.directory)) for(const row of owner.files) {
     (row.links===2?managed:candidates).add(row.relativePath);
   }
   for(const name of managed) candidates.delete(name);
@@ -89,9 +89,9 @@ function validatePaths(health,paths) {
     p.split('/').length<=32 && p.split('/').every(part=>safeComponent(part) && !part.includes('~'))));
 }
 
-export function probeDestinations(trees,run,pythonSHA256) {
+export function probeDestinations(trees,run,pythonSHA256,dormant) {
   const {health,owners}=trees;
-  const paths=unlistedDestinations(owners);
+  const paths=unlistedDestinations(owners,dormant);
   if(!paths.length) return undefined;
   need(process.platform==='win32');
   validatePaths(health,paths);
@@ -107,8 +107,8 @@ export function probeDestinations(trees,run,pythonSHA256) {
   return probe;
 }
 
-export function reviewDestinations(trees,disk) {
-  const paths=unlistedDestinations(trees.owners), probe=trees.destinationProbe;
+export function reviewDestinations(trees,disk,dormant) {
+  const paths=unlistedDestinations(trees.owners,dormant), probe=trees.destinationProbe;
   if(probe===undefined) return {count:paths.length,observed:false,occupied:[]};
   validatePaths(trees.health,paths);
   need(probe?.schema==='owner-destinations/1' && paths.length>0 && probe.scopeSHA256===scope(trees,paths));

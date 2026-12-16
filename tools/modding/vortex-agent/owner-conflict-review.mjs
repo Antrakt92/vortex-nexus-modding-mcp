@@ -72,11 +72,12 @@ export function captureSwitchReview(input,{context,directories,selectionSHA256,d
   need(same(disk?.health,context) && digest(disk)===diskSHA256
     && disk.manifestSHA256===pin && sha(manifestText)===pin
     && typeof sourceText==='string' && sha(sourceText)===disk.sourceProofSHA256,'LEDGER');
-  const trees=captureSwitchTrees(context,directories,pin,runtime);
+  const dormant=directories.slice(2*pairs.length,before.lifecycle.mods.length);
+  const trees=captureSwitchTrees(context,directories,pin,runtime,dormant);
   const proof={disk,sourceText,manifestText,trees};
   const packet={before,pairs,requestPrefix,proof};
   const review=previewSwitchConflicts(packet);
-  const priorProof=structuredClone({...proof,trees:{...trees,owners:trees.owners.slice(0,2*pairs.length)}});
+  const priorProof=structuredClone({...proof,trees:{...trees,owners:trees.owners.slice(0,before.lifecycle.mods.length)}});
   delete priorProof.trees.destinationProbe;
   need(digest(priorProof)===review.rollbackProofSHA256,'ROLLBACK');
   return {packet,review,priorProof};
@@ -127,7 +128,7 @@ export function previewSwitchConflicts({before,pairs,requestPrefix,proof}) {
     }
   }
   for(const [index,{mod,tree}] of rows.entries()) {
-    if(old.has(mod.id)) continue;
+    if(old.has(mod.id) || (!mod.enabled && !next.has(mod.id))) continue;
     enabled.set(mod.id,mod);
     if(mod.type!=='') blockers.add('CUSTOM_DEPLOYMENT_TYPE');
     if(!Array.isArray(mod.fileOverrides) || mod.fileOverrides.length) blockers.add('FILE_OVERRIDES');
@@ -171,7 +172,8 @@ export function previewSwitchConflicts({before,pairs,requestPrefix,proof}) {
       overlaps.push({ownerIndices:indices,pathSHA256:digest(key)});
     }
   }
-  const destinations=reviewDestinations(proof.trees,proof.disk);
+  const dormant=rollback.trees.owners.slice(2*pairs.length).map(tree=>tree.directory);
+  const destinations=reviewDestinations(proof.trees,proof.disk,dormant);
   if(destinations.occupied.length) blockers.add('UNMANAGED_DESTINATION');
   if(destinations.count && !destinations.observed) blockers.add('DESTINATIONS_NOT_OBSERVED');
   reasons.push(...blockers);

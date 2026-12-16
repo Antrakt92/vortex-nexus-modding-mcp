@@ -6,7 +6,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import schema from './receipts.cjs';
 import {planQueue,groupedReviewReads} from './plan-contract.mjs';
 import {ownerKey,safeComponent} from './owner-context.mjs';
-import {previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection,previewParkedUpdate,checkFlagHistory,previewStoppedUndo} from './owner-update-plan.mjs';
+import {protectedSwitchMods,previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection,previewParkedUpdate,checkFlagHistory,previewStoppedUndo} from './owner-update-plan.mjs';
 import {reviewedDiskSource,LIMITS} from './capture-disk-baseline.mjs';
 import {parseStrictJSON} from './strict-json.cjs';
 
@@ -81,7 +81,7 @@ function packet(view,proof,pairs) {
     const key=ownerKey(mod.installationPath);
     providers.set(key,providers.has(key)?null:mod);
   }
-  const dirs=pairs.flatMap(p=>[p.priorId,p.nextId]).map(id=>mods.get(id));
+  const dirs=protectedSwitchMods(mods,pairs);
   need(Array.isArray(trees.owners) && trees.owners.length===dirs.length,'OWNERS');
   const selected=new Set(), nodes=new Set(Object.values(context.filesystemIds));
   const active=new Map(), stable=[];
@@ -99,7 +99,9 @@ function packet(view,proof,pairs) {
       checkFile(file,mod.enabled?2:1);
       need(rel===file.relativePath && !paths.has(key) && !nodes.has(file.nodeId),'ALIAS');
       paths.add(key);nodes.add(file.nodeId);
-      stable.push({rel,nodeId:file.nodeId,bytes:file.bytes,sha256:file.sha256,mtime:file.generation.split(':')[4]});
+      // Only a switched file may gain or lose its game link and change ctime.
+      const stamp=index<2*pairs.length?file.generation.split(':')[4]:file.generation;
+      stable.push({rel,nodeId:file.nodeId,bytes:file.bytes,sha256:file.sha256,stamp});
       if(mod.enabled) {
         need(!active.has(key),'OVERLAP');
         active.set(key,{directory:owner.directory,file});
@@ -135,10 +137,11 @@ function packet(view,proof,pairs) {
 // Caller has validated the full state and pair identities with previewOwnerUpdate.
 export function switchOwners(before,pairs) {
   const mods=before.state.raw.mods;
-  const selected=new Set(pairs.flatMap(p=>[p.priorId,p.nextId]));
-  const byId=new Map(mods.map(m=>[m.id,m]));
-  const ordered=Array.from(selected,id=>byId.get(id)).concat(mods.filter(m=>m.enabled && !selected.has(m.id)));
-  need(ordered.length-pairs.length<=500,'OWNERS');
+  const rollback=protectedSwitchMods(new Map(mods.map(mod=>[mod.id,mod])),pairs);
+  const selected=new Set(rollback.map(mod=>mod.id));
+  const others=mods.filter(m=>m.enabled && !selected.has(m.id));
+  const ordered=rollback.concat(others);
+  need(others.length+pairs.length<=500 && ordered.length<=510,'OWNERS');
   const providers=new Map(), refreshing=new Set();
   for(const mod of mods) {
     const key=ownerKey(mod.installationPath);
@@ -155,11 +158,11 @@ export function switchOwners(before,pairs) {
   return ordered;
 }
 
-// The first trees are the exact rollback pairs, followed by every other
+// The first trees cover pairs and dormant variants, followed by every other
 // enabled owner in release inventory order. Check the deployed ledger too:
 // a staged losing file is not necessarily a current deployment winner.
 export function checkSwitchInventory(before,proof,pairs) {
-  const count=pairs.length*2;
+  const count=before.lifecycle.mods.length;
   const {trees,disk}=proof;
   need(Array.isArray(trees?.owners) && trees.owners.length<=510,'OWNERS');
   const rollback={...proof,trees:{...trees,owners:trees.owners.slice(0,count)}};

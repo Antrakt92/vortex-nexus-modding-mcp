@@ -436,7 +436,7 @@
     },
     {
       "path": "docs/NO-RESTART-WORKFLOW.md",
-      "sha256_lf": "bf3f2020c19d6809768ed65162fbc38cdf04ac6549d88ff276d92b117d3d670e"
+      "sha256_lf": "cda94f2acc9157416df9d68408b77fa2fde9201c58dd7f7f7bdfacbaf68137b5"
     },
     {
       "path": "docs/OWN-LOCAL-BINDER.md",
@@ -820,7 +820,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.mjs",
-      "sha256_lf": "6faee6344659c0a05567da41765deecdcb9d7044e5f3d3a38292fce863a24dfc"
+      "sha256_lf": "64481a3b7017125a8827a7dab2f5c88726e36be7872b1263b4451a287c780e72"
     },
     {
       "path": "tools/modding/vortex-agent/capture-disk-baseline.test.mjs",
@@ -3340,7 +3340,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-conflict-review.mjs",
-      "sha256_lf": "c8f5a15902b1ca0323b12e7bee55bee9d8f3c71428379db8903d034bd79fab84"
+      "sha256_lf": "481ab5b00f8ab43c6e48aba1e1649a92734683485d59fe84310c03a179fec695"
     },
     {
       "path": "tools/modding/vortex-agent/owner-conflict-review.test.mjs",
@@ -3352,11 +3352,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-deployed-rollback.mjs",
-      "sha256_lf": "e0e212262db35ddd35a18f9a171f7063f55c98d63379f2e7f650fa3889cc46f2"
+      "sha256_lf": "80541d8963551b6afa83c3182776ddc390e4f87e293ff153fe183b0fcf615052"
     },
     {
       "path": "tools/modding/vortex-agent/owner-destinations.mjs",
-      "sha256_lf": "34555b2ede1e919832e7b1f9e1f3b9dd17e072b2f016e561a1e43fc6792fa4e8"
+      "sha256_lf": "3629ee5b9173f9ae8a825dfb2b047a54edc21590c7f7de078ec58238958a6716"
     },
     {
       "path": "tools/modding/vortex-agent/owner-destinations.test.mjs",
@@ -3404,11 +3404,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-update-plan.mjs",
-      "sha256_lf": "4b29ddbaec960a3ad4c408e9ef88e9364a63aea66017b7c0c4841925f70ec477"
+      "sha256_lf": "f7772bca72022613dc38cd78382ceae9fb83d3e22236183857614c5362ea82df"
     },
     {
       "path": "tools/modding/vortex-agent/owner-update-plan.test.mjs",
-      "sha256_lf": "6451c6310ec0273c2fcffdaec597f9c7cf0f6d0722044252453c855228787c70"
+      "sha256_lf": "bfbdbf0ff9e1236fb99dc4d41f417e3654506890601104bffd5ccd1321fee207"
     },
     {
       "path": "tools/modding/vortex-agent/package.test.mjs",
