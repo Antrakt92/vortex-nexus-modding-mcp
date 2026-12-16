@@ -19,11 +19,17 @@ import {findCollectionDownloads} from './collection-downloads.mjs';
 import {runCollectionWizard} from './collection-wizard-runner.mjs';
 export const ENDPOINT = 'http://127.0.0.1:3701/mcp';
 const RESTART_GUIDANCE = 'Authorized close/restart: read docs/AUTHORIZED-RESTART.md in the maintained Vortex Nexus Modding MCP checkout. MainWindowHandle=0 does not rule out hidden windows. Use the reviewed native WM_CLOSE route scoped to the exact main PID/generation, executable/source pins, stopped game, pending-operation and updater guards; verify all Vortex processes exit. Never force-kill. A missing MCP shutdown tool alone does not require manual closure.';
+const discoveryGuidance = new Map([
+  ['health', RESTART_GUIDANCE],
+  ['read_deployment_automation', 'pendingDeployment reads persistent.deployment.needToDeploy for the game. With auto-deploy off, pendingDeployment=true and idle=true can coexist while changes await manual deployment.'],
+  ['read_native_host_activity', 'activity.deploymentPending tracks the session activity deployment_pending. Even when false, read_deployment_automation.pendingDeployment can be true if changes still need deployment.'],
+]);
 function maintainedToolMetadata(tool) {
-  if (tool.name !== 'health') return tool;
+  const guidance = discoveryGuidance.get(tool.name);
+  if (!guidance) return tool;
   const description = typeof tool.description === 'string' ? tool.description : '';
-  return description.includes(RESTART_GUIDANCE) ? tool : {...tool,
-    description: [description, RESTART_GUIDANCE].filter(Boolean).join(' ')};
+  return description.includes(guidance) ? tool : {...tool,
+    description: [description, guidance].filter(Boolean).join(' ')};
 }
 
 const MAX_REQUEST_BYTES = 1024 * 1024;

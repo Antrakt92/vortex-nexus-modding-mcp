@@ -5,6 +5,16 @@ const health = () => ({name:'health',description:'Read active host context.',
  inputSchema:{type:'object',properties:{},additionalProperties:false},
  annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false}});
 const inventory = () => ({tools:[health(),{name:'get_mods',description:'Read mods',inputSchema:{type:'object'}},{name:'install_download'}],nextCursor:'existing'});
+test('deployment state and session activity are distinguished on every inventory page', async () => {
+  const tools = ['read_deployment_automation','read_native_host_activity'].map(name=>({...health(),name}));
+  const page = async source => (await clientRemote('tools/list',{cursor:'next'},async()=>({tools:source}))).tools;
+  const result = await page(tools);
+  assert.match(result[0].description,/pendingDeployment.*needToDeploy.*idle=true/);
+  assert.match(result[1].description,/activity.deploymentPending.*deployment_pending.*pendingDeployment/);
+  assert.deepEqual(await page(result),result);
+  assert.deepEqual(result.map((tool,i)=>({...tool,description:health().description})),tools);
+});
+
 function check(result, original) {
  const updated=result.tools.find(t=>t.name==='health');
  assert.match(updated.description,/docs\/AUTHORIZED-RESTART\.md/);

@@ -800,7 +800,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge-maintenance-guidance.test.mjs",
-      "sha256_lf": "968511e69916d4d05ca0f8ed78cd51292fde40cd09120a245d933818caa4796f"
+      "sha256_lf": "aec499c98b9864b891350a8aefc75de19024260ce9d3d18825917eaa122933e3"
     },
     {
       "path": "tools/modding/vortex-agent/bridge-sse.test.mjs",
@@ -808,7 +808,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge.mjs",
-      "sha256_lf": "17b011d8b3e4ef9ac4597f0597b6d7f78a97332f4410fab7529c373b442608f7"
+      "sha256_lf": "04269af0b8441afd967945da5a50d54c76c56cb709d6df4974ce45ab875ee0ac"
     },
     {
       "path": "tools/modding/vortex-agent/build.mjs",
@@ -1028,7 +1028,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/deployment-automation.test.cjs",
-      "sha256_lf": "780c9674be7f8b89ea1d19ac1be00ab430dc87a0d73de6604a7530f2b339c6ce"
+      "sha256_lf": "fe772832c285e0e4448cca6287afc27cfccc6175e583056e02cb0eb1ac6b3db1"
     },
     {
       "path": "tools/modding/vortex-agent/download-identity.cjs",

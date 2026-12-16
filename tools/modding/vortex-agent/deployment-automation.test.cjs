@@ -27,6 +27,16 @@ for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion + ' changes only
   assert.doesNotThrow(verify);
   await assert.rejects(run(false,true),/DEPLOYMENT_PENDING/);
   assert.equal(effects,1);
+  const {readNativeHostActivity}=require('./native-preflight.cjs');
+  function observe() {
+    const {pendingDeployment,idle}=readDeploymentAutomation(api,selectors,util,{gameId,profileId});
+    const {activity}=readNativeHostActivity(api,selectors,util,{gameId,profileId});
+    return {pendingDeployment,idle,deploymentPending:activity.deploymentPending};
+  }
+  assert.deepEqual(observe(),{pendingDeployment:true,idle:true,deploymentPending:false});
+  state.session.base.activity.mods=['deployment_pending'];
+  assert.deepEqual(observe(),{pendingDeployment:true,idle:false,deploymentPending:true});
+  state.session.base.activity.mods=[];
   const pending = state.persistent.deployment.needToDeploy;
   for (const invalid of [[], Object.setPrototypeOf([], null), new Date(0)]) {
     state.persistent.deployment.needToDeploy = invalid;
@@ -36,6 +46,7 @@ for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion + ' changes only
   }
   state.persistent.deployment.needToDeploy = pending;
   state.persistent.deployment.needToDeploy[gameId]=false;
+  assert.deepEqual(observe(),{pendingDeployment:false,idle:true,deploymentPending:false});
   assert.equal((await run(false,true)).enabled,true);
   assert.doesNotThrow(verify);
 });
