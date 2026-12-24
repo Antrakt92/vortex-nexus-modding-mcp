@@ -318,6 +318,7 @@ function sampleOwners(health,directories,manifestSHA256,detached,expected,runtim
   }
   observed.push(manifest);
   seen.add(node(manifest.stat));
+  const ownerFiles=[];
   let entries=0, total=0;
   function walk(dir,parts,files) {
     const parents=ancestry(path.join(dir,'__leaf__'));
@@ -325,11 +326,11 @@ function sampleOwners(health,directories,manifestSHA256,detached,expected,runtim
     need(stat.isDirectory() && !stat.isSymbolicLink() && parts.length < LIMITS.depth
       && !seen.has(node(stat)), 'DISK_BASELINE_OWNER_DIRECTORY');
     seen.add(node(stat));
-    observed.push({file:dir,parents,generation:stamp(stat)});
     const names=fs.readdirSync(dir).sort();
     entries+=names.length;
     need(names.length>0 && entries<=LIMITS.entries
       && new Set(names.map(s=>s.normalize('NFC').toUpperCase())).size===names.length,'DISK_BASELINE_OWNER_ENTRIES');
+    observed.push({file:dir,parents,generation:stamp(stat),names});
     for(const name of names) {
       need(safeComponent(name) && relative(name).length===1,'DISK_BASELINE_OWNER_NAME');
       const file=path.join(dir,name), next=[...parts,name];
@@ -346,8 +347,10 @@ function sampleOwners(health,directories,manifestSHA256,detached,expected,runtim
         'DISK_BASELINE_OWNER_ALIAS');
       seen.add(node(obs.stat));
       observed.push(obs);
+      const sha256=hashObservedFile(obs,buffer);
+      ownerFiles.push({obs,sha256});
       files.push({relativePath:next.join('/'),nodeId:node(obs.stat),links:Number(obs.stat.nlink),
-        bytes:Number(obs.stat.size),sha256:hashObservedFile(obs,buffer),generation:obs.generation});
+        bytes:Number(obs.stat.size),sha256,generation:obs.generation});
     }
     return node(stat);
   }
@@ -372,7 +375,21 @@ function sampleOwners(health,directories,manifestSHA256,detached,expected,runtim
     const probe=probeDestinations(trees,run,runtime.pythonSHA256,dormant);
     if(probe) trees.destinationProbe=probe;
   }
-  for (const obs of observed) checkObservation(obs);
+  // An open writer can change bytes without advancing the Windows timestamps.
+  // Reopen only the selected owners, then check the full inventory once more.
+  for (const {obs,sha256} of ownerFiles) {
+    checkObservation(obs);
+    need(hashObservedFile(obs,buffer)===sha256,'DISK_BASELINE_FILE_CHANGED');
+  }
+  for (const obs of observed) {
+    checkObservation(obs);
+    // A new child can share the directory's timestamp tick on Windows.
+    if (obs.names) {
+      const current=fs.readdirSync(obs.file).sort();
+      need(current.length===obs.names.length && current.every((name,i)=>name===obs.names[i]),
+        'DISK_BASELINE_FILE_CHANGED');
+    }
+  }
   return trees;
 }
 

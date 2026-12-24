@@ -42,6 +42,10 @@ The client does not call window or restart APIs. Vortex itself can still show a
 legitimate native dialog during a requested operation. Starting minimized is
 not a guarantee against a brief window.
 
+For tracked Nexus updates on 2.12.0 use the [batch and recovery guide](../../../docs/TRACKED-UPDATE-PLAN.md).
+It covers original downloads, compiled patches, optional fingerprints for local
+ZIP downloads, historical close checks and counts from verified registrations.
+
 For exact metadata drift, use
 [`read_mod_record_fingerprints`](../../../docs/MOD-RECORD-FINGERPRINTS.md).
 It compares record and rule fingerprints without exposing raw values or

@@ -217,3 +217,17 @@ test('ordinary manifest read receives cancellation and settles before the SDK re
     {signal:controller.signal}),/MANIFEST_STOP/);
   assert.equal(observed,true);
 });
+
+test('explicit DEV monitoring cannot silently fall back to an older uninstrumented host',async t=>{
+  const {packageRow,answers}=await fixture(t);
+  const scopes=[];
+  await assert.rejects(inspectTrackedOwnerWindow([packageRow],'exact-profile',(name,args)=>{
+    if(name==='read_collection_release_state')scopes.push(args);
+    return answers[name];
+  },{localDownloadIds:['local-1']}),/TRACKED_(DRIFT|WINDOW|LOCAL)/);
+  assert.deepEqual(scopes[0].localDownloadIds,['local-1']);
+  for(const ids of [[],['broken','broken'],['exact-download'],['a'.repeat(129)]]){
+    await assert.rejects(inspectTrackedOwnerWindow([packageRow],'exact-profile',
+      ()=>assert.fail('read before validation'),{localDownloadIds:ids}),/TRACKED_WINDOW_LOCAL/);
+  }
+});

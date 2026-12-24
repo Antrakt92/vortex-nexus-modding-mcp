@@ -65,6 +65,21 @@ export async function prepareTrackedOriginal(read,context,row,requestId){
   };
 }
 
+// Opt-in selections are part of the pinned baseline, including across restart.
+// Do not downgrade to a plain release snapshot if an older adapter ignores the IDs.
+export function trackedSnapshotReader(read,{gameId,profileId},baseline){
+  const selection=baseline.state.localDownloadFingerprints;
+  if(selection===undefined)return ()=>read('read_collection_release_state',{gameId,profileId});
+  const ids=selection.rows.map(row=>row.downloadId);
+  return async()=>{
+    const {validateLocalDownloadFingerprints}=await import('./tracked-download-reconciliation.mjs');
+    validateLocalDownloadFingerprints(baseline.state,ids);
+    const state=structuredClone(await read('read_collection_release_state',{gameId,profileId,localDownloadIds:ids.slice()}));
+    validateLocalDownloadFingerprints(state,ids);
+    return state;
+  };
+}
+
 // The list is only a positive marker witness. Full-pair uniqueness comes from
 // reconciliation of each original download request, never from the capped list.
 export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
@@ -83,7 +98,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  const requests=requestIds.slice();
  const {gameDownloads,mods,downloads}=baseline.state.raw;
  const expectedMods=mods.length+rows.length,expectedIds=downloads.map(d=>d.id).sort();
- const snapshot=()=>read('read_collection_release_state',{gameId,profileId});
+ const snapshot=trackedSnapshotReader(read,context,baseline);
  const health=async()=>{
   const h=await read('health',{});
   assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
@@ -158,8 +173,9 @@ export async function readTrackedOwnerProgress(read,{plan,before,after}) {
       'TRACKED_READBACK_PROGRESS_CONTEXT');
     return h.inventoryMaxPageSize;
   };
+  const observe=trackedSnapshotReader(read,context,before);
   const snapshot=async()=>{
-    const state=await read('read_collection_release_state',{gameId,profileId});
+    const state=await observe();
     assert(digest(JSON.stringify(state))===after.stateSHA256,'TRACKED_READBACK_PROGRESS_CHANGED');
   };
   const maximum=await health();

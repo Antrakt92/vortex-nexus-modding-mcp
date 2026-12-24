@@ -69,7 +69,9 @@ results array has a separate serialized budget below 8 MiB.
   `downloadAvailability` remains `unknown` because no download is attempted.
 - `partial` exits 2. Check `issues` and preserve successful rows. Resolve only
   the missing pairs before deciding on an update. HTTP 401, 403 and 429 stop
-  later batches. Never interpret a missing result as up to date.
+  later batches. A GraphQL error tied to a specific project excludes all its
+  pairs while keeping validated results for other projects in the same response.
+  An ambiguous error excludes the entire batch. Never interpret a missing result as up to date.
 - `newerUploads` compares upload timestamps strictly. Equal timestamps are
   excluded. Later uploads can be optional files, other branches or older
   versions. Check group, category and version, then inspect candidate

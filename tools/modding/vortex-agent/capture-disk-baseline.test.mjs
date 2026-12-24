@@ -118,6 +118,50 @@ test('owner sampler detects mutation of current and previously hashed files', t 
   }
 });
 
+for (const target of ['current', 'previous', 'detached']) {
+  test('owner sampler rejects a same-size overwrite with unchanged timestamps on the ' + target + ' owner', t => {
+    const f = ownerFixture(t), file = target === 'previous' ? f.staged : f.replacement;
+    const sample = target === 'detached'
+      ? () => captureDetachedOwnerTree(f.value.health, 'Replacement', f.value.manifestSHA256)
+      : f.sample;
+    const original = fs.lstatSync(file, {bigint:true});
+    const overwrite = Buffer.alloc(Number(original.size), 0x42);
+    // Windows can defer reporting a write while the writer handle stays open.
+    for (const method of ['lstatSync','fstatSync']) {
+      const readStat = fs[method];
+      t.mock.method(fs, method, (...args) => {
+        const stat = readStat(...args);
+        if (stat?.dev === original.dev && stat.ino === original.ino) {
+          stat.mtimeNs = original.mtimeNs;
+          stat.ctimeNs = original.ctimeNs;
+        }
+        return stat;
+      });
+    }
+    const writer = fs.openSync(file, 'r+');
+    try {
+      duringRead({deployed:f.replacement}, () => {
+        assert.equal(fs.writeSync(writer, overwrite, 0, overwrite.length, 0), overwrite.length);
+      }, () => assert.throws(sample, /DISK_BASELINE_FILE_CHANGED/));
+    } finally { fs.closeSync(writer); }
+    assert.deepEqual(fs.readFileSync(file), overwrite);
+  });
+}
+
+test('only selected owner payloads are read twice, including previously deployed files', t => {
+  const f = ownerFixture(t), opened = [], open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    opened.push(file);
+    return open(file, ...args);
+  });
+  f.sample();
+  const selected = [f.staged, f.explicit, f.replacement];
+  assert.deepEqual(opened.sort(), [f.manifestPath, ...selected, ...selected].sort());
+  opened.length = 0;
+  captureDetachedOwnerTree(f.value.health, 'Replacement', f.value.manifestSHA256);
+  assert.deepEqual(opened.sort(), [f.manifestPath, f.replacement, f.replacement].sort());
+});
+
 test('dry plan performs metadata validation without payload reads or output', t => {
   const f = fixture(t), original = fs.openSync;
   try {
@@ -520,6 +564,34 @@ test('detached sampling refuses manifest aliases, stale hardlinks and a racing o
   write(path.join(f.game,'elsewhere'),'same');
   f.refresh();
   assert.throws(sample,/NOT_EXPECTED_HARDLINK/);
+});
+
+test('owner sampling detects new entries even when directory stat stays identical', t=>{
+  for (const detached of [true,false]) {
+    const f=ownerFixture(t);
+    // Cover a still-open tree and a nested directory of an already sampled owner.
+    const dir=detached ? path.join(f.stage,'Replacement') : path.dirname(f.staged);
+    const lstat=fs.lstatSync, frozen=lstat(dir,{bigint:true});
+    const sample=detached ? ()=>captureDetachedOwnerTree(f.value.health,'Replacement',f.value.manifestSHA256) : f.sample;
+    try {
+      fs.lstatSync=(file,options)=>file===dir && options?.bigint ? frozen : lstat(file,options);
+      duringRead({deployed:f.replacement},()=>{
+        if (detached) write(path.join(dir,'late-file'),'extra');
+        else fs.mkdirSync(path.join(dir,'late-directory'));
+      },()=>assert.throws(sample,/DISK_BASELINE_FILE_CHANGED/));
+    } finally {fs.lstatSync=lstat;}
+  }
+});
+
+test('owner sampling compares exact names even when the child count stays the same', t=>{
+  const f=ownerFixture(t),dir=path.dirname(f.replacement),read=fs.readdirSync;
+  let renamed=false;
+  t.mock.method(fs,'readdirSync',(file,...args)=>{
+    const names=read(file,...args);
+    return renamed && file===dir ? names.map(name=>name.toUpperCase()) : names;
+  });
+  duringRead({deployed:f.replacement},()=>{renamed=true;},
+    ()=>assert.throws(f.sample,/DISK_BASELINE_FILE_CHANGED/));
 });
 
 test('relative roots and a deployed manifest cannot support a detached sample', t=>{

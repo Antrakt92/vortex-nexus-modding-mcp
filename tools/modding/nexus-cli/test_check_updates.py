@@ -131,6 +131,26 @@ class UpdateChecks(unittest.TestCase):
         row = dict(file(1), sizeInBytes=None)
         self.assertIsNone(checker.index_files([dict(row, modId=1)], 1)[1001]["sizeInBytes"])
 
+    def test_errors_are_scoped_to_projects_without_extra_requests(self):
+        for paths, failed in [
+                ([["p3"]], [3]), ([["m3", 0, "name"], ["p3"], ["p1", "status"]], [1, 3]),
+                ([["p2"], ["m9"]], list(range(1, 9))), ([["m1", True]], list(range(1, 9))),
+                ([["m1", -1]], list(range(1, 9))), ([[]], list(range(1, 9))),
+                ([["p1", "bad"]], list(range(1, 9))), ([[[]]], list(range(1, 9)))]:
+            with self.subTest(paths=paths):
+                envelope = response(range(1, 9))
+                envelope["errors"] = [{"path": path, "message": "untrusted diagnostic"} for path in paths]
+                req = request(8)
+                req["files"].append(dict(nexusModId=3, nexusFileId=1503))
+                with patch.object(checker, "fetch", return_value=envelope) as fetch:
+                    result = checker.check(req, apply_read=True)
+                fetch.assert_called_once_with(list(range(1, 9)))
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual(result["issues"], [dict(modIds=failed, reason="graphql_or_unexpected_response")])
+                self.assertEqual([r["nexusModId"] for r in result["results"]],
+                                 [i for i in range(1, 9) if i not in failed])
+                self.assertNotIn("untrusted", json.dumps(result))
+
     def test_bad_rows_and_graphql_errors_never_claim_complete(self):
         for rows in [None, [], [file(1), file(1)], [dict(file(1), fileId=True)],
                      [dict(file(1), sizeInBytes=12345)], [dict(file(1), date=None)]]:

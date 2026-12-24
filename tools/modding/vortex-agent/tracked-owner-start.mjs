@@ -15,6 +15,7 @@ const require=(condition,code)=>{if(!condition)throw Error(code);};
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const refreshBound212='c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9';
+const patchedNG212='b523c58c151ecb3cee1790787b851a9a357c1e3daa6d7af7998d67af4b63a4c5';
 const patchedDDR212='bdfd114f1a03aabdbf1c1500396d3a48aa63853d0af30a7d8d2c8f4f89335b1f';
 const legacy212='56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a';
 const plain211='3feccd1c0d9dc91e18e28ab5b9cb39abc0425a2430b3b7e7c678ff6df88d838f';
@@ -69,7 +70,7 @@ const stock212=hosts.officialLocalInstallHost('2.12.0');
 export function isTrackedOwnerCandidate(plan) {
   if(plan?.appAsarSHA256===jinguji212)
     return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isJingujiPlan(plan);
-  if(plan?.appAsarSHA256==='b523c58c151ecb3cee1790787b851a9a357c1e3daa6d7af7998d67af4b63a4c5')
+  if(plan?.appAsarSHA256===patchedNG212)
     return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isPatchedNG212(plan);
   if(plan?.appAsarSHA256===patchedDDR212)
     return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isPatchedDDR212(plan);
@@ -86,6 +87,14 @@ export function isTrackedOwnerCandidate(plan) {
 // snapshot can classify a newly held directory as a manual addition.
 export function isTrackedOwnerLaunchable(plan) {
   return isTrackedOwnerCandidate(plan) && plan.appAsarSHA256!==legacy212;
+}
+
+// Select only among previously qualified, matching 2.12 patched renderers.
+// No caller-supplied renderer or launch authority is accepted by the planner.
+export function reviewedPatchedRenderer212(rows,patchedPayloadFile,patchedPayloadSHA256) {
+  const shape={schema:'tracked-owner-patched-launch/1',gameId:'cyberpunk2077',appVersion:'2.12.0',
+    exeSHA256:stock212.provenance.vortexExeSha256,rows,patchedPayloadFile,patchedPayloadSHA256};
+  return [patchedDDR212,patchedNG212].find(appAsarSHA256=>isTrackedOwnerLaunchable({...shape,appAsarSHA256}))??null;
 }
 
 export function isTrackedOwnerRuntime(plan,start) {

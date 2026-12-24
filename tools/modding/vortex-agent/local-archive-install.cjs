@@ -9,15 +9,17 @@ const { TERMINAL, validDownloadId } = require('./download-identity.cjs');
 const need = (ok, code) => { if (!ok) throw Error(code); };
 const stamp = s => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.nlink].join(':');
 const hooks = new WeakMap();
-function ordinary(file) {
+function ordinary(file, missingCode) {
   need(path.isAbsolute(file), 'LOCAL_ARCHIVE_ABSOLUTE_PATH_REQUIRED');
   for (let p = file; ; p = path.dirname(p)) {
-    need(!fs.lstatSync(p).isSymbolicLink(), 'LOCAL_ARCHIVE_REPARSE_PATH');
+    const stat = fs.lstatSync(p, {throwIfNoEntry:missingCode === undefined});
+    need(stat, missingCode);
+    need(!stat.isSymbolicLink(), 'LOCAL_ARCHIVE_REPARSE_PATH');
     if (p === path.dirname(p)) break;
   }
 }
 function verifyPathGeneration(file, generation, code) {
-  ordinary(file);
+  ordinary(file, code);
   need(stamp(fs.lstatSync(file, { bigint: true })) === generation, code);
 }
 function verifyGeneration(file, fd, generation, code) {
@@ -31,15 +33,44 @@ function readExact(fd, buffer, length, code) {
     offset += count;
   }
 }
+
+// Each read is capped by the already admitted ZIP or member size, even if a
+// concurrent writer grows the file. Reopening must preserve the original inode.
+function verifyFileBytes(file, size, sha256, code, block, assertWork, expectedGeneration) {
+  ordinary(file, code);
+  const fd = fs.openSync(file, 'r');
+  try {
+    const before = fs.fstatSync(fd, {bigint:true});
+    const generation = stamp(before);
+    need(before.isFile() && before.size === BigInt(size)
+      && (expectedGeneration === undefined || generation === expectedGeneration), code);
+    const hash = crypto.createHash('sha256');
+    for (let left = size; left > 0;) {
+      assertWork?.();
+      const length = Math.min(left, block.length);
+      readExact(fd, block, length, code);
+      hash.update(block.subarray(0, length));
+      left -= length;
+    }
+    verifyGeneration(file, fd, generation, code);
+    need(hash.digest('hex') === sha256, code);
+    return generation;
+  } finally { fs.closeSync(fd); }
+}
+
 function packageProof(args) {
-  ordinary(args.archivePath);
-  const fd = fs.openSync(args.archivePath, 'r');
+  const file = args.archivePath;
+  ordinary(file);
+  const fd = fs.openSync(file, 'r');
   try {
     const before = fs.fstatSync(fd, { bigint: true });
     need(before.isFile() && before.size > 0n && before.size <= BigInt(LIMITS.archiveBytes)
       && before.size === BigInt(args.size), 'LOCAL_ARCHIVE_SIZE_MISMATCH');
     const generation = stamp(before);
-    const verify = () => verifyGeneration(args.archivePath, fd, generation, 'LOCAL_ARCHIVE_CHANGED');
+    const verify = () => {
+      need(args.archivePath === file, 'LOCAL_ARCHIVE_CHANGED');
+      verifyGeneration(file, fd, generation, 'LOCAL_ARCHIVE_CHANGED');
+    };
     // File length was checked above. Never read to EOF from a growing archive.
     const bytes = Buffer.allocUnsafe(Number(before.size));
     readExact(fd, bytes, bytes.length, 'LOCAL_ARCHIVE_CHANGED');
@@ -50,8 +81,13 @@ function packageProof(args) {
     need(Object.keys(proof.payload).every(plainCyberpunkPath),
       'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
     verify();
-    return { ...proof, verify, verifyPath: () => verifyPathGeneration(args.archivePath, generation, 'LOCAL_ARCHIVE_CHANGED'),
-      close: () => fs.closeSync(fd) };
+    const verifyPath = (afterSync = false) => {
+      need(args.archivePath === file, 'LOCAL_ARCHIVE_CHANGED');
+      verifyPathGeneration(file, generation, 'LOCAL_ARCHIVE_CHANGED');
+      if (afterSync) verifyFileBytes(file, proof.bytes, proof.sha256, 'LOCAL_ARCHIVE_CHANGED',
+        Buffer.allocUnsafe(64 * 1024), undefined, generation);
+    };
+    return { ...proof, verify, verifyPath, close: () => fs.closeSync(fd) };
   } catch (error) { fs.closeSync(fd); throw error; }
 }
 function verifyStagedPayload(root, pkg, assertWork) {
@@ -59,41 +95,21 @@ function verifyStagedPayload(root, pkg, assertWork) {
   const block = Buffer.allocUnsafe(64 * 1024);
   const remaining = new Map(Object.keys(pkg.payload).map(name => [name.toLowerCase(), name]));
   const dirs = new Set(pkg.payloadDirectories.map(name => name.toLowerCase()));
-  const generations = new Map();
-
-  function verifyFile(file, expected) {
-    ordinary(file);
-    const fd = fs.openSync(file, 'r');
-    try {
-      const before = fs.fstatSync(fd, { bigint: true });
-      const size = pkg.payloadSizes[expected];
-      need(before.isFile() && before.size === BigInt(size), code);
-      const hash = crypto.createHash('sha256');
-      for (let left = size; left > 0;) {
-        assertWork();
-        const length = Math.min(left, block.length);
-        readExact(fd, block, length, code);
-        hash.update(block.subarray(0, length));
-        left -= length;
-      }
-      const generation = stamp(before);
-      verifyGeneration(file, fd, generation, code);
-      need(hash.digest('hex') === pkg.payload[expected], code);
-      generations.set(file, generation);
-    } finally { fs.closeSync(fd); }
-  }
+  const files = new Map(), directories = new Map();
 
   function verifyDirectory(dir, prefix) {
     const before = fs.lstatSync(dir, { bigint: true });
     need(before.isDirectory() && !before.isSymbolicLink(), code);
     const generation = stamp(before);
-    generations.set(dir, generation);
+    const names = new Set();
+    directories.set(dir, {generation, names});
     const entries = fs.opendirSync(dir);
     try {
       for (let entry; (entry = entries.readSync()) !== null;) {
         assertWork();
         const file = path.join(dir, entry.name), relative = prefix + entry.name;
         const key = relative.toLowerCase();
+        names.add(entry.name);
         if (entry.isDirectory()) {
           need(dirs.delete(key), code);
           verifyDirectory(file, relative + '/');
@@ -101,22 +117,39 @@ function verifyStagedPayload(root, pkg, assertWork) {
           const expected = remaining.get(key);
           need(entry.isFile() && expected !== undefined, code);
           remaining.delete(key);
-          verifyFile(file, expected);
+          const size = pkg.payloadSizes[expected], sha256 = pkg.payload[expected];
+          const generation = verifyFileBytes(file, size, sha256, code, block, assertWork);
+          files.set(file, {generation, size, sha256});
         }
       }
     } finally { entries.closeSync(); }
     need(stamp(fs.lstatSync(dir, { bigint: true })) === generation, code);
   }
 
-  ordinary(root);
+  ordinary(root, code);
   verifyDirectory(root, '');
   need(remaining.size === 0, code);
-  // Directory generations also pin the checked membership. Receipt publication
-  // repeats only metadata checks, so it does not need to hash the payload again.
-  return () => {
-    ordinary(root);
-    for (const [file, generation] of generations)
-      need(stamp(fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }) ?? {}) === generation, code);
+  // Windows can coalesce timestamps across writes. Pin actual names including
+  // case, and stop on the first new/duplicate name instead of reading to EOF
+  // from a directory that could be growing.
+  return (afterSync = false) => {
+    ordinary(root, code);
+    if (afterSync) for (const [file, {generation, size, sha256}] of files)
+      verifyFileBytes(file, size, sha256, code, block, undefined, generation);
+    for (const [dir, {generation, names}] of directories) {
+      const stat = fs.lstatSync(dir, {bigint:true, throwIfNoEntry:false});
+      need(stat?.isDirectory() && !stat.isSymbolicLink() && stamp(stat) === generation, code);
+      const unseen = new Set(names);
+      const entries = fs.opendirSync(dir);
+      try {
+        for (let entry; (entry = entries.readSync()) !== null;) need(unseen.delete(entry.name), code);
+      } finally { entries.closeSync(); }
+      need(unseen.size === 0 && stamp(fs.lstatSync(dir, {bigint:true})) === generation, code);
+    }
+    for (const [file, {generation}] of files) {
+      const stat = fs.lstatSync(file, {bigint:true, throwIfNoEntry:false});
+      need(stat?.isFile() && stamp(stat) === generation, code);
+    }
   };
 }
 function noNexus(value, depth = 0) {
@@ -212,7 +245,7 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
   };
   verifyTargetDisabled();
   diagnostics.phase('package');
-  const pkg = diagnostics.measureSync('archive_proof', () => packageProof(args));
+  let pkg;
   const active = { gameId: args.gameId, modId, downloadId: null, hookSeen: false, uncertain: false, diagnostics };
   diagnostics.onTrip(() => { active.uncertain = true; });
   let completed = false, nativeStarted = false, importedProof;
@@ -266,9 +299,17 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
   active.check = admission;
   // The awaited admission returns through another microtask. Rescan immediately
   // at the final synchronous hook permission rather than reusing earlier absence.
-  active.permit = () => { diagnostics.assertWork(); check(); verifyTargetDisabled(); verifyArchives(); verifyImportedDownload(); };
-  holder.active = active;
+  // A generation can be unchanged across an in-place write on Windows.
+  // Read only the ZIP consumed by the next native step at its final boundary.
+  const permitInstall = () => {
+    verifyTargetDisabled(); verifyArchives(); verifyImportedDownload();
+    importedProof.verifyPath(true);
+    diagnostics.assertWork();
+  };
+  active.permit = () => { diagnostics.assertWork(); check(); permitInstall(); };
   try {
+    pkg = diagnostics.measureSync('archive_proof', () => packageProof(args));
+    holder.active = active;
     diagnostics.assertWork(); diagnostics.phase('preflight');
     await admission();
     verifyImportDestination();
@@ -283,7 +324,7 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     const ids = await effect(() => {
       nativeStarted = true;
       return native(api, 'import-downloads', cb => [[args.archivePath], values => cb(null, values), true], timeoutMs, active);
-    }, () => { verifyTargetDisabled(); verifyArchives(); verifyImportDestination(); });
+    }, () => { verifyTargetDisabled(); pkg.verifyPath(true); verifyImportDestination(); diagnostics.assertWork(); });
     need(Array.isArray(ids) && ids.length === 1 && validDownloadId(ids[0]), 'LOCAL_ARCHIVE_IMPORT_RESULT_INVALID');
     active.downloadId = ids[0];
     diagnostics.phase('import_settle');
@@ -306,7 +347,7 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
       active.dispatching = true;
       return native(api, 'start-install-download', cb => [active.downloadId,
         { allowAutoEnable: false, profileId: args.profileId }, cb], timeoutMs, active);
-    }, () => { verifyTargetDisabled(); verifyArchives(); verifyImportedDownload(); });
+    }, permitInstall);
     check(); verifyArchives(); need(!active.violation && !active.uncertain, 'LOCAL_ARCHIVE_NATIVE_OPERATION_HELD');
     diagnostics.assertWork(); diagnostics.phase('staged_proof');
     need(installed === modId && active.hookSeen, 'LOCAL_ARCHIVE_INSTALLED_IDENTITY_MISMATCH');
@@ -335,25 +376,31 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     verifiedInstalledState();
     const verifyStage = diagnostics.measureSync('staged_proof',
       () => verifyStagedPayload(path.join(args.stagingPath, modId), pkg, diagnostics.assertWork));
-    const verifyCompletion = () => {
-      verifyRecords(); verifyStage();
-      // Receipt publication happens after the native operation closes its handles.
-      pkg.verifyPath(); importedProof.verifyPath();
+    const verifyCompletion = (afterSync = false) => {
+      verifyRecords();
+      // Receipt publication is non-cancelable. Recheck the bounded inputs after
+      // fsync without starting native work or reopening diagnostics admission.
+      pkg.verifyPath(afterSync); importedProof.verifyPath(afterSync);
+      verifyStage(afterSync);
+      if (afterSync) { pkg.verifyPath(); importedProof.verifyPath(); }
     };
-    if (beforeCompletion) beforeCompletion(verifyCompletion); else verifyCompletion();
+    if (beforeCompletion) beforeCompletion(verifyCompletion); else verifyCompletion(true);
     diagnostics.assertWork();
     completed = true;
     return { modId, downloadId: active.downloadId, installedRecordVerified: true, enabled: false,
       archiveSha256Verified: true, payloadFilesVerified: pkg.payloadFiles };
   } finally {
-    pkg.close();
-    importedProof?.close();
-    // A failed/unknown native operation stays guarded until explicit reconciliation/restart.
-    if (completed || !nativeStarted) {
-      for (const [event, fn] of listeners) api.events.removeListener(event, fn);
-      holder.active = null;
+    try { pkg?.close(); }
+    finally {
+      try { importedProof?.close(); }
+      finally {
+        // An unknown native outcome remains guarded until reconciliation.
+        if (completed || !nativeStarted) {
+          for (const [event, fn] of listeners) api.events.removeListener(event, fn);
+          holder.active = null;
+        } else active.uncertain = true;
+      }
     }
-    else active.uncertain = true;
   }
 }
 module.exports = { installLocalArchive, packageProof, noNexus, verifyStagedPayload };

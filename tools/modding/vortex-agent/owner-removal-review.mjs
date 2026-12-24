@@ -33,6 +33,9 @@ function stage(name) {
   return key(name);
 }
 
+// Stock refreshMods strips any one character followed by installing.
+const refreshStage=name=>key(name.replace(/.installing$/i,''));
+
 function checkProfiles(profiles,profileId,modId,observed) {
   const active=profiles.get(profileId);
   need(active?.gameId===gameId,'PROFILE');
@@ -58,7 +61,8 @@ function checkRules(mods,target,tags,lifecycle) {
     need(row.state==='installed' && sha(row.recordSHA256) && Array.isArray(row.rules)
       && tags.has(row.id),'INVENTORY');
     if(row.id!==target.id){
-      need(stage(row.installationPath)!==key(target.installationPath),'STAGE_ALIAS');
+      need(stage(row.installationPath)!==key(target.installationPath)
+        && refreshStage(row.installationPath)!==key(target.installationPath),'STAGE_ALIAS');
       need((row.archiveId===null || text(row.archiveId) && key(row.archiveId)!==key(target.archiveId))
         && !(Number(row.attributes?.modId)===target.attributes.modId &&
           Number(row.attributes?.fileId)===target.attributes.fileId),'SHARED_SOURCE');
@@ -77,6 +81,28 @@ function checkRules(mods,target,tags,lifecycle) {
   need(lifecycle.ruleCount===rules && lifecycle.matcherChecks===requires,'RULE_COVERAGE');
 }
 
+// Removal affects every profile. A distinct disabled file is only a candidate.
+// The projection cannot prove its contents, suitability or user acceptance.
+function checkRollback(mods,profiles,downloads,target) {
+  const enabled=new Set();
+  for(const profile of profiles.values()) if(profile.gameId===gameId){
+    for(const [id,flag] of Object.entries(profile.modState)) if(flag?.enabled===true) enabled.add(key(id));
+  }
+  const siblings=[...mods.values()].filter(row=>row.id!==target.id && row.attributes?.source==='nexus'
+    && Number(row.attributes.modId)===target.attributes.modId);
+  const active=siblings.filter(row=>row.enabled || enabled.has(key(row.id)));
+  if(!active.length)return false;
+  const activeFiles=new Set(active.map(row=>Number(row.attributes.fileId)));
+  const activeArchives=new Set(active.map(row=>row.archiveId && key(row.archiveId)));
+  const activeStages=new Set(active.map(row=>refreshStage(row.installationPath)));
+  need(siblings.some(row=>row.enabled===false && !enabled.has(key(row.id)) && row.type===target.type
+    && row.attributes.downloadGame===gameId && positive(row.attributes.fileId) && !activeFiles.has(row.attributes.fileId)
+    && !/.installing$/i.test(row.installationPath) && !activeStages.has(key(row.installationPath))
+    && text(row.archiveId) && !activeArchives.has(key(row.archiveId))
+    && downloads.get(row.archiveId)?.state==='finished'),'ONLY_ROLLBACK');
+  return true;
+}
+
 export function previewOwnerRemoval({before,modId,archive}) {
   const {context,state,lifecycle}=before;
   const {profileId}=reviewContext(context,'OWNER_REMOVAL_CONTEXT');
@@ -87,10 +113,10 @@ export function previewOwnerRemoval({before,modId,archive}) {
   const {raw}=state;
   const mods=indexed(raw.mods),profiles=indexed(raw.profiles),downloads=indexed(raw.downloads),tags=indexed(state.tags);
   const target=mods.get(modId);
-  need(target?.type==='' && target.enabled===false && target.state==='installed'
+  need(raw.mods.every(row=>!Object.hasOwn(row,'nativeIdMismatch')) && target?.type==='' && target.enabled===false && target.state==='installed'
     && same(target.rules,[]) && same(target.fileOverrides,[]) && target.ruleHash===digest([])
     && target.fileOverridesSHA256===digest([]) && target.installationPath===modId
-    && modId.length<=200 && stage(modId) && !/\.installing$/i.test(modId) && tags.size===mods.size,'OWNER');
+    && modId.length<=200 && stage(modId) && !/.installing$/i.test(modId) && tags.size===mods.size,'OWNER');
   const attr=target.attributes,download=downloads.get(target.archiveId);
   need(attr?.source==='nexus' && attr.downloadGame===gameId && positive(attr.modId) && positive(attr.fileId)
     && typeof attr.fileMD5==='string' && /^[a-f0-9]{32}$/.test(attr.fileMD5)
@@ -119,12 +145,14 @@ export function previewOwnerRemoval({before,modId,archive}) {
     && same(owner.archiveReferences,[{gameId,modId}]) && same(owner.incomingRequires,[]),'CONSUMERS');
   checkProfiles(profiles,profileId,modId,owner.profiles);
   checkRules(mods,target,tags,lifecycle);
+  const activeSibling=checkRollback(mods,profiles,downloads,target);
   return {status:'review_required',metadataOnly:true,removalSupported:false,effectsAllowed:false,
     nativeEffects:false,diskDeploymentVerified:false,gameId,profileId,modId,downloadId:target.archiveId,
     stateSHA256:before.stateSHA256,recordSHA256:target.recordSHA256,downloadRecordSHA256:download.recordSHA256,
     deploymentManifestSHA256:before.deploymentManifestSHA256,contextSHA256:digest(context),
     lifecycleSHA256:digest(lifecycle),archiveProofSHA256:digest(archive),
     mandatoryChecks:['fresh_exclusive_idle_stock_2_12_context_no_pending_jobs',
+      ...(activeSibling?['independently_verify_retained_nexus_rollback']:[]),
       'native_record_paths_rules_profiles_and_all_game_archive_consumers',
       'unlinked_stage_tree_and_verified_restorable_keeper',
       'no_deployed_paths_or_links_manifest_and_backup_baseline',

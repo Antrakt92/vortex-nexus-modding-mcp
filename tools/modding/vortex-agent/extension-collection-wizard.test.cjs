@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
+const {LOCAL_DOWNLOAD} = require('./collection-release-state.cjs');
 
 // Execute the maintained registration/start code with explicit MCP, schema and
 // host collaborators. This checks wiring, not Zod implementation or native UI.
@@ -32,6 +33,11 @@ function fixture() {
     zod: {z}, '@nexusmods/vortex-api': {selectors, util, actions:{}, log(){}},
     './guard.cjs': {createOperations(_api, _actions, _selectors, options) {operationsOptions=options; return operations;}, safe:x=>x},
     './collection-wizard-host.cjs': {createWizardHostAdmission:()=>()=>({})},
+    './collection-release-state.cjs': {LOCAL_DOWNLOAD, readCollectionReleaseState(owner, selected, args) {
+      assert.equal(owner,api); assert.equal(selected,selectors);
+      calls.push(['releaseState',args]);
+      return {nativeEffects:false};
+    }},
     './private-collection-stage.cjs': {createPrivateCollectionStage:()=>()=>({})},
     './collection-wizard-controller.cjs': {getCollectionWizardController(owner, options) {
       assert.equal(options.selectors, selectors); assert.equal(options.util, util);
@@ -90,6 +96,31 @@ test('tracked ZIP readiness keeps the full original context and no mutation auth
   const reply = await tool.handler(args, { signal });
   assert.deepEqual(JSON.parse(reply.content[0].text), {nativeInstallSupported:false,effectsAllowed:false});
   assert.deepEqual(f.calls.at(-1), ['trackedZip', args, signal]);
+});
+
+test('release state registers an optional bounded selection of exact local download IDs', async () => {
+  const f=fixture(); f.extension.register(f.server,f.api);
+  const tool=f.tools.get('read_collection_release_state');
+  const schema=tool.config.inputSchema;
+  assert.equal(schema.kind,'strictObject');
+  assert.deepEqual(Object.keys(schema.value).sort(),['gameId','localDownloadIds','profileId']);
+  assert.equal(schema.value.gameId.value,'cyberpunk2077');
+  assert.equal(tool.config.annotations.readOnlyHint,true);
+  assert.equal(tool.config.annotations.destructiveHint,false);
+  const ids=schema.value.localDownloadIds;
+  assert.equal(ids.kind,'array');
+  assert.deepEqual(ids.constraints,{min:1,max:32,optional:true});
+  assert.equal(ids.value.kind,'string');
+  const pattern=ids.value.constraints.regex;
+  assert.equal(pattern.test('dev_01-A'),true);
+  assert.equal(pattern.test('a'.repeat(128)),true);
+  for (const id of ['', '../other', 'a'.repeat(129)]) assert.equal(pattern.test(id),false);
+  const scope={gameId:'cyberpunk2077',profileId:'active'};
+  for (const args of [scope,{...scope,localDownloadIds:['dev_01-A']}]) {
+    const reply=await tool.handler(args);
+    assert.deepEqual(JSON.parse(reply.content[0].text),{nativeEffects:false});
+    assert.deepEqual(f.calls.at(-1),['releaseState',args]);
+  }
 });
 
 test('read wizard is strict no-argument inspection routed to cached readiness', async () => {

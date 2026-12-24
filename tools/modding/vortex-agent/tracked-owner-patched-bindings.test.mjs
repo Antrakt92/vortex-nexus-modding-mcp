@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { bindTrackedPatchedPayload } from './tracked-owner-patched-bindings.mjs';
+import {inspectCompiledPayload,isPatchedTaskFile} from './tracked-update-plan.mjs';
 
 const hash = (value, algorithm = 'sha256') => createHash(algorithm).update(value).digest('hex');
 const id = async file => {
@@ -152,4 +153,38 @@ test('refuses changed staging generation and proof/member physical aliases',asyn
   await fs.rename(stage,path.join(root,'old-stage'));
   await fs.mkdir(stage);
   await assert.rejects(bind(),/TRACKED_HOST_ROOT_GENERATION_CHANGED/);
+});
+
+test('read-only preparation verifies compiled payload bytes without approving a launch',async t=>{
+  const {plan,root,task,bind,receipt}=await fixture(t);
+  const rows=receipt.packages.map(pkg=>({files:pkg.files.map(({sourceRelative,...file})=>file)}));
+  const localStateRoot=path.join(root,'local-state');
+  const window={patchedPayloadFile:plan.patchedPayloadFile,payloadSHA256:plan.patchedPayloadSHA256,rows};
+  const context={gamePath:plan.game,stagingPath:plan.stage,downloadPath:plan.downloads,filesystemIds:plan.filesystemIds};
+  assert.ok(isPatchedTaskFile(window.patchedPayloadFile,localStateRoot));
+  assert.equal(isPatchedTaskFile(path.join(root,'elsewhere','PATCHED-PAYLOAD.json'),localStateRoot),false);
+  assert.equal(await inspectCompiledPayload(window,context,{localStateRoot}),4);
+  await assert.rejects(bind({...plan,approved:false}),/BIND_PLAN/);
+  await assert.rejects(inspectCompiledPayload(window,{...context,gamePath:task},{localStateRoot}),/BATCH_PATCH_ROOT/);
+  await fs.writeFile(path.join(task,'payload-0','member-0000'),'fixture modified postimagE');
+  await assert.rejects(inspectCompiledPayload(window,context,{localStateRoot}),/BATCH_COMPILED_FILE/);
+});
+
+test('draft refuses a change to an earlier postimage while reading the next member',async t=>{
+  const {root,task,plan,receipt}=await fixture(t);
+  const localStateRoot=path.join(root,'local-state');
+  const window={patchedPayloadFile:plan.patchedPayloadFile,payloadSHA256:plan.patchedPayloadSHA256,
+    rows:receipt.packages.map(pkg=>({files:pkg.files.map(({sourceRelative,...file})=>file)}))};
+  const context={gamePath:plan.game,stagingPath:plan.stage,downloadPath:plan.downloads};
+  const {open}=fs;
+  let changed=false;
+  t.mock.method(fs,'open',async (file,...args)=>{
+    if(!changed && file===path.join(task,'payload-0','member-0001')){
+      changed=true;
+      await fs.writeFile(path.join(task,'payload-0','member-0000'),'fixture modified postimagE');
+    }
+    return open(file,...args);
+  });
+  await assert.rejects(inspectCompiledPayload(window,context,{localStateRoot}),/BATCH_COMPILED_FILE/);
+  assert.equal(changed,true);
 });

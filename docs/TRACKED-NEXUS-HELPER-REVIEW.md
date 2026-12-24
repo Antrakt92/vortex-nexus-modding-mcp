@@ -718,9 +718,16 @@ held directory alone cannot prove registration. Do not retry the batch,
 reuse its locks or synthesize completion. Reconcile under exclusive control
 before preparing a fresh plan for outstanding archives.
 
+For multiple packages use the [tracked update plan](TRACKED-UPDATE-PLAN.md).
+It validates the complete input, combines compatible ZIP manifests, separates
+renderer versions and prepares the next disabled registration. The same guide
+covers optional local download fingerprints and recovery evidence.
+
 For a read-only route review on Vortex 2.12.0, run
 `node tracked-owner-preflight.mjs ABSOLUTE_PACKAGES PROFILE --review-route`
-from the agent directory. Supply a JSON object with only a `packages` array.
+from the agent directory. Supply a JSON object with a `packages` array.
+An optional `localDownloadIds` array selects one to 32 existing local ZIPs for
+paired fingerprinting on a compatible adapter.
 Each row must contain exactly `archiveFilename`, `bytes`, `downloadId`, `fileId`,
 `format`, `manifestSHA256`, `md5`, `modId`, `requestId`, `sha256` and `version`.
 Use positive integer IDs for the Nexus pair, an integer byte count, lowercase

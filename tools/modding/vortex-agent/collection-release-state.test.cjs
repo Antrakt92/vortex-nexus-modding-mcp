@@ -133,3 +133,70 @@ test('accessor-backed rule projections preserve the digest of the actual project
   assert.deepEqual(mod.rules,first);
   assert.equal(mod.ruleHash,releaseRulesSHA256(first));
 });
+
+function localFixture() {
+  const {state,api} = fixture();
+  const {mods,downloads} = state.persistent;
+  const md5 = 'a'.repeat(32);
+  mods.cyberpunk2077.mod.archiveId = 'local';
+  mods.cyberpunk2077.mod.attributes = {fileMD5:md5,downloadGame:args.gameId};
+  const file = downloads.files.local = {
+    state:'finished',game:[args.gameId],localPath:'mod.zip',urls:[],fileMD5:md5,
+    fileTime:1234,size:12345,received:12345,installed:{gameId:args.gameId,modId:'mod'},
+    modInfo:{source:'unknown',meta:{fileMD5:md5,fileSizeBytes:12345,gameId:args.gameId,
+      sourceURI:'',fileVersion:'',expires:123456}},
+  };
+  const read = (localDownloadIds=['local']) =>
+    readCollectionReleaseState(api,selectors,{...args,localDownloadIds});
+  return {api,state,file,read};
+}
+
+test('optional local download evidence preserves legacy bytes and never emits nested keys or values', () => {
+  const {state,file} = localFixture();
+  file.modInfo.meta.unreviewedField = {a:'https://private.invalid/?key=secret'};
+  const original = structuredClone(state);
+  const old = readCollectionReleaseState({getState:() => state},selectors,args);
+  let calls = 0;
+  const snapshot = readCollectionReleaseState({getState(){ calls++; return state; }},
+    selectors,{...args,localDownloadIds:['local']});
+  assert.equal(calls,1);
+  assert.deepEqual(state,original);
+  const {localDownloadFingerprints:proof,...legacy} = snapshot;
+  assert.equal(JSON.stringify(legacy),JSON.stringify(old));
+  assert.equal(proof.schema,'local-download-fingerprints/1');
+  assert.equal(proof.rows.length,1);
+  const [row] = proof.rows;
+  assert.equal(row.downloadId,'local');
+  assert.equal(row.recordSHA256,old.raw.downloads.find(x=>x.id==='local').recordSHA256);
+  for (const digest of [row.remainderSHA256,row.bindingSHA256,row.fieldSHA256['modInfo.meta.expires']])
+    assert.match(digest,/^[0-9a-f]{64}$/);
+  assert.deepEqual(safe(snapshot,{getState:() => state},'read_collection_release_state'),snapshot);
+  assert.doesNotMatch(JSON.stringify(proof),/private|secret|unreviewedField|sourceURI|mod\.zip|unknown/);
+});
+
+test('local download evidence refuses ambiguous selection, unsupported sources and non-data records', () => {
+  const {read} = localFixture();
+  for (const ids of [null, [], ['local','local'], ['dl'], ['missing'], ['local\n'], Array(33).fill('local')])
+    assert.throws(()=>read(ids),/COLLECTION_RELEASE_LOCAL_DOWNLOAD/);
+  for (const edit of [
+    ({file})=>file.state='started',
+    ({file})=>file.game.push('other'),
+    ({file})=>file.installed.modId='other',
+    ({file})=>file.modInfo.source='nexus',
+    ({file})=>file.modInfo.meta.details={modId:'42'},
+    ({file})=>file.urls.push('https://private.invalid/'),
+    ({file})=>file.localPath='other.zip',
+    ({file})=>file.newPrivateField='value',
+    ({file})=>file.modInfo.meta.expires='not numeric',
+    ({file})=>file.modInfo.meta.extra=undefined,
+    ({file})=>file.modInfo.meta.extra=NaN,
+    ({file})=>file.modInfo.meta.extra=Array(2),
+    ({file})=>Object.defineProperty(file.modInfo.meta,'extra',{enumerable:true,get(){ throw Error('getter called'); }}),
+    ({state})=>state.persistent.mods.witcher3.other.archiveId='local',
+    ({state})=>state.persistent.mods.cyberpunk2077.mod.attributes.modId=42,
+  ]) {
+    const f=localFixture();
+    edit(f);
+    assert.throws(()=>f.read(),/COLLECTION_RELEASE_LOCAL_DOWNLOAD/);
+  }
+});

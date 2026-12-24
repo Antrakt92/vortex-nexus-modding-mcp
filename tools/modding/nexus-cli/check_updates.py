@@ -110,6 +110,31 @@ def index_files(rows, mod):
     return files
 
 
+def failed_projects(envelope, batch):
+    """Trust partial data only when every error maps to a field we queried."""
+    aliases = {f"{prefix}{i}": i for i in batch for prefix in ("p", "m")}
+    if (not isinstance(envelope, dict) or not isinstance(envelope.get("data"), dict)
+            or set(envelope["data"]) - aliases.keys() or not isinstance(envelope.get("errors", []), list)):
+        return batch
+    failed = set()
+    for error in envelope.get("errors", []):
+        path = error.get("path") if isinstance(error, dict) else None
+        if (not isinstance(path, list) or not path or not isinstance(path[0], str)
+                or path[0] not in aliases or not isinstance(error.get("message"), str)
+                or not error["message"].strip()):
+            return batch
+        alias, *tail = path
+        if tail:
+            if alias.startswith("p"):
+                if len(tail) != 1 or tail[0] not in ("modId", "status"):
+                    return batch
+            elif (len(tail) > 2 or type(tail[0]) is not int or tail[0] < 0
+                  or (len(tail) == 2 and tail[1] not in FIELDS.split())):
+                return batch
+        failed.add(aliases[alias])
+    return [mod for mod in batch if mod in failed]
+
+
 def check(request, *, apply_read=False):
     pairs = pairs_from(request)
     ids = list(dict.fromkeys(mod for mod, _ in pairs))
@@ -143,12 +168,12 @@ def check(request, *, apply_read=False):
         except (ValueError, RecursionError, OSError, HTTPException):
             issues.append(dict(modIds=batch, reason="invalid_response_or_transport"))
             continue
-        if (not isinstance(envelope, dict) or envelope.get("errors", []) != []
-                or not isinstance(envelope.get("data"), dict)
-                or set(envelope["data"]) - {f"{prefix}{i}" for i in batch for prefix in ("p", "m")}):
-            issues.append(dict(modIds=batch, reason="graphql_or_unexpected_response"))
-            continue
+        failed = failed_projects(envelope, batch)
+        if failed:
+            issues.append(dict(modIds=failed, reason="graphql_or_unexpected_response"))
         for mod in batch:
+            if mod in failed:
+                continue
             status = mod_status(envelope["data"].get(f"p{mod}"), mod)
             files = index_files(envelope["data"].get(f"m{mod}"), mod)
             # Anonymous metadata cannot establish permission to download a specific file.

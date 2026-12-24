@@ -30,7 +30,8 @@ function reviewPackageScope(packages,owners,profileId){
     && typeof p.md5==='string' && /^[a-f0-9]{32}$/.test(p.md5)
     && path.extname(p.archiveFilename).toLowerCase()===(p.format.startsWith('rar')?'.rar':'.'+p.format)),
   'TRACKED_WINDOW_REVIEW_INPUT');
-  require(['requestId','md5','sha256'].every(key=>new Set(packages.map(p=>p[key])).size===packages.length)
+  require(new Set(packages.map(p=>ownerKey(p.requestId))).size===packages.length
+    && ['md5','sha256'].every(key=>new Set(packages.map(p=>p[key])).size===packages.length)
     && new Set(owners.map(ownerKey)).size===packages.length,'TRACKED_WINDOW_DUPLICATE');
   // The wildcard in the suffix mirrors stock refreshMods.ts, which
   // strips one arbitrary character before "installing" during discovery.
@@ -68,20 +69,43 @@ function checkOriginal(context,row,ownerId,proof,raw){
   const matches=raw.downloads.filter(item=>item.id===row.downloadId);
   require(matches.length===1 && matches[0].state==='finished' && Array.isArray(matches[0].recordKeys)
     && !matches[0].recordKeys.includes('installed'),'TRACKED_WINDOW_ASSOCIATED');
+  require(!matches[0].recordKeys.includes('fileMD5') || proof.trackedMD5Verified===true,
+    'TRACKED_WINDOW_UNVERIFIED_MD5');
   const claims=value=>{
     if(typeof value!=='string')return false;
     const leaf=value.replace(/.installing$/i,'');
     return ownerKey(leaf)===ownerKey(ownerId) || leaf.toLowerCase()===ownerId.toLowerCase();
   };
-  require(!raw.mods.some(mod=>mod.state==='installing' || claims(mod.id) || claims(mod.installationPath)
+  require(!raw.mods.some(mod=>mod.state==='installing' || mod.nativeIdMismatch===true || claims(mod.id) || claims(mod.installationPath)
       || (mod.attributes?.fileMD5!==undefined && (typeof mod.attributes.fileMD5!=='string'
         || mod.attributes.fileMD5.toLowerCase()===row.md5)))
     && raw.profiles.every(p=>p.modState && typeof p.modState==='object' && !Array.isArray(p.modState)
       && !Object.keys(p.modState).some(claims)),'TRACKED_WINDOW_OWNER_CONFLICT');
 }
 
+export function validateTrackedPackages(packages,profileId,reviewRoute=true) {
+  require(downloadId(profileId) && Array.isArray(packages) && packages.length >= 1 && packages.length <= 8,
+    'TRACKED_WINDOW_SCOPE');
+  require(new Set(packages.map(row=>row.downloadId)).size === packages.length
+    && new Set(packages.map(row=>row.fileId)).size === packages.length,
+    'TRACKED_WINDOW_DUPLICATE');
+  for (const row of packages) require(downloadId(row.downloadId) && [row.modId,row.fileId,row.bytes].every(positive)
+    && row.bytes<=maximumMailboxArchiveBytes
+    && sha(row.sha256) && sha(row.manifestSHA256) && ['zip','7z','rar4','rar5'].includes(row.format)
+    && typeof row.archiveFilename === 'string' && /^[^ .<>:"/\\|?*~\x00-\x1f][^<>:"/\\|?*~\x00-\x1f]{0,192}\.(zip|7z|rar)$/i.test(row.archiveFilename),
+  'TRACKED_WINDOW_ORIGINAL');
+  const ownerIds=packages.map(({archiveFilename})=>path.basename(archiveFilename,path.extname(archiveFilename)));
+  require(ownerIds.every(id=>id===id.trim() && !id.endsWith('.') && !/\.installing$/i.test(id)),
+    'TRACKED_WINDOW_OWNER_NAME');
+  require(new Set(ownerIds.map(id=>id.toLowerCase())).size===ownerIds.length,
+    'TRACKED_WINDOW_DUPLICATE_OWNER');
+
+  if(reviewRoute)reviewPackageScope(packages,ownerIds,profileId);
+  return ownerIds;
+}
+
 /** Read-only observation. This never approves a renderer or starts file custody. */
-export async function inspectTrackedOwnerWindow(packages, profileId, reader, {includeBaseline=false,reviewRoute=false,payloadBytes,signal:caller}={}) {
+export async function inspectTrackedOwnerWindow(packages, profileId, reader, {includeBaseline=false,reviewRoute=false,payloadBytes,patchSource,localDownloadIds,signal:caller}={}) {
   const stop=new AbortController();
   const signal=caller?AbortSignal.any([caller,stop.signal]):stop.signal;
   signal.throwIfAborted();
@@ -109,32 +133,34 @@ export async function inspectTrackedOwnerWindow(packages, profileId, reader, {in
   }
   const call=(tool,args)=>guarded(async()=>structuredClone(await read(tool,structuredClone(args))));
 
-  require(downloadId(profileId) && Array.isArray(packages) && packages.length >= 1 && packages.length <= 8,
-    'TRACKED_WINDOW_SCOPE');
   packages=structuredClone(packages);
-  require(new Set(packages.map(row=>row.downloadId)).size === packages.length
-    && new Set(packages.map(row=>row.fileId)).size === packages.length,
-    'TRACKED_WINDOW_DUPLICATE');
-  for (const row of packages) require(downloadId(row.downloadId) && [row.modId,row.fileId,row.bytes].every(positive)
-    && row.bytes<=maximumMailboxArchiveBytes
-    && sha(row.sha256) && sha(row.manifestSHA256) && ['zip','7z','rar4','rar5'].includes(row.format)
-    && typeof row.archiveFilename === 'string' && /^[^ .<>:"/\\|?*~\x00-\x1f][^<>:"/\\|?*~\x00-\x1f]{0,192}\.(zip|7z|rar)$/i.test(row.archiveFilename),
-  'TRACKED_WINDOW_ORIGINAL');
-  const ownerIds=packages.map(({archiveFilename})=>path.basename(archiveFilename,path.extname(archiveFilename)));
-  require(ownerIds.every(id=>id===id.trim() && !id.endsWith('.') && !/\.installing$/i.test(id)),
-    'TRACKED_WINDOW_OWNER_NAME');
-  require(new Set(ownerIds.map(id=>id.toLowerCase())).size===ownerIds.length,
-    'TRACKED_WINDOW_DUPLICATE_OWNER');
-
-  let route,zipRows;
+  const ownerIds=validateTrackedPackages(packages,profileId,reviewRoute);
+  if(localDownloadIds!==undefined){
+    localDownloadIds=structuredClone(localDownloadIds);
+    require(Array.isArray(localDownloadIds) && localDownloadIds.length>=1 && localDownloadIds.length<=32
+      && new Set(localDownloadIds).size===localDownloadIds.length
+      && Array.from(localDownloadIds).every(id=>downloadId(id)
+        && !['__proto__','constructor','prototype'].includes(id.toLowerCase())
+        && !packages.some(p=>p.downloadId===id)),'TRACKED_WINDOW_LOCAL_SELECTION');
+  }
+  let route,zipRows,patched;
+  require(patchSource===undefined || reviewRoute===true && payloadBytes===undefined,'TRACKED_WINDOW_PATCH_MODE');
   require(payloadBytes===undefined || reviewRoute===true,'TRACKED_WINDOW_PAYLOAD_MODE');
   if(reviewRoute){
     if(payloadBytes!==undefined){
       require(Buffer.isBuffer(payloadBytes) && payloadBytes.length<=16*1024*1024,'TRACKED_WINDOW_PAYLOAD_INPUT');
       payloadBytes=Buffer.from(payloadBytes);
     }
-    reviewPackageScope(packages,ownerIds,profileId);
-    route=(await import('./tracked-owner-start.mjs')).plainRenderer212(packages);
+    if(patchSource!==undefined){
+      const source=structuredClone(patchSource);
+      const {prepareTrackedUpdate}=await import('./tracked-update-plan.mjs');
+      const {windows,report}=prepareTrackedUpdate({profileId,sources:[source]});
+      require(report.status==='review_required' && source.kind==='patched'
+        && isDeepStrictEqual(windows[0].packages,packages),'TRACKED_WINDOW_PATCH_SCOPE');
+      patched=windows[0];
+      route={kind:'patched',candidateAsarSHA256:windows[0].candidateAsarSHA256,
+        manifestSHA256:windows[0].payloadSHA256,patchesReviewed:windows[0].patches};
+    }else route=(await import('./tracked-owner-start.mjs')).plainRenderer212(packages);
     if(payloadBytes!==undefined){
       const {bindZipReview}=await import('./tracked-zip-review.mjs');
       zipRows=bindZipReview(packages,payloadBytes);
@@ -150,7 +176,13 @@ export async function inspectTrackedOwnerWindow(packages, profileId, reader, {in
       downloads:path.resolve(context.downloadPath),filesystemIds:context.filesystemIds});
   };
   if(route)verifyRoots();
-  const readState=()=>call('read_collection_release_state',scope);
+  const readState=async()=>{
+    if(!localDownloadIds)return call('read_collection_release_state',scope);
+    const state=await call('read_collection_release_state',{...scope,localDownloadIds});
+    const {validateLocalDownloadFingerprints}=await import('./tracked-download-reconciliation.mjs');
+    validateLocalDownloadFingerprints(state,localDownloadIds);
+    return state;
+  };
   const manifestPath=path.join(context.gamePath,'vortex.deployment.json');
   let manifestGeneration;
   const readManifest=async()=>{
@@ -175,8 +207,10 @@ export async function inspectTrackedOwnerWindow(packages, profileId, reader, {in
     readState(),readManifest(),readNativeStatus(),readAutomation(),
   ]);
   if(route)checkRouteState(context,before,nativeBefore,automation);
+  const otherGames=route && Object.keys(before.otherGames??{}).length>0;
   const planned=await groupedReviewReads(packages,(row,index)=>guarded(async()=>{
     const proof=await call('read_tracked_nexus_original',{...context,downloadId:row.downloadId,
+      ...(otherGames?{requireUnclaimed:true}:{}),
       nexusModId:row.modId,nexusFileId:row.fileId,size:row.bytes,sha256:row.sha256});
     require(proof.archiveSha256Verified === true && proof.format === row.format && sha(proof.archiveGenerationSHA256),
       'TRACKED_WINDOW_ARCHIVE_UNVERIFIED');
@@ -185,6 +219,7 @@ export async function inspectTrackedOwnerWindow(packages, profileId, reader, {in
     const oldOwners=before.raw.mods.filter(owner=>Number(owner.attributes?.modId)===row.modId);
     const ownerId=ownerIds[index];
     if(route){
+      require(!otherGames || proof.unclaimedAcrossGames===true,'TRACKED_WINDOW_OTHER_GAMES');
       checkOriginal(context,row,ownerId,proof,before.raw);
       const rec=await call('reconcile_operation',{requestId:row.requestId});
       try{
@@ -210,6 +245,10 @@ export async function inspectTrackedOwnerWindow(packages, profileId, reader, {in
       route.manifestSHA256=packages[0].manifestSHA256;
       route.decoderSHA256=route.archives[0].decoderSHA256;
     }
+    if(patched){
+      const {inspectCompiledPayload}=await import('./tracked-update-plan.mjs');
+      route.compiledFilesVerified=await inspectCompiledPayload(patched,context,{signal});
+    }
     if(route.kind==='jinguji-rar5'){
       const [row]=packages;
       const source=path.join(context.downloadPath,row.archiveFilename);
@@ -234,7 +273,8 @@ export async function inspectTrackedOwnerWindow(packages, profileId, reader, {in
   'TRACKED_WINDOW_DRIFT');
   if(route){
     verifyRoots();
-    const {inspectStageNames}=await import('./tracked-owner-persisted-readback.mjs');
+    const {inspectStageNames,inspectObservation}=await import('./tracked-owner-persisted-readback.mjs');
+    inspectObservation({context,state:before,stateSHA256:protectedStateSHA256,deploymentManifestSHA256:manifest},profileId);
     await inspectStageNames(context.stagingPath,ownerIds,0);
   }
   for (const row of planned) {
@@ -250,7 +290,7 @@ export async function inspectTrackedOwnerWindow(packages, profileId, reader, {in
     liveTransportVerified:false,approved:false};
   if(route)observation.routeReview={...route,requestIds:packages.map(row=>row.requestId),
     inputSHA256:digest(JSON.stringify(packages)),downloadReceiptsVerified:true,
-    payloadFilesVerified:route.archives?.reduce((n,r)=>n+r.filesVerified,0)??route.files?.length??0,installationApproved:false,nativeEffects:false};
+    payloadFilesVerified:route.compiledFilesVerified??route.archives?.reduce((n,r)=>n+r.filesVerified,0)??route.files?.length??0,installationApproved:false,nativeEffects:false};
   if(includeBaseline) observation.baseline={context,state:before,stateSHA256:protectedStateSHA256,
     deploymentManifestSHA256:manifest};
   signal.throwIfAborted();
@@ -265,19 +305,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     require(path.isAbsolute(input ?? '') && (full?extra.length===1 && path.isAbsolute(extra[0])
       :!extra.length && [undefined,'--include-baseline','--review-route'].includes(option)),
       'Usage: tracked-owner-preflight.mjs ABSOLUTE_PLAN PROFILE_ID [--include-baseline|--review-route|--review-payload ABSOLUTE_PAYLOAD]');
-    const stat=await fs.lstat(input);
-    require(stat.isFile() && !stat.isSymbolicLink() && stat.size<=2*1024*1024,'TRACKED_WINDOW_INPUT');
-    const document=parseStrictJSON(await fs.readFile(input),{maxBytes:2*1024*1024});
-    if(reviewRoute)require(document && isDeepStrictEqual(Object.keys(document),['packages']),
+    const {observeOrdinary}=await import('./tracked-owner-close-readiness.mjs');
+    const document=parseStrictJSON((await observeOrdinary(input,2*1024*1024)).buffer,{maxBytes:2*1024*1024});
+    if(reviewRoute)require(document && (isDeepStrictEqual(Object.keys(document),['packages'])
+      || isDeepStrictEqual(Object.keys(document).sort(),['localDownloadIds','packages'])),
       'TRACKED_WINDOW_REVIEW_INPUT');
-    const payloadBytes=full?(await (await import('./tracked-owner-close-readiness.mjs'))
-      .observeOrdinary(extra[0],16*1024*1024)).buffer:undefined;
+    const payloadBytes=full?(await observeOrdinary(extra[0],16*1024*1024)).buffer:undefined;
     const controller=new AbortController();
     const cancel=()=>controller.abort(Error('TRACKED_WINDOW_CANCELLED'));
     process.on('SIGINT',cancel);
     try {
       const result=await inspectTrackedOwnerWindow(document.packages,profileId,undefined,
-        {includeBaseline:option!==undefined,reviewRoute,payloadBytes,signal:controller.signal});
+        {includeBaseline:option!==undefined,reviewRoute,payloadBytes,localDownloadIds:document.localDownloadIds,signal:controller.signal});
       controller.signal.throwIfAborted();
       console.log(JSON.stringify(result,null,2));
     } finally { process.off('SIGINT',cancel); }

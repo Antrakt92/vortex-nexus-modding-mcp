@@ -24,7 +24,7 @@ function inventory(rows, key, valid) {
   return index;
 }
 
-function inspectObservation(value, profileId) {
+export function inspectObservation(value, profileId) {
   const context = validateContext(value?.context);
   const state = value.state, raw = state?.raw;
   need(context.gameId === gameId && context.profileId === profileId
@@ -35,7 +35,7 @@ function inspectObservation(value, profileId) {
     && Number.isSafeInteger(raw.gameDownloads) && raw.gameDownloads >= 0
     && sha(value.deploymentManifestSHA256) && sha(value.stateSHA256)
     && hashState(state) === value.stateSHA256, 'TRACKED_READBACK_OBSERVATION');
-  const mods = inventory(raw.mods,row=>row.id,row=>name(row?.id) && sha(row.ruleHash) && sha(row.recordSHA256));
+  const mods = inventory(raw.mods,row=>row.id,row=>name(row?.id) && !Object.hasOwn(row,'nativeIdMismatch') && sha(row.ruleHash) && sha(row.recordSHA256));
   const profiles = inventory(raw.profiles,row=>row.id,row=>name(row?.id) && sha(row.recordSHA256)
     && record(row.modState));
   const downloads = inventory(raw.downloads,row=>row.id,row=>name(row?.id) && sha(row.recordSHA256)
@@ -204,14 +204,36 @@ export function diagnoseTrackedOwnerProgress({plan,before,after,inventoryPageSet
  * The caller supplies the observed stock generation and disk proof outside this comparison.
  * It does not open a database, acquire files, authorize a retry or advance an interlock.
  */
-export function compareTrackedOwnerPersistedState({plan,before,after,downloadMarkers}) {
+export function compareTrackedOwnerPersistedState(input) {
+  return verifyOwnerReadback(input,false);
+}
+
+// Do not normalize the baseline or issue a successful persisted-readback receipt.
+// This secondary pass checks the selected owners and their real markers even
+// when the strict comparison stopped earlier on other download records.
+export function inspectDriftedRegistration(input) {
+  return verifyOwnerReadback(input,true);
+}
+
+function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift) {
   const {initial,persisted,rows,targetOwners,targetDownloads}=observations({plan,before,after});
   need(persisted.mods.size === initial.mods.size+rows.length && persisted.tags.size === initial.tags.size+rows.length
     && persisted.downloads.size === initial.downloads.size
     && persisted.state.raw.gameDownloads === initial.state.raw.gameDownloads,'TRACKED_READBACK_INVENTORY_CHANGED');
   unchanged(initial.mods,persisted.mods,targetOwners,'TRACKED_READBACK_OLD_MOD_CHANGED');
   unchanged(initial.tags,persisted.tags,targetOwners,'TRACKED_READBACK_OLD_TAG_CHANGED');
-  requireOtherDownloadsUnchanged(initial.downloads,persisted.downloads,targetDownloads);
+  let drift;
+  try {
+    requireOtherDownloadsUnchanged(initial.downloads,persisted.downloads,targetDownloads);
+  } catch(error) {
+    if(!inspectDrift || error.message!=='TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED')throw error;
+    drift=error.downloadDrift;
+  }
+  if(inspectDrift)need(drift?.count>0 && !drift.truncated && drift.rows.every(r=>r.opaqueOnly && r.downloadId)
+    && downloadMarkers?.source==='release-state+reconcile_operation+tracked-original+installed-markers',
+    'TRACKED_READBACK_DRIFT_SCOPE');
+  else need(same(before.state.localDownloadFingerprints,after.state.localDownloadFingerprints),
+    'TRACKED_READBACK_FINGERPRINT_CHANGED');
 
   need(downloadMarkers?.status === 'ok' && downloadMarkers.observationComplete === true
     && same(downloadMarkers.errors,[]) && downloadMarkers.gameId === gameId
@@ -242,6 +264,8 @@ export function compareTrackedOwnerPersistedState({plan,before,after,downloadMar
     if(plan.schema==='tracked-owner-patched-launch/1') installedOwner.recordSHA256=persisted.mods.get(ownerId).recordSHA256;
     installed.push(installedOwner);
   }
+  if(inspectDrift)return {status:'held',strictReadbackRefused:true,downloadDrift:drift,
+    selectedMarkersVerified:installed.length,nativeEffects:false};
   return {schema:'tracked-owner-persisted-readback/1', gameId, profileId:plan.profileId,
     beforeStateSHA256:before.stateSHA256, afterStateSHA256:after.stateSHA256,
     deploymentManifestSHA256:after.deploymentManifestSHA256, installed, profilesUnchanged:true,

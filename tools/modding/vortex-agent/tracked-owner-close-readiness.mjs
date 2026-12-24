@@ -3,19 +3,28 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { safeComponent } from './owner-context.mjs';
 import { isTrackedOwnerCandidate, isTrackedOwnerRuntime } from './tracked-owner-start.mjs';
 
 const need=(value,code)=>{if(!value)throw Error(code);};
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
-const samePath=(left,right)=>typeof left==='string' && typeof right==='string' && path.relative(left,right)==='';
-const canonical=value=>typeof value==='string' && path.isAbsolute(value) && path.resolve(value)===value;
+// Convert separators only. Resolving an input here would erase traversal and duplicate separators.
+const nativePath=value=>process.platform==='win32' && typeof value==='string'?value.replaceAll('/','\\'):value;
+function canonical(value) {
+  if(typeof value!=='string' || !path.isAbsolute(value))return false;
+  if(process.platform==='win32' && (!/^[a-zA-Z]:\\/.test(value)
+    || !value.slice(3).split('\\').every(safeComponent)))return false;
+  return path.resolve(value)===value;
+}
+const samePath=(left,right)=>canonical(nativePath(left)) && canonical(nativePath(right)) && path.relative(left,right)==='';
 const exact=(value,fields)=>value && !Array.isArray(value) && typeof value==='object'
   && Object.keys(value).sort().join(',')===fields.slice().sort().join(',');
 const operation=value=>typeof value==='string' && /^op_[a-f0-9]{32}$/.test(value);
 const generation=value=>[value.dev,value.ino,value.birthtimeNs,value.ctimeNs].join(':');
 
 export async function observeOrdinary(file,maxBytes=16384) {
+  file=nativePath(file);
   need(canonical(file) && samePath(file,await fs.realpath(file)),'TRACKED_CLOSE_UNSAFE_PATH');
   const before=await fs.lstat(file,{bigint:true});
   need(before.isFile() && !before.isSymbolicLink() && before.ino>0n && before.nlink===1n
@@ -114,6 +123,8 @@ async function proveReleased(root,stage,planned,observed) {
  * normal-close authorization are still required in the close controller.
  */
 export async function inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,reviewSHA256) {
+  launchFile=nativePath(launchFile);
+  reviewFile=nativePath(reviewFile);
   need(canonical(launchFile) && canonical(reviewFile),'TRACKED_CLOSE_INPUT');
   const root=path.dirname(launchFile);
   need(samePath(path.dirname(reviewFile),path.join(root,'restore')),'TRACKED_CLOSE_REVIEW_PATH');

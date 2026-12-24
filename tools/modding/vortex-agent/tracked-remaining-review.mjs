@@ -163,6 +163,9 @@ async function settlement(input){
   const draft={payloadText,packages,context:before.context,stateSHA256:snapshot.stateSHA,manifest:snapshot.manifest,
     generations:rows.slice(count).map(r=>r.archiveGenerationSHA256),excluded:count,quarantinedFileId:fileId,
     retryAllowed:false,approved:false,nativeEffects:false};
+  if(before.state.localDownloadFingerprints){
+    draft.localDownloadIds=before.state.localDownloadFingerprints.rows.map(row=>row.downloadId);
+  }
   return {draft,plan,intent,quarantine,heldReceipts,parentPins:heldReceipts.map(h=>h.destination.parentIdentity),
     ledgerSHA256:report.ledgerSHA256};
 }
@@ -179,7 +182,7 @@ export async function reviewRemainingBatch(read,input){
   const retained=await inspectRetainedPayload(plan,draft.excluded,quarantine,intent);
   const disk=await inspectRecoveryDisk(plan,heldReceipts.slice(0,draft.excluded),parentPins);
   const observation=await inspectTrackedOwnerWindow(draft.packages,draft.context.profileId,read,
-    {reviewRoute:true,includeBaseline:true,payloadBytes:Buffer.from(draft.payloadText)});
+    {reviewRoute:true,includeBaseline:true,payloadBytes:Buffer.from(draft.payloadText),localDownloadIds:draft.localDownloadIds});
   check(same(observation.context,draft.context) && observation.protectedStateSHA256===draft.stateSHA256
     && observation.deploymentManifestSHA256===draft.manifest
     && observation.planned.every((r,i)=>r.ownerId===draft.packages[i].archiveFilename.slice(0,-4)

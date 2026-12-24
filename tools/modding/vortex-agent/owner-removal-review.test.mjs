@@ -31,14 +31,14 @@ test('ambiguous and damaged persistent keys cannot support restoration',()=>{
   })));
 });
 
-function fixture(edit=()=>{}){
+function fixture(edit=()=>{},targetId=modId){
   const attributes={source:'nexus',downloadGame:gameId,modId:8318,fileId:139622,fileMD5:'d'.repeat(32)};
-  const owner={id:modId,state:'installed',type:'',archiveId:downloadId,installationPath:modId,attributes};
+  const owner={id:targetId,state:'installed',type:'',archiveId:downloadId,installationPath:targetId,attributes};
   const other={id:'Other',state:'installed',type:'',rules:[]};
-  const profiles={active:{id:profileId,gameId,modState:{[modId]:{enabled:false}}},
+  const profiles={active:{id:profileId,gameId,modState:{[targetId]:{enabled:false}}},
     backup:{id:'backup',gameId,modState:{Other:{enabled:true}}}};
   const files={[downloadId]:{game:[gameId],state:'finished',size:17102}};
-  const mods={[gameId]:{[modId]:owner,Other:other}};
+  const mods={[gameId]:{[targetId]:owner,Other:other}};
   const automation={deploy:false,install:false,enable:true,start:false,minimized:true};
   edit({owner,other,profiles,files,mods,automation});
   const native={persistent:{profiles,mods,downloads:{files}},settings:{automation}};
@@ -46,8 +46,8 @@ function fixture(edit=()=>{}){
   const selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId};
   const util={testModReference:(mod,ref)=>mod.id===ref.id};
   const state=release.readCollectionReleaseState(api,selectors,{gameId,profileId});
-  return {modId,before:{context,state,stateSHA256:digest(state),deploymentManifestSHA256:digest('manifest'),
-    lifecycle:lifecycle.readModLifecycle(api,selectors,util,{modIds:[modId],expectedStateSHA256:digest(state)})},
+  return {modId:targetId,before:{context,state,stateSHA256:digest(state),deploymentManifestSHA256:digest('manifest'),
+    lifecycle:lifecycle.readModLifecycle(api,selectors,util,{modIds:[targetId],expectedStateSHA256:digest(state)})},
     archive:{gameId,profileId,downloadId,nexusModId:8318,nexusFileId:139622,size:17102,format:'rar5',
       md5:'d'.repeat(32),trackedMD5Verified:true,sha256:digest('original'),archiveFilesystemId:'2:98',
       archiveSha256Verified:true,archiveGenerationSHA256:digest('generation'),archiveFilenameSHA256:digest('filename'),
@@ -65,6 +65,57 @@ test('removal review uses actual release and lifecycle projections and never gra
     assert.equal(out.downloadId,downloadId);
     assert.equal(Object.hasOwn(out,'plan'),false);
     assert.ok(out.mandatoryChecks.includes('exact_stock_remove_mod_event_only_no_archive_removal'));
+  }
+});
+
+test('the native mod ID must agree with the store key',()=>{
+  const input=fixture(({owner})=>{owner.id='Different';});
+  assert.throws(()=>previewOwnerRemoval(input),/OWNER_REMOVAL_OWNER/);
+});
+
+test('stock refresh aliases include any one character before installing',()=>{
+  for(const suffix of ['.installing','Xinstalling','xINSTALLING']){
+    const alias=fixture(({other})=>{other.installationPath=modId.toLowerCase()+suffix;});
+    assert.throws(()=>previewOwnerRemoval(alias),/STAGE_ALIAS/);
+    const pending=fixture(undefined,modId+suffix);
+    assert.throws(()=>previewOwnerRemoval(pending),/OWNER_REMOVAL_OWNER/);
+  }
+  const distinct=fixture(({other})=>{other.installationPath=modId+'XXinstalling';});
+  assert.equal(previewOwnerRemoval(distinct).status,'review_required');
+});
+
+test('keep the only disabled Nexus rollback when a sibling is enabled in any profile',()=>{
+  function variants(profile,extra){
+    return fixture(({mods,profiles,files,owner})=>{
+      const add=(id,fileId)=>{
+        const archiveId='download-'+id;
+        files[archiveId]={game:[gameId],state:'finished',size:100};
+        mods[gameId][id]={...owner,id,installationPath:id,archiveId,
+          attributes:{...owner.attributes,fileId,fileMD5:digest(id).slice(0,32)}};
+      };
+      add('Current',139623);
+      profiles[profile].modState.Current={enabled:true};
+      if(extra){
+        add('Older',139621);
+        extra(mods[gameId].Older,files,profiles,mods[gameId].Current);
+      }
+    });
+  }
+  for(const profile of ['active','backup']){
+    for(const extra of [undefined,row=>row.attributes.source='local',row=>row.attributes.modId++,
+      row=>row.attributes.fileId=139623,row=>row.archiveId='download-Current',
+      row=>row.installationPath='Current',row=>row.installationPath='CURRENT',
+      (row,files,profiles,current)=>current.installationPath='Older.installing',
+      (row,files,profiles,current)=>current.installationPath='OLDERXINSTALLING',
+      (row,files)=>files[row.archiveId].state='failed',
+      (row,files,profiles)=>profiles.backup.modState.Older={enabled:true}]){
+      assert.throws(()=>previewOwnerRemoval(variants(profile,extra)),/OWNER_REMOVAL_ONLY_ROLLBACK/);
+    }
+    const review=previewOwnerRemoval(variants(profile,()=>{}));
+    assert.equal(review.status,'review_required');
+    assert.equal(review.removalSupported,false);
+    assert.equal(review.effectsAllowed,false);
+    assert.ok(review.mandatoryChecks.includes('independently_verify_retained_nexus_rollback'));
   }
 });
 

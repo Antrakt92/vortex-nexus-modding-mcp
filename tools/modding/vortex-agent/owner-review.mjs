@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON} from './strict-json.cjs';
 import {prepareSwitchScope,previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from './owner-update-plan.mjs';
+import {reviewTrackedMetadata} from './tracked-metadata-review.mjs';
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
 import {previewOwnerConflicts,previewSwitchConflicts,prepareSwitchSelection} from './owner-conflict-review.mjs';
@@ -38,6 +39,8 @@ const modes = new Map([
   ['redeployed-check',['check','proposal','capture','restoredProof']],
   ['deployed',['before','pairs','requestPrefix','reviewed','completion','after','deployed','priorProof','currentProof','receipts']],
   ['rollback',['before','pairs','requestPrefix','reviewed','completion','after']],
+  ['batch-plan',['profileId','sources']],
+  ['metadata',['plan','before','after','downloadMarkers','archiveProofText','archiveProofSHA256','rendererLog','localInstalls']],
   ['drift',['plan','before','after','archiveProofText','archiveProofSHA256','rendererLog']],
 ]);
 const limit=48*1024*1024;
@@ -57,6 +60,11 @@ export async function reviewOwnerInput(argv,stream) {
   const fields=modes.get(mode);
   if (!input || Object.keys(input).length!==fields.length || !fields.every(k=>Object.hasOwn(input,k)))
     throw Error('OWNER_REVIEW_FIELDS');
+  if (mode==='batch-plan') {
+    const {prepareTrackedUpdate}=await import('./tracked-update-plan.mjs');
+    return prepareTrackedUpdate(input).report;
+  }
+  if (mode==='metadata') return reviewTrackedMetadata(input);
   if (mode==='record-check') return reviewRecordInput(input);
   if (mode==='record-reopen') return reviewRecordReopen(input);
   if (mode==='record-compare') return reviewRecordRoundtrip(input);
@@ -91,7 +99,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
     process.stdout.write(JSON.stringify(result)+'\n');
     if(result.status==='held')process.exitCode=2;
   } catch(error) {
-    const code=/^(?:OWNER_|TRACKED_DRIFT_|TRACKED_READBACK_|STRICT_JSON_)[A-Z_]{1,80}$/.test(error?.message)
+    const code=/^(?:OWNER_|TRACKED_(?:BATCH|WINDOW|ZIP|PATCHED|PAYLOAD|DRIFT|READBACK)_|STRICT_JSON_)[A-Z0-9_]{1,80}$/.test(error?.message)
       ? error.message : 'OWNER_REVIEW_INVALID';
     process.stdout.write(JSON.stringify({status:'held',code})+'\n');
     process.exitCode=1;

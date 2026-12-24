@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const {isProxy} = require('node:util/types');
 
 const SCHEMA = 'sorted-object-keys-arrays-ordered-Date-ISO-v1';
 const ATTRIBUTES = ['modId', 'fileId', 'fileMD5', 'version', 'source', 'downloadGame'];
@@ -11,6 +12,14 @@ const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const sha = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 const EMPTY_LIST_SHA256 = sha([]);
+const LOCAL_DOWNLOAD = Object.freeze({
+  schema:'local-download-fingerprints/1',
+  limit:32, id:/^[A-Za-z0-9_-]{1,128}$/,
+  keys:Object.freeze(['fileMD5','fileTime','game','installed','localPath','modInfo','received','size','state','urls']),
+  fields:Object.freeze(['fileMD5','fileTime','game','installed','localPath','received','size','state',
+    'modInfo.source','modInfo.meta.expires','modInfo.meta.fileMD5','modInfo.meta.fileSizeBytes',
+    'modInfo.meta.fileVersion','modInfo.meta.gameId']),
+});
 
 function requireData(ok, code = 'COLLECTION_RELEASE_STATE_UNAVAILABLE') {
   if (!ok) throw Error(code);
@@ -55,7 +64,78 @@ function projectedRules(value) {
   });
 }
 
-function readCollectionReleaseState(api, selectors, {gameId, profileId}) {
+const local = ok => requireData(ok, 'COLLECTION_RELEASE_LOCAL_DOWNLOAD_UNSUPPORTED');
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// The legacy JSON digest omits undefined and coerces non-finite numbers. The
+// optional narrower proof accepts only a bounded, lossless subset of that domain.
+function localRecord(input) {
+  let nodes = 0, chars = 0;
+  function copy(value, depth) {
+    local(++nodes <= 4096 && depth <= 16);
+    if (value === null || typeof value === 'boolean') return value;
+    if (typeof value === 'number') { local(Number.isFinite(value) && !Object.is(value,-0)); return value; }
+    if (typeof value === 'string') { local((chars += value.length) <= 65536); return value; }
+    local(typeof value === 'object' && !isProxy(value));
+    const array = Array.isArray(value), proto = Object.getPrototypeOf(value);
+    local(array ? proto === Array.prototype : proto === Object.prototype || proto === null);
+    const keys = Reflect.ownKeys(value);
+    local(keys.length <= 4096 && keys.every(key => typeof key === 'string' && key.length <= 512));
+    if (array) local(keys.length === value.length + 1);
+    const out = array ? [] : Object.create(null);
+    for (const key of array ? Array.from({length:value.length}, (_,i) => String(i)) : keys.sort()) {
+      local((chars += key.length) <= 65536);
+      const property = Object.getOwnPropertyDescriptor(value,key);
+      local(property?.enumerable && Object.hasOwn(property,'value'));
+      out[key] = copy(property.value,depth + 1);
+    }
+    return out;
+  }
+  return copy(input,0);
+}
+
+function localBinding({downloadId,recordSHA256,fieldSHA256,remainderSHA256}) {
+  return sha([LOCAL_DOWNLOAD.schema,downloadId,recordSHA256,
+    LOCAL_DOWNLOAD.fields.map(key => [key,fieldSHA256[key]]),remainderSHA256]);
+}
+
+function fingerprintLocalDownload(downloadId, item, gameId, owner) {
+  const record = localRecord(item);
+  local(object(record) && JSON.stringify(Object.keys(record)) === JSON.stringify(LOCAL_DOWNLOAD.keys));
+  const {game,installed,modInfo,urls,fileMD5,size} = record;
+  local(record.state === 'finished' && Array.isArray(game) && game.length === 1 && game[0] === gameId
+    && object(installed) && Object.keys(installed).length === 2 && installed.gameId === gameId
+    && owner?.state === 'installed' && owner.id === installed.modId && owner.installationPath === owner.id
+    && record.localPath === owner.id + '.zip' && Array.isArray(urls) && urls.length === 0
+    && Number.isSafeInteger(size) && size > 0 && record.received === size && Number.isSafeInteger(record.fileTime)
+    && typeof fileMD5 === 'string' && /^[a-f0-9]{32}$/.test(fileMD5) && fileMD5 === owner.attributes.fileMD5
+    && owner.attributes.downloadGame === gameId && owner.attributes.modId === undefined
+    && owner.attributes.fileId === undefined && [undefined,'unknown'].includes(owner.attributes.source));
+  local(object(modInfo) && Object.keys(modInfo).every(key => ['source','meta'].includes(key))
+    && [undefined,'unknown'].includes(modInfo.source));
+  const meta = modInfo.meta;
+  local(meta === undefined || (object(meta) && [undefined,''].includes(meta.sourceURI)
+    && [undefined,'unknown'].includes(meta.source) && [undefined,gameId].includes(meta.gameId)
+    && [undefined,gameId].includes(meta.domainName) && meta.details?.modId === undefined
+    && meta.details?.fileId === undefined && meta.modId === undefined && meta.fileId === undefined
+    && meta.nexus === undefined && (meta.expires === undefined || Number.isSafeInteger(meta.expires) && meta.expires > 0)));
+  const recordSHA256 = sha(record);
+  const fieldSHA256 = Object.fromEntries(LOCAL_DOWNLOAD.fields.map(key => {
+    const field = key.split('.').reduce((value,part) => value?.[part],record);
+    return [key,field === undefined ? null : sha([LOCAL_DOWNLOAD.schema,downloadId,key,field])];
+  }));
+  // Stock 2.12 queryDLInfo.ts stores the modmeta-db negative cache entry
+  // (daa8935b, src/moddb.ts:489–505). Only its numeric expiry may be
+  // separated. A changed source, new cache object or unknown key stays held.
+  if (meta && meta.fileMD5 === fileMD5 && meta.fileSizeBytes === size && meta.gameId === gameId
+      && meta.fileVersion === '' && meta.sourceURI === '' && meta.expires !== undefined
+      && Object.keys(meta).length === 6) delete meta.expires;
+  const remainderSHA256 = sha([LOCAL_DOWNLOAD.schema,downloadId,record]);
+  const row = {downloadId,recordSHA256,fieldSHA256,remainderSHA256};
+  return {...row,bindingSHA256:localBinding(row)};
+}
+
+function readCollectionReleaseState(api, selectors, {gameId, profileId, localDownloadIds}) {
   const state = api.getState();
   const native = state.persistent;
   requireData(gameId === 'cyberpunk2077' && selectors.activeGameId(state) === gameId
@@ -90,13 +170,34 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId}) {
     const ruleHash = rules.length && Object.hasOwn(record,'rules')
       && Object.getOwnPropertyDescriptor(item,'rules')?.value === rules
       ? sha(record.rules) : releaseRulesSHA256(rules);
-    return {id, state:item.state, type:item.type ?? '', archiveId:item.archiveId ?? null,
+    // The tracked reducer checks both the store key and mod.id. Keep an
+    // inconsistent key visible for preflight without returning a second ID.
+    return {id, ...(item.id!==undefined && item.id!==id ? {nativeIdMismatch:true} : {}),
+      state:item.state, type:item.type ?? '', archiveId:item.archiveId ?? null,
       installationPath:item.installationPath ?? id, enabled:activeFlags[id]?.enabled === true,
       attributes:Object.fromEntries(selected.map(key => [key, attributes[key]])),
       recordSHA256:sha(record), rules:projectedRules(rules), ruleHash,
       fileOverrides:[...fileOverrides], fileOverridesSHA256:fileOverrides.length === 0 ? EMPTY_LIST_SHA256 : sha(canonical(fileOverrides))};
   });
   const downloads = entries(native.downloads?.files);
+  let fingerprints;
+  if (localDownloadIds !== undefined) {
+    local(Array.isArray(localDownloadIds) && localDownloadIds.length > 0
+      && localDownloadIds.length <= LOCAL_DOWNLOAD.limit
+      && localDownloadIds.every(id => typeof id === 'string' && LOCAL_DOWNLOAD.id.test(id)));
+    const selected = new Set(localDownloadIds);
+    local(selected.size === localDownloadIds.length);
+    const owners = new Map();
+    for (const mod of mods) if (selected.has(mod.archiveId)) {
+      local(!owners.has(mod.archiveId));
+      owners.set(mod.archiveId,mod);
+    }
+    for (const [id,inventory] of allMods) if (id !== gameId)
+      local(entries(inventory).every(([,item]) => !selected.has(item?.archiveId)));
+    fingerprints = downloads.filter(([id]) => selected.has(id))
+      .map(([id,item]) => fingerprintLocalDownload(id,item,gameId,owners.get(id)));
+    local(fingerprints.length === selected.size);
+  }
   const result = {
     gameId, profileId, automation,
     tags:targetMods.map(([id,item]) => {
@@ -116,8 +217,9 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId}) {
       .map(([id, inventory]) => [id, sha(canonical(inventory))])),
     nativeEffects:false, diskDeploymentVerified:false,
   };
+  if (fingerprints) result.localDownloadFingerprints = {schema:LOCAL_DOWNLOAD.schema,rows:fingerprints};
   requireData(Buffer.byteLength(JSON.stringify(result)) <= MAX_CAPTURE_BYTES, 'COLLECTION_RELEASE_STATE_LIMIT');
   return result;
 }
 
-module.exports = {readCollectionReleaseState, releaseRulesSHA256};
+module.exports = {readCollectionReleaseState, releaseRulesSHA256, LOCAL_DOWNLOAD, localBinding};

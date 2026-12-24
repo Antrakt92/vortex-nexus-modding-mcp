@@ -7,7 +7,7 @@ import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {inspectBatchRecovery,inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
 import {groupedReviewReads} from './plan-contract.mjs';
-import {readTrackedOwnerProgress,prepareTrackedOriginal} from './tracked-owner-markers.mjs';
+import {readTrackedOwnerProgress,prepareTrackedOriginal,trackedSnapshotReader} from './tracked-owner-markers.mjs';
 import {reviewContext} from './owner-context.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_RECOVERY_'+code);};
@@ -50,14 +50,15 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   const baseline=path.join(path.dirname(file),'baseline.json');
   const source=await observeOrdinary(baseline,maxBytes);
   const before=bindRecoveryBaseline(plan,source.buffer,ids);
-  const {context}=before,{gameId,profileId}=context;
+  const {context}=before;
   const health=async()=>{
     const h=await read('health',{});
     check(h.inventoryPageVersion===1 && Object.keys(context).every(k=>same(h[k],context[k])),'CONTEXT');
     return h.inventoryMaxPageSize;
   };
   const maximum=await health();
-  const state=structuredClone(await read('read_collection_release_state',{gameId,profileId}));
+  const snapshot=trackedSnapshotReader(read,context,before);
+  const state=structuredClone(await snapshot());
   const manifest=path.join(plan.game,'vortex.deployment.json');
   const observed=await observeOrdinary(manifest,16*1024*1024);
   check(observed.sha256===plan.deploymentManifestSHA256,'MANIFEST');
@@ -87,7 +88,7 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   });
   const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet);
   check(disk.ledgerSHA256===initial.report.ledgerSHA256,'LEDGER_CHANGED');
-  check(hash(await read('read_collection_release_state',{gameId,profileId}))===after.stateSHA256,'STATE_CHANGED');
+  check(hash(await snapshot())===after.stateSHA256,'STATE_CHANGED');
   check(await health()===maximum,'CONTEXT');
   for(const [name,prior,limit] of [[manifest,observed,16*1024*1024],[baseline,source,maxBytes]]){
     const current=await observeOrdinary(name,limit);

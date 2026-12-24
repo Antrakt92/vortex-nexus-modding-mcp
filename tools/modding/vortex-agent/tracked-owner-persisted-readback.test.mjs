@@ -5,7 +5,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { readTrackedOwnerMarkers } from './tracked-owner-markers.mjs';
+import {reviewTrackedMetadata} from './tracked-metadata-review.mjs';
+import {VERIFICATION} from './receipts.cjs';
+import { readTrackedOwnerMarkers, trackedSnapshotReader } from './tracked-owner-markers.mjs';
 import release from './collection-release-state.cjs';
 import { compareTrackedOwnerPersistedState, verifyTrackedOwnerPersistedStaging } from './tracked-owner-persisted-readback.mjs';
 
@@ -23,7 +25,7 @@ const plan = {schema:'tracked-owner-launch/1',gameId,profileId,rows,deploymentMa
   game:context.gamePath,stage:context.stagingPath,downloads:context.downloadPath};
 const profiles = [profileId,'dev','rollback'];
 
-function fixture(count=6) {
+function fixture(count=6,local=false) {
   const mod = {id:'Old Mod',state:'installed',type:'',installationPath:'Old Mod',
     attributes:{modId:100,fileId:150,fileMD5:'a'.repeat(32),version:'1.0.0',source:'nexus',downloadGame:gameId}};
   const collection = {id:'Collection',type:'collection',state:'installed',
@@ -37,11 +39,19 @@ function fixture(count=6) {
       [selection.downloadId,{state:'finished',game:[gameId],size:selection.size,localPath:selection.fileName}]))}}}};
   const selectors = {activeGameId:()=>gameId,activeProfileId:()=>profileId};
   function observation(current) {
-    const state = release.readCollectionReleaseState({getState:()=>current},selectors,scope);
+    const state = release.readCollectionReleaseState({getState:()=>current},selectors,local?{...scope,localDownloadIds:["dev-id"]}:scope);
     return {context:structuredClone(context),state,stateSHA256:digest(state),deploymentManifestSHA256};
   }
   for(let i=6;i<count;i++) native.persistent.downloads.files['extra-'+i]={state:'finished',game:[gameId],size:i};
+  if(local){
+    native.persistent.mods[gameId].Dev={id:'Dev',archiveId:'dev-id',state:'installed',installationPath:'Dev',
+      attributes:{fileMD5:'e'.repeat(32),downloadGame:gameId}};
+    native.persistent.downloads.files['dev-id']={state:'finished',game:[gameId],installed:{gameId,modId:'Dev'},
+      urls:[],localPath:'Dev.zip',fileMD5:'e'.repeat(32),fileTime:1,size:17,received:17,
+      modInfo:{source:'unknown',meta:{fileMD5:'e'.repeat(32),fileSizeBytes:17,gameId,fileVersion:'',sourceURI:'',expires:1}}};
+  }
   const before = observation(native);
+  if(local)native.persistent.downloads.files['dev-id'].modInfo.meta.expires=2;
   const files = rows.map(({selection:s})=>{
     native.persistent.mods[gameId][s.ownerId] = {id:s.ownerId,state:'installed',archiveId:s.downloadId,type:'',
       installationPath:s.ownerId,attributes:{modId:s.nexusModId,fileId:s.nexusFileId,fileMD5:s.md5,
@@ -91,6 +101,7 @@ for (const [label,code,change] of [
   ['unrelated download','OTHER_DOWNLOAD_CHANGED',s=>{s.persistent.downloads.files.unrelated.size+=1;}],
   ['newly enabled owner','PROFILES_CHANGED',s=>{s.persistent.profiles.live.modState[rows[0].selection.ownerId]={enabled:true};}],
   ['missing owner','INVENTORY_CHANGED',s=>{delete s.persistent.mods[gameId][rows[0].selection.ownerId];}],
+  ['store key differs from mod ID','PROJECTION',s=>{s.persistent.mods[gameId][rows[0].selection.ownerId].id='stale';}],
   ['wrong Nexus identity','DISABLED_OWNER_MISMATCH',s=>{s.persistent.mods[gameId][rows[0].selection.ownerId].attributes.fileId+=42;}],
   ['unexpected selected download key','ARCHIVE_MARKER_MISMATCH',s=>{s.persistent.downloads.files[rows[0].selection.downloadId].other=true;}],
 ]) test('refuses '+label+' drift', () => {
@@ -987,4 +998,80 @@ test('review groups preserve the entire queue even if the caller truncates it',a
     ids.length=3;
     return id;
   }),original);
+});
+
+function metadataFixture(){
+  const {input,observation,native}=fixture(637,true);
+  const {before,after,downloadMarkers}=input;
+  input.plan.filesystemIds=structuredClone(context.filesystemIds);
+  Object.assign(downloadMarkers,{inventoryCount:after.state.raw.downloads.length,inventorySHA256:after.stateSHA256,
+    source:'release-state+reconcile_operation+tracked-original+installed-markers'});
+  const pin=x=>x.state.raw.downloads.find(row=>row.id==='dev-id').recordSHA256;
+  const item={id:'dev-id',owner:'Dev',md5:'e'.repeat(32),sha256:digest('dev-zip'),files:3,
+    differences:[],before:pin(before),after:pin(after)};
+  const archiveProofText=JSON.stringify([item]);
+  const common={gameId,profileId,protocol:'vortex-agent/1',receiptVersion:2,requestId:'dev-install',
+    operation:'install_local_archive',at:'2026-01-01T10:00:00.000Z'};
+  const localInstall={modId:'Dev',downloadId:item.id,installed:true,enabled:false,replayAllowed:false};
+  const receipt={attempt:{...common,parameters:{...context,requestId:common.requestId,
+      archivePath:path.resolve('Dev.zip'),sha256:item.sha256,size:17}},
+    completion:{...common,modId:'Dev',downloadId:item.id,operationCompleted:true,installedRecordVerified:true,
+      enabled:false,diskDeploymentVerified:false,verificationRequired:VERIFICATION,archiveSha256Verified:true,
+      payloadFilesVerified:item.files},localInstall,terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
+    incompleteCompletionObserved:false,receiptIssues:[],failure:null,interlock:null,
+    download:[{id:item.id,state:'finished',terminalObserved:true}]};
+  return {native,observation,input:{...input,archiveProofText,
+    archiveProofSHA256:createHash('sha256').update(archiveProofText).digest('hex'),
+    rendererLog:common.at+' [INFO] [RENDERER] lookup mod meta info '+JSON.stringify({dlId:item.id,md5:item.md5}),
+    localInstalls:[receipt]}};
+}
+
+test('reconcile only an isolated expiry change with full local receipts and all fresh target markers',async()=>{
+  const {input}=metadataFixture();
+  const original=structuredClone(input);
+  assert.throws(()=>compareTrackedOwnerPersistedState(input),/OTHER_DOWNLOAD_CHANGED/);
+  const report=reviewTrackedMetadata(input);
+  assert.equal(report.selectedMarkersVerified,5);
+  assert.equal(report.localInstallsVerified,1);
+  assert.deepEqual(report.rows[0].changedFields,['modInfo.meta.expires']);
+  assert.equal(report.strictReadbackRefused,true);
+  assert.equal(report.settlementAuthorized,false);
+  assert.equal(report.retryAuthorized,false);
+  assert.deepEqual(input,original);
+  const observe=trackedSnapshotReader(async(name,args)=>{
+    assert.equal(name,'read_collection_release_state');
+    assert.deepEqual(args,{...scope,localDownloadIds:['dev-id']});
+    return input.after.state;
+  },context,input.before);
+  assert.deepEqual(await observe(),input.after.state);
+  const {reviewOwnerInput}=await import('./owner-review.mjs');
+  const bytes=Buffer.from(JSON.stringify(input));
+  assert.deepEqual(await reviewOwnerInput(['metadata',createHash('sha256').update(bytes).digest('hex')],[bytes]),report);
+});
+
+test('metadata review never masks partial registration, unrelated or ambiguous changes',()=>{
+  for(const [edit,expected] of [
+    [x=>x.plan.filesystemIds.gamePath='1:999',/DRIFT_ROOTS/],
+    [x=>x.rendererLog=x.rendererLog.replace('2026','2005'),/DRIFT_LOOKUP/],
+    [x=>x.downloadMarkers.files.pop(),/DOWNLOAD_OBSERVATION/],
+    [x=>x.downloadMarkers.inventorySHA256=digest('other'),/MARKER_SNAPSHOT/],
+    [x=>x.downloadMarkers.files[0].duplicateCandidates=true,/MARKER_MISMATCH/],
+    [x=>x.localInstalls[0].completion.payloadFilesVerified++,/DRIFT_BINDING/],
+    [x=>x.localInstalls[0].attempt.parameters.size++,/DRIFT_BINDING/],
+    [x=>x.localInstalls[0].attempt.parameters.sha256=digest('other'),/DRIFT_BINDING/],
+    [x=>x.localInstalls[0].interlock={},/DRIFT_RECEIPT/],
+    [x=>x.localInstalls[0].localInstall.replayAllowed=true,/DRIFT_BINDING/],
+    [x=>x.localInstalls[0].attempt.parameters.gamePath=path.resolve('other'),/DRIFT_BINDING/],
+    [x=>x.after.state.raw.mods.find(r=>r.id==='Fixture Mod 0').enabled=true,/OWNER_MISMATCH/],
+    [x=>x.after.state.raw.profiles[0].recordSHA256=digest('other'),/PROFILES_CHANGED/],
+    [x=>{delete x.after.state.localDownloadFingerprints;delete x.before.state.localDownloadFingerprints;},/LOCAL_UNEXPLAINED/],
+  ]){
+    const {input}=metadataFixture();
+    edit(input);
+    input.before.stateSHA256=digest(input.before.state);
+    if(input.downloadMarkers.inventorySHA256===input.after.stateSHA256)
+      input.downloadMarkers.inventorySHA256=digest(input.after.state);
+    input.after.stateSHA256=digest(input.after.state);
+    assert.throws(()=>reviewTrackedMetadata(input),expected);
+  }
 });

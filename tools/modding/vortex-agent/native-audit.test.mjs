@@ -13,7 +13,7 @@ const source = await fs.readFile(new URL('./guard.cjs', import.meta.url), 'utf8'
 const root = path.join(paths.build, 'tests');
 await fs.mkdir(root, { recursive: true });
 
-async function fixture({ fresh = false, onProofEnd, onReceiptSync } = {}) {
+async function fixture({ fresh = false, onProofEnd, onReceiptSync, coarseClock = false } = {}) {
   const dir = await fs.mkdtemp(path.join(root, 'native-audit-'));
   const bytes = Buffer.from('verified archive');
   await fs.writeFile(path.join(dir, 'good.zip'), bytes);
@@ -33,12 +33,20 @@ async function fixture({ fresh = false, onProofEnd, onReceiptSync } = {}) {
     stream.once('end', () => { model.proofEvents++; onProofEnd?.(model); });
     return stream;
   }
-  const mockedDisk = { ...disk, createReadStream: (...args) => monitor(disk.createReadStream(...args)) };
+  const fixed = disk.lstatSync(path.join(dir,'good.zip'),{bigint:true});
+  const sample = (file,stat) => {
+    if(coarseClock && path.basename(file)==='good.zip') {
+      stat.mtimeNs=fixed.mtimeNs;
+      stat.ctimeNs=fixed.ctimeNs;
+    }
+    return stat;
+  };
+  const mockedDisk = { ...disk, lstatSync: (file,...args)=>sample(file,disk.lstatSync(file,...args)), createReadStream: (...args) => monitor(disk.createReadStream(...args)) };
   const mockedFs = { ...fs, open: async (file, mode) => {
     const handle = await fs.open(file, mode);
     if (path.basename(file) === 'good.zip' && mode === 'r') {
       model.opened++;
-      return { stat: (...args) => handle.stat(...args),
+      return { stat: async (...args) => sample(file,await handle.stat(...args)),
         createReadStream: (...args) => monitor(handle.createReadStream(...args)),
         close: async () => { model.closed++; await handle.close(); } };
     }
@@ -81,7 +89,7 @@ for (const fresh of [false, true]) {
         if (change === 'removed') delete model.state.persistent.downloads.files.d;
         if (change === 'game') model.download.game = ['skyrimse'];
         if (change === 'nexus') model.download.modInfo.nexus.ids.fileId = 99;
-        if (change === 'file') disk.writeFileSync(path.join(model.dir, 'good.zip'), 'changed archive!');
+        if (change === 'file') disk.appendFileSync(path.join(model.dir, 'good.zip'), '!');
         if (change === 'file_identity') {
           disk.renameSync(path.join(model.dir, 'good.zip'), path.join(model.dir, 'previous.zip'));
           disk.copyFileSync(path.join(model.dir, 'previous.zip'), path.join(model.dir, 'good.zip'));
@@ -122,5 +130,35 @@ test('wrong SHA or size closes the opened proof handle and cannot publish succes
     await assert.rejects(f.ops.download_nexus(f.args), /PACKAGE_PIN_MISMATCH/);
     assert.equal(f.opened, 1); assert.equal(f.closed, 1);
     await assert.rejects(fs.access(path.join(f.dir, 'receipts', f.args.requestId + '.completion.json')));
+  }
+});
+
+test('same-length write during fsync is detected even with unchanged Windows file timestamps',async()=>{
+  for(const fresh of [false,true]) {
+    const f=await fixture({fresh,coarseClock:true,onReceiptSync:({dir})=>{
+      disk.writeFileSync(path.join(dir,'good.zip'),'changed archive!');
+    }});
+    await assert.rejects(f.ops.download_nexus(f.args),/DOWNLOAD_ARCHIVE_CHANGED/);
+    assert.equal(f.calls,Number(fresh));
+    assert.equal(f.opened,1);
+    assert.equal(f.closed,1);
+    assert.equal(f.receiptEvents,1);
+    await assert.rejects(fs.access(path.join(f.dir,'receipts',f.args.requestId+'.completion.json')));
+    if(fresh)await fs.access(path.join(f.dir,'receipts','unresolved.json'));
+  }
+});
+
+test('same-clock replacement just after first digest fails the retained proof', async () => {
+  for (const fresh of [false,true]) {
+    const f=await fixture({fresh,coarseClock:true,onProofEnd:({dir,proofEvents})=>{
+      if (proofEvents===1) disk.writeFileSync(path.join(dir,'good.zip'),'changed archive!');
+    }});
+    await assert.rejects(f.ops.download_nexus(f.args),/DOWNLOAD_ARCHIVE_CHANGED/);
+    assert.equal(f.proofEvents,2);
+    assert.equal(f.opened,1);
+    assert.equal(f.closed,1);
+    assert.equal(f.calls,Number(fresh));
+    await assert.rejects(fs.access(path.join(f.dir,'receipts',f.args.requestId+'.completion.json')));
+    if(fresh)await fs.access(path.join(f.dir,'receipts','unresolved.json'));
   }
 });

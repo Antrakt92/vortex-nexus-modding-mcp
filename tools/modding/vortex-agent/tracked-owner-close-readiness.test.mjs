@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { inspectTrackedOwnerCloseReadiness } from './tracked-owner-close-readiness.mjs';
+import { inspectTrackedOwnerCloseReadiness, observeOrdinary } from './tracked-owner-close-readiness.mjs';
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 async function write(file,value) {
@@ -88,6 +88,52 @@ async function fixture(t, runtime={}, stock={}) {
   const reviewSHA256=await write(review,reviewValue);
   return {root,receipts,ordinaryLock,dialogLock,operationId,review,reviewValue,launch,reviewSHA256};
 }
+
+const windows={skip:process.platform!=='win32'};
+const forward=file=>file.replaceAll('\\','/');
+
+test('Windows slash spelling preserves bytes, physical identity and the pinned close review',windows,async t=>{
+  const f=await fixture(t,runtime212,stock212);
+  const expected=await observeOrdinary(f.launch);
+  assert.deepEqual(await observeOrdinary(forward(f.launch)),expected);
+  assert.deepEqual(await observeOrdinary(f.launch.replace('\\','/')),expected);
+  const inspect=(launch,review)=>inspectTrackedOwnerCloseReadiness(launch,review,f.reviewSHA256);
+  assert.deepEqual(await inspect(forward(f.launch),forward(f.review)),await inspect(f.launch,f.review));
+});
+
+test('Windows aliases, traversal and device paths fail before filesystem access',windows,async t=>{
+  const unexpected=()=>{throw Error('unexpected path lookup');};
+  t.mock.method(fs,'realpath',unexpected);
+  for(const name of [
+    'file.json','C:file.json','/file.json','//server/share/file','\\\\server\\share\\file',
+    '//?/C:/file','//./C:/file','\\\\?\\C:\\file','\\\\.\\pipe\\file',
+    'C:/task/../file','C:/task\\..//file','C:/./file','C://file','C:/task//file','C:/task/file/',
+    'C:/task./file','C:/task /file','C:/task/file:stream','C:/NUL.json','C:/COM1/file','C:/TASK~1/file',
+  ]) await assert.rejects(observeOrdinary(name),/TRACKED_CLOSE_UNSAFE_PATH/,name);
+});
+
+test('Windows slash spelling still rejects junctions, hardlinks and same-byte substitution',windows,async t=>{
+  const f=await fixture(t);
+  const alias=path.join(path.dirname(f.root),'alias');
+  await fs.symlink(f.root,alias,'junction');
+  await assert.rejects(observeOrdinary(forward(path.join(alias,'launch.json'))),/TRACKED_CLOSE_UNSAFE_PATH/);
+  await fs.link(f.launch,f.launch+'.link');
+  await assert.rejects(observeOrdinary(forward(f.launch)),/TRACKED_CLOSE_UNSAFE_FILE/);
+  const open=fs.open;
+  t.mock.method(fs,'open',async (file,flags)=>{
+    await fs.rename(file,file+'.prior');
+    await fs.copyFile(file+'.prior',file);
+    return open(file,flags);
+  });
+  await assert.rejects(observeOrdinary(forward(f.review)),/TRACKED_CLOSE_CHANGED/);
+});
+
+test('a pinned ledger comparison rejects dot segments even when they resolve to the right folder',async t=>{
+  const f=await fixture(t);
+  const trackedOwnerLedger=f.root+path.sep+'restore'+path.sep+'..';
+  const pin=await write(f.review,{...f.reviewValue,trackedOwnerLedger});
+  await assert.rejects(inspectTrackedOwnerCloseReadiness(f.launch,f.review,pin),/TRACKED_CLOSE_REVIEW_SCOPE/);
+});
 
 test('proves both exact retained locks and actual release chain without consuming them',async t=>{
   const f=await fixture(t);

@@ -683,6 +683,18 @@ test('reconciliation keeps local install evidence and all valid observations whe
   assert.deepEqual(result.receiptIssues, ['DOWNLOAD_IDENTITY_UNVERIFIABLE']);
 });
 
+function afterPendingSync(t, change) {
+  const open = fsPromises.open;
+  t.mock.method(fsPromises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (String(file).includes('.completion.json.pending-')) {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => { await sync(); change(file); };
+    }
+    return handle;
+  });
+}
+
 for (const [label, change, error] of [
   ['installed record ID', state => { state.persistent.mods[G][ID].id = 'different-mod'; },
     /LOCAL_ARCHIVE_INSTALLED_RECORD_UNVERIFIED/],
@@ -703,27 +715,102 @@ for (const [label, change, error] of [
   ['staged bytes', (_, stagingPath) => {
     fs.writeFileSync(path.join(stagingPath, ID, payloadPath), Buffer.alloc(payload.length, 65));
   }, /LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED/],
+  ['missing staged member', (_, stagingPath) => {
+    fs.unlinkSync(path.join(stagingPath, ID, payloadPath));
+  }, /LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED/],
   ['staged inventory', (_, stagingPath) => {
     fs.writeFileSync(path.join(stagingPath, ID, path.dirname(payloadPath), 'unexpected.txt'), 'fixture extra');
   }, /LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED/],
 ]) {
   test(`completion receipt rejects changed ${label} after syncing its pending record`, async t => {
     const f = guardedFixture(t);
-    const open = fsPromises.open;
-    t.mock.method(fsPromises, 'open', async (file, ...args) => {
-      const handle = await open(file, ...args);
-      if (String(file).includes('.completion.json.pending-')) {
-        const sync = handle.sync.bind(handle);
-        handle.sync = async () => { await sync(); change(f.state, f.args.stagingPath, f.args); };
-      }
-      return handle;
-    });
+    afterPendingSync(t, () => change(f.state, f.args.stagingPath, f.args));
     await assert.rejects(f.operations.install_local_archive(f.args), error);
     assert.deepEqual(f.calls.map(call => call.name), ['import-downloads', 'start-install-download']);
     assert.equal(fs.existsSync(path.join(f.dir, 'unresolved.json')), true);
     assert.equal(fs.existsSync(path.join(f.dir, f.args.requestId + '.completion.json')), false);
   });
 }
+
+function freezeGenerationClock(t,file) {
+  const before = fs.lstatSync(file, {bigint:true});
+  for (const method of ['lstatSync','fstatSync']) {
+    const stat = fs[method];
+    t.mock.method(fs, method, (...args) => {
+      const current = stat(...args);
+      if (current?.dev === before.dev && current.ino === before.ino) {
+        current.mtimeNs = before.mtimeNs;
+        current.ctimeNs = before.ctimeNs;
+        if (before.isDirectory()) current.size = before.size;
+      }
+      return current;
+    });
+  }
+  return before;
+}
+
+// On Windows a write within one tick can preserve the entire observed stamp.
+// Simulate that deterministically while mutating real bytes and directory entries.
+for (const [label, target, error] of [
+  ['source ZIP', args => args.archivePath, /LOCAL_ARCHIVE_CHANGED/],
+  ['imported ZIP', args => path.join(args.downloadPath, ID + '.zip'), /LOCAL_ARCHIVE_CHANGED/],
+  ['staged member', args => path.join(args.stagingPath, ID, payloadPath), /LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED/],
+  ['staged directory', args => path.join(args.stagingPath, ID, path.dirname(payloadPath)), /LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED/],
+]) {
+  test(`receipt refuses same-tick changes to ${label} after pending sync`, async t => {
+    const f = guardedFixture(t);
+    let changed = false;
+    afterPendingSync(t, () => {
+      const file = target(f.args), before = freezeGenerationClock(t,file);
+      if (before.isDirectory()) fs.writeFileSync(path.join(file, 'extra.txt'), 'unexpected');
+      else fs.writeFileSync(file, Buffer.alloc(Number(before.size), 65));
+      changed = true;
+    });
+    await assert.rejects(f.operations.install_local_archive(f.args), error);
+    assert.equal(changed, true);
+    const rec = await f.operations.reconcile_operation({requestId:f.args.requestId});
+    assert.equal(rec.terminalOperationVerified, false);
+    assert.equal(rec.completion, null);
+    assert.equal(rec.interlock?.requestId, f.args.requestId);
+    assert.equal(rec.failure?.effectsMayHaveOccurred, true);
+    assert.deepEqual(f.calls.map(call=>call.name), ['import-downloads','start-install-download']);
+  });
+}
+
+test('after pending sync the final digest reads at most the pinned size of a growing ZIP', async t => {
+  const f = guardedFixture(t);
+  let grew = false, consumed = 0;
+  afterPendingSync(t, () => {
+    const {openSync, fstatSync, readSync, closeSync} = fs;
+    let target;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = openSync(file, ...args);
+      if (file === f.args.archivePath && args[0] === 'r') target = fd;
+      return fd;
+    });
+    t.mock.method(fs, 'fstatSync', (fd, ...args) => {
+      const stat = fstatSync(fd, ...args);
+      if (fd === target && !grew) {
+        grew = true;
+        fs.appendFileSync(f.args.archivePath, Buffer.alloc(8192));
+      }
+      return stat;
+    });
+    t.mock.method(fs, 'readSync', (fd, ...args) => {
+      const count = readSync(fd, ...args);
+      if (fd === target) consumed += count;
+      return count;
+    });
+    t.mock.method(fs, 'closeSync', fd => {
+      if (fd === target) target = undefined;
+      closeSync(fd);
+    });
+  });
+  await assert.rejects(f.operations.install_local_archive(f.args), /LOCAL_ARCHIVE_CHANGED/);
+  assert.equal(grew, true);
+  assert.equal(consumed, f.args.size);
+  assert.equal(fs.existsSync(path.join(f.dir, f.args.requestId + '.completion.json')), false);
+});
 
 test('local install reconciliation keeps historical completion separate from current enablement', async t => {
   const {args, operations, state} = guardedFixture(t);
@@ -1221,3 +1308,53 @@ test('cancellation during final cleanup suppresses even a completed RAR5 proof',
       {format:'rar5',bytes:row.selection.size,sha256:row.archiveSHA256},row.files,controller.signal),
       /cancel during cleanup/);
   });
+
+test('a same-size edit to pending completion cannot change the published install result', async t => {
+  const f = guardedFixture(t);
+  afterPendingSync(t, file => {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.match(text, /"enabled":false/);
+    freezeGenerationClock(t,file);
+    fs.writeFileSync(file,text.replace('"enabled":false','"enabled":true '));
+  });
+  await assert.rejects(f.operations.install_local_archive(f.args), /PENDING_RECEIPT_CHANGED/);
+  assert.equal(fs.existsSync(path.join(f.dir, f.args.requestId + '.completion.json')),false);
+  assert.equal(fs.existsSync(path.join(f.dir,'unresolved.json')),true);
+});
+
+for (const step of [1,2,3]) test('same-tick ZIP change blocks native boundary '+step, async t => {
+  const f=fixture(t,{onHostAdmission: n=>{
+    if (n!==step) return;
+    const file=step===1 ? f.args.archivePath : path.join(f.args.downloadPath,ID+'.zip');
+    freezeGenerationClock(t,file);
+    fs.writeFileSync(file, Buffer.alloc(f.args.size,65));
+  }});
+  await assert.rejects(installLocalArchive(f.api,f.args,f.services),step===3
+    ? /LOCAL_ARCHIVE_NATIVE_FAILED_RECONCILE/ : /LOCAL_ARCHIVE_CHANGED/);
+  if (step===3) assert.match(f.nativeFailure().message,/LOCAL_ARCHIVE_CHANGED/);
+  assert.equal(f.calls.length,step-1);
+  assert.equal(fs.existsSync(path.join(f.args.stagingPath,ID)),false);
+});
+
+test('both retained ZIP handles and listeners are released if the first close throws', async t => {
+  const f=guardedFixture(t);
+  const {openSync,closeSync}=fs, handles=new Map();
+  let first, closed=false;
+  t.mock.method(fs,'openSync',(file, ...args)=>{
+    const fd=openSync(file,...args);
+    if (file===f.args.archivePath && args[0]==='r' && first===undefined) first=fd;
+    if (typeof file==='string' && file.endsWith(ID+'.zip')) handles.set(fd,file);
+    return fd;
+  });
+  t.mock.method(fs,'closeSync',fd=>{
+    closeSync(fd);
+    if (handles.delete(fd) && fd===first && !closed) {closed=true;throw Error('ZIP_CLOSE_FAILED');}
+  });
+  try {
+    await assert.rejects(f.operations.install_local_archive(f.args), /ZIP_CLOSE_FAILED/);
+    assert.ok(closed);
+    assert.equal(handles.size,0);
+    assert.deepEqual(f.guards.eventNames(),[]);
+    assert.ok(fs.existsSync(path.join(f.dir,'unresolved.json')));
+  } finally {for(const fd of handles.keys()) closeSync(fd);}
+});

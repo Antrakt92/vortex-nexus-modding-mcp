@@ -20,7 +20,7 @@ const { createPrivateCollectionStart, preparePrivateCollectionActivation, privat
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
-const {readCollectionReleaseState} = require('./collection-release-state.cjs');
+const {LOCAL_DOWNLOAD,readCollectionReleaseState} = require('./collection-release-state.cjs');
 const {readNativeInstallSpecs} = require('./native-install-specs.cjs');
 const {reviewedAfterRule} = require('./reviewed-after.cjs');
 const {rebindPrivateCollectionOrdering} = require('./private-order-rebind.cjs');
@@ -314,8 +314,8 @@ function register(server, api, options = {}) {
     'Read the exact finished single-game Nexus download, check registered consumers and hash its archive. Returns the exact archive path, identity pins and the maximum requestId length that fits the Windows retained path. Results describe this observation only.');
   const retirementPath=z.string().min(1).max(MAX_RETIREMENT_PATH_LENGTH);
   add('read_tracked_nexus_original',{...contextPins,...retirementTarget,...pins,
-    size:pins.size.max(16 * 1024 ** 3)},operations.read_tracked_nexus_original,false,
-    'Verify the exact finished Cyberpunk Nexus download against caller-supplied size and SHA-256. Checks ZIP, 7z or RAR header and tracked identity without extraction, payload proof or installation permission.');
+    size:pins.size.max(16 * 1024 ** 3),requireUnclaimed:z.literal(true).optional()},operations.read_tracked_nexus_original,false,
+    'Verify the exact finished Cyberpunk Nexus download against caller-supplied size and SHA-256. Checks ZIP, 7z or RAR header and tracked identity without extraction, payload proof or installation permission. Set requireUnclaimed to reject an archive ID or MD5 already used by any game.');
   add('read_tracked_nexus_install_readiness', { ...contextPins, ...retirementTarget, ...pins,
     size: pins.size.max(64 * 1024 ** 2) }, operations.read_tracked_nexus_install_readiness, false,
     'Check one pinned tracked Cyberpunk ZIP or exact Jinguji RAR5 (8318/139622), stock host and previous providers across profiles. For RAR5 require the maintained bridge and two verified members. No installation or replacement permission.');
@@ -344,9 +344,10 @@ function register(server, api, options = {}) {
     'List conflict rules recorded on enabled mods. Target enabled status uses an explicit ID or ID hint. Use list_unsolved_conflicts for the recorded unresolved file pairs in the active profile.');
   add('list_unsolved_conflicts', {}, () => unresolvedConflicts(api, selectors, util));
   add('read_collection_health', {}, () => collectionHealth(api, selectors));
-  add('read_collection_release_state', {gameId:z.literal('cyberpunk2077'), profileId:id},
+  add('read_collection_release_state', {gameId:z.literal('cyberpunk2077'), profileId:id,
+    localDownloadIds:z.array(z.string().regex(LOCAL_DOWNLOAD.id)).min(1).max(LOCAL_DOWNLOAD.limit).optional()},
     args => readCollectionReleaseState(api, selectors, args), false,
-    'Read the active Cyberpunk profile, enabled flags, record digests and allowlisted stored ordering metadata in a single Vortex state read. No game files, conflict rescan or native effects. Pair with independent disk evidence.');
+    'Read the active Cyberpunk profile, flags, record digests and stored ordering metadata in one state read. Optionally add field and remainder fingerprints for 1–32 unique installed own-local ZIP download IDs. No raw metadata, game files, conflict rescan or native effects. Pair with independent disk evidence.');
   add('read_private_collection_install_specs', {gameId:z.literal('cyberpunk2077'),profileId:id,
     modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),downloadId:z.string().min(1).max(512),trackedReviewSHA256:pins.sha256},
   async args => {

@@ -160,7 +160,7 @@ async function digest(handle, size, original) {
   return hash.digest('hex');
 }
 function fileStamp(stat) { return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`; }
-async function archive(api, args, id, selectors = {}, catalog, privateRoot = false, original) {
+async function archive(api, args, id, selectors = {}, catalog, privateRoot = false, original, retain) {
   const projection = () => {
     const state = api.getState(), record = state.persistent?.downloads?.files?.[id];
     if (privateRoot) return privateRootDownloadProjection(state, args);
@@ -220,6 +220,7 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
     verifyRecord();
   }
   const handle = await fs.open(real, 'r');
+  let retained = false;
   try {
     const before = await handle.stat({ bigint: true });
     if (beforeAdmission) insist(fileStamp(before) === beforeAdmission, 'DOWNLOAD_ARCHIVE_CHANGED');
@@ -262,37 +263,84 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
     verify();
     insist(sha256 === args.sha256, 'PACKAGE_PIN_MISMATCH');
     if (original) original.archivePath = file;
+    if (retain) {
+      // A same-size edit within one filesystem clock tick can preserve the
+      // complete stat tuple. Recheck bytes on this same handle after fsync.
+      retain(() => handle.close(), async () => {
+        verify();
+        insist(await digest(handle, args.size) === sha256, 'DOWNLOAD_ARCHIVE_CHANGED');
+        insist(fileStamp(await handle.stat({bigint:true})) === stamp, 'DOWNLOAD_ARCHIVE_CHANGED');
+        verify();
+      });
+      retained = true;
+    }
     return verify;
-  } finally { await handle.close(); }
+  } finally { if (!retained) await handle.close(); }
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function durable(file, value) {
+async function durable(file, value, retainProof = false) {
   const handle = await fs.open(file, 'wx');
-  try { await handle.writeFile(JSON.stringify(value)); await handle.sync(); }
-  finally { await handle.close(); }
+  try {
+    const text = JSON.stringify(value);
+    await handle.writeFile(text);
+    await handle.sync();
+    if (retainProof) return {stat: await handle.stat({bigint:true}), expected: Buffer.from(text)};
+  } finally { await handle.close(); }
 }
+
+function verifyPendingReceipt(file, {stat: written, expected}) {
+  const current = disk.lstatSync(file, {bigint:true});
+  const valid = stat => stat.isFile() && stat.nlink === 1n && stat.ino === written.ino
+    && stat.dev === written.dev && stat.size === BigInt(expected.length) && fileStamp(stat) === fileStamp(current);
+  insist(valid(current), 'PENDING_RECEIPT_CHANGED');
+  const fd = disk.openSync(file, 'r');
+  try {
+    insist(valid(disk.fstatSync(fd,{bigint:true})), 'PENDING_RECEIPT_CHANGED');
+    const actual = Buffer.allocUnsafe(expected.length);
+    for (let offset=0; offset<actual.length;) {
+      const read = disk.readSync(fd,actual,offset,actual.length-offset,offset);
+      insist(read>0,'PENDING_RECEIPT_CHANGED');
+      offset += read;
+    }
+    insist(actual.equals(expected) && valid(disk.fstatSync(fd,{bigint:true}))
+      && valid(disk.lstatSync(file,{bigint:true})), 'PENDING_RECEIPT_CHANGED');
+  } finally { disk.closeSync(fd); }
+}
+
 async function commitCompletion(file, value, verify, published = () => {}, settle) {
   // A final name is never visible before the bytes are fsynced. Linking provides
   // atomic no-overwrite publication (rename() could overwrite an old request).
   const pending = file + '.pending-' + crypto.randomUUID();
-  await durable(pending, value);
-  let pendingStamp;
-  if (settle) {
-    pendingStamp = fileStamp(disk.lstatSync(pending, { bigint: true }));
-    await settle();
-    const stat = disk.lstatSync(pending, { bigint: true });
-    const expected = Buffer.from(JSON.stringify(value));
-    insist(stat.isFile() && stat.nlink === 1n && fileStamp(stat) === pendingStamp
-      && stat.size === BigInt(expected.length) && disk.readFileSync(pending).equals(expected), 'PENDING_RECEIPT_CHANGED');
-  }
+  const proof = await durable(pending, value, true);
+  const stamp = fileStamp(disk.lstatSync(pending, {bigint:true}));
+  if (settle) await settle();
   // Revalidate after fsync and publish in the same renderer turn, without a
   // Redux change running in between. This does not lock files against other processes.
   if (verify) verify();
-  if (settle) insist(fileStamp(disk.lstatSync(pending, { bigint: true })) === pendingStamp, 'PENDING_RECEIPT_CHANGED');
+  insist(fileStamp(disk.lstatSync(pending, {bigint:true})) === stamp,'PENDING_RECEIPT_CHANGED');
+  verifyPendingReceipt(pending, proof);
   disk.linkSync(pending, file);
   published();
   await fs.unlink(pending);
 }
+// The native registration reducer rejects consumers in any game, including
+// aliases by MD5. Other game inventories are digest-only in release snapshots.
+function checkUnclaimedOriginal(state, args, md5) {
+  const groups = state.persistent?.mods;
+  insist(isRecord(groups) && Object.keys(groups).length <= 2000, 'TRACKED_ORIGINAL_INVENTORY');
+  let count = 0;
+  for (const [game, mods] of Object.entries(groups)) {
+    insist(isRecord(mods) && (game === args.gameId || game.toLowerCase() !== args.gameId)
+      && (count += Object.keys(mods).length) <= 10000, 'TRACKED_ORIGINAL_INVENTORY');
+    for (const mod of Object.values(mods)) {
+      const digest = mod?.attributes?.fileMD5;
+      insist(isRecord(mod) && mod.state !== 'installing' && mod.archiveId !== args.downloadId
+        && (digest === undefined || (typeof digest === 'string' && digest.toLowerCase() !== md5)),
+      'TRACKED_ORIGINAL_IN_USE');
+    }
+  }
+}
+
 function modIdentity(state, gameId, id) {
   const mod = state.persistent?.mods?.[gameId]?.[id];
   insist(mod?.state === 'installed', 'MOD_NOT_INSTALLED');
@@ -476,9 +524,13 @@ function createOperations(api, actions, selectors, options = {}) {
         const result = await run(effect, (verify, wait) => {
           verifyCompletion = verify;
           if (name === 'add_reviewed_after_rule' && wait) settle = () => wait(measuredCheck);
+          if (name === 'download_nexus') {
+            insist(typeof wait === 'function', 'DOWNLOAD_RECHECK_REQUIRED');
+            settle = wait;
+          }
         }, diagnostics, measuredCheck, measuredContextCheck,
           cleanup => { release = cleanup; });
-        if (settle) await settle();
+        if (settle && name === 'add_reviewed_after_rule') await settle();
         if (diagnostics) measuredContextCheck(); else measuredCheck();
         if (verifyCompletion) verifyCompletion();
         const status = { protocol: PROTOCOL, requestId: args.requestId, operation: name,
@@ -490,7 +542,7 @@ function createOperations(api, actions, selectors, options = {}) {
         diagnostics?.finalizing();
         const commit = async () => {
           await commitCompletion(path.join(dir, args.requestId + '.completion.json'), completion,
-            verifyCompletion || diagnostics ? () => { measuredCheck(); verifyCompletion?.(); } : undefined,
+            verifyCompletion || diagnostics ? () => { measuredCheck(); if (name === 'install_local_archive') verifyCompletion(true); else verifyCompletion?.(); } : undefined,
             () => { completionPublished = true; }, settle);
           // Hold the original interlock if controller cleanup fails after a
           // valid completion. A client must reconcile that exact receipt.
@@ -745,7 +797,8 @@ function createOperations(api, actions, selectors, options = {}) {
     read_tracked_nexus_original: async (args, signal) => {
       const { original, recheck } = await trackedProof(args, signal);
       recheck();
-      return {gameId:args.gameId,profileId:args.profileId,downloadId:args.downloadId,
+      if (args.requireUnclaimed === true) checkUnclaimedOriginal(api.getState(),args,original.md5);
+      return {...(args.requireUnclaimed === true ? {unclaimedAcrossGames:true} : {}),gameId:args.gameId,profileId:args.profileId,downloadId:args.downloadId,
         nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,size:args.size,sha256:args.sha256,
         format:original.format,md5:original.md5,trackedMD5Verified:original.trackedMD5Verified,
         archiveFilesystemId:original.filesystemId,archiveGenerationSHA256:original.generationSHA256,
@@ -795,7 +848,7 @@ function createOperations(api, actions, selectors, options = {}) {
           nativeInstallSupported: false, effectsAllowed: false };
       } finally { pkg.close(); }
     },
-    download_nexus: args => mutate('download_nexus', args, async (effect, beforeCompletion) => {
+    download_nexus: args => mutate('download_nexus', args, async (effect, beforeCompletion, _diagnostics, _check, _context, onRelease) => {
       const before = flags(args);
       const installedRecords = () => JSON.stringify(Object.entries(api.getState().persistent?.mods?.[args.gameId] || {})
         .map(([id, mod]) => [id, mod.state, mod.archiveId]).sort());
@@ -832,13 +885,16 @@ function createOperations(api, actions, selectors, options = {}) {
         if (item?.state === 'finished') break;
         await sleep(options.pollIntervalMs ?? 500);
       }
-      const verifyArchive = await archive(api, args, id, selectors, catalog); check(args);
+      let checkBytes;
+      const verifyArchive = await archive(api, args, id, selectors, catalog, false, undefined,
+        (close, recheck) => { onRelease(close); checkBytes = recheck; });
+      check(args);
       beforeCompletion(() => {
         verifyArchive();
         insist(matchesNow()[0]?.[0] === id, 'NEXUS_IDS_MISMATCH');
         unchangedFlags(args, before);
         insist(installedBefore === installedRecords(), 'DOWNLOAD_INSTALLED_RECORDS_CHANGED');
-      });
+      }, checkBytes);
       return { downloadId: id, reused, archiveSha256Verified: true, size: args.size, autoInstall: false,
         archiveCRCVerified: false };
     }),
