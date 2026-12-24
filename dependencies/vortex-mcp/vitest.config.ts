@@ -1,13 +1,12 @@
-import path from "node:path";
+// Match this package's CommonJS mode in both Vite config loaders.
+const path: typeof import("node:path") = require("node:path");
 
-import { defineConfig } from "vitest/config";
-
-export default defineConfig({
+module.exports = {
   resolve: {
     alias: {
       // See src/test/vortex-api.stub.ts — real resolution is intercepted by
       // Vortex at runtime; tests always override this via vi.mock(...).
-      "@nexusmods/vortex-api": path.resolve(import.meta.dirname, "src/test/vortex-api.stub.ts"),
+      "@nexusmods/vortex-api": path.resolve(__dirname, "src/test/vortex-api.stub.ts"),
     },
   },
   test: {
@@ -18,4 +17,4 @@ export default defineConfig({
       reporter: ["text", "lcov"],
     },
   },
-});
+} satisfies import("vitest/config").ViteUserConfigExport;

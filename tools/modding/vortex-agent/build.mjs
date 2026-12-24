@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import paths from './paths.cjs';
 export const PIN = 'd10277b8858ad6d411765aa93131219f4a24533e';
 const CACHE = paths.cache;
@@ -101,7 +102,15 @@ async function checkBuildTree(tree, { allowGitFallback = false } = {}) {
   let snapshot = false;
   try { await fs.access(path.join(tree, 'UPSTREAM-PROVENANCE.json')); snapshot = true; }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (snapshot) return verifyPinnedSnapshot(tree);
+  if (snapshot) {
+    // The pinned upstream commit stays the same across local dependency upgrades.
+    // An older prepared tree can still pass every check against its own manifest.
+    const prepared = await verifyPinnedSnapshot(tree);
+    const current = await verifyPinnedSnapshot(vendor);
+    if (!isDeepStrictEqual(prepared, current))
+      throw Error('Prepared dependency snapshot differs from the current checkout. Prepare a fresh build workspace.');
+    return prepared;
+  }
   if (!allowGitFallback) throw Error('Adapter build requires the complete reviewed upstream snapshot');
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: tree, encoding: 'utf8' }).trim();
   if (head !== PIN) throw Error('Upstream pin differs');

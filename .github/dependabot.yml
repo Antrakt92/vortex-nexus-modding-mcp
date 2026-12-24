@@ -9,9 +9,9 @@ updates:
     ignore:
       # Keep declarations aligned with the supported Node and Vortex hosts.
       - dependency-name: "@types/node"
-        versions: [">=25.0.0"]
+        update-types: ["version-update:semver-major"]
       - dependency-name: "@nexusmods/vortex-api"
-        versions: [">2.9.1"]
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-and-patch:
         patterns: ["*"]

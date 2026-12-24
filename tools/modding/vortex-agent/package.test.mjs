@@ -8,7 +8,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { compileInputs, runtimeWorkspace } from './build.mjs';
+import { compileInputs, runtimeWorkspace, verifyPinnedSnapshot } from './build.mjs';
 const ROOT = paths.build;
 const sha = async file => crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');
 const inventoryFile = 'maintained-sources.json';
@@ -239,6 +239,32 @@ test('a pinned Git inspection fallback cannot run adaptation phases', async t =>
     assert.deepEqual(await fs.readdir(tree), ['src']);
     assert.deepEqual(await fs.readdir(path.join(tree, 'src')), []);
   }
+});
+
+test('an internally valid old dependency snapshot cannot be mixed into a newer adapter', async t => {
+  const { build, run } = await buildFixture(t);
+  const prepared = run('--prepare');
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const tree = path.join(build, 'upstream');
+  const manifest = path.join(tree, 'UPSTREAM-PROVENANCE.json');
+  const lock = path.join(tree, 'pnpm-lock.yaml');
+  const snapshot = JSON.parse(await fs.readFile(manifest, 'utf8'));
+  // Recreate a different, internally consistent checkout with the same upstream commit.
+  await fs.appendFile(lock, '# older resolution\n');
+  const pins = snapshot.currentFileSHA256;
+  pins['pnpm-lock.yaml'] = await sha(lock);
+  const sorted = Object.fromEntries(Object.keys(pins).sort().map(key => [key, pins[key]]));
+  snapshot.acceptedSourceTreeSHA256 = crypto.createHash('sha256').update(JSON.stringify(sorted)).digest('hex');
+  await fs.writeFile(manifest, JSON.stringify(snapshot));
+  await verifyPinnedSnapshot(tree);
+  for (const phase of ['--patch', '--compile', '--package']) {
+    const result = run(phase);
+    assert.notEqual(result.status, 0, phase);
+    assert.match(result.stderr, /snapshot differs from the current checkout/);
+  }
+  assert.deepEqual(await fs.readdir(build), ['upstream']);
+  await assert.rejects(fs.lstat(path.join(tree, 'src/adapted.cjs')), {code: 'ENOENT'});
+  assert.equal(await sha(lock), pins['pnpm-lock.yaml']);
 });
 
 test('package preflight preserves the prior package when frozen compile sources differ from maintained sources', async t => {

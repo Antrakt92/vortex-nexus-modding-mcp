@@ -28,19 +28,19 @@
     "docs:tools:check": "node scripts/generate-readme-tools-table.mjs --check"
   },
   "dependencies": {
-    "@modelcontextprotocol/node": "2.1.2",
-    "@modelcontextprotocol/server": "2.5.0",
+    "@modelcontextprotocol/node": "2.1.3",
+    "@modelcontextprotocol/server": "2.6.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@nexusmods/vortex-api": "2.12.0",
     "@types/node": "24.19.5",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
     "redux": "4.2.1",
     "tsup": "9.0.0",
-    "typescript": "7.0.2",
-    "vite": "8.4.4",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
     "vitest": "5.1.2"
   },
   "engines": {
@@ -49,8 +49,8 @@
   "packageManager": "pnpm@10.34.10",
   "pnpm": {
     "overrides": {
-      "@hono/node-server": "2.1.13",
-      "hono": "4.13.27",
+      "@hono/node-server": "2.2.0",
+      "hono": "4.13.28",
       "tinypool": "2.2.0"
     }
   }

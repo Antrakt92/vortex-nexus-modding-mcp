@@ -2243,20 +2243,20 @@ describe("vortexControl: listKnownModConflicts", () => {
   });
 });
 
-describe("vortexControl: listUnsolvedConflicts", () => {
-  function apiWithConflicts(
-    mods: Record<string, { rules?: unknown[] }>,
-    conflicts: Record<string, unknown[]>,
-  ) {
-    mockActiveGame("skyrimse");
-    const api = fakeApi();
-    (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
-      persistent: { mods: { skyrimse: mods } },
-      session: { dependencies: { conflicts } },
-    });
-    return api;
-  }
+function apiWithConflicts(
+  mods: Record<string, { rules?: unknown[] }>,
+  conflicts: Record<string, unknown[]>,
+) {
+  mockActiveGame("skyrimse");
+  const api = fakeApi();
+  (api as unknown as { store: { getState: () => unknown } }).store.getState = () => ({
+    persistent: { mods: { skyrimse: mods } },
+    session: { dependencies: { conflicts } },
+  });
+  return api;
+}
 
+describe("vortexControl: listUnsolvedConflicts", () => {
   it("surfaces an unresolved conflict with Vortex's own suggestion", () => {
     const api = apiWithConflicts(
       {

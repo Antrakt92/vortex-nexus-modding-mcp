@@ -8,9 +8,9 @@ The guarded adapter builds from this source dependency. Its maintained entry
 point remains `tools/modding/vortex-agent/extension.cjs`; the unrestricted upstream
 extension is not the installed product.
 
-- Runtime dependencies are pinned to MCP server/core 2.4.0, MCP Node transport
-  2.1.2 and Zod 4.6.7. Hono 4.13.16 is a compatible transitive override that
-  removes the advisories flagged against Hono 4.13.14.
+- The initial runtime pins were MCP server/core 2.4.0, MCP Node transport
+  2.1.2 and Zod 4.6.7. Hono 4.13.16 was a compatible transitive override that
+  removed the advisories flagged against Hono 4.13.14.
 - Vitest 5.0.5 and tsup 9.0.0 retain the earlier patched build/test baseline.
   The 29 October refresh uses Vite 8.3.5, TypeScript 7.0.2, oxfmt 0.75.0 and
   oxlint 1.90.0. Node declarations 24.19.2 match the build/runtime major rather
@@ -26,7 +26,7 @@ extension is not the installed product.
   which otherwise skips the entire isolated build under `local-state/`.
   Source/provenance inventories remain mandatory; checks never accept zero files.
   `ARCHITECTURE.md` receives formatting only for the current formatter.
-- The Node HTTP adapter is pinned to `@hono/node-server` 2.1.6, within MCP Node
+- The initial HTTP adapter update selected `@hono/node-server` 2.1.6, within MCP Node
   2.1.2's declared `^1.19.9 || ^2.1.3` range. It fixes the advisories flagged
   against 2.1.5 and retains MIT licensing, CommonJS support and a Node 20 minimum.
 - The vendored upstream HTTP server now creates a separate MCP server for each
@@ -40,8 +40,8 @@ extension is not the installed product.
   remain visible. Runtime MCP/Zod/Hono dependencies are installed normally;
   the real Vortex application supplies its own API and host libraries.
 - Build tools require Node 24.11 or later in the 24.x line, or Node 26+. The
-  plugin's compilation target remains Node 20; runtime SDK packages declare
-  Node 20+. Native host verification remains separate from these build checks.
+  plugin's JavaScript output still targets Node 20 syntax. The current HTTP
+  adapter requires Node 22.12 or newer at runtime. Host checks remain separate.
 - pnpm 10.34.10 is bootstrapped locally using the official tarball and verified
   SHA-512 metadata in `PNPM-BOOTSTRAP.json`. Its files, node_modules, build outputs
   and audit logs remain ignored. Package install scripts are disabled.
@@ -58,6 +58,13 @@ extension is not the installed product.
   to 24.19.5, Oxfmt to 0.83.0, Oxlint to 1.98.0 and Vite to 8.4.4.
   The active-game mock types the three existing fixture literals against
   the branded selector return type, preserving empty-ID tests.
+
+- The 24 December refresh updates MCP server/core to 2.6.0 and the Node
+  transport to 2.1.3, which requires server ^2.6.0. Hono 4.13.28 and its
+  Node adapter 2.2.0 stay within the transport's declared ranges. Oxfmt
+  0.84.0, Oxlint 1.99.0, TypeScript 7.1.2 and Vite 8.4.6 update the build.
+  The Vitest config now loads as typed CommonJS under both default and
+  native loaders. The conflict test fixture helper moves to module scope.
 
 `LICENSE.md` preserves GPL-3.0-only for the upstream work. Runtime dependency
 licenses are retained in `THIRD-PARTY-NOTICES.md`, including the newer MCP

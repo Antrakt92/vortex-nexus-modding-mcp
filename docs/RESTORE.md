@@ -101,7 +101,11 @@ retry the same command. It uses a fresh pending directory and preserves the
 unfinished one for inspection. On other platforms, preparation writes into a new
 exclusive `upstream` directory and interrupted work can remain there. An existing
 `upstream` directory is refused and preserved on either path. Compilation and
-packaging recheck source, dependency and workspace pins. The package is under
+packaging recheck source, dependency and workspace pins. After updating the
+checkout, a prepared snapshot can be internally valid but out of date. If
+the builder reports a snapshot mismatch, prepare a new artifact workspace
+and repeat the frozen install. Keep the original runtime workspace selected
+with `NEXUS_RUNTIME_WORKSPACE`. The package is under
 `<workspace>/local-state/vortex-agent-build/plugin/vortex-agent`.
 
 If the Windows compiler reports `More data is available` when resolving a

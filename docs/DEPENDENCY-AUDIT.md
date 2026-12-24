@@ -322,3 +322,39 @@ The existing lint and Vite config warnings remain visible. Production and
 full pnpm audits reported zero advisories across 8 and 223 entries respectively.
 The guarded adapter compiled and packaged with the updated runtime. Checks
 of the installed Vortex host remain separate.
+
+## 24 December 2026 dependency and build review
+
+[Dependabot #299](https://github.com/Antrakt92/vortex-nexus-modding-mcp/pull/299)
+updates MCP Node to 2.1.3, server/core to 2.6.0 and TypeScript to 7.1.2.
+The reviewed lock also includes Hono 4.13.28, its Node adapter 2.2.0,
+Oxfmt 0.84.0, Oxlint 1.99.0 and Vite 8.4.6. Dependabot now follows the
+current Node major and Vortex minor line for declaration updates, so
+changing the supported host no longer leaves a stale numeric ceiling.
+
+The [MCP transport](https://registry.npmjs.org/@modelcontextprotocol%2fnode/2.1.3)
+requires Hono ^4.11.4 and server ^2.6.0. The
+[server](https://registry.npmjs.org/@modelcontextprotocol%2fserver/2.6.0)
+requires OpenTelemetry API ~1.9.0. The
+[HTTP adapter](https://registry.npmjs.org/@hono%2fnode-server/2.2.0)
+requires Node 22.12 or newer. Vortex 2.12.0 pins
+[Electron 45.4.1](https://releases.electronjs.org/release/v45.4.1), which
+ships Node 24.22.3. Node types stay on 24.19.5, pnpm on the supported
+10.34.10 bootstrap and Redux on the
+[Vortex API's exact 4.2.1 peer](https://registry.npmjs.org/@nexusmods%2fvortex-api/2.12.0).
+
+All 222 package integrity values matched npm registry SHA-512 metadata.
+Of those, 123 changed. All 123 carried signature metadata, 97 had
+attestation links and none declared install hooks. The frozen Windows
+install ran with lifecycle scripts disabled. The production and full audits
+reported zero known advisories across 8 and 223 entries respectively.
+The 13 registry crates in the Windows process probe matched crates.io
+checksums and had no advisories in the OSV batch query.
+
+Typecheck, lint, formatting, 144 upstream tests and both builds passed.
+The native Vite loader previously failed to read the test config as CommonJS.
+The same 144 tests now pass with both the default and native loaders.
+Two adapter regressions and 28 package and wire checks passed, including
+the interrupted local Git fallback and stale dependency snapshot cases.
+The guarded adapter was built and tested in isolation. No host upgrade
+or live deployment was part of this review.

@@ -4,12 +4,12 @@ The adapter is GPL-3.0-only. The following components retain their own licenses.
 
 | Component                    | Version | License    |
 | ---------------------------- | ------- | ---------- |
-| @hono/node-server            | 2.1.13  | MIT        |
-| @modelcontextprotocol/core   | 2.5.0   | Apache-2.0 |
-| @modelcontextprotocol/node   | 2.1.2   | Apache-2.0 |
-| @modelcontextprotocol/server | 2.5.0   | Apache-2.0 |
+| @hono/node-server            | 2.2.0   | MIT        |
+| @modelcontextprotocol/core   | 2.6.0   | Apache-2.0 |
+| @modelcontextprotocol/node   | 2.1.3   | Apache-2.0 |
+| @modelcontextprotocol/server | 2.6.0   | Apache-2.0 |
 | @opentelemetry/api           | 1.9.1   | Apache-2.0 |
-| hono                         | 4.13.27 | MIT        |
+| hono                         | 4.13.28 | MIT        |
 | zod                          | 4.6.7   | MIT        |
 
 ## zod 4.6.7
@@ -40,7 +40,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## @modelcontextprotocol/server 2.5.0, @modelcontextprotocol/core 2.5.0, @modelcontextprotocol/node 2.1.2
+## @modelcontextprotocol/server 2.6.0, @modelcontextprotocol/core 2.6.0, @modelcontextprotocol/node 2.1.3
 
 Source package license, retained verbatim:
 
@@ -263,7 +263,7 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 ```
 
-## hono 4.13.27
+## hono 4.13.28
 
 Source package license, retained verbatim:
 
@@ -291,7 +291,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## @hono/node-server 2.1.13
+## @hono/node-server 2.2.0
 
 Source package license, retained verbatim:
 
