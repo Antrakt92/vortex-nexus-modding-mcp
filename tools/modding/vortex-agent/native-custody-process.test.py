@@ -33,7 +33,7 @@ INTENT_SOURCES = ('native-intent-journal.mjs', 'immutable-records.mjs', 'strict-
                   'paths.cjs', 'paths-core.cjs', 'native-dispatch-contract.cjs', 'install-job-contract.cjs')
 TASK = ROOT/'local-state/native-custody-process-tests'
 EXE = Path('C:/Program Files/Vortex/resources/app.asar.unpacked/node_modules/7z-bin/win32/7z.exe')
-EXE_SHA = 'fcd699098397e8981104c51afe32f4527cb6f02a5b64cbb6b2581f4749808e8c'
+EXE_SHA = '9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9'
 DLL_SHA = 'bbd705e3b58ca7677c1e9e67473f166a6712da034dcb567d571fbb67507a443f'
 
 

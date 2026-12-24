@@ -316,7 +316,7 @@
     },
     {
       "path": "docs/NATIVE-CRASH-CUSTODY.md",
-      "sha256_lf": "5ef9830a9494f7857d70c816b10793207eda721b045e78037ff006a4dd5cc28e"
+      "sha256_lf": "19232c71561153bc56f85d9677d3c4f4b42c92c4f5b4be1bb8b80f2d6d97d174"
     },
     {
       "path": "docs/NATIVE-DEPLOYMENT-LIFECYCLE.md",
@@ -1428,7 +1428,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-custody-process.test.py",
-      "sha256_lf": "25e5ea6bfe6d9cc5b687ff6b82840461b610542695afffdfe877a35c4877c97a"
+      "sha256_lf": "7b63ba4d93a0367ab74c44926b7d7ac20765e0e8d9f4bd5c342ddd567a82e605"
     },
     {
       "path": "tools/modding/vortex-agent/native-deployment-lifecycle-patch.test.mjs",
@@ -3272,11 +3272,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/owned-extractor-process.py",
-      "sha256_lf": "454f2f97719a04d6558da746dc751f7d1a4bb26a26cbd1943358c2ae506b4ec7"
+      "sha256_lf": "5df205605670ee3b1a5cc143f170825d688a720e035de0d66a27a47cd0688832"
     },
     {
       "path": "tools/modding/vortex-agent/owned-extractor-process.test.py",
-      "sha256_lf": "e5bcee8ba2396f6b18194cc33c76ba18ea343276e4f1dd9f2e34cf13cf570f6d"
+      "sha256_lf": "95f7236cbab37a157be228160426b2572cd0d130bc1af010c392717835cdd6e2"
     },
     {
       "path": "tools/modding/vortex-agent/owned-extractor-scope.cjs",

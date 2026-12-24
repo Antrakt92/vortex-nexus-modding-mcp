@@ -157,6 +157,22 @@ class OwnedExtractorProcessTests(unittest.TestCase):
             self.lease.begin_transfer(str(self.final), self.identity(self.final), 'Foreign')
         self.assertFalse((self.final/'Foreign').exists())
 
+    def assert_runtime_pin_refusal(self, pin):
+        owner = self.create()
+        scope = owner.start.__func__.__globals__
+        with patch.dict(scope, {pin: '0' * 64}), self.assertRaisesRegex(Exception, 'EXTRACTOR_SOURCE_MISMATCH'):
+            owner.start()
+        self.assertFalse(owner.status()['processCreationAttempted'])
+        self.assertTrue(owner.status()['poisoned'])
+        self.no_permit(owner.status())
+        self.assertEqual(list((self.temps/'Extract').iterdir()), [])
+
+    def test_exe_drift_refuses_before_process_creation(self):
+        self.assert_runtime_pin_refusal('EXE_SHA256')
+
+    def test_dll_drift_refuses_before_process_creation(self):
+        self.assert_runtime_pin_refusal('DLL_SHA256')
+
     def test_existing_foreign_temp_file_refuses_before_extraction(self):
         owner = self.create()
         target = self.temps/'Extract/payload.bin'
