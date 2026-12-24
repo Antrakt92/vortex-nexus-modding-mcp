@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 const {LOCAL_DOWNLOAD} = require('./collection-release-state.cjs');
+const {safe} = require('./serialization.cjs');
 
 // Execute the maintained registration/start code with explicit MCP, schema and
 // host collaborators. This checks wiring, not Zod implementation or native UI.
@@ -24,6 +25,11 @@ function fixture() {
       calls.push(['trackedZip', args, signal]);
       return { nativeInstallSupported: false, effectsAllowed: false };
     },
+    read_tracked_nexus_batch_plan: async (args, signal) => {
+      calls.push(['trackedBatch',args,signal]);
+      return {version:2,context:args.context,initialStateSHA256:'e'.repeat(64),deploy:null,
+        steps:args.sources.map((row,i)=>({...row,modId:'Fixture '+i,sourceSHA256:String(i).repeat(64),archiveGenerationSHA256:String(i+2).repeat(64)}))};
+    },
     respond_private_collection_dialog:async args=>{calls.push(['respondPrivate',args]);return {operation:'respond_private_collection_dialog',...args};},
     advance_collection_wizard: async args => {calls.push(['advance', args]); return {operation:'advance_collection_wizard', ...args};}};
   for (const name of ['read_tracked_nexus_zip_plan','install_tracked_nexus_zip',
@@ -38,7 +44,8 @@ function fixture() {
     '@modelcontextprotocol/server': {McpServer: class {}},
     '@modelcontextprotocol/node': {localhostHostValidation:()=>()=>true, localhostOriginValidation:()=>()=>true},
     zod: {z}, '@nexusmods/vortex-api': {selectors, util, actions:{}, log(){}},
-    './guard.cjs': {createOperations(_api, _actions, _selectors, options) {operationsOptions=options; return operations;}, safe:x=>x},
+    './guard.cjs': {createOperations(_api, _actions, _selectors, options) {operationsOptions=options; return operations;},
+      safe:(value,api,kind,credentials)=>kind==='read_tracked_nexus_batch_plan' ? safe(value,api,kind,credentials) : value},
     './collection-wizard-host.cjs': {createWizardHostAdmission:()=>()=>({})},
     './collection-release-state.cjs': {LOCAL_DOWNLOAD, readCollectionReleaseState(owner, selected, args) {
       assert.equal(owner,api); assert.equal(selected,selectors);
@@ -121,6 +128,7 @@ test('tracked archive plans and writes dispatch to the matching guarded method o
       assert.equal(fields.size.constraints.max,64*1024**2);
       assert.equal(config.annotations.readOnlyHint,!write);
       assert.equal(config.annotations.destructiveHint,write);
+      if (write) assert.equal(config.outputSchema.value.stateSHA256.constraints.optional,true);
       const args={downloadId:'fixture'};
       const before=f.calls.length;
       const result=await handler(args,{signal});
@@ -129,6 +137,71 @@ test('tracked archive plans and writes dispatch to the matching guarded method o
       else assert.equal(result.structuredContent,undefined);
     }
   }
+});
+
+test('tracked batch read uses bounded strict sources and returns exact operational pins or a refusal', async () => {
+  const f=fixture(), signal=new AbortController().signal;
+  f.api.getState=()=>({persistent:{nexus:{userInfo:{name:'Fixture'}}}});
+  f.extension.register(f.server,f.api);
+  const name='read_tracked_nexus_batch_plan', {config,handler}=f.tools.get(name);
+  assert.equal(config.annotations.readOnlyHint,true);
+  assert.equal(config.annotations.destructiveHint,false);
+  const {context,sources}=config.inputSchema.value;
+  assert.equal(config.inputSchema.kind,'strictObject');
+  assert.deepEqual(Object.keys(config.inputSchema.value).sort(),['context','sources']);
+  assert.equal(context.kind,'strictObject');
+  assert.equal(context.value.gameId.value,'cyberpunk2077');
+  assert.equal(context.value.filesystemIds.kind,'strictObject');
+  assert.equal(sources.kind,'array');
+  assert.deepEqual(sources.constraints,{min:2,max:8});
+  assert.equal(sources.value.kind,'strictObject');
+  assert.deepEqual(Object.keys(sources.value.value).sort(),
+    ['operation','requestId','downloadId','nexusModId','nexusFileId','size','sha256'].sort());
+  const operations=['install_tracked_nexus_zip','install_tracked_nexus_rar5'];
+  assert.deepEqual(sources.value.value.operation.value,operations);
+  assert.equal(sources.value.value.size.constraints.max,64*1024**2);
+  const args={context:{gameId:'cyberpunk2077',profileId:'profile',gamePath:'C:\\Fixture\\game',
+    stagingPath:'C:\\stage',downloadPath:'C:\\downloads',filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'1:4'}},
+    sources:operations.map((operation,i)=>({operation,requestId:'request_'+i,downloadId:'archive_'+i,
+      nexusModId:i+1,nexusFileId:i+3,size:200+i,sha256:(i?'a':'b').repeat(64)}))};
+  const reply=await handler(args,{signal});
+  assert.deepEqual(f.calls.at(-1),['trackedBatch',args,signal]);
+  const plan=JSON.parse(reply.content[0].text);
+  assert.deepEqual(plan,{version:2,context:args.context,initialStateSHA256:'e'.repeat(64),deploy:null,
+    steps:args.sources.map((row,i)=>({...row,modId:'Fixture '+i,sourceSHA256:String(i).repeat(64),archiveGenerationSHA256:String(i+2).repeat(64)}))});
+  for (const corrupt of [
+    p=>{p.unexpected='extra';},p=>{p.deploy={};},p=>{p.version=1;},p=>{p.context.gameId='other';},
+    p=>{p.context.filesystemIds.extra='1:5';},p=>{p.context.profileId=['profile'];},
+    p=>{p.context.stagingPath='C:\\stage\\https://example.invalid';},p=>{p.initialStateSHA256=['a'.repeat(64)];},
+    p=>{p.initialStateSHA256='short';},p=>{p.steps[0].operation='deploy_mods';},p=>{p.steps[1].size=0;},
+    p=>{p.steps[0].sourceSHA256=null;},p=>{p.steps[1].raw='arbitrary';},p=>{p.steps.pop();}
+  ]) {
+    const invalid=structuredClone(plan);
+    corrupt(invalid);
+    assert.throws(()=>safe(invalid,f.api,name));
+  }
+  for(const token of ['archive_0',plan.steps[1].sourceSHA256,plan.steps[0].archiveGenerationSHA256,plan.initialStateSHA256,'Fixture 0','request_1']) {
+    f.api.getState=()=>({confidential:{token}});
+    const blocked=await handler(args,{signal});
+    assert.equal(blocked.isError,true);
+    assert.equal(JSON.parse(blocked.content[0].text).error,'OPERATIONAL_SECRET_OVERLAP');
+    assert.ok(!blocked.content[0].text.includes(token));
+  }
+});
+
+test('tracked archive state hashes remain exact only in their acknowledgements, receipts and reconciliation', () => {
+  const stateSHA256='a'.repeat(64), account={getState:()=>({persistent:{nexus:{userInfo:{name:stateSHA256}}}})};
+  for (const operation of ['install_tracked_nexus_zip','install_tracked_nexus_rar5']) {
+    for (const kind of [operation,'operation_status','receipt','reconcile_operation']) {
+      const result={operation,stateSHA256};
+      const value=kind==='reconcile_operation'?{completion:result}:result;
+      assert.deepEqual(safe(value,account,kind),value);
+      assert.throws(()=>safe(value,account,kind,[stateSHA256]),/OPERATIONAL_SECRET_OVERLAP/);
+      result.stateSHA256=[stateSHA256];
+      assert.throws(()=>safe(value,account,kind),/OPERATIONAL_VALUE_NOT_CURATED/);
+    }
+  }
+  assert.equal(safe({operation:'deploy_mods',stateSHA256},account,'receipt').stateSHA256,'[redacted]');
 });
 
 test('release state registers an optional bounded selection of exact local download IDs', async () => {

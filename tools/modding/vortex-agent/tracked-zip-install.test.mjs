@@ -9,6 +9,9 @@ import {storedRar5} from './stored-rar5-test-fixture.mjs';
 import {storedZip} from './stored-zip-test-fixture.mjs';
 import {createOperations} from './guard.cjs';
 import receipts from './receipts.cjs';
+import {preflightPlan,runPlan,inspectPlan} from './session.mjs';
+import {createPlanJournal} from './plan-journal.mjs';
+import {planQueue} from './plan-contract.mjs';
 import {clientRemote,remote} from './bridge.mjs';
 import {inspectTrackedZip} from './own-zip.cjs';
 
@@ -48,11 +51,14 @@ function fixture(t, rows=entries, attr=0x01a40000,format='zip') {
   const options={stopped:()=>{},receipts:path.join(root,'receipts'),admitLocalInstallHost:async()=>({hostVersion:'2.12.0'}),
     util:{findDownloadByRef:()=>undefined,findModByRef:()=>undefined}};
   const f={ops:createOperations(api,{},selectors,options),state,api,args,record,file,options,
-    mods:state.persistent.mods[gameId],dispatches:0};
+    mods:state.persistent.mods[gameId],dispatches:0,members:new Map([[downloadId,{rows,record,modId}]])};
   events.on('import-downloads',()=>assert.fail('never reimport'));
   events.on('start-install-download',(id,opts,done)=>{
     f.dispatches++;
-    assert.equal(id,downloadId);assert.equal(opts.profileId,profileId);assert.equal(opts.allowAutoEnable,false);
+    assert.ok(f.members.has(id));
+    const {rows,record,modId}=f.members.get(id);
+    const {ids}=record.modInfo.nexus;
+    assert.equal(opts.profileId,profileId);assert.equal(opts.allowAutoEnable,false);
     assert.deepEqual(opts.fileList.map(r=>r.path.replaceAll('\\','/')),rows.map(r=>r[0]).filter(p=>p.includes('/')));
     if (f.intercept) return f.intercept(done);
     const info={download:record,profileId};
@@ -68,7 +74,7 @@ function fixture(t, rows=entries, attr=0x01a40000,format='zip') {
       fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,data);
     }
     f.mods[modId]={id:modId,state:'installed',installationPath:modId,archiveId:id,
-      attributes:{modSize:rows.reduce((n,[p,data])=>n+(p.includes('/')?data.length:0),0),modId:123,fileId:456,fileMD5:record.fileMD5,source:'nexus'}};
+      attributes:{modSize:rows.reduce((n,[p,data])=>n+(p.includes('/')?data.length:0),0),modId:ids.modId,fileId:ids.fileId,fileMD5:record.fileMD5,source:'nexus'}};
     state.persistent.downloads.files[id]={...record,installed:{gameId,modId}};
     f.after?.(dest,done);
     done(null,modId);
@@ -88,6 +94,8 @@ test('existing download, archive-only document, no UI, no replay even when an ac
   const result=await f.write(plan);
   assert.equal(result.installedRecordVerified,true);assert.equal(result.enabled,false);
   assert.equal(result.downloadId,downloadId);assert.equal(result.payloadFilesVerified,1);
+  assert.equal(Object.hasOwn(result,'stateSHA256'),false);
+  assert.equal(Object.hasOwn(result,'archiveGenerationSHA256'),false);
   await assert.rejects(f.write(plan));
   const status=await f.status();
   assert.equal(status.terminalOperationVerified,true);assert.equal(status.interlock,null);
@@ -623,4 +631,281 @@ test('RAR5 mismatch after native registration retains interlock even if callback
   assert.equal(status.completion,null);
   await assert.rejects(f.write(plan),/UNRESOLVED_OPERATION_INTERLOCK/);
   assert.equal(f.dispatches,1);
+});
+
+// Real archive guards, session runner, local journal and durable adapter receipts.
+// Only the Vortex event handlers and the state store are simulated.
+function batchFixture(t,extra=['r6/scripts/Second/second.reds']) {
+  const f=fixture(t);
+  const {downloadId:original,nexusModId,nexusFileId,size,sha256,...context}=f.args;
+  const operation='install_tracked_nexus_zip';
+  const sources=[{operation,requestId:'tracked_batch_1',downloadId:original,nexusModId,nexusFileId,size,sha256}];
+  for(const name of extra){
+    const i=sources.length+1, id='original-'+i, modId='Fixture Extra '+i;
+    const rows=[...[name].flat().map((p,j)=>[p,Buffer.from('next '+i+'/'+j)]),['ReadMe.txt',Buffer.from('doc '+i)]];
+    const bytes=storedZip(rows);
+    const record=structuredClone(f.record), ids=record.modInfo.nexus.ids;
+    record.localPath=modId+'.zip'; record.fileMD5=hash(bytes,'md5'); record.size=bytes.length;
+    record.modInfo.nexus.modInfo.mod_id=ids.modId=123+i;
+    record.modInfo.nexus.fileInfo.file_id=ids.fileId=456+i;
+    fs.writeFileSync(path.join(context.downloadPath,record.localPath),bytes,{flag:'wx'});
+    f.state.persistent.downloads.files[id]=record;
+    f.members.set(id,{rows,record,modId});
+    sources.push({operation,requestId:'tracked_batch_'+i,downloadId:id,nexusModId:ids.modId,nexusFileId:ids.fileId,
+      size:bytes.length,sha256:hash(bytes)});
+  }
+  const journal=createPlanJournal({root:path.join(path.dirname(f.options.receipts),'journal')});
+  const call=async (name,args)=>name==='health'?{protocol:'vortex-agent/1',...context}:f.ops[name](args);
+  const proposal=(signal)=>f.ops.read_tracked_nexus_batch_plan({context,sources},signal);
+  return Object.assign(f,{context,sources,journal,call,proposal});
+}
+
+test('joint proposal scans staging once for eight archives and never dispatches',async t=>{
+  const f=batchFixture(t,Array.from({length:7},(_,i)=>'r6/scripts/Extra'+i+'/file.reds'));
+  const original=fs.readdirSync;
+  let scans=0;
+  t.mock.method(fs,'readdirSync',(dir,...rest)=>{
+    if(path.resolve(dir)===f.context.stagingPath)scans++;
+    return original(dir,...rest);
+  });
+  const plan=await f.proposal();
+  assert.equal(plan.steps.length,8);
+  assert.equal(scans,1);
+  scans=0;
+  for(const {operation,requestId,...pins} of f.sources) await f.ops.read_tracked_nexus_zip_plan({...f.context,...pins});
+  assert.equal(scans,16);
+  assert.equal(f.dispatches,0);
+  assert.equal(fs.existsSync(f.options.receipts),false);
+});
+
+// Measure only the read proposal. Wall-clock thresholds are deliberately
+// excluded from correctness checks. The scan-count test above always runs.
+test('tracked proposal catalog benchmark',{skip:process.env.VORTEX_BENCH_TRACKED_PLAN!=='1'},async t=>{
+  const f=batchFixture(t,Array.from({length:7},(_,i)=>'r6/scripts/Extra'+i+'/file.reds'));
+  for(let i=0;i<500;i++){
+    const id='old'+i;
+    fs.mkdirSync(path.join(f.context.stagingPath,id,'r6/scripts'),{recursive:true});
+    f.mods[id]={id,state:'installed',installationPath:id,archiveId:'old-download-'+i};
+  }
+  const times=[[],[]];
+  for(let round=0;round<8;round++){
+    for(let k=0;k<2;k++){
+      const method=(round+k)%2,start=performance.now();
+      if(method===1)assert.equal((await f.proposal()).steps.length,8);
+      else for(const {operation,requestId,...pins} of f.sources){
+        const result=await f.ops.read_tracked_nexus_zip_plan({...f.context,...pins});
+        assert.equal(result.nativeEffects,false);
+      }
+      if(round)times[method].push(Math.round(performance.now()-start));
+    }
+  }
+  assert.equal(f.dispatches,0);
+  t.diagnostic(JSON.stringify({singleMs:times[0],jointMs:times[1],medianMs:times.map(t=>t.toSorted((a,b)=>a-b)[3])}));
+});
+
+for(const name of [script,script.toLowerCase(),script+'/sub.reds','r6/scripts/B/b.reds']) {
+  test('batch refuses overlapping deployment paths before dispatch for '+name,async t=>{
+    const f=batchFixture(t,name.endsWith('b.reds')?[name+'/file.reds',name]:[name]);
+    await assert.rejects(f.proposal(),/TRACKED_BATCH_PATH_CONFLICT/);
+    assert.equal(f.dispatches,0);
+  });
+}
+
+test('batch holds on cross-source aliases, metadata drift or cancellation and keeps archives closed',async t=>{
+  for(const cause of ['alias','drift','cancel','bytes']) {
+    const f=batchFixture(t),controller=new AbortController();
+    let lookups=0;
+    f.api.lookupModMeta=async()=>{
+      if(++lookups===2) {
+        if(cause==='drift')f.state.persistent.profiles.other.name='renamed';
+        if(cause==='cancel')controller.abort();
+        if(cause==='bytes')fs.appendFileSync(f.file,'changed');
+      }
+      return cause==='alias'?[{value:{logicalFileName:'same'}}]:[];
+    };
+    const refusal={alias:/TRACKED_BATCH_OWNER_COLLISION/,drift:/STALE_STATE/,cancel:/CANCELLED/,bytes:/CHANGED|MISMATCH|STALE/};
+    await assert.rejects(f.proposal(controller.signal),refusal[cause]);
+    assert.equal(f.dispatches,0);
+    fs.renameSync(f.file,f.file+'.closed');
+  }
+});
+
+const windowsPlan={skip:process.platform!=='win32'};
+test('joint review advances by verified state only, installs disabled, and remains inspectable',windowsPlan,async t=>{
+  const f=batchFixture(t), plan=await f.proposal(),snapshot=structuredClone(plan);
+  const queue=planQueue(plan);
+  assert.notEqual(queue[0].args.reviewSHA256,(await f.plan()).reviewSHA256);
+  assert.equal((await preflightPlan(plan,f)).status,'ready');
+  assert.equal(f.dispatches,0);
+  const result=await runPlan(plan,{...f,apply:true});
+  assert.equal(result.status,'completed',JSON.stringify(result));
+  assert.deepEqual(plan,snapshot);
+  assert.equal(result.completed.length,2);
+  assert.ok(result.completed.every(step=>step.installedRecordVerified && step.enabled===false && step.documentFiles===1));
+  assert.equal(result.diskDeploymentVerified,false);
+  const {events}=f.journal.read(result.planId);
+  assert.notEqual(events[1].stateSHA256,plan.initialStateSHA256);
+  assert.notEqual(events[2].args.reviewSHA256,queue[1].args.reviewSHA256);
+  assert.equal(events[3].stateSHA256,result.completed[1].stateSHA256);
+  assert.deepEqual(f.state.persistent.profiles[profileId].modState,{});
+  f.state.persistent.profiles[profileId].modState[modId]={enabled:true};
+  const inspected=await inspectPlan(result.planId,f);
+  assert.equal(inspected.status,'completed');
+  assert.equal(inspected.currentStateVerified,false);
+  const status=await inspectPlan(result.planId,{...f,call:async(name,args)=>{
+    const row=await f.call(name,args);
+    if(args.requestId===plan.steps[1].requestId)row.completion.archiveGenerationSHA256='f'.repeat(64);
+    return row;
+  }});
+  assert.equal(status.status,'partial');
+  assert.equal(status.steps[1].code,'TRACKED_BATCH_RECEIPT_GENERATION_CHANGED');
+  assert.equal((await runPlan(plan,{...f,apply:true})).status,'stopped');
+  assert.equal(f.dispatches,2);
+});
+
+test('batch catches stale approval or an already-used later request before the first effect',windowsPlan,async t=>{
+  for(const mode of ['stale','used','source','generation']){
+    const f=batchFixture(t),plan=await f.proposal();
+    const call=async (name,args)=>{
+      if(mode==='used' && name==='reconcile_operation' && args.requestId===plan.steps[1].requestId)
+        return {attempt:{},completion:null,failure:null,interlock:null};
+      return f.call(name,args);
+    };
+    if(mode==='stale')f.state.persistent.profiles.other.name='modified';
+    if(mode==='source')plan.steps[1].sourceSHA256='0'.repeat(64);
+    if(mode==='generation')plan.steps[1].archiveGenerationSHA256='0'.repeat(64);
+    assert.equal((await preflightPlan(plan,{...f,call})).status,'blocked');
+    const result=await runPlan(plan,{...f,call,apply:true});
+    assert.equal(result.status,'stopped');
+    if(mode!=='used')assert.equal(result.code,'TRACKED_BATCH_PLAN_CHANGED');
+    assert.equal(f.dispatches,0);
+  }
+});
+
+test('batch stops before the next dispatch on profile drift or incomplete staged proof',windowsPlan,async t=>{
+  for(const mode of ['external','partial']){
+    const f=batchFixture(t),plan=await f.proposal();
+    const call=async(name,args)=>{
+      const value=await f.call(name,args);
+      if(name==='reconcile_operation' && value.completion){
+        if(mode==='external')f.state.persistent.profiles.other.name='drift after observation';
+        else return {...value,trackedInstall:{...value.trackedInstall,stagedBytesVerified:false}};
+      }
+      return value;
+    };
+    const result=await runPlan(plan,{...f,call,apply:true});
+    assert.equal(result.status,'stopped');
+    assert.equal(result.code,'TRACKED_BATCH_OBSERVATION_UNCERTAIN');
+    assert.equal(f.dispatches,1);
+  }
+});
+
+test('lost second acknowledgement is reconciled, never replayed, and the third is not attempted',windowsPlan,async t=>{
+  const f=batchFixture(t,['r6/scripts/B/b.reds','r6/scripts/C/c.reds']),plan=await f.proposal();
+  const call=async(name,args)=>{
+    const value=await f.call(name,args);
+    if(name===plan.steps[1].operation && args.requestId===plan.steps[1].requestId) throw Error('LOST_RESPONSE');
+    return value;
+  };
+  const result=await runPlan(plan,{...f,call,apply:true});
+  assert.equal(result.status,'stopped');assert.equal(result.code,'LOST_RESPONSE');
+  assert.equal(result.reconciliation.terminalOperationVerified,true);
+  const inspected=await inspectPlan(result.planId,f);
+  assert.equal(inspected.status,'partial');
+  assert.deepEqual(inspected.steps.map(step=>step.state),['adapter_completed','adapter_completed','intent_not_recorded']);
+  assert.equal((await runPlan(plan,{...f,apply:true})).status,'stopped');
+  assert.equal(f.dispatches,2);
+});
+
+test('batch reserves room for every directory and every owner, including other games',async t=>{
+  const f=batchFixture(t), list=fs.readdirSync;
+  const extra={name:'file',isDirectory:()=>false,isSymbolicLink:()=>false};
+  const fake=t.mock.method(fs,'readdirSync',(dir,...rest)=>path.resolve(dir)===f.context.stagingPath
+    ? Array(9999).fill(extra) : list(dir,...rest));
+  await assert.rejects(f.proposal(),/CONFLICT_SCAN_LIMIT/);
+  fake.mock.restore();
+  f.state.persistent.mods.other=Object.fromEntries(Array.from({length:9999},(_,i)=>[i,{state:'installed'}]));
+  await assert.rejects(f.proposal(),/TRACKED_ORIGINAL_INVENTORY/);
+  assert.equal(f.dispatches,0);
+});
+
+test('batch accounts for the cost of checking later trees against proposed owners',async t=>{
+  // Existing owners cost 99 * 1001 probes in a merged review. Once A
+  // occupies the same prefixes, B alone would cost 100 * 1000 plus game.
+  const paths=Array.from({length:997},(_,i)=>'r6/scripts/Fixture/new'+i+'.reds');
+  const f=batchFixture(t,[paths]),list=fs.readdirSync,stat=fs.lstatSync;
+  const root=f.context.stagingPath;
+  const folders=Array.from({length:99},(_,i)=>({name:'old'+i,isDirectory:()=>true,isSymbolicLink:()=>false}));
+  t.mock.method(fs,'readdirSync',(dir,...rest)=>path.resolve(dir)===root?folders:list(dir,...rest));
+  t.mock.method(fs,'lstatSync',(file,...rest)=>{
+    if(!file.startsWith(root+path.sep+'old'))return stat(file,...rest);
+    return file.endsWith('.reds')?undefined:{isSymbolicLink:()=>false,isDirectory:()=>true};
+  });
+  await assert.rejects(f.proposal(),/CONFLICT_SCAN_LIMIT/);
+  assert.equal(f.dispatches,0);
+});
+
+test('batch includes alternate names from the download and identifies the failing input',async t=>{
+  const f=batchFixture(t),second=f.members.get('original-2');
+  second.record.modInfo.meta={additionalLogicalFileNames:[modId.toLowerCase()]};
+  await assert.rejects(f.proposal(),/TRACKED_BATCH_OWNER_COLLISION/);
+  second.record.modInfo.meta={logicalFileName:{}};
+  await assert.rejects(f.proposal(),/TRACKED_BATCH_2_TRACKED_ZIP_METADATA_CONFLICT/);
+  delete second.record.modInfo.meta;
+  const bad={...f.sources[1],sha256:'f'.repeat(64)};
+  await assert.rejects(f.ops.read_tracked_nexus_batch_plan({context:f.context,sources:[f.sources[0],bad]}),
+    /TRACKED_BATCH_2_PACKAGE_PIN_MISMATCH/);
+  assert.equal(f.dispatches,0);
+});
+
+test('batch stops if the previous payload or original changes between steps or at final review',windowsPlan,async t=>{
+  for(const phase of ['original','identical','staged','final']) {
+    const f=batchFixture(t),plan=await f.proposal();
+    let altered=false;
+    const call=async(name,args)=>{
+      const value=await f.call(name,args);
+      if(!altered && name==='reconcile_operation' && value.completion && f.dispatches===(phase==='final'?2:1)){
+        if(phase==='identical'){
+          fs.renameSync(f.file,f.file+'.held');
+          fs.copyFileSync(f.file+'.held',f.file,fs.constants.COPYFILE_EXCL);
+        } else fs.appendFileSync(phase==='original'?f.file:path.join(f.args.stagingPath,modId,script),'drift');
+        altered=true;
+      }
+      return value;
+    };
+    const result=await runPlan(plan,{...f,call,apply:true});
+    assert.equal(result.status,'stopped');
+    assert.equal(result.code,'TRACKED_BATCH_OBSERVATION_UNCERTAIN');
+    assert.equal(f.dispatches,phase==='final'?2:1);
+    assert.equal(f.journal.read(result.planId).state,'stopped');
+  }
+});
+
+test('missing or unchanged terminal state is never a verified batch step, even after losing its response',windowsPlan,async t=>{
+  for(const mode of ['unchanged','lost','missing','generation']){
+    const f=batchFixture(t),plan=await f.proposal();
+    let prior;
+    const call=async(name,args)=>{
+      const value=await f.call(name,args);
+      if(name===plan.steps[0].operation){
+        if(f.dispatches===1)prior=value.stateSHA256;
+        else if(mode!=='unchanged')throw Error('LOST_RESPONSE');
+        else value.stateSHA256=prior;
+      }
+      if(name==='reconcile_operation' && args.requestId===plan.steps[1].requestId && value.completion){
+        if(mode==='missing')delete value.completion.stateSHA256;
+        else if(mode==='generation')value.completion.archiveGenerationSHA256='a'.repeat(64);
+        else value.completion.stateSHA256=prior;
+      }
+      return value;
+    };
+    const result=await runPlan(plan,{...f,call,apply:true});
+    assert.equal(result.status,'stopped');
+    assert.equal(result.completed.length,1);
+    assert.equal(result.reconciliation.terminalOperationVerified,false);
+    const status=await inspectPlan(result.planId,{...f,call});
+    assert.equal(status.status,'partial');
+    assert.equal(status.steps[1].state,'uncertain');
+    assert.equal(f.dispatches,2);
+  }
 });

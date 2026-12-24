@@ -18,13 +18,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const must = (ok, code) => { if (!ok) throw Error(code); };
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 const write = (p, value) => fs.writeFileSync(p, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
-function planClientSources(releaseCaptureProbe = false, reusePreparer = false) {
+function planClientSources(releaseCaptureProbe = false, reusePreparer = false, sourceRoot = here) {
   const found = new Map(), pending = [releaseCaptureProbe ? 'collect-release-state.mjs' : 'session.mjs'];
   if (reusePreparer) pending.push('prepare-reuse-review.mjs');
   while (pending.length) {
     const relative = pending.pop(); if (found.has(relative)) continue;
     must(found.size < 64 && /^[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/.test(relative), 'FIXTURE_CLIENT_SOURCE_SCOPE');
-    const file = path.join(here, relative);
+    const file = path.join(sourceRoot, relative);
     for (let p = file; ; p = path.dirname(p)) { must(!fs.lstatSync(p).isSymbolicLink(), 'FIXTURE_CLIENT_SOURCE_REPARSE'); if (p === path.dirname(p)) break; }
     const stat = fs.statSync(file, { bigint: true });
     must(stat.isFile() && stat.size <= 1024n * 1024n, 'FIXTURE_CLIENT_SOURCE_LIMIT');
@@ -38,6 +38,20 @@ function planClientSources(releaseCaptureProbe = false, reusePreparer = false) {
     }
   }
   return Object.fromEntries([...found].sort(([a], [b]) => a.localeCompare(b)));
+}
+// No client path is accepted from the CLI. Keep the whole session/bridge
+// import graph in the fresh fixture, including the circular ESM imports.
+function prepareBatchClient(root) {
+  const planClientRoot = path.join(root, 'batch-client');
+  const original = planClientSources();
+  fs.mkdirSync(planClientRoot);
+  for (const relative of Object.keys(original))
+    fs.copyFileSync(path.join(here, relative), path.join(planClientRoot, relative), fs.constants.COPYFILE_EXCL);
+  const planClientSourcesCopy = planClientSources(false, false, planClientRoot);
+  must(Object.keys(original).length === Object.keys(planClientSourcesCopy).length
+    && Object.keys(original).every(name => planClientSourcesCopy[name]?.sha256 === original[name].sha256)
+    && JSON.stringify(original) === JSON.stringify(planClientSources()), 'FIXTURE_CLIENT_SOURCE_CHANGED');
+  return {planClientRoot, planClientSources:planClientSourcesCopy};
 }
 async function tool(name, args = {}) {
   const ordinaryIndex = process.argv.indexOf('--ordinary-workspace');
@@ -350,7 +364,10 @@ async function main() {
   write(path.join(root, 'ordinary-before.json'), before);
   const input = { root, runId, adapterReceipts: path.join(root, 'local-state/vortex-agent-build/receipts'), userData: path.join(root, 'userdata'), earlyData: path.join(root, 'early-userdata'), game: path.join(root, 'game'), stage: path.join(root, 'staging'), downloads: path.join(root, 'downloads/cyberpunk2077'), archive: path.join(root, 'inbox/native-agent-synthetic.zip'), payloadPath: 'archive/pc/mod/native_agent_fixture.archive' };
   if (isolated) {
-    if (process.argv.includes('--tracked-rar5-probe')) input.trackedRar5Probe = true;
+    if (process.argv.includes('--tracked-batch-probe')) {
+      input.trackedBatchProbe = true;
+      Object.assign(input, prepareBatchClient(root));
+    } else if (process.argv.includes('--tracked-rar5-probe')) input.trackedRar5Probe = true;
     else input.trackedZipProbe = true;
     // Electron resolves Windows known folders from the synthetic profile.
     for (const dir of ['Documents','Downloads','Desktop'])
@@ -622,8 +639,8 @@ async function main() {
       helperFiles.push(name);
     }
   }
-  if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe)
-    must(JSON.stringify(planClientSources(releaseCaptureProbe,privateReuseRecoveryProbe)) === JSON.stringify(input.planClientSources),
+  if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe || input.trackedBatchProbe)
+    must(JSON.stringify(planClientSources(releaseCaptureProbe,privateReuseRecoveryProbe,input.planClientRoot)) === JSON.stringify(input.planClientSources),
       'FIXTURE_CLIENT_SOURCE_CHANGED');
   if (input.candidateAssessment) {
     input.candidateAssessmentSourceSha256 = provenance.sources['installed-candidate-assessment.cjs'];

@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import paths from './paths.cjs';
 import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
 import { validInstallDiagnostics } from './install-diagnostics.cjs';
 import { assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeOrdinaryHold,
-  ordinaryProcessesPreserved, pinOrdinaryFile, verifyTrackedFixtureDisk } from './native-fixture-snapshot.mjs';
+  ordinaryProcessesPreserved, pinOrdinaryFile, verifyTrackedBatch, verifyTrackedFixtureDisk } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
 const [fixturePath, mode, ...extra] = process.argv.slice(2);
 assert.ok(fixturePath && !extra.length && (mode === undefined || mode === '--check-only'),
@@ -39,7 +40,8 @@ const event = phase => { const found = receipt.events.filter(e => e.phase === ph
 const stock212 = input.hostVersion === '2.12.0';
 const isolated = result.ordinaryMode === 'isolated-only';
 const trackedRar5 = input.trackedRar5Probe === true;
-assert.equal(Number(input.trackedZipProbe === true) + Number(trackedRar5), Number(isolated));
+const trackedBatch = input.trackedBatchProbe === true;
+assert.equal(Number(input.trackedZipProbe === true) + Number(trackedRar5) + Number(trackedBatch), Number(isolated));
 if (isolated) {
   assert.ok(stock212 && input.installRoute === 'mcp-local-archive' && input.installedReadbackRequired === true);
   assert.equal(input.root, root); assert.equal(result.root, root);
@@ -1547,6 +1549,30 @@ if (input.downloadRetirementProbe) {
 if (isolated) {
   assert.equal(receipt.nexusReuse.status,'synthetic');
   assert.equal(receipt.nexusReuse.actualNexusDownload,false);
+}
+if (trackedBatch) {
+  assert.ok(!receipt.events.some(row=>/^tracked-(zip|rar5)-/.test(row.phase)));
+  const preflight=event('tracked-batch-client-preflight'), intent=event('tracked-batch-intent');
+  const done=event('tracked-batch-result'), observed=event('tracked-batch-disabled');
+  const order=[preflight,install,rollback,intent,done,observed].map(row=>receipt.events.indexOf(row));
+  assert.deepEqual(order,[...order].sort((a,b)=>a-b));
+  assert.equal(preflight.nativeEffects,false); assert.equal(preflight.entry,'session.mjs');
+  assert.equal(preflight.fixtureWorkerSha256,input.fixtureWorkerSha256);
+  assert.deepEqual(preflight.sources,input.planClientSources);
+  assert.equal(input.planClientRoot,path.join(root,'batch-client'));
+  assert.deepEqual(fs.readdirSync(input.planClientRoot).sort(),Object.keys(input.planClientSources).sort());
+  for (const name of ['session.mjs','plan-journal.mjs','bridge.mjs','tracked-batch.cjs','receipts.cjs'])
+    assert.ok(Object.hasOwn(input.planClientSources,name),name);
+  for (const [name,pin] of Object.entries(input.planClientSources)) {
+    assert.match(name,/^[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/);
+    const file=path.join(input.planClientRoot,name),stat=fs.lstatSync(file,{bigint:true});
+    assert.equal(pinOrdinaryFile(file,1024*1024).sha256,pin.sha256);
+    assert.equal([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':'),pin.generation);
+    assert.equal(hash(path.join(path.dirname(fileURLToPath(import.meta.url)),name)),pin.sha256);
+  }
+  verifyTrackedBatch(input,event('authenticated-native-health').health,intent,done.result,observed);
+} else if (isolated) {
+  assert.ok(!receipt.events.some(row=>row.phase.startsWith('tracked-batch-')));
   const phase = trackedRar5 ? 'tracked-rar5' : 'tracked-zip';
   assert.ok(!receipt.events.some(row => row.phase.startsWith(trackedRar5 ? 'tracked-zip-' : 'tracked-rar5-')));
   const observed = event(phase + '-disabled-and-rollback');
@@ -1614,7 +1640,11 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(input.installedReadbackRequired ? ['authenticated profile, mod, download, lifecycle and fingerprint readback before activation'] : []),
   ...(input.ownLocalPlan ? ['actual two-ZIP runPlan with disabled installation checkpoints, strict receipts/journal, one final deployment and independent restoration'] : []),
   ...(input.candidateAssessment ? ['built native candidate assessment: compatible/conflict/choices/ignored/pending-profile, immutable state and no payload authority'] : []),
-  ...(isolated
+  ...(trackedBatch
+    ? ['isolated stock host and copied session client, authenticated synthetic ZIP and RAR5 batch',
+      'two disabled installations, 68 staged files, two archive-only documents, two receipts with chained state pins',
+      'protected state preserved, no batch import or deployment, duplicate plan stopped before RPC']
+    : isolated
     ? ['isolated stock executable and ASAR, test support copy and process census only',
       trackedRar5 ? 'synthetic stored RAR5 with all header and member CRCs' : 'synthetic FAT/Deflate ZIP with 0644 attributes',
       '35 archive hashes, 34 staged scripts, archive-only document and five verified completions',

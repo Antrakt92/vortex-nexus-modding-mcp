@@ -14,7 +14,7 @@ import strictJSON from './strict-json.cjs';
 import receipts from './receipts.cjs';
 // A connected stdio client may outlive its release tree. Bind all local tools
 // before initialization. Session and bridge use each other's bindings only at call time.
-import {validateLocalInstallAcknowledgement, inspectSession, createToolCaller, runPlan, preflightPlan, inspectPlan} from './session.mjs';
+import {validateLocalInstallAcknowledgement, inspectSession, createToolCaller, validatePlan, runPlan, preflightPlan, inspectPlan} from './session.mjs';
 import {findCollectionDownloads} from './collection-downloads.mjs';
 import {runCollectionWizard} from './collection-wizard-runner.mjs';
 export const ENDPOINT = 'http://127.0.0.1:3701/mcp';
@@ -125,9 +125,11 @@ export function supportsUnclaimedOriginal(inventory) {
 }
 
 const PATH_PINS={gamePath:'string',stagingPath:'string',downloadPath:'string'};
-const TRACKED_PINS={gameId:'string',profileId:'string',...PATH_PINS,filesystemIds:'object',
-  downloadId:'string',nexusModId:'integer',nexusFileId:'integer',size:'integer',sha256:'string'};
+const CONTEXT_PINS={gameId:'string',profileId:'string',...PATH_PINS,filesystemIds:'object'};
+const SOURCE_PINS={downloadId:'string',nexusModId:'integer',nexusFileId:'integer',size:'integer',sha256:'string'};
+const TRACKED_PINS={...CONTEXT_PINS,...SOURCE_PINS};
 const TRACKED_WRITE_PINS={...TRACKED_PINS,modId:'string',requestId:'string',reviewSHA256:'string'};
+const TRACKED_BATCH_READ='read_tracked_nexus_batch_plan';
 const {TRACKED_ARCHIVES}=receipts;
 const trackedWrite = (method,params) => method==='tools/call' && TRACKED_ARCHIVES.find(route=>route.install===params?.name);
 
@@ -148,6 +150,26 @@ function supportsTrackedArchive(inventory,route,write) {
       && schema.properties.gameId.const==='cyberpunk2077';
   };
   return matches(route.plan,false,TRACKED_PINS) && (!write || matches(route.install,true,TRACKED_WRITE_PINS));
+}
+
+function supportsTrackedBatch(inventory,withWriters) {
+  requireToolInventory(inventory);
+  const tool=trackedTool(inventory,TRACKED_BATCH_READ);
+  const schema=tool?.inputSchema, {context,sources}=schema?.properties??{};
+  if (tool?.annotations?.readOnlyHint!==true || tool.annotations.destructiveHint!==false
+    || !matchesPins(schema,{context:'object',sources:'array'}) || !matchesPins(context,CONTEXT_PINS)
+    || context.properties.gameId.const!=='cyberpunk2077' || !matchesPins(context.properties.filesystemIds,PATH_PINS)
+    || sources.minItems!==2 || sources.maxItems!==8
+    || !matchesPins(sources.items,{...SOURCE_PINS,operation:'string',requestId:'string'})
+    || sources.items.properties.size.maximum!==64*1024**2 || sources.items.properties.sha256.pattern!=='^[a-f0-9]{64}$'
+    || !isDeepStrictEqual(sources.items.properties.operation.enum,TRACKED_ARCHIVES.map(route=>route.install))) return false;
+  // A v2 plan may advance only from the state observed by the previous
+  // writer. Older single-install acknowledgements don't attest that state.
+  return !withWriters || TRACKED_ARCHIVES.every(route=>{
+    const fields=trackedTool(inventory,route.install)?.outputSchema?.properties;
+    return supportsTrackedArchive(inventory,route,true) && ['stateSHA256','archiveGenerationSHA256'].every(key=>
+      fields?.[key]?.type==='string' && fields[key].pattern==='^[a-f0-9]{64}$');
+  });
 }
 
 const isToolResult = value => isObject(value) && Array.isArray(value.content)
@@ -432,7 +454,7 @@ const CANCELLABLE_READS = new Set([
   'read_private_collection_patch_readiness', 'read_private_collection_start',
   'read_collection_update_prompt', 'read_collection_dialog', 'read_private_collection_dialog',
   'read_download_retirement_readiness', 'read_private_collection_install_specs',
-  'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', ...TRACKED_ARCHIVES.map(route=>route.plan), 'read_reviewed_after_rule',
+  'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', TRACKED_BATCH_READ, ...TRACKED_ARCHIVES.map(route=>route.plan), 'read_reviewed_after_rule',
   'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
 ]);
 async function cancellableRead(transport, method, params, signal) {
@@ -563,12 +585,21 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_REQUEST', diskDeploymentVerified: false});
     const readPreflight = signal ? createToolCaller((method, params) => cancellableRead(transport, method, params, signal)) : undefined;
     try {
-      if (preflight) return localToolResult(await preflightPlan(args.plan, {call: createToolCaller(read), journal}));
-      return localToolResult(await runPlan(args.plan, {apply: args.apply ?? false, call: createToolCaller(transport),
+      const apply=args.apply??false;
+      let plan=args.plan;
+      if (plan?.version===2 && (preflight || apply)) {
+        plan=validatePlan(plan);
+        const inventory=await (signal ? cancellableRead(transport,'tools/list',{},signal) : read('tools/list',{}));
+        if (!supportsTrackedBatch(inventory,true)) return localToolResult({status:preflight?'blocked':'stopped',
+          code:'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED',applied:false,nativeEffects:false,diskDeploymentVerified:false});
+      }
+      if (preflight) return localToolResult(await preflightPlan(plan, {call: createToolCaller(read), journal}));
+      return localToolResult(await runPlan(plan, {apply, call: createToolCaller(transport),
         read: readPreflight, signal, journal}));
     }
     catch (error) {
-      const code = /^(?:INVALID_PLAN(?:_CONTEXT|_STEPS|_STEP|_SIGNAL)?|INVALID_DEPLOY_STEP|INVALID_APPLY_FLAG|DUPLICATE_REQUEST_ID|EMPTY_PLAN)$/.test(error.message)
+      const code = signal?.aborted && args.plan?.version===2 ? 'PLAN_CANCELLED'
+        : /^(?:INVALID_PLAN(?:_CONTEXT|_STEPS|_STEP|_SIGNAL)?|INVALID_TRACKED_BATCH|TRACKED_BATCH_DUPLICATE|TRACKED_BATCH_SIZE_LIMIT|INVALID_DEPLOY_STEP|INVALID_APPLY_FLAG|DUPLICATE_REQUEST_ID|EMPTY_PLAN)$/.test(error?.message)
         ? error.message : 'PLAN_VALIDATION_FAILED';
       return localToolResult({status: 'stopped', code, diskDeploymentVerified: false});
     }
@@ -581,16 +612,18 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
   }
   const tracked=method==='tools/call' && TRACKED_ARCHIVES.find(route=>route.plan===params.name || route.install===params.name);
+  const batch=method==='tools/call' && params.name===TRACKED_BATCH_READ;
   const unclaimed=method==='tools/call' && params.name==='read_tracked_nexus_original' && params.arguments?.requireUnclaimed===true;
-  if (tracked || unclaimed) {
+  if (tracked || unclaimed || batch) {
     // Older adapters cannot prove cross-game ownership. Never strip a guard
     // or fall back to an unguarded install when the client is newer.
     params=structuredClone(params);
     const write=tracked && params.name===tracked.install;
     const inventory=await (write?transport:read)('tools/list',{});
-    if (!(unclaimed ? supportsUnclaimedOriginal(inventory) : supportsTrackedArchive(inventory,tracked,write))) {
+    if (!(batch ? supportsTrackedBatch(inventory,false)
+      : unclaimed ? supportsUnclaimedOriginal(inventory) : supportsTrackedArchive(inventory,tracked,write))) {
       const error=unclaimed
-        ? 'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE' : 'TRACKED_'+tracked.format+'_ADAPTER_UPDATE_REQUIRED';
+        ? 'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE' : 'TRACKED_'+(batch?'BATCH':tracked.format)+'_ADAPTER_UPDATE_REQUIRED';
       return {isError:true,content:[{type:'text',text:JSON.stringify({error})}]};
     }
   }

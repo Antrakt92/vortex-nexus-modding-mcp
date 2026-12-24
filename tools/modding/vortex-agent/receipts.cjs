@@ -235,7 +235,9 @@ function validDownloadRetirementPhase(value, attempt, heldArchivePath, phase) {
 function trackedInstallFields(value,a,fields) {
   return keys(value,[...fields,'modId','downloadId',
     'nexusModId','nexusFileId','reviewSHA256','installedRecordVerified','enabled','archiveSha256Verified',
-    'payloadFilesVerified','documentFiles'])
+    'payloadFilesVerified','documentFiles','stateSHA256','archiveGenerationSHA256'])
+    && ((!Object.hasOwn(value,'stateSHA256') && !Object.hasOwn(value,'archiveGenerationSHA256'))
+      || (digest(value.stateSHA256) && digest(value.archiveGenerationSHA256)))
     && ['modId','downloadId','nexusModId','nexusFileId','reviewSHA256'].every(key=>value[key]===a[key])
     && value.installedRecordVerified===true && value.enabled===false && value.archiveSha256Verified===true
     && Number.isSafeInteger(value.documentFiles) && value.documentFiles>=0 && value.documentFiles<=8

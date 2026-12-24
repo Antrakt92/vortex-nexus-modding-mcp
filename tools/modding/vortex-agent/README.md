@@ -152,6 +152,13 @@ checks native identity and recorded installation specifications, incoming rules,
 profile usage and review gates. It never authorizes a migration or checks disk
 payloads. See the [candidate guide](../../../docs/INSTALLED-CANDIDATES.md).
 
+For [2–8 tracked ZIP or RAR5 downloads](../../../docs/TRACKED-NEXUS-HELPER-REVIEW.md#install-several-new-tracked-downloads)
+on stock Vortex 2.12.0, use `read_tracked_nexus_batch_plan`. Send the returned
+version 2 plan unchanged to `preflight_mod_plan` and `run_mod_plan`. The client
+uses the single-archive writers below. Version 2 installs new mods disabled
+and always requires `deploy: null`. An interruption can leave a completed
+prefix. Preserve the plan ID and inspect every original request before recovery.
+
 Supported writes are deliberately separate:
 
 | Operation | Contract |

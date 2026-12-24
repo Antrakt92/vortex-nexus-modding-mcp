@@ -328,13 +328,13 @@ async function commitCompletion(file, value, verify, published = () => {}, settl
 // aliases by MD5. Other game inventories are digest-only in release snapshots.
 // Reconciliation may exclude only the already verified owner at its exact
 // game and key. Pre-install callers always check the whole inventory.
-function checkArchiveConsumers(state, args, md5, verifiedOwner) {
+function checkArchiveConsumers(state, args, md5, verifiedOwner, reservedOwners = 0) {
   const groups = state.persistent?.mods;
   insist(isRecord(groups) && Object.keys(groups).length <= 2000, 'TRACKED_ORIGINAL_INVENTORY');
   let count = 0;
   for (const [game, mods] of Object.entries(groups)) {
     insist(isRecord(mods) && (game === args.gameId || game.toLowerCase() !== args.gameId)
-      && (count += Object.keys(mods).length) <= 10000, 'TRACKED_ORIGINAL_INVENTORY');
+      && (count += Object.keys(mods).length) + reservedOwners <= 10000, 'TRACKED_ORIGINAL_INVENTORY');
     for (const [id,mod] of Object.entries(mods)) {
       if (verifiedOwner && mod === verifiedOwner && game === args.gameId && id === args.modId) continue;
       const digest = mod?.attributes?.fileMD5;
@@ -463,15 +463,15 @@ function createOperations(api, actions, selectors, options = {}) {
     };
     return { original, recheck };
   }
-  const { trackedInstall, observeTrackedInstall } = require('./tracked-zip-install.cjs');
-  const installContext=format=>({selectors,util:options.util,catalog,admit:options.admitLocalInstallHost,
+  const { trackedInstall, observeTrackedInstall, readTrackedBatch, trackedStateMatches } = require('./tracked-zip-install.cjs');
+  const installContext=(format,operation)=>({operation,selectors,util:options.util,catalog,admit:options.admitLocalInstallHost,
     check,prove:(args,signal,admit)=>trackedProof(args,signal,admit,format),checkArchiveConsumers,format});
   const installs=new Map();
   const diagnostic=(context,error)=>context?.format==='rar5' && /^TRACKED_ZIP_[A-Z0-9_]+$/.test(error?.message)
     ? Error(error.message.replace('TRACKED_ZIP_','TRACKED_RAR5_')) : error;
   const installMethods={};
   for (const {plan,install:operation,format} of receipts.TRACKED_ARCHIVES) {
-    const context=installContext(format.toLowerCase());
+    const context=installContext(format.toLowerCase(),operation);
     installs.set(operation,context);
     installMethods[plan]=(args,signal)=>trackedInstall(api,args,context,signal)
       .catch(error=>{throw diagnostic(context,error);});
@@ -759,6 +759,7 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(false, 'INSTALL_DISABLED_NONREPLACEMENT_NOT_PROVABLE');
     }),
     ...installMethods,
+    read_tracked_nexus_batch_plan:(args,signal)=>readTrackedBatch(api,args,installs,signal),
     install_local_archive: args => mutate('install_local_archive', args, async (effect, beforeCompletion, diagnostics, measuredCheck, measuredContextCheck) =>
       installLocalArchive(api, args, { check: measuredCheck, checkContext: measuredContextCheck, effect, beforeCompletion, admitHost: options.admitLocalInstallHost, diagnostics })),
     set_mods_enabled: args => mutate('set_mods_enabled', args, async (effect, beforeCompletion) => {
@@ -1046,7 +1047,7 @@ function createOperations(api, actions, selectors, options = {}) {
         catch { issues.push('DOWNLOAD_IDENTITY_UNVERIFIABLE'); }
       }
       const context=installs.get(attempt?.operation);
-      const trackedInstall=context ? await observeTrackedInstall(api,attempt.parameters,context) : undefined;
+      const trackedInstall=context ? await observeTrackedInstall(api,attempt.parameters,context,completion?.archiveGenerationSHA256) : undefined;
       if (trackedInstall?.archiveVerified && completion
         && (completion.payloadFilesVerified!==trackedInstall.payloadFiles || completion.documentFiles!==trackedInstall.documentFiles))
         issues.push('TRACKED_'+context.format.toUpperCase()+'_RECEIPT_COUNT_MISMATCH');
@@ -1087,6 +1088,8 @@ function createOperations(api, actions, selectors, options = {}) {
         ...(localInstall ? {localInstall,installDiagnostics,installDiagnosticsSource,
           diagnosticsIssues: diagnosticsIssues.length ? ['INVALID_INSTALL_DIAGNOSTICS'] : []} : {}),
         ...(trackedInstall ? {trackedInstall} : {}),
+        ...(trackedInstall && completion?.stateSHA256
+          ? {trackedStateMatchesCompletion:trackedStateMatches(api.getState(),completion.stateSHA256)} : {}),
         ...(downloadRetirement ? {downloadRetirement} : {}),
         receiptIssues: [...new Set(issues)], incompleteCompletionObserved: incomplete,
         adapterTerminalReceiptObserved: c.observed || f.observed,

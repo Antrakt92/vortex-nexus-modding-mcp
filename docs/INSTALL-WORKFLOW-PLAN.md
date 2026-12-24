@@ -215,11 +215,14 @@ deploy. Reuse the reviewed installer and original receipts/journals. This does
 not infer provider migration from a metadata assessment or add replacement,
 tracked-archive installation, FOMOD or general Nexus installation.
 
-Only after assessment gates pass, consider noninteractive tracked packages with
-explicit scope and exact pins. Keep interactive installers, replacement, removal
-and archive deletion separate. Preserve other profiles and retained recovery
-inputs; never auto-ignore a dependency conflict. Verify installation before
-preparing activation, then perform one final deployment and verify it separately.
+Stock Vortex 2.12.0 has a separate [version 2 plan](TRACKED-NEXUS-HELPER-REVIEW.md#install-several-new-tracked-downloads)
+for 2–8 existing Nexus downloads with no previous owner. The isolated mixed
+ZIP and RAR5 fixture confirmed two disabled installs, 68 staged files,
+two retained documents, no reimport and no batch deployment. The session
+journal binds each write to the preceding verified result.
+Keep interactive installers, replacement, removal and archive deletion separate.
+Preserve other profiles and retained recovery inputs. Never ignore a dependency
+conflict. Verify installation before preparing activation and deployment.
 
 An interrupted batch with completed A, uncertain B and unscheduled C stops at B.
 Inspect original receipts and current state. Do not replay A/B, deploy a partial

@@ -6,17 +6,29 @@ import fs from 'node:fs';
 import os from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { storedZip } from './stored-zip-test-fixture.mjs';
+import receipts from './receipts.cjs';
 import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeFixtureTerminal,
-  assertIsolatedSupportCopy, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot, verifyTrackedFixtureDisk,
+  assertIsolatedSupportCopy, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot, verifyTrackedBatch, verifyTrackedFixtureDisk,
   observeOrdinaryHold, ordinaryProcessesPreserved, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
 
 const isolatedSupport = 'F:/test/local-state/vortex-agent-native-fixture/native_20261201072130156/userdata/plugins/Cyberpunk 2077 Support for Vortex copy';
 const isolatedArgs = ['--run', '--isolated-only', '--tracked-zip-probe', '--mcp-local-archive', '--host-version', '2.12.0',
   '--vortex-exe-sha256', 'a'.repeat(64), '--support-extension', isolatedSupport, '--support-index-sha256', 'b'.repeat(64)];
 const rarArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--tracked-rar5-probe' : item);
+const batchArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--tracked-batch-probe' : item);
+
+test('mixed batch requires a fresh isolated fixture and excludes every other probe and path override', () => {
+  assert.equal(isolatedFixtureMode(batchArgs), true);
+  assert.equal(isolatedFixtureMode([...batchArgs, '--with-existing-mod']), true);
+  assert.throws(() => isolatedFixtureMode(batchArgs.filter(arg => arg !== '--isolated-only')), /ISOLATED_FIXTURE_OPTIONS/);
+  for (const extra of ['--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe',
+    '--own-local-plan', '--plan-client-root', '--journal', '--ordinary-workspace', '--stopped-ordinary'])
+    assert.throws(() => isolatedFixtureMode([...batchArgs, extra]), /ISOLATED_FIXTURE_OPTIONS/);
+});
 
 test('isolated tracked fixture is exclusive to reviewed 2.12 stock and test support sources', () => {
   assert.equal(isolatedFixtureMode(isolatedArgs), true);
@@ -69,10 +81,12 @@ test('isolated launcher preflight uses only the test support copy, official bina
   assert.deepEqual(first.processes, [{pid:1}, {pid:3}]);
   assert.equal(first.mode, 'isolated-only');
   inventory.length = 0;
-  scope.process.argv = ['node', 'runner', ...rarArgs];
-  calls.length = 0;
-  assert.deepEqual((await run()).processes, []);
-  assert.deepEqual(calls, [...expected, ...expected, [3702, '127.0.0.1'], exe, path.join(path.dirname(exe), 'resources/app.asar')]);
+  for (const args of [rarArgs, batchArgs]) {
+    scope.process.argv = ['node', 'runner', ...args];
+    calls.length = 0;
+    assert.deepEqual((await run()).processes, []);
+    assert.deepEqual(calls, [...expected, ...expected, [3702, '127.0.0.1'], exe, path.join(path.dirname(exe), 'resources/app.asar')]);
+  }
   calls.length = 0;
   scope.process.argv = scope.process.argv.map(item => item === isolatedSupport ? 'C:\\ordinary\\plugins\\support' : item);
   await assert.rejects(run(), /ISOLATED_FIXTURE_SUPPORT_COPY_REQUIRED/);
@@ -117,8 +131,145 @@ function trackedWorker(bindings = {}) {
     Buffer, require: name => { assert.equal(name, 'node:zlib'); return { crc32, deflateRawSync }; },
     must: (ok, code) => { if (!ok) throw Error(code); }, ...bindings,
   };
-  return vm.compileFunction(body + '\nreturn {scriptsRar5, trackedArchiveProbe};', Object.keys(scope))(...Object.values(scope));
+  const helpers=bindings.input?.trackedBatchProbe
+    ? source.slice(source.indexOf('const norm = p =>'),source.indexOf('const wait = async')) : '';
+  return vm.compileFunction(helpers+body+'\nreturn {scriptsRar5,trackedArchiveProbe,trackedBatchProbe};',
+    Object.keys(scope))(...Object.values(scope));
 }
+
+async function batchClient(root) {
+  const source = fs.readFileSync(new URL('./native-fixture.mjs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('function planClientSources('), source.indexOf('async function tool('));
+  const scope = {fs,path,here:fileURLToPath(new URL('.',import.meta.url)),
+    must:(ok,code)=>{if(!ok)throw Error(code);},sha:bytes=>crypto.createHash('sha256').update(bytes).digest('hex')};
+  const prepare = vm.compileFunction(body + '\nreturn prepareBatchClient;',Object.keys(scope))(...Object.values(scope));
+  const client = prepare(root);
+  assert.equal(client.planClientRoot, path.join(root,'batch-client'));
+  assert.throws(()=>prepare(root),/EEXIST/);
+  for (const name of ['session.mjs','plan-journal.mjs','bridge.mjs','tracked-batch.cjs','receipts.cjs'])
+    assert.ok(Object.hasOwn(client.planClientSources,name), name);
+  const load = name => import(pathToFileURL(path.join(client.planClientRoot,name)).href);
+  return {...client, planClient:await load('session.mjs'), planJournalClient:await load('plan-journal.mjs')};
+}
+
+test('isolated batch copies and loads the real session entry first, including its bridge cycle',async t=>{
+  const {root}=holdFixture(t);
+  const {planClient,planJournalClient}=await batchClient(root);
+  assert.equal(typeof planClient.runPlan,'function');
+  assert.equal(typeof planJournalClient.createPlanJournal,'function');
+  assert.equal(typeof planJournalClient.canonicalPlanId,'function');
+});
+
+// Use the real session, journal and worker with a synthetic transport. There
+// is no listener, subprocess, installed extension, game or external profile.
+async function batchScenario(t,drift) {
+  const {root,parent}=holdFixture(t),G='cyberpunk2077',P='native-agent-fixture',protocol='vortex-agent/1';
+  const {planClient,planJournalClient,...pins}=await batchClient(root);
+  const worker=fileURLToPath(new URL('./native-fixture-worker.cjs',import.meta.url));
+  const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+  const input={...pins,root,runId:'native_20261201072130156',trackedBatchProbe:true,fixtureWorkerSha256:sha(fs.readFileSync(worker)),
+    adapterReceipts:parent,downloads:path.join(root,'downloads'),game:path.join(root,'game'),stage:path.join(root,'staging')};
+  for(const dir of [input.downloads,input.game,input.stage,path.join(root,'inbox')])fs.mkdirSync(dir);
+  const health={gameId:G,profileId:P,gamePath:input.game,stagingPath:input.stage,downloadPath:input.downloads,
+    filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'1:4'},protocol};
+  const files={}, mods={[G]:{old:{state:'installed'}}}, profiles={[P]:{modState:{old:{enabled:true}}}};
+  const api={events:new EventEmitter(),getState:()=>({persistent:{mods,profiles,downloads:{files}},settings:{automation:{deploy:false}}}),
+    store:{dispatch(){}}};
+  const ids=[],calls=[],events={},observations={};
+  const native=async(_,name,args)=>{
+    assert.equal(name,'import-downloads');
+    const [[file]]=args(()=>{});
+    const id='download_'+ids.length,localPath=path.basename(file);
+    files[id]={localPath,fileMD5:'known',state:'finished'};
+    if(drift==='setup')profiles[P].modState.old.enabled=false;
+    fs.copyFileSync(file,path.join(input.downloads,localPath));
+    ids.push(id);
+    return [id];
+  };
+  const generation=id=>{
+    const stat=fs.lstatSync(path.join(input.downloads,files[id].localPath),{bigint:true});
+    return sha([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':'));
+  };
+  const rpc=async(token,tool,args,_errors,structured)=>{
+    assert.equal(token,'synthetic');
+    calls.push(tool);
+    if(tool==='health')return health;
+    if(tool==='read_deployment_automation')return {idle:true,pendingDeployment:false};
+    if(tool==='read_tracked_nexus_batch_plan')return {
+      version:2,context:args.context,initialStateSHA256:'a'.repeat(64),deploy:null,
+      steps:args.sources.map((row,i)=>({...row,modId:files[row.downloadId].localPath.slice(0,-4),
+        sourceSHA256:(i?'b':'c').repeat(64),archiveGenerationSHA256:generation(row.downloadId)}))};
+    if(tool==='reconcile_operation')return {protocol,receiptIssues:[],incompleteCompletionObserved:false,
+      adapterTerminalReceiptObserved:false,terminalOperationVerified:false,attempt:null,completion:null,
+      failure:null,interlock:null,...observations[args.requestId]};
+    assert.equal(structured,true);
+    const {downloadId,requestId,modId,nexusModId,nexusFileId,reviewSHA256}=args;
+    const rar5=tool==='install_tracked_nexus_rar5';
+    assert.equal(tool,rar5?'install_tracked_nexus_rar5':'install_tracked_nexus_zip');
+    api.events.emit('will-install-mod',G,downloadId,modId);
+    mods[G][modId]={archiveId:downloadId,installationPath:modId,state:'installed'};
+    files[downloadId].installed={modId};
+    const folder=path.join(input.stage,modId,rar5?'r6/tweaks/McpBatch':'r6/scripts/McpFixture');
+    fs.mkdirSync(folder,{recursive:true});
+    for(let i=0;i<34;i++)fs.writeFileSync(path.join(folder,'file'+i+(rar5?'.yaml':'.reds')),
+      (rar5?'# synthetic batch member ':'// synthetic fixture member ')+i+'\n');
+    const archiveGenerationSHA256=generation(downloadId);
+    const ack={protocol,operation:tool,requestId,modId,downloadId,nexusModId,nexusFileId,reviewSHA256,
+      verificationRequired:receipts.VERIFICATION,operationCompleted:true,diskDeploymentVerified:false,installedRecordVerified:true,
+      enabled:false,archiveSha256Verified:true,payloadFilesVerified:34,documentFiles:1,archiveGenerationSHA256,stateSHA256:(rar5?'d':'e').repeat(64)};
+    const internal={gameId:G,profileId:P,at:new Date().toISOString(),receiptVersion:receipts.VERSION};
+    const attempt={protocol,operation:tool,requestId,parameters:args,...internal},completion={...ack,...internal};
+    for(const [suffix,record] of Object.entries({attempt,completion}))
+      fs.writeFileSync(path.join(parent,requestId+'.'+suffix+'.json'),JSON.stringify(record),{flag:'wx'});
+    observations[requestId]={attempt,completion,trackedStateMatchesCompletion:true,adapterTerminalReceiptObserved:true,terminalOperationVerified:true,
+      trackedInstall:{generationVerified:true,installed:true,disabled:true,soleOwnerVerified:true,archiveVerified:true,
+        stagedBytesVerified:true,replayAllowed:false,payloadFiles:34,documentFiles:1}};
+    if(drift==='profile')profiles[P].modState.old.enabled=false;
+    if(drift==='deploy')api.events.emit('deploy-mods');
+    if(drift==='receipt')observations[requestId].trackedInstall.stagedBytesVerified=false;
+    return ack;
+  };
+  const {trackedBatchProbe}=trackedWorker({input,root,stock212:true,__filename:worker,fs,path,crypto,G,P,
+    process:{env:{NEXUS_RUNTIME_WORKSPACE:root,NEXUS_WORKSPACE:root}},isDeepStrictEqual,native,
+    wait:check=>assert.ok(check()),actions:{setDownloadModInfo(){}},rpc});
+  const run=()=>trackedBatchProbe(api,'synthetic',health,()=>{},(key,row)=>{events[key]=row;},planClient,planJournalClient);
+  const writes=()=>calls.filter(name=>name.startsWith('install_'));
+  if(drift==='setup' || drift==='client') {
+    if(drift==='client')fs.writeFileSync(path.join(input.planClientRoot,'extra.mjs'),'unexpected');
+    await assert.rejects(run(),drift==='client'?/FIXTURE_BATCH_CLIENT_SCOPE/:/FIXTURE_BATCH_SETUP_DRIFT/);
+    assert.deepEqual(writes(),[]);
+    assert.equal(fs.existsSync(path.join(root,'batch-journals')),false);
+  } else if(drift) {
+    await assert.rejects(run(),/FIXTURE_BATCH_INCOMPLETE/);
+    assert.deepEqual(writes(),['install_tracked_nexus_zip']);
+  } else {
+    await run();
+    assert.deepEqual(writes(),['install_tracked_nexus_zip','install_tracked_nexus_rar5']);
+  }
+  assert.deepEqual(api.events.eventNames(),[]);
+  return {input,health,events};
+}
+
+test('real session and journal chain two modeled archives, refuse replay and expose post-exit drift',
+  {skip:process.platform!=='win32'},async t=>{
+    const {input,health,events}=await batchScenario(t);
+    const intent=events['tracked-batch-intent'],done=events['tracked-batch-disabled'];
+    const verify=()=>verifyTrackedBatch(input,health,intent,events['tracked-batch-result'].result,done);
+    verify();
+    for (const [object,key,value] of [[done,'replayCalls',1],[done,'imports',1],[done,'disabled',1],
+      [intent.archives[0],'filesystemId','1:1'],[done.events[1],'stateSHA256','0'.repeat(64)]]) {
+      const old=object[key];object[key]=value;
+      assert.throws(verify);object[key]=old;
+    }
+    const item=intent.plan.steps[1],file=path.join(input.adapterReceipts,item.requestId+'.attempt.json');
+    const before=fs.readFileSync(file),changed=JSON.parse(before);
+    changed.parameters.reviewSHA256='0'.repeat(64);
+    fs.writeFileSync(file,JSON.stringify(changed));assert.throws(verify);fs.writeFileSync(file,before);
+    fs.writeFileSync(path.join(input.stage,item.modId,'r6/tweaks/McpBatch/file4.yaml'),'changed');
+    assert.throws(verify);
+  });
+for(const drift of ['client','setup','profile','deploy','receipt'])
+  test('isolated batch stops before step two on '+drift+' drift',{skip:process.platform!=='win32'},t=>batchScenario(t,drift));
 
 test('stored RAR5 fixture proves every member and rejects header, body, tail, duplicate and staged drift', t => {
   const {input, modId, entries, dst} = stagedScripts(t);

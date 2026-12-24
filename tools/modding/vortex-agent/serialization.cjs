@@ -3,7 +3,8 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const { PHASES, STATES, REASONS, WAITS } = require('./install-diagnostics.cjs');
 const { SCHEMA: ASSESSMENT_SCHEMA, STATUSES: ASSESSMENT_STATUSES, REASONS: ASSESSMENT_REASONS } = require('./installed-candidate-assessment.cjs');
-const { VERIFICATION, isOperation } = require('./receipts.cjs');
+const { VERIFICATION, isOperation, TRACKED_ARCHIVES } = require('./receipts.cjs');
+const { validateBatchSteps } = require('./tracked-batch.cjs');
 const URI = /\b(?:[a-z][a-z0-9+.-]*:\/\/|[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/]))[^\s"'<>]+/gi;
 const PATH_FIELD = /^(?:game|staging|download)Path$/;
 const COLLECTION_MEMBER_STATES = ['installed', 'failed', 'ignored', 'pending', 'downloading', 'downloaded', 'installing', 'optional'];
@@ -374,6 +375,16 @@ function operational(kind, trail) {
       if (trail[0] === 'download' && trail[2] === 'id') return 'downloadId';
     }
   }
+  if (kind === 'read_tracked_nexus_batch_plan') {
+    if (trail.length===1 && trail[0]==='initialStateSHA256') return 'sha256';
+    if (trail[0]==='context') return operational('parameters',trail.slice(1));
+    if (trail.length===3 && trail[0]==='steps' && /^\d+$/.test(trail[1])) {
+      if (['sourceSHA256','archiveGenerationSHA256'].includes(trail[2])) return 'sha256';
+      if (trail[2]==='operation') return 'operation';
+      if (trail[2]==='size') return 'wizardPositive';
+      return operational('parameters',[trail[2]]);
+    }
+  }
   if ((kind === 'read_tracked_nexus_zip_plan' || kind === 'read_tracked_nexus_rar5_plan') && trail.length === 1) {
     if (['modId','downloadId'].includes(trail[0])) return trail[0];
     if (trail[0] === 'reviewSHA256') return 'sha256';
@@ -530,7 +541,22 @@ function validOperational(type, value) {
   if (type === 'relativePath') return value.length > 0 && !path.isAbsolute(value) && !value.split(/[\\/]/).includes('..');
   return value.length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value);
 }
+function assertTrackedBatchPlan(value) {
+  const exact=(row,keys)=>row && typeof row==='object' && !Array.isArray(row)
+    && Object.keys(row).length===keys.length && keys.every(key=>Object.hasOwn(row,key));
+  const roots=['gamePath','stagingPath','downloadPath'];
+  const validId=id=>typeof id==='string' && id.length>0 && id.length<=200 && !/[\x00-\x1f]/.test(id);
+  const context=value?.context;
+  insist(exact(value,['version','context','initialStateSHA256','steps','deploy'])
+    && value.version===2 && value.deploy===null && typeof value.initialStateSHA256==='string'
+    && exact(context,['gameId','profileId',...roots,'filesystemIds']) && context.gameId==='cyberpunk2077'
+    && validId(context.profileId) && exact(context.filesystemIds,roots)
+    && roots.every(key=>validId(context[key]) && /^[a-z]:[\\/]/i.test(context[key])
+      && typeof context.filesystemIds[key]==='string'), 'TRACKED_BATCH_PLAN_NOT_CURATED');
+  validateBatchSteps(value.steps);
+}
 function safe(value, api, kind = 'display', additionalCredentials = []) {
+  if (kind==='read_tracked_nexus_batch_plan') assertTrackedBatchPlan(value);
   const credentials = new Set(), accountStrings = new Set(), privateNodes = new WeakSet();
   for (const value of additionalCredentials) if (typeof value === 'string' && value.length) credentials.add(value);
   const collect = (item, strings, credentialsOnly = false) => {
@@ -566,6 +592,15 @@ function safe(value, api, kind = 'display', additionalCredentials = []) {
     if(kind==='reconcile_operation'&&['attempt','completion','failure','interlock'].includes(trail[0])&&value?.[trail[0]]?.operation==='respond_native_dialog'){const record=value[trail[0]];policyKind=record.operationCompleted===false&&Object.hasOwn(record,'errorCode')&&!Object.hasOwn(record,'schema')?'native_dialog_failure':'respond_native_dialog';policyTrail=trail.slice(1);}
     const type = kind === 'read_inventory_page' && policyKind === 'list_downloads'
       && policyTrail.length === 2 && policyTrail[1] === 'state' ? 'inventoryState' : operational(policyKind, policyTrail);
+    if (['stateSHA256','archiveGenerationSHA256'].includes(key) && (kind==='reconcile_operation' ? trail.length===2 && trail[0]==='completion' : trail.length===1)) {
+      const operation=kind==='reconcile_operation' ? value.completion?.operation
+        : ['receipt','operation_status'].includes(kind) ? value.operation : kind;
+      if (TRACKED_ARCHIVES.some(route=>route.install===operation)) {
+        insist(typeof item==='string' && validOperational('sha256',item),'OPERATIONAL_VALUE_NOT_CURATED');
+        insist(![...credentials].some(secret=>item.includes(secret)), 'OPERATIONAL_SECRET_OVERLAP');
+        return item;
+      }
+    }
     if (type === 'dialogIdentity') {
       insist(typeof item === 'string' && validOperational(type,item) && !new RegExp(URI.source,'i').test(item), 'OPERATIONAL_VALUE_NOT_CURATED');
       insist(![...credentials].some(secret=>item.includes(secret)), 'OPERATIONAL_SECRET_OVERLAP'); return item;

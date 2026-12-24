@@ -3,7 +3,9 @@
 This is a task-owned preparation/review procedure, not an installer or activation approval.
 For a new download on stock 2.12.0, use the resident [ZIP](#install-a-new-tracked-zip)
 or [RAR5](#install-a-new-tracked-rar5) installer
-when the loaded adapter provides it. Updates and replacements remain separate.
+when the loaded adapter provides it. For several downloads,
+[review the whole batch](#install-several-new-tracked-downloads) first.
+Updates and replacements remain separate.
 The automated
 [single-own-package preparer](NATIVE-HELPER-PREPARATION.md) does not support a
 multi-Nexus template; do not remove its admission checks to make one pass.
@@ -317,6 +319,66 @@ has an MD5. Header recognition is archive identity evidence. Payload contents,
 CRC, encryption and installer behavior require separate verification.
 `archivePayloadVerified`, `installSupported` and `nativeEffects` are false.
 
+## Install several new tracked downloads
+
+Use this route on stock Vortex 2.12.0 for **2–8 new Cyberpunk mods** already
+in Downloads. Each must independently qualify for the [ZIP](#install-a-new-tracked-zip)
+or [RAR5](#install-a-new-tracked-rar5) route. The two formats can share a plan.
+Allow at most 64 MiB per archive and 256 MiB total in Downloads. The individual
+unpacked limits still apply. Keep replacements, patches, existing owners,
+interactive installers and activation out of this plan.
+
+1. Check the loaded adapter for `read_tracked_nexus_batch_plan` and both
+   single-archive read/write pairs. The client must support version 2 plans.
+   If a command or compatible schema is missing, stop before any install.
+2. Call `read_tracked_nexus_batch_plan` with `{ "context": CONTEXT, "sources": SOURCES }`.
+   Copy only `gameId`, `profileId`, `gamePath`, `stagingPath`, `downloadPath`
+   and `filesystemIds` from fresh health into `context`. Keep `sources` in the
+   desired order. Each row has exactly these fields.
+
+   | Field | Value |
+   | --- | --- |
+   | `operation` | `install_tracked_nexus_zip` or `install_tracked_nexus_rar5` |
+   | `requestId` | Unique operation ID, 8–80 letters, digits, underscores or hyphens |
+   | `downloadId` | Exact finished Vortex download |
+   | `nexusModId`, `nexusFileId` | Positive integers from the verified original |
+   | `size`, `sha256` | Exact byte count and lowercase SHA-256 |
+
+3. Review the returned owner names, order, IDs, source hashes and context.
+   Preserve the entire plan, including `initialStateSHA256`, `deploy: null`
+   and each step's `sourceSHA256` and `archiveGenerationSHA256`. Pass it
+   unchanged to `run_mod_plan` for offline validation and save the `planId`. Call `preflight_mod_plan` with the same
+   plan to check the running host, all sources, conflicts and unused IDs.
+4. Only for an authorized install, call `run_mod_plan` once with
+   `{ "plan": PLAN, "apply": true }`. The client repeats the review and
+   records each intent before it calls the stock installer. New mods stay
+   disabled. Check all original receipts and the staged files before
+   separately authorizing enablement and deployment.
+
+The read checks all proposed paths in a shared pass over game, manifest and
+staging. A file cannot shadow another file or directory. Names, Nexus pages,
+archives, existing owners, references in other games and capacity limits are
+checked before starting. A code such as `TRACKED_BATCH_2_PACKAGE_PIN_MISMATCH`
+identifies the second source without exposing its path.
+
+Every write reopens the original, checks its own paths again and requires
+the precise state established by the previous confirmation. The client
+rechecks the preceding owner before advancing and all owners before finishing.
+Each step's completion receipt includes the original file generation and the
+new state digest. The journal binds the generation to the original plan,
+even if the caller loses the response. Single installs retain their earlier
+response shape.
+
+A stopped plan can leave mods installed. Use [plan status](NO-RESTART-WORKFLOW.md#inspect-a-plan-after-a-disconnect)
+and `reconcile_operation` for each original request. Keep the journal and
+inspect missing acknowledgements, failures and interlocks. A historical
+`adapter_completed` only describes that operation's receipt. Check the
+current `trackedInstall` flags, including `generationVerified`, and actual
+files. `trackedStateMatchesCompletion` compares the current protected state
+with **that step** and normally becomes false on earlier steps as the batch
+advances. Never replay a batch, issue replacement IDs for an uncertain step,
+activate a partial result or infer a rollback.
+
 ## Install a new tracked RAR5
 
 Use `read_tracked_nexus_rar5_plan` and `install_tracked_nexus_rar5` only
@@ -469,6 +531,31 @@ dispatch, zero reimports, 34 staged scripts and one archive-only document,
 separate enable/deploy, 34 hardlinks, disable/restore, original preservation
 and post-exit checks. It does not test Nexus acquisition, a particular
 third-party mod, a user's profile or gameplay.
+
+For a mixed batch use `--tracked-batch-probe` instead of the single-format
+switch. The isolated run exercises the session client, the compiled adapter,
+two existing synthetic downloads, the original profile and the durable journal.
+After the separate fixture setup, the batch checks for two disabled installs,
+68 staged files, two documents retained in the archives, zero reimports and
+zero deployments. A second apply attempt must stop before any RPC. Verify
+the resulting directory with `native-fixture-verify.mjs` after process exit.
+
+### Measure the joint review
+
+Run the optional benchmark in a fresh PowerShell process at the repository
+root. It uses eight synthetic ZIPs, 500 real temporary staging directories
+and a modeled Vortex API. After a warm-up it alternates the order of the
+two methods for seven rounds and prints both sample series and medians
+in milliseconds. The separate scan-count regression checks 16 reads of the
+staging directory for eight single proposals and one for the joint proposal.
+The benchmark excludes IPC, live host checks, installation and deployment.
+
+```powershell
+$env:VORTEX_BENCH_TRACKED_PLAN = '1'
+node --test --test-name-pattern 'tracked proposal catalog benchmark' tools/modding/vortex-agent/tracked-zip-install.test.mjs
+```
+
+### Check the stock decoder
 
 Run `tracked-rar5.test.mjs` alongside `tracked-zip-install.test.mjs`.
 On Windows x64, set `VORTEX_TRACKED_RAR_DECODER_DIRECTORY` to the stock

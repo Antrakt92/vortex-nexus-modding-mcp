@@ -10,6 +10,7 @@ const {readDeploymentAutomation} = require('./deployment-automation.cjs');
 const {selectUnusedDownloadForInstall} = require('./download-retirement-readiness.cjs');
 const {trackedInstallProof,trackedRar5Proof,verifyTrackedStagedPayload} = require('./local-archive-install.cjs');
 const {readDeploymentFile} = require('./reviewed-after-files.cjs');
+const {isOwnerName,trackedReview,validateBatchSources,validateBatchSteps}=require('./tracked-batch.cjs');
 
 const need = (condition,code) => {if (!condition) throw Error('TRACKED_ZIP_'+code);};
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -19,11 +20,11 @@ const same = (value,id) => value === undefined || positiveId(value) === id;
 
 function ownerName(file) {
   const name = path.basename(file).slice(0,-4);
-  need(/^[a-z0-9][a-z0-9 ._()+-]{0,179}$/i.test(name) && !/[ .]$/.test(name)
-    && !Object.hasOwn(Object.prototype,name) && !/\.installing$/i.test(name),'UNSAFE_OWNER_NAME');
+  need(isOwnerName(name),'UNSAFE_OWNER_NAME');
   return name;
 }
 
+const logicalName=value=>typeof value==='string' && value.length>0 && value.length<=512 && !/[\x00-\x1f]/.test(value);
 function checkMetadata(meta,args,md5,catalog) {
   need(meta && typeof meta === 'object' && empty(meta.rules)
     && !['revoked','unpublished'].includes(meta.status)
@@ -33,8 +34,9 @@ function checkMetadata(meta,args,md5,catalog) {
     && (meta.gameId === undefined || meta.gameId === args.gameId
       || (positiveId(meta.gameId)!==null && catalogSnapshot(catalog)(positiveId(meta.gameId))===args.gameId))
     && same(meta.details?.modId,args.nexusModId) && same(meta.details?.fileId,args.nexusFileId)
+    && (meta.logicalFileName==null || logicalName(meta.logicalFileName))
     && (meta.additionalLogicalFileNames===undefined || (Array.isArray(meta.additionalLogicalFileNames)
-      && meta.additionalLogicalFileNames.length<=64 && meta.additionalLogicalFileNames.every(name=>typeof name==='string')))
+      && meta.additionalLogicalFileNames.length<=64 && meta.additionalLogicalFileNames.every(logicalName)))
     && !meta.collectionId && !meta.revisionId,'METADATA_CONFLICT');
 }
 
@@ -100,7 +102,7 @@ function projectedOwner(record,args,modId,metadata) {
     attributes:{source:'nexus',modId:args.nexusModId,fileId:args.nexusFileId,fileMD5:record.fileMD5,
       fileSize:args.size,fileName:record.localPath,logicalFileName:metadata?.logicalFileName ?? file,
       additionalLogicalFileNames:[...new Set([file,record.modInfo.meta?.logicalFileName,
-        ...(metadata?.additionalLogicalFileNames ?? [])].filter(Boolean))],
+        ...(record.modInfo.meta?.additionalLogicalFileNames ?? []),...(metadata?.additionalLogicalFileNames ?? [])].filter(Boolean))],
       modName:name,customFileName:name && name+' - '+file,referenceTag,referenceTags,
       version:nexus.fileInfo?.version ?? nexus.modInfo?.version,game:[args.gameId]}};
 }
@@ -123,14 +125,19 @@ function checkReferences(owners,args,owner,util) {
 
 // The archive reader has already rejected aliases and file/directory overlaps.
 // Reuse only its path structure. Never cache a filesystem observation.
-function payloadTree(pkg,{stagingPath,gamePath},modId) {
-  const tree=new Map();
+function payloadTree(pkg,{stagingPath,gamePath},modId,tree=new Map()) {
   for (const file of Object.keys(pkg.payload)) {
     need(path.join(stagingPath,modId+'.installing',file).length<=248 && path.join(gamePath,file).length<=248,'PATH_LIMIT');
     let level=tree;
-    for (const name of file.split('/')) {
-      const key=name.toLowerCase();
-      if (!level.has(key)) level.set(key,{name,children:new Map()});
+    const parts=file.split('/');
+    for (const [i,name] of parts.entries()) {
+      const key=name.toLowerCase(),leaf=i===parts.length-1;
+      const previous=level.get(key);
+      // A file cannot also contain another entry. Merge only directories
+      // whose literal casing agrees across the complete proposed batch.
+      if (previous && (leaf || previous.leaf || previous.name!==name))
+        throw Error('TRACKED_BATCH_PATH_CONFLICT');
+      if (!previous) level.set(key,{name,leaf,children:new Map()});
       level=level.get(key).children;
     }
   }
@@ -151,14 +158,15 @@ function checkManifestPath(rel,tree) {
   }
 }
 
-function inspectPaths(args,tree,modId,owners,installed=false) {
+function inspectPaths(args,tree,modId,owners,installed=false,reservedProbes=0) {
   const stage = args.stagingPath, game = args.gamePath;
   const roots = [game,stage,args.downloadPath].map(p=>path.resolve(p).toLowerCase()+path.sep);
   need(!roots.some((p,i)=>roots.some((q,j)=>i!==j && p.startsWith(q))),'ROOT_OVERLAP');
   const manifest=readDeploymentFile(args);
   if (manifest) for (const entry of manifest.files) checkManifestPath(entry?.relPath,tree);
-  const key=directoryKey(modId);
-  let work=0;
+  const ids=Array.isArray(modId)?modId:[modId];
+  const keys=new Set(ids.flatMap(id=>[directoryKey(id),directoryKey(id)+'.installing']));
+  let work=reservedProbes;
   const probe = (root,code,level=tree) => {
     for (const {name,children} of level.values()) {
       need(++work<=100000,'CONFLICT_SCAN_LIMIT');
@@ -173,7 +181,7 @@ function inspectPaths(args,tree,modId,owners,installed=false) {
   probe(game,'GAME_PATH_CONFLICT');
   const present = new Set();
   const folders = fs.readdirSync(stage,{withFileTypes:true});
-  need(folders.length <= 10000,'CONFLICT_SCAN_LIMIT');
+  need(folders.length+(installed?0:ids.length)<=10000,'CONFLICT_SCAN_LIMIT');
   for(const folder of folders) {
     const k=directoryKey(folder.name);
     need(!folder.isSymbolicLink(),'REPARSE_PATH');
@@ -181,7 +189,7 @@ function inspectPaths(args,tree,modId,owners,installed=false) {
       present.add(k);
       continue;
     }
-    need(k!==key && k!==key+'.installing','DIRECTORY_COLLISION');
+    need(!keys.has(k),'DIRECTORY_COLLISION');
     if(!folder.isDirectory()) continue;
     need(!k.endsWith('.installing'),'STAGING_BUSY');
     present.add(k);
@@ -197,6 +205,11 @@ function baseline(state) {
   const {mods,profiles,downloads,deployment}=state.persistent;
   return {mods,profiles,files:downloads.files,checkpoints:downloads.checkpoints,
     automation:state.settings.automation,pending:deployment?.needToDeploy};
+}
+
+function trackedStateMatches(state,digest) {
+  if(!digest)return false;
+  try {return hash(baseline(state))===digest;} catch {return false;}
 }
 
 // The record and profile flags are observable even when an archive is no longer
@@ -339,28 +352,29 @@ async function inspectArchive(original,args,format,signal) {
   return format==='rar5'?trackedRar5Proof(source,signal):trackedInstallProof(source);
 }
 
-async function trackedInstall(api,args,context,signal,effect,beforeCompletion) {
-  const {format}=context;
-  const {selectors,util,catalog,admit,check,prove,checkArchiveConsumers}=context;
-  const {gameId,downloadId}=args;
-  need(typeof admit==='function' && typeof api.lookupModMeta==='function','HOST_REQUIRED');
-  check(args);
+function requireReady(api,args,context,signal){
+  need(typeof context.admit==='function' && typeof api.lookupModMeta==='function','HOST_REQUIRED');
+  need(!signal?.aborted,'CANCELLED');
+  context.check(args);
+  pinHost(api.getState(),args,api,context.selectors,context.util);
+}
+
+async function prepareSource(api,args,context,signal,{writing=false,batch}={}){
+  const {format,selectors,util,catalog,admit,prove,checkArchiveConsumers}=context;
+  const {gameId}=args;
   need(args.size<=64*1024**2,'SIZE_LIMIT');
-  const current=()=>api.getState();
-  const quiet=()=>pinHost(current(),args,api,selectors,util);
-  quiet();
   need(!signal?.aborted,'CANCELLED');
   // After dispatch a disconnected caller cannot revoke the native operation.
   // Keep the receipt and postflight alive even if the HTTP transport disappears.
-  const {original,recheck}=await prove(args,effect ? undefined : signal,async()=>{
-    need((await admit())?.hostVersion==='2.12.0','HOST_VERSION');
+  const {original,recheck}=await prove(args,writing ? undefined : signal,async()=>{
+    if(!batch)need((await admit())?.hostVersion==='2.12.0','HOST_VERSION');
   });
   const modId=ownerName(original.archivePath);
   const pkg=await inspectArchive(original,args,format,signal);
   try {
     recheck();
-    const state=current();
-    checkArchiveConsumers(state,args,pkg.md5);
+    const state=api.getState();
+    checkArchiveConsumers(state,args,pkg.md5,undefined,batch?.count ?? 1);
     let record;
     try {record=selectUnusedDownloadForInstall(state,selectors,util,args,catalog);}
     catch (error) {
@@ -369,18 +383,96 @@ async function trackedInstall(api,args,context,signal,effect,beforeCompletion) {
       throw error;
     }
     checkOwners(state,args,modId,record,catalog);
-    const before=hash(baseline(state));
-    const tree=payloadTree(pkg,args,modId);
-    const manifest=inspectPaths(args,tree,modId,state.persistent.mods[gameId]);
+    const before=batch?.before ?? hash(baseline(state));
+    const tree=payloadTree(pkg,args,modId,batch?.tree);
+    const manifest=batch ? undefined : inspectPaths(args,tree,modId,state.persistent.mods[gameId]);
     const metadata=await api.lookupModMeta({gameId,fileMD5:pkg.md5,fileSize:pkg.bytes});
     need(Array.isArray(metadata) && metadata.length<=1,'METADATA_AMBIGUOUS');
     if (metadata.length) checkMetadata(metadata[0]?.value,args,pkg.md5,catalog);
     const match=structuredClone(metadata[0]?.value);
-    checkReferences(state.persistent.mods[gameId],args,projectedOwner(record,args,modId,match),util);
-    const reviewSHA256=hash(['tracked-nexus-'+format+'/1',gameId,args.profileId,downloadId,modId,
-      ...['gamePath','stagingPath','downloadPath'].map(key=>[args[key],args.filesystemIds[key]]),
-      args.nexusModId,args.nexusFileId,args.sha256,original.generationSHA256,
-      original.filenameSHA256,before,manifest,match,pkg.fileList,pkg.documents]);
+    const owner=projectedOwner(record,args,modId,match);
+    checkReferences(state.persistent.mods[gameId],args,owner,util);
+    return {original,modId,record,pkg,recheck,before,tree,manifest,match,owner};
+  } catch(error) {pkg.close();throw error;}
+}
+
+function sourceDigest(args,{original,modId,match,pkg,before},manifest,single=false) {
+  const identities=[args.gameId,args.profileId,args.downloadId,modId,
+    ...['gamePath','stagingPath','downloadPath'].map(key=>[args[key],args.filesystemIds[key]]),
+    args.nexusModId,args.nexusFileId];
+  const archive=[args.sha256,original.generationSHA256,original.filenameSHA256];
+  const contents=[manifest,match,pkg.fileList,pkg.documents];
+  // Preserve the single-review digest and wire shape for older clients.
+  // Only a batch review binds its source and its evolving state separately.
+  return single
+    ? hash(['tracked-nexus-'+original.format+'/1',...identities,...archive,before,...contents])
+    : hash(['tracked-source/2',original.format,...identities,args.size,...archive,...contents]);
+}
+
+// One merged disk walk for the proposal. Each write still opens its original
+// and repeats all checks against the exact preceding, verified state.
+async function readTrackedBatch(api,input,installs,signal) {
+  const {context,sources}=structuredClone(input);
+  validateBatchSources(sources);
+  const host=installs.get(sources[0].operation);
+  requireReady(api,context,host,signal);
+  const initialStateSHA256=hash(baseline(api.getState()));
+  need((await host.admit())?.hostVersion==='2.12.0','HOST_VERSION');
+  const batch={before:initialStateSHA256,count:sources.length,tree:new Map()},opened=[],names=new Set();
+  try {
+    for(const [index,source] of sources.entries()) {
+      const args={...context,...source};
+      const route=installs.get(source.operation);
+      const candidate=await prepareSource(api,args,route,signal,{batch}).catch(error=>{
+        // Report only a position and a bounded diagnostic, never a path or a raw decoder error.
+        const code=error?.message;
+        if(!/^[A-Z][A-Z0-9_]{1,78}$/.test(code) || code.startsWith('TRACKED_BATCH_'))throw error;
+        throw Error('TRACKED_BATCH_'+(index+1)+'_'+(route.format==='rar5'?code.replace(/^TRACKED_ZIP_/,'TRACKED_RAR5_'):code));
+      });
+      opened.push(candidate);
+      const attrs=candidate.owner.attributes;
+      const aliases=new Set([candidate.modId,attrs.fileName,attrs.logicalFileName,...attrs.additionalLogicalFileNames]
+        .filter(name=>name!==undefined).map(name=>directoryKey(name)));
+      for(const name of aliases){
+        if(!name || names.has(name))throw Error('TRACKED_BATCH_OWNER_COLLISION');
+        names.add(name);
+      }
+    }
+    requireReady(api,context,host,signal);
+    const state=api.getState();
+    need(hash(baseline(state))===initialStateSHA256,'STALE_STATE');
+    // A later step must fit the probe limit even if every earlier owner
+    // shares all its directory prefixes. Each tree node costs at most one probe.
+    const extra=Math.max(...opened.map(({pkg},i)=>i*(pkg.payloadFiles+pkg.payloadDirectories.length)));
+    const manifest=inspectPaths(context,batch.tree,opened.map(row=>row.modId),state.persistent.mods[context.gameId],false,extra);
+    const steps=opened.map((candidate,index)=>{
+      candidate.recheck();
+      candidate.pkg.verifyPath(true);
+      const source=sources[index];
+      return {...source,modId:candidate.modId,archiveGenerationSHA256:candidate.original.generationSHA256,
+        sourceSHA256:sourceDigest({...context,...source},candidate,manifest)};
+    });
+    validateBatchSteps(steps);
+    return {version:2,context,initialStateSHA256,steps,deploy:null};
+  } finally {
+    let failed=false;
+    for(const {pkg} of opened)try{pkg.close();}catch{failed=true;}
+    if(failed)throw Error('TRACKED_BATCH_CLOSE_UNVERIFIED');
+  }
+}
+
+async function trackedInstall(api,args,context,signal,effect,beforeCompletion) {
+  const {selectors,util,admit,check,operation}=context;
+  const {gameId,downloadId}=args;
+  const current=()=>api.getState();
+  const quiet=()=>pinHost(current(),args,api,selectors,util);
+  requireReady(api,args,context,signal);
+  const candidate=await prepareSource(api,args,context,signal,{writing:!!effect});
+  const {modId,record,pkg,recheck,before,tree,manifest,match}=candidate;
+  try {
+    const single=sourceDigest(args,candidate,manifest,true);
+    const batch=!!effect && args.reviewSHA256!==single;
+    const reviewSHA256=batch ? trackedReview(operation,sourceDigest(args,candidate,manifest),before) : single;
     const permit=inside=>{
       check(args);
       recheck();
@@ -390,7 +482,7 @@ async function trackedInstall(api,args,context,signal,effect,beforeCompletion) {
       }
       need(current().persistent.downloads.files[downloadId]===record && hash(baseline(current()))===before,
         'STALE_STATE');
-      need(inspectPaths(args,tree,modId,state.persistent.mods[gameId])===manifest,'MANIFEST_CHANGED');
+      need(inspectPaths(args,tree,modId,current().persistent.mods[gameId])===manifest,'MANIFEST_CHANGED');
       pkg.verifyPath(true);
     };
     const summary={modId,downloadId,reviewSHA256,payloadFilesVerified:pkg.payloadFiles,documentFiles:pkg.documents.length,
@@ -424,9 +516,11 @@ async function trackedInstall(api,args,context,signal,effect,beforeCompletion) {
     const mods=current().persistent.mods[gameId];
     checkReferences(mods,args,mods[modId],util);
     const stage=verifyTrackedStagedPayload(path.join(args.stagingPath,modId),pkg);
+    const stateSHA256=hash(baseline(current()));
     const verify=(afterSync=false)=>{
       quiet();
       unchangedAfter(current(),args,pkg,before);
+      need(hash(baseline(current()))===stateSHA256,'COMPLETION_STATE_CHANGED');
       need(inspectPaths(args,tree,modId,current().persistent.mods[gameId],true)===manifest,'MANIFEST_CHANGED');
       recheck();
       pkg.verifyPath(afterSync);
@@ -436,7 +530,8 @@ async function trackedInstall(api,args,context,signal,effect,beforeCompletion) {
     };
     verify();
     beforeCompletion(verify);
-    return {...summary,installedRecordVerified:true,enabled:false};
+    return {...summary,installedRecordVerified:true,enabled:false,
+      ...(batch?{stateSHA256,archiveGenerationSHA256:candidate.original.generationSHA256}:{})};
   } finally {pkg.close();}
 }
 
@@ -471,7 +566,7 @@ function currentObservation(state,args,checkArchiveConsumers,pkg,stage) {
   return result;
 }
 
-async function observeTrackedInstall(api,args,{prove,checkArchiveConsumers,format}) {
+async function observeTrackedInstall(api,args,{prove,checkArchiveConsumers,format},generation) {
   let pkg;
   try {
     const {original,recheck}=await prove(args);
@@ -487,9 +582,11 @@ async function observeTrackedInstall(api,args,{prove,checkArchiveConsumers,forma
     pkg.verifyPath();
     // Read every current owner/flag from the same last snapshot. A failed
     // archive recheck invalidates the dependent counts and staging proof.
-    return currentObservation(api.getState(),args,checkArchiveConsumers,pkg,stage);
+    const observed=currentObservation(api.getState(),args,checkArchiveConsumers,pkg,stage);
+    if(generation)observed.generationVerified=original.generationSHA256===generation;
+    return observed;
   } catch {
     return currentObservation(api.getState(),args,checkArchiveConsumers);
   } finally {pkg?.close();}
 }
-module.exports={trackedInstall,observeTrackedInstall};
+module.exports={trackedInstall,observeTrackedInstall,readTrackedBatch,trackedStateMatches};

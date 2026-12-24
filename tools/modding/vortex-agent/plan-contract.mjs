@@ -1,6 +1,7 @@
 import path from 'node:path';
 import serialization from './serialization.cjs';
 import localArchivePolicy from './local-archive-policy.cjs';
+import { trackedReview, validateBatchSteps } from './tracked-batch.cjs';
 
 export const CONTEXT_KEYS = ['gameId', 'profileId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds'];
 export const ROOTS = ['gamePath', 'stagingPath', 'downloadPath'];
@@ -29,6 +30,17 @@ export function validateContext(value) {
 }
 
 export function validatePlan(input, {historical = false} = {}) {
+  if (input?.version === 2) {
+    const plan = structuredClone(input);
+    insist(keys(plan, ['version', 'context', 'initialStateSHA256', 'steps', 'deploy'])
+      && plan.version === 2 && plan.deploy === null && typeof plan.initialStateSHA256 === 'string'
+      && /^[a-f0-9]{64}$/.test(plan.initialStateSHA256), 'INVALID_PLAN');
+    insist(validateContext(plan.context).gameId === 'cyberpunk2077', 'INVALID_PLAN_CONTEXT');
+    validateBatchSteps(plan.steps);
+    for (const {requestId, downloadId, modId} of plan.steps)
+      curated({requestId, downloadId, modId}, 'INVALID_PLAN_STEP');
+    return plan;
+  }
   insist(keys(input, ['version', 'context', 'steps', 'deploy']) && input.version === 1, 'INVALID_PLAN');
   validateContext(input.context);
   insist(Array.isArray(input.steps) && input.steps.length <= 100, 'INVALID_PLAN_STEPS');
@@ -77,9 +89,21 @@ export function validatePlan(input, {historical = false} = {}) {
 
 export function planQueue(input, options) {
   const plan = validatePlan(input, options);
+  if (plan.version === 2) {
+    return plan.steps.map(({operation, sourceSHA256, archiveGenerationSHA256, ...parameters}) => resolvePlanItem(
+      {operation, args: {...plan.context, ...parameters}, sourceSHA256, archiveGenerationSHA256}, plan.initialStateSHA256));
+  }
   const queue = plan.steps.map(({operation, ...parameters}) => ({operation, args: {...plan.context, ...parameters}}));
   if (plan.deploy !== null) queue.push({operation: 'deploy_mods', args: {...plan.context, requestId: plan.deploy.requestId}});
   return queue;
+}
+
+// Only a tracked item's state pin can advance. Keep the approved source
+// outside the single-install arguments and never mutate the original queue.
+export function resolvePlanItem(item, stateSHA256) {
+  if (!Object.hasOwn(item, 'sourceSHA256')) return item;
+  const reviewSHA256 = trackedReview(item.operation, item.sourceSHA256, stateSHA256);
+  return {...item, args: {...structuredClone(item.args), reviewSHA256}};
 }
 
 // Independent, read-only observations only. Drain in-flight calls on refusal.

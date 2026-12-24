@@ -14,6 +14,7 @@ import { createRequire, isBuiltin } from 'node:module';
 import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { handler, remote, clientRemote } from './bridge.mjs';
+import {main as sessionCLI} from './session.mjs';
 import {waitForServerListening, closeOwnedTestServer} from './http-startup-test-support.mjs';
 import fixtureDirectories from './test-fixture-directory.cjs';
 const artifact = process.env.VORTEX_ADAPTER_TEST_ARTIFACT || paths.build + '/upstream/adapted-dist/index.js';
@@ -55,7 +56,15 @@ test('tracked archive receipts and acknowledgements cannot cross formats', async
     assert.ok(receipts.validAttempt(attempt));
     assert.ok(receipts.validCompletion(completion,attempt));
     const max=format==='rar5'?2048:4096;
+    const archiveGenerationSHA256='1'.repeat(64);
     const valid=format==='rar5'?receipts.validTrackedRar5Acknowledgement:receipts.validTrackedZipAcknowledgement;
+    for (const [stateSHA256,expected] of [['c'.repeat(64),true],['C'.repeat(64),false],['a'.repeat(63),false],
+      [undefined,false],[null,false],[['c'.repeat(64)],false],[123,false]]) {
+      assert.equal(valid({...ack,stateSHA256,archiveGenerationSHA256},args),expected);
+      assert.equal(valid({...ack,stateSHA256},args),false);
+      assert.equal(valid({...ack,stateSHA256:archiveGenerationSHA256,archiveGenerationSHA256:stateSHA256},args),expected);
+      assert.equal(receipts.validCompletion({...completion,stateSHA256,archiveGenerationSHA256},attempt),expected);
+    }
     for(const n of [max-1,max]) {
       assert.equal(receipts.validCompletion({...completion,payloadFilesVerified:n},attempt),n<max);
       assert.equal(valid({...ack,payloadFilesVerified:n},args),n<max);
@@ -71,13 +80,16 @@ test('tracked archive receipts and acknowledgements cannot cross formats', async
     },async()=>'synthetic');
     const reply=value=>({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value});
     assert.deepEqual(await send(reply(ack)),reply(ack));
+    const pinned=reply({...ack,stateSHA256:'d'.repeat(64),archiveGenerationSHA256});
+    assert.deepEqual(await send(pinned),pinned);
     const uncertain=new RegExp('reconcile_operation.*original requestId.*Do not retry '+operation);
+    await assert.rejects(send(reply({...ack,stateSHA256:null})),uncertain);
     await assert.rejects(send(reply({...ack,operation:wrong})),uncertain);
     await assert.rejects(send(),uncertain);
     const refusal=await send({isError:true,content:[{type:'text',text:
       'Input validation error: Invalid arguments for tool '+operation+': invalid'}]});
     assert.equal(JSON.parse(refusal.content[0].text).error,'INVALID_TRACKED_'+format.toUpperCase()+'_ARGUMENTS');
-    assert.equal(calls,4);
+    assert.equal(calls,6);
   }
 });
 
@@ -91,6 +103,111 @@ test('tracked archive tools refuse an older adapter before any call', async () =
       });
       assert.deepEqual(calls,['tools/list']);
       assert.equal(JSON.parse(result.content[0].text).error,'TRACKED_'+format.toUpperCase()+'_ADAPTER_UPDATE_REQUIRED');
+    }
+  }
+});
+
+const batchRead='read_tracked_nexus_batch_plan';
+function batchFixture() {
+  const context={gameId:'cyberpunk2077',profileId:'fixture',gamePath:'C:\\Game',stagingPath:'C:\\Stage',
+    downloadPath:'C:\\Downloads',filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'1:4'}};
+  const sources=['zip','rar5'].map((format,i)=>({operation:'install_tracked_nexus_'+format,requestId:'request_'+i,
+    downloadId:'archive_'+i,nexusModId:11+i,nexusFileId:73+i,size:300+i,sha256:(i?'a':'b').repeat(64)}));
+  const plan={version:2,context,initialStateSHA256:'e'.repeat(64),deploy:null,
+    steps:sources.map((source,i)=>({...source,modId:'owner'+i,sourceSHA256:String(i).repeat(64),archiveGenerationSHA256:String(i+2).repeat(64)}))};
+  return {plan,context,sources};
+}
+
+function batchInventory() {
+  const strict=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+  const text={type:'string'}, integer={type:'integer'}, digest={type:'string',pattern:'^[a-f0-9]{64}$'};
+  const paths={gamePath:text,stagingPath:text,downloadPath:text};
+  const context={gameId:{...text,const:'cyberpunk2077'},profileId:text,...paths,filesystemIds:strict(paths)};
+  const pins={downloadId:text,nexusModId:integer,nexusFileId:integer,size:{...integer,maximum:64*1024**2},sha256:digest};
+  const source={...pins,operation:{type:'string',enum:['install_tracked_nexus_zip','install_tracked_nexus_rar5']},requestId:text};
+  const tool=(name,input,write=false)=>({name,inputSchema:strict(input),
+    annotations:{readOnlyHint:!write,destructiveHint:write},
+    ...(write?{outputSchema:{type:'object',properties:{stateSHA256:digest,archiveGenerationSHA256:digest}}}:{})});
+  return {tools:[tool(batchRead,{context:strict(context),sources:{type:'array',minItems:2,maxItems:8,items:strict(source)}}),
+    ...['zip','rar5'].flatMap(format=>[tool('read_tracked_nexus_'+format+'_plan',{...context,...pins}),
+      tool('install_tracked_nexus_'+format,{...context,...pins,requestId:text,modId:text,reviewSHA256:digest},true)])]};
+}
+
+test('CLI refuses a missing RAR5 writer before opening a journal or dispatching a ZIP', async () => {
+  const {plan}=batchFixture(),inventory=batchInventory(),calls=[];
+  inventory.tools.pop();
+  let stopped;
+  const exit=await sessionCLI(['plan','synthetic','--apply'],{
+    read:async()=>plan,output:value=>{stopped=value;},
+    transport:async method=>{calls.push(method);return inventory;},
+    journal:{begin:()=>assert.fail('unsupported journal')}
+  });
+  assert.equal(exit,1);
+  assert.equal(stopped.code,'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED');
+  assert.deepEqual(calls,['tools/list']);
+});
+
+async function checkBatchPreflight(inventory) {
+  const {plan,context,sources}=batchFixture(), calls=[];
+  const result=await clientRemote('tools/call',{name:'preflight_mod_plan',arguments:{plan}},async (method,params)=>{
+    calls.push(params.name??method);
+    if (method==='tools/list') return inventory;
+    if (params.name==='health') return {structuredContent:{protocol:'vortex-agent/1',...context}};
+    if (params.name==='reconcile_operation') return {structuredContent:{protocol:'vortex-agent/1',receiptIssues:[],
+      incompleteCompletionObserved:false,adapterTerminalReceiptObserved:false,terminalOperationVerified:false,
+      attempt:null,completion:null,failure:null,interlock:null}};
+    assert.deepEqual(params,{name:batchRead,arguments:{context,sources}});
+    return {content:[{type:'text',text:JSON.stringify(plan)}]};
+  },{journal:{read:()=>null}});
+  assert.equal(result.structuredContent.status,'ready',JSON.stringify(result));
+  assert.deepEqual(calls,['tools/list','health','reconcile_operation','reconcile_operation',batchRead,'health']);
+}
+
+test('tracked batch checks a single complete adapter inventory before preflight or apply, never for offline validation', async () => {
+  const {plan,context,sources}=batchFixture();
+  await checkBatchPreflight(batchInventory());
+  const direct={name:batchRead,arguments:{context,sources}},calls=[];
+  await clientRemote('tools/call',direct,async (method,params)=>{
+    calls.push(params.name??method);
+    return method==='tools/list'?batchInventory():{content:[]};
+  });
+  assert.deepEqual(calls,['tools/list',batchRead]);
+  const reason=Error('cancelled');
+  await assert.rejects(clientRemote('tools/call',direct,async()=>assert.fail(),{readSignal:AbortSignal.abort(reason)}),e=>e===reason);
+  const offline=await clientRemote('tools/call',{name:'run_mod_plan',arguments:{plan}},async()=>assert.fail());
+  assert.equal(offline.structuredContent.status,'validated');
+  const controller=new AbortController(),cancelledCalls=[];
+  const cancelled=await clientRemote('tools/call',{name:'run_mod_plan',arguments:{plan,apply:true}},async method=>{
+    cancelledCalls.push(method);controller.abort();return batchInventory();
+  },{signal:controller.signal,journal:{begin:()=>cancelledCalls.push('begin')}});
+  assert.deepEqual(cancelledCalls,['tools/list']);
+  assert.equal(cancelled.structuredContent.code,'PLAN_CANCELLED');
+  for (const alter of [
+    ({tools})=>tools.shift(),({tools})=>tools.push(tools[0]),inventory=>{inventory.nextCursor='more';},
+    ({tools})=>{tools[0].annotations.readOnlyHint=false;},
+    (_,schema)=>{schema.sources.minItems=1;},(_,schema)=>{schema.sources.maxItems=9;},
+    (_,schema)=>{schema.sources.items.additionalProperties=true;},
+    (_,schema)=>{schema.sources.items.properties.operation.enum.push('install_download');},
+    (_,schema)=>{schema.sources.items.properties.sha256.type='integer';},
+    (_,schema)=>{delete schema.sources.items.properties.sha256.pattern;},
+    (_,schema)=>{schema.sources.items.properties.size.maximum=1;},
+    (_,schema)=>{delete schema.context.properties.filesystemIds.properties.downloadPath;},
+    ...[1,2,3,4].map(i=>({tools})=>tools.splice(i,1)),
+    ({tools})=>{delete tools[2].outputSchema.properties.stateSHA256;},
+    ({tools})=>{delete tools[4].outputSchema.properties.archiveGenerationSHA256;},
+    ({tools})=>{tools[4].outputSchema.properties.stateSHA256.type='boolean';},
+  ]) {
+    const inventory=batchInventory();
+    alter(inventory,inventory.tools[0].inputSchema.properties);
+    for (const name of ['run_mod_plan','preflight_mod_plan']) {
+      const observed=[];
+      const args=name==='run_mod_plan'?{plan,apply:true}:{plan};
+      const result=await clientRemote('tools/call',{name,arguments:args},async method=>{
+        observed.push(method);return inventory;
+      },{journal:{read(){observed.push('read');},begin(){observed.push('begin');}}});
+      assert.deepEqual(observed,['tools/list']);
+      assert.equal(result.structuredContent.code,'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED');
+      assert.equal(result.structuredContent.nativeEffects,false);
     }
   }
 });
@@ -224,12 +341,13 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints', 'read_tracked_nexus_install_readiness', 'read_tracked_nexus_zip_plan', 'install_tracked_nexus_zip',
-      'read_tracked_nexus_rar5_plan', 'install_tracked_nexus_rar5',
+      'read_tracked_nexus_rar5_plan', 'install_tracked_nexus_rar5', 'read_tracked_nexus_batch_plan',
       'read_private_collection_install_specs',
       'rebind_private_collection_ordering','read_reviewed_after_rule','add_reviewed_after_rule',
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    await checkBatchPreflight(list);
     assert.ok(Object.isFrozen(OPERATION_NAMES));
     const writers=list.tools.filter(tool=>tool.annotations.readOnlyHint===false).map(tool=>tool.name);
     // The disabled legacy tool is still a valid historical receipt kind.

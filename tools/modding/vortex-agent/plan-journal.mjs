@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import paths from './paths.cjs';
 import {createImmutableRecordIO, identity, generation} from './immutable-records.mjs';
-import { validatePlan, planQueue } from './plan-contract.mjs';
+import { validatePlan, planQueue, resolvePlanItem } from './plan-contract.mjs';
 
 const MAX_PLAN_BYTES = 1024 * 1024, MAX_EVENTS = 205;
 // The on-disk plan also includes schema, identity and filesystem pins.
@@ -50,19 +50,28 @@ function directoryNames(dir, limit, code) {
   } finally { handle.closeSync(); }
   return names.sort();
 }
-const initialProgress = () => ({ observed: 0, pending: null, terminal: null });
+const initialProgress = plan => ({ observed: 0, pending: null, terminal: null,
+  ...(plan.version === 2 ? {stateSHA256: plan.initialStateSHA256} : {}) });
 function advance(planId, queue, progress, event, sequence) {
   const { observed, pending, terminal } = progress;
+  const tracked = Object.hasOwn(progress, 'stateSHA256');
   const common = ['schema', 'planId', 'sequence', 'at', 'kind'];
-  need(object(event) && event.schema === 'mod-plan-event/1' && event.planId === planId && event.sequence === sequence
+  need(object(event) && event.schema === (tracked ? 'mod-plan-event/2' : 'mod-plan-event/1')
+    && event.planId === planId && event.sequence === sequence
     && at(event.at) && !terminal, 'PLAN_JOURNAL_CORRUPT');
   if (event.kind === 'intent') {
     need(exact(event, [...common, 'index', 'operation', 'args']) && pending === null && event.index === observed
       && event.index < queue.length && event.operation === queue[event.index].operation
-      && encoded(event.args).equals(encoded(queue[event.index].args)), 'PLAN_JOURNAL_CORRUPT');
+      && encoded(event.args).equals(encoded(resolvePlanItem(queue[event.index], progress.stateSHA256).args)),
+    'PLAN_JOURNAL_CORRUPT');
     progress.pending = event.index;
   } else if (event.kind === 'observed') {
-    need(exact(event, [...common, 'index']) && pending !== null && event.index === pending, 'PLAN_JOURNAL_CORRUPT');
+    need(exact(event, [...common, 'index', ...(tracked ? ['stateSHA256'] : [])])
+      && pending !== null && event.index === pending, 'PLAN_JOURNAL_CORRUPT');
+    if (tracked) {
+      need(id(event.stateSHA256) && event.stateSHA256 !== progress.stateSHA256, 'PLAN_JOURNAL_CORRUPT');
+      progress.stateSHA256 = event.stateSHA256;
+    }
     progress.observed++;
     progress.pending = null;
   } else {
@@ -106,14 +115,15 @@ export function createPlanJournal(options = {}) {
       need(names.includes('plan.json')
         && names.every(n => n === 'plan.json' || /^\d{6}\.json$/.test(n)), 'PLAN_JOURNAL_CORRUPT');
       const observations = new Map(), record = readJSON(path.join(dir, 'plan.json'), observations);
-      need(exact(record, ['schema', 'planId', 'at', 'rootId', 'directoryId', 'plan']) && record.schema === 'mod-plan-journal/1'
+      need(exact(record, ['schema', 'planId', 'at', 'rootId', 'directoryId', 'plan'])
+        && record.schema === (record.plan?.version === 2 ? 'mod-plan-journal/2' : 'mod-plan-journal/1')
         && record.planId === planId && at(record.at) && record.rootId === rootPins.get(root)
         && record.directoryId === identity(directory), 'PLAN_JOURNAL_CORRUPT');
       const plan = frozenPlan(record.plan, {historical: true}), queue = planQueue(plan, {historical: true});
       need(canonicalPlanId(plan) === planId && queue.length <= 101, 'PLAN_JOURNAL_CORRUPT');
       const files = names.filter(n => n !== 'plan.json');
       need(files.length <= 2 * queue.length + 1 && files.every((name, n) => name === eventName(n + 1)), 'PLAN_JOURNAL_CORRUPT');
-      const progress = initialProgress(), events = [];
+      const progress = initialProgress(plan), events = [];
       for (const [n, name] of files.entries()) {
         need(!progress.terminal, 'PLAN_JOURNAL_CORRUPT');
         const event = readJSON(path.join(dir, name), observations, undefined, eventReadLimit(queue, progress));
@@ -156,7 +166,7 @@ export function createPlanJournal(options = {}) {
         catch (error) {held = true; throw error;}
       }
       try {
-        write('plan.json', { schema: 'mod-plan-journal/1', planId, at: new Date().toISOString(),
+        write('plan.json', { schema: 'mod-plan-journal/' + plan.version, planId, at: new Date().toISOString(),
           rootId: rootPins.get(root), directoryId: pins.get(dir), plan });
       } catch (error) { held = true; throw error; }
       function append(event) {
@@ -164,8 +174,8 @@ export function createPlanJournal(options = {}) {
           need(!held, 'PLAN_JOURNAL_HELD');
           try {
             need(events.length < MAX_EVENTS, 'PLAN_JOURNAL_LIMIT');
-            const next = { schema: 'mod-plan-event/1', planId, sequence: events.length + 1, at: new Date().toISOString(), ...event };
-            const progress = initialProgress();
+            const next = { schema: 'mod-plan-event/' + plan.version, planId, sequence: events.length + 1, at: new Date().toISOString(), ...event };
+            const progress = initialProgress(plan);
             for (const [n, previous] of events.entries()) advance(planId, queue, progress, previous, n + 1);
             advance(planId, queue, progress, next, next.sequence);
             write(eventName(next.sequence), next); events.push(next);
@@ -179,7 +189,9 @@ export function createPlanJournal(options = {}) {
             catch (error) { held = true; throw error; }
           });
         },
-        observed(index) { return append({ kind: 'observed', index }); },
+        observed(index, stateSHA256) {
+          return append({ kind: 'observed', index, ...(plan.version === 2 ? {stateSHA256} : {}) });
+        },
         finish(status, reason) { return append({ kind: 'terminal', status, code: reason ?? null }); },
       });
     });

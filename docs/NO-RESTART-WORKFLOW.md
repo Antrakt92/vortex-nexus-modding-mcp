@@ -8,9 +8,8 @@ this process; credentials are not written into plans or output.
 Before preparing an installed-mod update or cleanup, see the bounded
 [`read_mod_lifecycle` preflight](LIFECYCLE-PERFORMANCE.md). It checks usage across
 profiles, native incoming requirements and archive references without scanning
-staging files. This new resident read needs a matching extension bundle; the
-existing client-only inspection and planning tools below do not require a host
-upgrade.
+staging files. Check the loaded adapter for each required capability.
+Offline plan validation needs only the matching client.
 
 ## Inspect
 
@@ -139,11 +138,13 @@ the ID is still unused and reads fresh health to compare the game, profile,
 paths and filesystem IDs against the plan. The adapter independently enforces
 installed-mod eligibility, a stopped game and its ordinary context/effect guards.
 
-`set_mods_enabled`, pinned `download_nexus` and new own-local Cyberpunk
-`install_local_archive` steps are accepted. Setting `deploy` to `null` skips
-deployment; otherwise exactly one `deploy_mods` call runs after all steps.
-Enabling a mod does not implicitly request deployment. Replacement, tracked Nexus
-installation, generic dispatch, game launch and restart remain outside this plan.
+Version 1 accepts `set_mods_enabled`, pinned `download_nexus` and new own-local
+Cyberpunk `install_local_archive` steps. Set `deploy` to `null` to skip deployment.
+An explicit deployment runs once after all steps. Version 2 handles only
+[2–8 new tracked Cyberpunk mods](TRACKED-NEXUS-HELPER-REVIEW.md#install-several-new-tracked-downloads).
+Use the exact plan returned by `read_tracked_nexus_batch_plan`. Each step
+installs disabled. Keep activation separate. Neither version supports
+replacement, generic dispatch, game launch or restart.
 
 An own-local install step has this shape:
 
@@ -263,9 +264,11 @@ observes a terminal receipt; it does not authorize replay.
 For a newly acquired package, end the acquisition plan with `deploy:null`, hand
 its exact tracked download ID to the separately reviewed native installer, and
 verify installation before preparing the activation plan. Download completion
-is not installation. Tracked Nexus installation, replacement, removal and a
-reference from a download result to a newly installed mod remain unsupported.
-The own-local ZIP steps above are a separate route for new local builds.
+records acquisition only. For eligible existing downloads on stock Vortex
+2.12.0, use the [single ZIP](TRACKED-NEXUS-HELPER-REVIEW.md#install-a-new-tracked-zip),
+[single RAR5](TRACKED-NEXUS-HELPER-REVIEW.md#install-a-new-tracked-rar5) or
+[version 2 batch](TRACKED-NEXUS-HELPER-REVIEW.md#install-several-new-tracked-downloads)
+route. Plans cannot refer to the future result of a download step.
 
 For an already installed update candidate, batch the explicitly reviewed old
 IDs into one disable step and the new IDs into one enable step, then request one
@@ -293,14 +296,17 @@ and after the live reads, and checks for unused request IDs and adapter interloc
 Plans with own-local installs also check whether the host admits that operation.
 A `blocked` result includes a code and, for failed receipt checks, the operation
 and request ID. The preflight creates no plan journal and makes no native changes.
-A `ready` result is a point-in-time observation. It does not reserve anything,
-inspect archive bytes, validate individual mod eligibility, or verify deployed files.
-The executor runs its own checks when applying the plan.
+A `ready` result is a point-in-time observation. It reserves nothing.
+Version 1 leaves archive contents and individual eligibility to each writer.
+Version 2 repeats the full archive and conflict review and compares it to the
+saved plan before any install. Neither preflight verifies deployed files.
+The executor repeats its checks at apply time.
 
 `run_mod_plan` uses the same executor and receipt checks as `session.mjs plan`.
-Existing MCP sessions must reload their bridge to discover it. No host-extension
-upgrade or Vortex restart is required. The bridge CLI can also call the tool;
-its ordinary preliminary health check is additional to offline plan validation.
+Existing MCP sessions must reload their bridge to discover new tools. For
+version 2, both the loaded adapter and the client must understand tracked
+batches. Check the tool inventory before starting. The bridge CLI also makes
+a preliminary health check when invoking this tool.
 For long acquisition queues, the session CLI avoids a caller's MCP tool timeout.
 
 MCP `notifications/cancelled` stops the addressed plan before its next write
@@ -341,8 +347,9 @@ of the new pins; do not replay an import or suppress the guard.
 
 The client cannot prevent Vortex itself from presenting a legitimate native
 dialog during a requested operation. It does not manipulate application windows.
-Routine supported operations no longer need a temporary extension or restart;
-native local-package installation remains outside this client's scope.
+With a compatible resident adapter the supported installation routes work
+without a temporary extension or restart. Interactive installers and upgrades
+of existing Nexus owners require a separate workflow.
 
 Tests use modeled adapter responses and make no live Vortex writes:
 

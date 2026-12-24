@@ -4,6 +4,8 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
 import ownZip from './own-zip.cjs';
+import receipts from './receipts.cjs';
+import {createPlanJournal,canonicalPlanId} from './plan-journal.mjs';
 
 // The curated mod list has no total count or pagination token. At the limit,
 // equality of before/after slices cannot prove preservation of the inventory.
@@ -12,7 +14,7 @@ export const ORDINARY_MOD_LIMIT = 500;
 // Neither the paired nor the stopped-host contract permits skipping its
 // ordinary reads. Synthetic tracked archives have an exclusive contract.
 export function isolatedFixtureMode(args) {
-  const probes = ['--tracked-zip-probe', '--tracked-rar5-probe'].filter(key => args.includes(key));
+  const probes = ['--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe'].filter(key => args.includes(key));
   if (!args.includes('--isolated-only') && !probes.length) return false;
   if (probes.length !== 1) throw Error('ISOLATED_FIXTURE_OPTIONS');
   const switches = new Set(['--run', '--isolated-only', probes[0], '--mcp-local-archive', '--with-existing-mod']);
@@ -107,12 +109,17 @@ function verifyFixtureRar5(bytes) {
 // Check the actual archive after shutdown, independently of the installer's
 // manifest and its choice to exclude the root document.
 export function verifyTrackedFixtureDisk(input) {
-  const modId = 'Fixture Scripts-990001-1-0';
-  const archive = path.join(input.downloads, modId + (input.trackedRar5Probe ? '.rar' : '.zip'));
+  if (input.trackedBatchProbe) return [verifyTrackedTree(input, false), verifyTrackedTree(input, true)];
+  return verifyTrackedTree(input, !!input.trackedRar5Probe);
+}
+function verifyTrackedTree(input, rar5) {
+  const tweaks = input.trackedBatchProbe && rar5;
+  const modId = tweaks ? 'Fixture Tweaks-990003-1-0' : 'Fixture Scripts-990001-1-0';
+  const archive = path.join(input.downloads, modId + (rar5 ? '.rar' : '.zip'));
   const pin = pinOrdinaryFile(archive, 1024 * 1024);
   const bytes = fs.readFileSync(archive);
   assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), pin.sha256);
-  const payload = input.trackedRar5Probe ? verifyFixtureRar5(bytes) : verifyFixtureZip(bytes);
+  const payload = rar5 ? verifyFixtureRar5(bytes) : verifyFixtureZip(bytes);
   // Stock can remove its last deployment manifest on purge. No deployed
   // scripts or document may remain in either representation of an empty game.
   const manifest = path.join(input.game, 'vortex.deployment.json');
@@ -121,25 +128,88 @@ export function verifyTrackedFixtureDisk(input) {
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')).files, []);
   }
   const digest = data => crypto.createHash('sha256').update(data).digest('hex');
-  assert.equal(payload['ReadMe.txt'], digest('Synthetic archive-only document\n'));
+  const document = tweaks ? 'LICENSE.txt' : 'ReadMe.txt';
+  assert.equal(payload[document], digest(tweaks ? 'Synthetic archive-only license\n' : 'Synthetic archive-only document\n'));
   const absent = name => assert.equal(fs.lstatSync(path.join(input.game, name), {throwIfNoEntry:false}), undefined);
-  absent('ReadMe.txt');
+  absent(document);
   let folder = path.join(input.stage, modId);
-  for (const part of ['r6', 'scripts', 'McpFixture']) {
+  const parts = tweaks ? ['r6', 'tweaks', 'McpBatch'] : ['r6', 'scripts', 'McpFixture'];
+  for (const part of parts) {
     assert.ok(fs.lstatSync(folder).isDirectory());
     assert.deepEqual(fs.readdirSync(folder), [part]);
     folder = path.join(folder, part);
   }
   assert.ok(fs.lstatSync(folder).isDirectory());
-  const files = Array.from({length: 34}, (_, i) => 'file' + i + '.reds');
+  const files = Array.from({length: 34}, (_, i) => 'file' + i + (tweaks ? '.yaml' : '.reds'));
   assert.deepEqual(fs.readdirSync(folder).sort(), [...files].sort());
   for (const [i, file] of files.entries()) {
-    const relative = 'r6/scripts/McpFixture/' + file;
-    assert.equal(payload[relative], digest('// synthetic fixture member ' + i + '\n'));
+    const relative = [...parts, file].join('/');
+    assert.equal(payload[relative], digest((tweaks ? '# synthetic batch member ' : '// synthetic fixture member ') + i + '\n'));
     assert.equal(pinOrdinaryFile(path.join(folder, file), 1024).sha256, payload[relative]);
     absent(relative);
   }
   return { modId, sha256: pin.sha256, bytes: bytes.length };
+}
+
+// Verify the journal from disk rather than relying on the renderer's copy.
+// Independently bind each effective review to the preceding terminal receipt.
+export function verifyTrackedBatch(input, health, intent, result, observed) {
+  const {root,runId,adapterReceipts}=input, {plan,planId}=intent;
+  assert.equal(input.trackedBatchProbe,true);
+  assert.equal(plan.version,2); assert.equal(plan.deploy,null); assert.equal(plan.steps.length,2);
+  assert.equal(canonicalPlanId(plan),planId);
+  assert.equal(plan.context.gameId,'cyberpunk2077'); assert.equal(plan.context.profileId,'native-agent-fixture');
+  for (const [key,expected] of Object.entries(plan.context)) assert.deepEqual(health[key],expected);
+  const journalRoot=path.join(root,'batch-journals');
+  const stored=createPlanJournal({root:journalRoot}).read(planId);
+  assert.deepEqual(fs.readdirSync(journalRoot),[planId]);
+  assert.equal(stored.state,'completed'); assert.equal(stored.observed,2); assert.equal(stored.pending,null);
+  assert.equal(stored.events.length,5); assert.deepEqual(stored.events,observed.events); assert.deepEqual(stored.plan,plan);
+  assert.equal(result.status,'completed'); assert.equal(result.planId,planId);
+  assert.equal(result.diskDeploymentVerified,false); assert.equal(result.completed.length,2);
+  assert.match(intent.protectedSHA256,/^[a-f0-9]{64}$/); assert.equal(observed.protectedSHA256,intent.protectedSHA256);
+  for (const [key,value] of Object.entries({imports:0,deploys:0,disabled:2,stagedFiles:68,documentFiles:2,
+    duplicateCode:'PLAN_JOURNAL_EXISTS_HOLD',replayCalls:0})) assert.equal(observed[key],value,key);
+  assert.equal(intent.archives.length,2);
+  assert.deepEqual(observed.writes,plan.steps.map(({operation,requestId})=>({operation,requestId})));
+  assert.deepEqual(observed.dispatches,plan.steps.map(({modId,downloadId})=>({game:'cyberpunk2077',id:downloadId,owner:modId})));
+  const files=[],read=name=>{
+    files.push(name);
+    const file=path.join(adapterReceipts,name);
+    pinOrdinaryFile(file,1024*1024);
+    return JSON.parse(fs.readFileSync(file));
+  };
+  let state=plan.initialStateSHA256, last=0;
+  for (const [i,archive] of verifyTrackedFixtureDisk(input).entries()) {
+    const suffix=i?'rar5':'zip', operation='install_tracked_nexus_'+suffix, requestId=runId+'_batch_'+suffix;
+    const file=path.join(input.downloads,archive.modId+(i?'.rar':'.zip'));
+    const stat=fs.lstatSync(file,{bigint:true});
+    assert.deepEqual(intent.archives[i],{path:file,filesystemId:stat.dev+':'+stat.ino,links:1,
+      size:archive.bytes,sha256:archive.sha256});
+    const {sourceSHA256,downloadId,modId,nexusModId,nexusFileId,size,sha256}=plan.steps[i];
+    assert.equal(plan.steps[i].operation,operation); assert.equal(plan.steps[i].requestId,requestId);
+    assert.equal(nexusModId,i?990003:990001); assert.equal(nexusFileId,nexusModId+1);
+    assert.equal(modId,archive.modId); assert.equal(size,archive.bytes); assert.equal(sha256,archive.sha256);
+    const reviewSHA256=crypto.createHash('sha256')
+      .update(JSON.stringify(['tracked-archive-review/2',operation,sourceSHA256,state])).digest('hex');
+    const args={...plan.context,requestId,downloadId,modId,nexusModId,nexusFileId,size,sha256,reviewSHA256};
+    const attempt=read(requestId+'.attempt.json'), completion=read(requestId+'.completion.json');
+    assert.ok(receipts.validAttempt(attempt) && receipts.validCompletion(completion,attempt),operation);
+    assert.equal(attempt.operation,operation);
+    assert.deepEqual(attempt.parameters,args); assert.deepEqual(stored.events[2*i].args,args);
+    assert.ok(Date.parse(attempt.at)>=last); last=Date.parse(completion.at);
+    assert.equal(completion.payloadFilesVerified,34); assert.equal(completion.documentFiles,1);
+    assert.equal(completion.enabled,false); assert.equal(completion.reviewSHA256,reviewSHA256);
+    const stamp=[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
+    assert.equal(completion.archiveGenerationSHA256,crypto.createHash('sha256').update(stamp).digest('hex'));
+    assert.equal(plan.steps[i].archiveGenerationSHA256,completion.archiveGenerationSHA256);
+    state=completion.stateSHA256;
+    assert.equal(stored.events[2*i+1].stateSHA256,state);
+    assert.deepEqual(result.completed[i],{operation,requestId,adapterReceiptVerified:true,modId,downloadId,
+      installedRecordVerified:true,enabled:false,archiveSha256Verified:true,payloadFilesVerified:34,documentFiles:1,
+      stateSHA256:state});
+  }
+  assert.deepEqual(fs.readdirSync(adapterReceipts).filter(name=>name.startsWith(runId+'_batch_')).sort(),files.sort());
 }
 
 // 2.12 InstallDriver skips finalization on an incomplete required round.

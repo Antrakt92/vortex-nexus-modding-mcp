@@ -236,6 +236,8 @@ function register(server, api, options = {}) {
     installDiagnostics: diagnosticsSchema.optional(),
   };
   const status = z.strictObject(statusFields);
+  const trackedStatus = z.strictObject({...statusFields, stateSHA256:pins.sha256.optional(),
+    archiveGenerationSHA256:pins.sha256.optional()});
   const pauseStatus = z.strictObject({ ...statusFields, deploymentManifestPreserved:z.boolean(),
     earlyPause:z.literal(true).optional(), nativePostprocessObserved:z.boolean().optional(),
     nativePostprocessDeferred:z.literal(true).optional(),
@@ -246,13 +248,16 @@ function register(server, api, options = {}) {
     description: description ?? (writes ? 'Guarded active-context mutation; unique requestId and live path pins required. Result is NOT disk deployment proof.' : 'Curated read-only Vortex inspection.'),
     inputSchema: z.strictObject(fields), annotations: { readOnlyHint: !writes, destructiveHint: writes },
     ...(writes ? { outputSchema: name === 'pause_collection_install' ? pauseStatus
-      : name === 'dismiss_incomplete_private_collection' ? incompleteStatus : status } : {}),
+      : name === 'dismiss_incomplete_private_collection' ? incompleteStatus
+      : TRACKED_ARCHIVES.some(route=>route.install===name) ? trackedStatus : status } : {}),
   }, async (args, extra) => {
     const release = ingress.acquire('tool');
     if (!release) return { isError: true, content: [{ type: 'text', text: '{"error":"TOOL_CONCURRENCY_LIMIT"}' }] };
     try {
       const response = await fn(args, options.requestSignal ?? extra?.signal);
       const result = safe(response, api, name, credentials);
+      if (name==='read_tracked_nexus_batch_plan' && JSON.stringify(result)!==JSON.stringify(response))
+        throw Error('TRACKED_BATCH_PLAN_NOT_CURATED');
       if (['read_collection_release_state','read_private_collection_install_specs'].includes(name)
         && JSON.stringify(result) !== JSON.stringify(response))
         throw Error('COLLECTION_RELEASE_STATE_NOT_CURATED');
@@ -319,6 +324,13 @@ function register(server, api, options = {}) {
   const trackedPins={...retirementTarget,...pins,size:pins.size.max(64*1024**2)};
   const trackedRead={...contextPins,...trackedPins};
   const trackedWrite={...write,...trackedPins,modId:id,reviewSHA256:pins.sha256};
+  const {gameId:trackedGame,...sourcePins}=trackedPins;
+  add('read_tracked_nexus_batch_plan',{
+    context:z.strictObject({...contextPins,gameId:trackedGame}),
+    sources:z.array(z.strictObject({...sourcePins,operation:z.enum(TRACKED_ARCHIVES.map(route=>route.install)),
+      requestId:write.requestId})).min(2).max(8)
+  },operations.read_tracked_nexus_batch_plan,false,
+    'Review 2–8 new tracked Cyberpunk ZIP or RAR5 downloads together. Returns a version 2 plan for preflight_mod_plan and run_mod_plan. This read does not install, enable or deploy.');
   for(const {format,plan,install} of TRACKED_ARCHIVES){
     add(plan,trackedRead,operations[plan],false,
       'Review a new finished Cyberpunk Nexus '+format+' on stock 2.12.0. Checks all games, previous owners, file conflicts and every member. Root documents stay in the archive. Returns modId and reviewSHA256 for a separate authorized disabled install.');

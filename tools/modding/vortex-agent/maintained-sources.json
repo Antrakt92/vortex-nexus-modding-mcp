@@ -27,6 +27,7 @@
     "local-archive-policy.cjs",
     "local-archive-install.cjs",
     "tracked-zip-install.cjs",
+    "tracked-batch.cjs",
     "tracked-rar5.cjs",
     "tracked-native-payload.mjs",
     "local-install-host.cjs",
