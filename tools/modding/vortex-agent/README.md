@@ -45,6 +45,8 @@ not a guarantee against a brief window.
 For tracked Nexus updates on 2.12.0 use the [batch and recovery guide](../../../docs/TRACKED-UPDATE-PLAN.md).
 It covers original downloads, compiled patches, optional fingerprints for local
 ZIP downloads, historical close checks and counts from verified registrations.
+After settlement, [bind the switch to those exact installations](../../../docs/TRACKED-UPDATE-PLAN.md#match-completed-registrations-to-a-version-switch)
+before changing flags.
 
 For exact metadata drift, use
 [`read_mod_record_fingerprints`](../../../docs/MOD-RECORD-FINGERPRINTS.md).

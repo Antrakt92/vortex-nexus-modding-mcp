@@ -100,7 +100,13 @@ function countOwners(plan,held,original,pre,post,start,stock){
   return {installedDisabled:installed.length,stagedOwners:owners.length,stagedFiles:owners.reduce((n,x)=>n+x.files,0)};
 }
 
-export async function inspectTrackedWindowCounts({file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256}){
+export async function inspectTrackedWindowCounts(input){
+  return (await inspectTrackedWindowEvidence(input)).counts;
+}
+
+// Private SDK for a subsequent comparison. Keep the original file identities,
+// launch and comparison together. The count-only CLI never prints this data.
+export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256}){
   if(process.platform==='win32' && typeof file==='string')file=file.replaceAll('/','\\');
   check(typeof file==='string' && path.isAbsolute(file) && path.resolve(file)===file
     && /^launch\.json$/i.test(path.basename(file)),'INPUT');
@@ -170,7 +176,8 @@ export async function inspectTrackedWindowCounts({file,launchSHA256,stockSHA256,
   const pre=await read('restore/before-native.json',exit.result.beforeNativeSHA256);
   const post=await read('restore/PERSISTED-READBACK.json',readbackSHA256);
   const disk=await read('restore/PROTECTED-DEPLOYMENT-READBACK.json',deploymentSHA256);
-  checkDeployment(plan,disk,await read('PROTECTED-DEPLOY-BASELINE.json',disk.baselineSHA256));
+  const baseline=await read('PROTECTED-DEPLOY-BASELINE.json',disk.baselineSHA256);
+  checkDeployment(plan,disk,baseline);
   const counts=countOwners(plan,heldReceipts,original,pre,post,start,stock);
   // stock-start-observed inherits its time from a pre-spawn observation.
   // Neither startup readiness nor registration duration can be inferred from it.
@@ -184,14 +191,19 @@ export async function inspectTrackedWindowCounts({file,launchSHA256,stockSHA256,
     && utcNs(exit.result.observedAtUTC)<=utcNs(stock.observedAtUTC)
     && utcNs(stock.observedAtUTC)<=filetimeNs(stock.mainGeneration)
     && filetimeMs(stock.mainGeneration)<=Date.now(),'CHRONOLOGY');
-  check(same(first,await inspectTrackedBatchLedger(file,launchSHA256)),'CHANGED');
-  for(const {target,pin,generation} of seen){
-    const current=await observeOrdinary(target,maxBytes);
-    check(current.sha256===pin && current.generation===generation,'CHANGED');
+  async function revalidate(){
+    check(same(first,await inspectTrackedBatchLedger(file,launchSHA256)),'CHANGED');
+    for(const {target,pin,generation} of seen){
+      const current=await observeOrdinary(target,maxBytes);
+      check(current.sha256===pin && current.generation===generation,'CHANGED');
+    }
   }
-  return {schema:'tracked-owner-window-counts/1',status:'evidence_only',...pins,ledgerSHA256:report.ledgerSHA256,
+  await revalidate();
+  const summary={schema:'tracked-owner-window-counts/1',status:'evidence_only',...pins,ledgerSHA256:report.ledgerSHA256,
     planned:plan.rows.length,dispatched:window.results.length,released:report.items.length,...counts,durationsMs,
     nativeEffects:false,retryAllowed:false,settlementAllowed:false};
+  return {counts:summary,plan,heldReceipts,original,stock,post,review,intent,window,start,
+    deployment:baseline.files,enterReview:enter.review,revalidate};
 }
 
 if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){

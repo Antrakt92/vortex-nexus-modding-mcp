@@ -304,7 +304,7 @@ export async function inspectPreparedWindow(input,index,read,options={}){
 
 // Use only with the observation returned by the full review above. This
 // private draft lacks an approval, launch session, binary paths and deadline.
-function prepareWindowRows(window,observation){
+export function prepareWindowRows(window,observation){
   const {profileId}=observation.context;
   const rows=window.packages.map((_,i)=>{
     const original=observation.planned[i];

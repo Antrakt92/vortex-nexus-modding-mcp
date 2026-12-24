@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
-import path from 'node:path';
-import {COLLECTION_HDIFF_PROVENANCE} from './collection-hdiff.mjs';
+import {jinguji,patchCase} from './tracked-update-fixture.mjs';
 import {prepareTrackedUpdate,inspectPreparedWindow} from './tracked-update-plan.mjs';
 import {reviewOwnerInput} from './owner-review.mjs';
 
@@ -19,37 +18,11 @@ function zip(ids,destination){
     sha256:p.archiveSHA256,md5:p.archiveMD5,bytes:p.archiveBytes,manifestSHA256:hash(payloadText),
     requestId:'request-'+p.nexusFileId}))};
 }
-function patch(edit=()=>{}){
+function patch(edit){
   const {packages:[p],payloadText}=zip([99]);
   p.archiveFilename='patch.rar';
   p.format='rar5';
-  const [{files:[f],...base}]=JSON.parse(payloadText).packages;
-  const delta={tag:'member',modId:p.modId,fileId:p.fileId,destination:f.path,originalCRC32:'AABBCCDD',
-    originalSHA256:f.sha256,originalBytes:f.bytes,targetSHA256:hash('target'),postimageBytes:540,
-    assetPath:'patches/one.diff',assetSHA256:hash('asset'),nativeReplayReport:path.resolve('report.json'),
-    nativeReplayReportSHA256:hash('prior')};
-  const collectionInstallSpec={patches:{[f.path]:delta.originalCRC32},fileList:[]};
-  const review={schema:'ptn-native-patch-review-input/1',proofScope:'offline-review-only',nativeEffects:false,
-    reviewSHA256:hash('review'),packages:[{...base,canonicalArchive:path.resolve(p.archiveFilename),
-      binaryPatches:[delta],collectionInstallSpec,originalAndFinalFullTree:[{path:f.path,originalSHA256:f.sha256,
-        originalBytes:f.bytes,expectedSHA256:delta.targetSHA256}]}]};
-  const op={action:'apply',id:'p0-0',output:'p0-0.patched',nativeSizeValidatorPassed:true,replaySHA256Matched:true,
-    original:{sha256:f.sha256,crc32:delta.originalCRC32,bytes:f.bytes},patch:{sha256:delta.assetSHA256,bytes:105},
-    postimage:{sha256:delta.targetSHA256,bytes:delta.postimageBytes}};
-  const plan={schema:'collection-hdiff-plan/1',output:'replay',operations:[{id:op.id,action:'apply',
-    original:{path:'original-0/member-0000',sha256:f.sha256,crc32:delta.originalCRC32},
-    patch:{path:'original-0/p0-0.diff',sha256:delta.assetSHA256},
-    target:{sha256:delta.targetSHA256,bytes:delta.postimageBytes}}]};
-  const replay={schema:'collection-hdiff-result/1',...COLLECTION_HDIFF_PROVENANCE,nativeEffects:false,
-    planSHA256:hash(JSON.stringify(plan)+'\n'),operations:[op]};
-  const pkg={...base,sourceRoot:path.resolve('payload-0'),collectionInstallSpec:structuredClone(collectionInstallSpec),
-    files:[{path:f.path,sourceRelative:'member-0000',bytes:delta.postimageBytes,sha256:delta.targetSHA256}]};
-  edit({op,pkg,replay,delta});
-  const evidenceText=JSON.stringify(review),replayText=JSON.stringify(replay);
-  const target=JSON.stringify({schema:'tracked-owner-patched-payload/1',nativeEffects:false,
-    evidenceSHA256:hash(evidenceText),nativeReplaySHA256:hash(replayText),patchArchiveSHA256:hash('asset-zip'),packages:[pkg]});
-  p.manifestSHA256=hash(target);
-  return {kind:'patched',packages:[p],payloadText:target,evidenceText,replayText};
+  return patchCase(p,JSON.parse(payloadText).packages[0].files[0],undefined,edit);
 }
 
 test('repack verified ZIP inputs in original order with new byte pins and no launch',async()=>{
@@ -120,10 +93,7 @@ test('revalidate original, CRC, diff, replay, postimage and native spec even whe
 });
 
 test('the exact qualified singleton stays isolated even next to ZIP sources',()=>{
-  const rar={kind:'rar5',packages:[{archiveFilename:'Jinguji Personal Shopping Service - Full Version-8318-2-11-1773521603.rar',
-    modId:8318,fileId:139622,version:'2.11',format:'rar5',bytes:17102,md5:'0dac2568f4fa3f3456f6b96bd0520332',
-    sha256:'41b0992ee6934c044ad66738121b864992a031dd75fe4f5077be4ce24125c135',
-    manifestSHA256:hash('pin'),requestId:'download-rar5',downloadId:'singleton'}]};
+  const rar=jinguji();
   const {report}=prepareTrackedUpdate(makeInput(zip([1]),rar,zip([2])));
   assert.deepEqual(report.windows.map(w=>w.kind),['plain-zip','jinguji-rar5','plain-zip']);
   assert.equal(report.windows[1].stagedFiles,2);

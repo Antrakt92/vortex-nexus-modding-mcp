@@ -423,6 +423,12 @@ and every enabled provider. Active requirements on a selected owner,
 custom installation types, ambiguous ordering, competing files and unsafe
 links can all block the switch. Resolve the cause before continuing.
 
+For versions staged by a completed tracked update, use the
+[registration check](TRACKED-UPDATE-PLAN.md#match-completed-registrations-to-a-version-switch)
+to derive the pairs in step 1 and verify the exact staged bytes in step 2.
+An independent switch preview alone can select a different inactive version
+of the same project.
+
 1. From `health` take only `gameId`, `profileId`, `gamePath`, `stagingPath`,
    `downloadPath` and `filesystemIds` as `context`. Choose a new request
    prefix of 8–60 lowercase letters, digits, hyphens or underscores.

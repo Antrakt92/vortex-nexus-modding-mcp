@@ -16,6 +16,7 @@ const require = (condition, code) => { if (!condition) throw Error(code); };
 const digest = value => createHash('sha256').update(value).digest('hex');
 const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
+export const reviewDecoder212='9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9';
 const maximumMailboxArchiveBytes = 256 * 1024 ** 2;
 const downloadId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const contextKeys = ['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'];
@@ -43,7 +44,7 @@ function reviewPackageScope(packages,owners,profileId){
     'TRACKED_WINDOW_OWNER_NAME');
 }
 
-function checkRouteState(context,state,native,automation){
+export function checkTrackedObservation(context,state,native){
   const {activity,appVersion,updater}=native;
   require(appVersion?.available===true && appVersion.value==='2.12.0','TRACKED_WINDOW_VERSION_UNSUPPORTED');
   require(state.gameId===context.gameId && state.profileId===context.profileId && state.nativeEffects===false
@@ -58,8 +59,12 @@ function checkRouteState(context,state,native,automation){
   require(activity?.available===true && activity.runningToolCount===0 && activity.modActivityCount===0
     && activity.otherActivityCount===0 && activity.deploying===false && activity.purging===false
     && state.raw.downloads.every(row=>['finished','failed','paused','redirect'].includes(row?.state))
-    && native.activeCollection===false && automation.idle===true
-    && activity.deploymentPending===false && typeof automation.pendingDeployment==='boolean'
+    && native.activeCollection===false && activity.deploymentPending===false,'TRACKED_WINDOW_BUSY');
+}
+
+function checkRouteState(context,state,native,automation){
+  checkTrackedObservation(context,state,native);
+  require(automation.idle===true && typeof automation.pendingDeployment==='boolean'
     && automation.gameId===context.gameId && automation.profileId===context.profileId && automation.nativeEffects===false,'TRACKED_WINDOW_BUSY');
   require(state.automation.deploy===false && automation.enabled===false,'TRACKED_WINDOW_AUTO_DEPLOY');
 }
@@ -379,7 +384,7 @@ async function observeWindows(frames,profileId,reader,{includeBaseline,reviewRou
         const {proveTrackedPayload212}=await import('./tracked-native-payload.mjs');
         const proof=await proveTrackedPayload212(source,{bytes:row.bytes,sha256:row.sha256,format:row.format},route.files,signal);
         require(proof.archivePayloadVerified===true && proof.files.length===2
-          && proof.decoderSHA256==='9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9',
+          && proof.decoderSHA256===reviewDecoder212,
           'TRACKED_WINDOW_DECODER');
         route.decoderSHA256=proof.decoderSHA256;
       }

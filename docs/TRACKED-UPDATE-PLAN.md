@@ -97,6 +97,74 @@ review. Never remove the switch guard to work around an incompatible adapter.
 Tracked side-by-side registration still needs a qualified renderer and a
 verified return to stock.
 
+## Match completed registrations to a version switch
+
+Use this private, read-only check after the last normal return to stock,
+while the exclusive window is still held. It selects the version registered
+by this batch even when several older versions on the same Nexus page remain
+installed. It supports 1–10 upgrades and at most 20 lifecycle targets including
+dormant variants. Every project needs exactly one active previous owner.
+Keep automatic deployment off, the game closed and the deployment settled.
+
+Keep the exact input of `--review-window all`. For each launch save the
+**whole** `observation` as `baseline.json` beside `LAUNCH.json`, with the
+launch's `preflightSHA256` bound to those bytes. Retain the strict before
+and after records, protected deployment, both close records, stock startup
+and both archived locks. Use the same optional local download IDs throughout.
+Review the original paths and SHA-256 values independently. Never replace
+a historical failed receipt with a new one to qualify it.
+
+Run from `tools/modding/vortex-agent`. Supply absolute paths to the actual
+runtime workspace and each launch, in original window order. Feed a private
+UTF-8 JSON packet on stdin, at most 48 MiB, and pass its exact SHA-256.
+
+```text
+node tracked-switch-review.mjs scope INPUT_SHA256 RUNTIME LAUNCH_1 [LAUNCH_2 ...]
+node tracked-switch-review.mjs verify REVIEW_SHA256 RUNTIME LAUNCH_1 [LAUNCH_2 ...]
+```
+
+The `scope` packet has six fields.
+
+| Field | Source |
+| --- | --- |
+| `batchText`, `batchSHA256` | Exact original batch JSON text and its SHA-256. Keep nested payload text unmodified. |
+| `initialStateSHA256` | Protected state digest from the first approved observation. |
+| `requestPrefix` | Fresh [switch prefix](NO-RESTART-WORKFLOW.md#switch-installed-cyberpunk-versions) without the reserved `-undo` suffix. |
+| `current` | Fresh `context`, `state`, `stateSHA256` and `deploymentManifestSHA256` after settlement. Use the same `read_collection_release_state` projection as the original observation. Hash UTF-8 `JSON.stringify(state)` with the returned key order. |
+| `pins` | One object per launch with `launchSHA256`, `stockSHA256`, `readbackSHA256`, `deploymentSHA256` and `completeSHA256`. |
+
+Pin `LAUNCH.json`, then `restore/stock-start-observed.json`,
+`restore/PERSISTED-READBACK.json` and `restore/PROTECTED-DEPLOYMENT-READBACK.json`.
+The fifth pin covers `COMPLETE.json` under the runtime's
+`local-state/vortex-agent-build/tracked-owners-settled-<sessionId>`.
+The reader checks the actual lock files, intents and results. The historical
+count report alone cannot qualify a switch.
+
+1. Require `review_required`. Save `scopeSHA256` and `pairs`. Pass the
+   returned `lifecycle` arguments to `read_mod_lifecycle` and `preview`
+   arguments to `read_installed_switch_plan`. When optional fingerprints
+   were used, retain them in `current`. For the switch's `before` use a
+   fresh **standard** release read matching `lifecycle.expectedStateSHA256`.
+2. Follow the [independent switch and disk checks](NO-RESTART-WORKFLOW.md#switch-installed-cyberpunk-versions).
+   Retain the `packet` and `priorProof` from `captureSwitchReview`. Build
+   the `verify` input from the six fields above, adding `scopeSHA256`,
+   `packet` and `adapterPreview` (the entire native preview).
+3. Review only a `review_required` result. Compare `rollbackProofSHA256`
+   with the digest of `priorProof` and retain it before using the separate
+   plan preflight. The command checks every staged destination, size, hash
+   and recorded file identity against the selected launch, including patched
+   output. For previously deployed files it checks owner, path, size and
+   hash across every window. Large numeric file IDs in historical JSON can
+   be rounded. Rely on current independent hardlink and file checks.
+
+A conflict returns `held` without a plan and exit code 2. Invalid or
+inconsistent evidence returns exit code 1. Partial settlement, unresolved
+drift, historical counts that disagree, changes between windows and unapproved
+renderers require separate review. These are point-in-time comparisons.
+They cannot attest to the current absence of locks or authorize any write.
+Check current host health, receipts and file generations again at execution.
+Do not rerun an install to reconstruct evidence.
+
 ## Reconcile a hold
 
 * For a partial registration, keep the original intent and call the existing

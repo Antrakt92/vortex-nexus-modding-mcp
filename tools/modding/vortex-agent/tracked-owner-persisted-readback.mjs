@@ -169,14 +169,14 @@ export function diagnoseTrackedOwnerProgress({plan,before,after,inventoryPageSet
     const original=initial.downloads.get(downloadId), settled=persisted.downloads.get(downloadId);
     const item=visible.get(downloadId);
     const matches=inventoryPageSet.rows.filter(x=>x.nexusModId===nexusModId && x.nexusFileId===nexusFileId);
-    need(original?.state==='finished' && !original.recordKeys.includes('installed')
+    need(original?.state==='finished' && original.installedForOtherGame!==true && !original.recordKeys.includes('installed')
       && settled?.state==='finished' && item?.gameId===gameId && item.size===size
       && item.identityVerified===true && item.identityAmbiguous===false
       && matches.length===1 && matches[0]===item,'TRACKED_READBACK_PROGRESS_TARGET');
     const hasOwner=persisted.mods.has(ownerId);
     const exactOwner=hasOwner && disabledOwnerMatches(initial,persisted,row);
     const hasMarker=settled.recordKeys.includes('installed');
-    const exactMarker=hasMarker && item.installedModId===ownerId
+    const exactMarker=hasMarker && settled.installedForOtherGame!==true && item.installedModId===ownerId
       && original.recordSHA256!==settled.recordSHA256
       && same(settled.recordKeys,[...original.recordKeys,'installed'].sort());
     let projection='conflict';
@@ -210,7 +210,7 @@ export function inspectDriftedRegistration(input) {
   return verifyOwnerReadback(input,true);
 }
 
-function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift) {
+function compareChanges({plan,before,after,downloadMarkers},inspectDrift) {
   const {initial,persisted,rows,targetOwners,targetDownloads}=observations({plan,before,after});
   need(persisted.mods.size === initial.mods.size+rows.length && persisted.tags.size === initial.tags.size+rows.length
     && persisted.downloads.size === initial.downloads.size
@@ -230,6 +230,38 @@ function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift) {
   else need(same(before.state.localDownloadFingerprints,after.state.localDownloadFingerprints),
     'TRACKED_READBACK_FINGERPRINT_CHANGED');
 
+  return {initial,persisted,rows,drift};
+}
+
+// Compare only the recorded state transitions. This cannot attest to a
+// download marker. A separately verified strict readback remains mandatory.
+export function checkRecordedRegistration({plan,before,after},comparison) {
+  const {initial,persisted,rows}=compareChanges({plan,before,after},false);
+  const installed=registeredOwners(plan,initial,persisted,rows);
+  need(comparison.beforeStateSHA256===before.stateSHA256 && comparison.afterStateSHA256===after.stateSHA256
+    && same(installed,comparison.installed),'TRACKED_READBACK_RECORDED_DELTA');
+}
+
+function registeredOwners(plan,initial,persisted,rows) {
+  const installed = [];
+  for (const row of rows) {
+    const {ownerId,downloadId,nexusModId,nexusFileId} = row;
+    need(disabledOwnerMatches(initial,persisted,row),'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
+    const original = initial.downloads.get(downloadId), settled = persisted.downloads.get(downloadId);
+    need(original?.state === 'finished' && original.installedForOtherGame!==true && !original.recordKeys.includes('installed')
+      && settled?.state === 'finished' && settled.installedForOtherGame!==true
+      && settled.recordSHA256 !== original.recordSHA256
+      && same(settled.recordKeys,[...original.recordKeys,'installed'].sort()),
+    'TRACKED_READBACK_ARCHIVE_MARKER_MISMATCH');
+    const installedOwner={ownerId,downloadId,nexusModId,nexusFileId,enabled:false};
+    if(plan.schema==='tracked-owner-patched-launch/1') installedOwner.recordSHA256=persisted.mods.get(ownerId).recordSHA256;
+    installed.push(installedOwner);
+  }
+  return installed;
+}
+
+function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift) {
+  const {initial,persisted,rows,drift}=compareChanges({plan,before,after,downloadMarkers},inspectDrift);
   need(downloadMarkers?.status === 'ok' && downloadMarkers.observationComplete === true
     && same(downloadMarkers.errors,[]) && downloadMarkers.gameId === gameId
     && downloadMarkers.context?.profileId === plan.profileId
@@ -243,21 +275,12 @@ function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift) {
   const markers = inventory(downloadMarkers.files,row=>row.nexusModId+':'+row.nexusFileId,
     row=>positive(row?.nexusModId) && positive(row.nexusFileId));
   need(markers.size === rows.length,'TRACKED_READBACK_DOWNLOAD_OBSERVATION');
-  const installed = [];
-  for (const row of rows) {
-    const {ownerId,downloadId,nexusModId,nexusFileId,size} = row;
-    need(disabledOwnerMatches(initial,persisted,row),'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
-    const original = initial.downloads.get(downloadId), settled = persisted.downloads.get(downloadId);
+  const installed=registeredOwners(plan,initial,persisted,rows);
+  for (const {ownerId,downloadId,nexusModId,nexusFileId,size} of rows) {
     const marker = markers.get(nexusModId+':'+nexusFileId);
-    need(original?.state === 'finished' && !original.recordKeys.includes('installed')
-      && settled?.state === 'finished' && settled.recordSHA256 !== original.recordSHA256
-      && same(settled.recordKeys,[...original.recordKeys,'installed'].sort())
-      && marker?.availability === 'finished' && marker.duplicateCandidates === false
+    need(marker?.availability === 'finished' && marker.duplicateCandidates === false
       && same(marker.candidates,[{downloadId,state:'finished',size,installedModId:ownerId}]),
     'TRACKED_READBACK_ARCHIVE_MARKER_MISMATCH');
-    const installedOwner={ownerId,downloadId,nexusModId,nexusFileId,enabled:false};
-    if(plan.schema==='tracked-owner-patched-launch/1') installedOwner.recordSHA256=persisted.mods.get(ownerId).recordSHA256;
-    installed.push(installedOwner);
   }
   if(inspectDrift)return {status:'held',strictReadbackRefused:true,downloadDrift:drift,
     selectedMarkersVerified:installed.length,nativeEffects:false};

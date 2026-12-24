@@ -15,6 +15,10 @@ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const maxBytes=64*1024*1024;
 
 export function bindRecoveryBaseline(plan,bytes,requestIds){
+  return inspectRecoveryBaseline(plan,bytes,requestIds).baseline;
+}
+
+export function inspectRecoveryBaseline(plan,bytes,requestIds){
   check(Buffer.isBuffer(bytes) && bytes.length<=maxBytes
     && createHash('sha256').update(bytes).digest('hex')===plan.preflightSHA256,'BASELINE_PIN');
   const doc=parseStrictJSON(bytes,{maxBytes,maxTokens:2000000});
@@ -38,7 +42,7 @@ export function bindRecoveryBaseline(plan,bytes,requestIds){
       && item.archiveSHA256===row.archiveSHA256 && item.archiveGenerationSHA256===row.archiveGenerationSHA256
       && item.occupied===false && item.expectedEnabled===false;
   }),'SELECTION');
-  return before;
+  return doc;
 }
 
 export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,requestIds}){

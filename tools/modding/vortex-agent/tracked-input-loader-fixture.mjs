@@ -1,0 +1,42 @@
+const selection={nexusModId:4575,nexusFileId:191443,version:'0.2.7',size:500167,
+  md5:'17f5eb5451d944a10bda2e587ad61767'};
+const files=[
+  {
+    "path": "red4ext/plugins/input_loader/inputUserMappings.xml",
+    "bytes": 400,
+    "sha256": "68c8d86ce1f48c06e48da44d53b4fad8b7552dcb275ea640380303b76b037e87"
+  },
+  {
+    "path": "red4ext/plugins/input_loader/input_loader.dll",
+    "bytes": 1660416,
+    "sha256": "a638cca299360ecf297a364b5261baf6d1ce2ac2964630c10214ea4c2b0b56e9"
+  },
+  {
+    "path": "red4ext/plugins/input_loader/license.md",
+    "bytes": 1072,
+    "sha256": "9284f10a3ebe703a61c9c8ab0c1c889fddf8276405d2ac33c7377537d1cde448"
+  },
+  {
+    "path": "red4ext/plugins/input_loader/readme.md",
+    "bytes": 3171,
+    "sha256": "d00a7467800cf8e4755940b005533ba6fa1071485c76f457a4ed86ec46438a24"
+  },
+  {
+    "path": "engine/config/platform/pc/input_loader.ini",
+    "bytes": 110,
+    "sha256": "5da4c3350381e5cc07b74ee3eafad7e705b64c11efd1df0769d95f6a7d442acd"
+  }
+];
+const row={selection,format:'zip',files,
+  archiveSHA256:'7a0b1a6288c19ccd01d6bf7cb5c3928964f70e9bc4eae5b978c70011f549ff63'};
+
+const caches=[
+  {path:'r6/cache/inputContexts.xml',bytes:122983,sha256:'f2da0221150f3aeba55b29d9d097613f05dbf3f8c92461f83c0fdf98ecb0a085'},
+  {path:'r6/cache/inputUserMappings.xml',bytes:102828,sha256:'e5fdf9f77b7b33e4a0bd16fc610467e1d4e9c46d6ef48c107566b6be6a11cc47'},
+];
+const record={verifiedOnly:caches.map(x=>x.path),stagedPaths:files.map(x=>x.path).reverse(),
+  proof:{archiveSHA256:row.archiveSHA256,format:'zip',archivePayloadVerified:true,
+    decoderSHA256:'9a664d93966c888be7d4a3d585e9d71aee98afa70796188a6f4ee2d4457693a9',
+    memberNamesSource:'stock-decoder-projection',nativeInstallVerified:false,total:1890980,files:[...caches,...files]}};
+
+export {row,files,selection,caches,record};

@@ -2,143 +2,14 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
-import {join,win32} from 'node:path';
+import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import fixtures from './test-fixture-directory.cjs';
-import hosts from './official-vortex-hosts.cjs';
+import {fixture,id,generation} from './tracked-window-fixture.mjs';
 import {inspectTrackedWindowCounts} from './tracked-window-counts.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const cli=fileURLToPath(new URL('./tracked-window-counts.mjs',import.meta.url));
-const id=n=>({schema:'win-file-id128/1',volumeSerialNumber:'763',fileId:String(n)});
-const generation=utc=>String((BigInt(Date.parse(utc))+11644473600000n)*10000n);
-const official=hosts.officialLocalInstallHost('2.12.0');
-
-// Only sibling JSON records exist. No process, archive or installation is required.
-async function fixture(t,count,{patched=false,edit=()=>{}}={}) {
-  const root=fixtures.fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'count-');
-  await fs.mkdir(join(root,'restore'));
-  const emit=async(name,value)=>{
-    const row=structuredClone(value);
-    edit(name,row);
-    const bytes=row===undefined?'':JSON.stringify(row)+'\n';
-    await fs.writeFile(join(root,name),bytes,{flag:'wx'});
-    return hash(bytes);
-  };
-  const sessionId='a'.repeat(32),profileId='profile-test',gameId='cyberpunk2077';
-  const stage='D:\\Synthetic\\Stage',runtimeWorkspace='D:\\Synthetic\\Workspace';
-  const receipts=win32.join(runtimeWorkspace,'local-state','vortex-agent-build','receipts');
-  const ordinaryLock=win32.join(receipts,'mutation.lock'),dialogLock=win32.join(receipts,'native-dialog-control','mutation.lock');
-  const rows=Array.from({length:count},(_,i)=>{
-    const row={selection:{profileId,ownerId:'Owner '+i,downloadId:'download-'+i,nexusModId:101+i,nexusFileId:997+i,
-        fileName:'Owner '+i+'.zip',size:100+i,md5:hash('md5'+i).slice(0,32),version:'1.0',installTime:'2026-01-01T00:00:00.000Z'},
-      format:'zip',archiveSHA256:hash('zip'+i),archiveGenerationSHA256:hash('generation'+i),
-      files:[{path:'r6/a.reds',bytes:i+1,sha256:hash('file'+i)}]};
-    edit('request',row);
-    return {...row,requestSHA256:hash(JSON.stringify(row))};
-  });
-  const deploymentManifestSHA256=hash('manifest'),bundle=hash('bundle');
-  const game='D:\\Synthetic\\Game',downloads='D:\\Synthetic\\Downloads';
-  const filesystemIds={gamePath:'763:10',stagingPath:'763:11',downloadPath:'763:12'};
-  const context={gameId,profileId,gamePath:game,stagingPath:stage,downloadPath:downloads,filesystemIds};
-  const exe='D:\\Synthetic\\Candidate\\Vortex.exe',stockExecutable='C:\\Program Files\\Vortex\\Vortex.exe';
-  const exeSHA256=official.provenance.vortexExeSha256,appAsarSHA256=hash('candidate');
-  const main=(pid,exe,creationCim)=>({name:'Vortex.exe',pid,parent:12,role:'main',exe,creationCim,generation:generation(creationCim)});
-  const original=main(313,stockExecutable,'2025-12-31T23:59:49.000Z');
-  const candidate=main(325,exe,'2026-01-01T00:00:05.000Z');
-  const restored=main(421,stockExecutable,'2026-01-01T00:01:04.000Z');
-  const launchSHA256=await emit('LAUNCH.json',{schema:patched?'tracked-owner-patched-launch/1':'tracked-owner-launch/1',
-    approved:true,exclusiveWindow:true,sessionId,gameId,profileId,appVersion:'2.12.0',stage,runtimeWorkspace,
-    game,downloads,filesystemIds,rows,deploymentManifestSHA256,exe,exeSHA256,appAsarSHA256});
-  const scope={launchSHA256,sessionId};
-  async function close(prefix,process,beforeNativeSHA256,extra={},restoreReview={}) {
-    const role=prefix?'candidate-to-stock':'stock-to-candidate';
-    const atUTC=prefix?'2026-01-01T00:01:00.000Z':'2026-01-01T00:00:00.000Z';
-    const queueReaderSHA256=hash('reader');
-    const close={priorMainPid:process.pid,priorMainCreationTime:process.generation,mode:'reviewed-native-normal-close'};
-    const evidence={beforeNativeSHA256,retainedBundleSHA256:bundle,hostSHA256:hash('host')};
-    const rootReviewSHA256=await emit(prefix+'ROOT-RESTART-REVIEW.json',{...evidence,queueReaderSHA256,close,
-      schema:'vortex-private-driver-restart-close-review/1',nativeCloseApproved:true,restartOnly:true,
-      exclusiveWindowConfirmed:true,updaterUpgradeAuthorized:false,runtimeWorkspace,trackedOwnerSessionId:sessionId,
-      trackedOwnerLedger:root,trackedOwnerLaunchSHA256:launchSHA256,trackedOwnerRole:role,
-      issuedAtUTC:atUTC,expiresAtUTC:'2026-01-01T00:05:00.000Z',...restoreReview});
-    const common={...close,...evidence,rootReviewSHA256};
-    const closeIntentSHA256=await emit(prefix+'RESTART-CLOSE-INTENT.json',{...common,
-      schema:'vortex-private-driver-restart-close-intent/1',atUTC,windows:[1],logOffset:32,logPrefixTailSHA256:hash('log'),
-      queueReaderSHA256,hostExeSHA256:exeSHA256,hostAsarSHA256:prefix?appAsarSHA256:official.appAsarSha256});
-    const closeDispatchSHA256=await emit(prefix+'RESTART-CLOSE-DISPATCH.json',{posted:1,atUTC,forceUsed:false});
-    const closeResultSHA256=await emit(prefix+'RESTART-CLOSE-RESULT.json',{...common,forceUsed:false,
-      allVortexProcessesExited:true,schema:'vortex-private-driver-restart-close-result/1',
-      observedAtUTC:prefix?'2026-01-01T00:01:02.500Z':'2026-01-01T00:00:02.000Z'});
-    return emit(prefix+'close-binding.json',{...scope,schema:'tracked-owner-close-binding/1',closeIntentSHA256,
-      closeResultSHA256,closeDispatchSHA256,role,...extra});
-  }
-  const initial=await emit('before-native.json',{scope:{gameId,profileId},context,main:original,
-    bundle,stateSHA:hash('before'),manifest:deploymentManifestSHA256});
-  const {pid:mainPid,generation:mainGeneration}=candidate;
-  const startSHA256=await emit('start-observed.json',{...scope,mainPid,mainGeneration,retainedBundleSHA256:bundle,
-    mainCreationCim:candidate.creationCim,stockExeSHA256:exeSHA256,stockAppAsarSHA256:official.appAsarSha256,
-    closeBindingSHA256:await close('',original,initial)});
-  const trackedOwnerWindowIntentSHA256=await emit('window-intent.json',{schema:'tracked-owner-window-intent/1',
-    ...scope,startSHA256,ordinaryLock,dialogLock,rendererPid:329,rendererGeneration:generation('2026-01-01T00:00:06.000Z'),
-    atUTC:'2026-01-01T00:00:10.000Z'});
-  const results=[],installed=[],owners=[];
-  for(const [index,{selection,files,requestSHA256}] of rows.entries()){
-    const {ownerId,downloadId,nexusModId,nexusFileId}=selection,operationId='op_'+String(index+1).repeat(32);
-    const binding={operationId,requestSHA256},parentIdentity=id(11),directoryIdentity=id(100+index);
-    const heldFiles=files.map(f=>({...f,destinationIdentity:id(200+index)}));
-    await emit(operationId+'.intent.json',{schema:'tracked-owner-custody/1',...binding,ownerId,parentIdentity,
-      destinationParent:stage,files:files.map(f=>({...f,sourceRelative:'member-0000'}))});
-    const heldReceiptSHA256=await emit(operationId+'.held.json',{...binding,phase:'held',files:heldFiles,
-      destination:{parent:stage,parentIdentity,directoryIdentity,leaf:ownerId}});
-    const command={sessionId,index,...binding,heldReceiptSHA256};
-    await emit('command-'+index+'.json',command);
-    await emit('command-'+index+'.json.ready');
-    await emit(operationId+'.dispatch-intent.json',command);
-    const registration={...binding,ownerId,disabled:true,archiveMarkerMatched:true};
-    const nativeReceiptSHA256=await emit(operationId+'.renderer.json',{...registration,heldReceiptSHA256,
-      schema:'tracked-owner-renderer-registration/1',downloadId,nexusModId,nexusFileId,profileId,
-      protectedStateUnchanged:true,persistenceVerified:false});
-    await emit(operationId+'.renderer.json.ready');
-    const registrationReceiptSHA256=await emit(operationId+'.registration.json',{...registration,nativeReceiptSHA256});
-    const control={...binding,action:'release',registrationReceiptSHA256};
-    await emit(operationId+'.release-intent.json',control);
-    const terminal={phase:'released',...control};
-    await emit(operationId+'.released.json',terminal);
-    results.push({fileId:nexusFileId,operationId,terminal});
-    installed.push({ownerId,downloadId,nexusModId,nexusFileId,enabled:false,...(patched?{recordSHA256:hash(ownerId)}:{})});
-    owners.push({ownerId,files:1,bytes:files[0].bytes,destinationIdentity:directoryIdentity});
-  }
-  const windowSHA256=await emit('window-dispatched.json',{schema:'tracked-owner-window-dispatched/1',...scope,
-    results,persistenceVerified:false,retainedMutationLock:ordinaryLock,retainedDialogLock:dialogLock});
-  const capture=main=>({
-    snapshot:{main,bundle,stateSHA:hash('after'),manifest:deploymentManifestSHA256,context,inventoryCount:200},
-    comparison:{schema:'tracked-owner-persisted-readback/1',gameId,profileId,installed,profilesUnchanged:true,
-      beforeStateSHA256:hash('before'),afterStateSHA256:hash('after'),deploymentManifestSHA256,
-      existingModsAndRulesUnchanged:true,otherDownloadsUnchanged:true,nativeEffects:false},
-    staging:{schema:'tracked-owner-staging-readback/1',owners,stagedPayloadsVerified:true,nativeEffects:false},
-  });
-  const before=await emit('restore/before-native.json',capture(candidate));
-  const lockSHA256=hash('lock'),dialogLockSHA256=hash('dialog');
-  const closeBindingSHA256=await close('restore/',candidate,before,{startSHA256,windowSHA256,lockSHA256,dialogLockSHA256},
-    {trackedOwnerWindowIntentSHA256,trackedOwnerStartSHA256:startSHA256,trackedOwnerWindowDispatchedSHA256:windowSHA256,
-      trackedOwnerOrdinaryLockSHA256:lockSHA256,trackedOwnerDialogLockSHA256:dialogLockSHA256,
-      trackedOwnerOrdinaryLockGeneration:'1:2:3:4',trackedOwnerDialogLockGeneration:'1:5:3:5'});
-  const stockSHA256=await emit('restore/stock-start-observed.json',{...scope,closeBindingSHA256,
-    schema:'tracked-owner-stock-start-observed/1',mainPid:restored.pid,mainGeneration:restored.generation,
-    mainCreationCim:restored.creationCim,observedAtUTC:'2026-01-01T00:01:03.000Z',stockExecutable,
-    approved:false,persistenceVerified:false,heldLockSHA256:lockSHA256,heldDialogLockSHA256:dialogLockSHA256,
-    previousMainPid:mainPid,previousMainGeneration:mainGeneration});
-  const readbackSHA256=await emit('restore/PERSISTED-READBACK.json',capture(restored));
-  const baselineSHA256=await emit('PROTECTED-DEPLOY-BASELINE.json',{manifestSHA256:deploymentManifestSHA256,
-    files:{'existing.dat':{owner:'Existing',sha256:hash('example'),bytes:7,device:1,fileIndex:22}}});
-  const deploymentSHA256=await emit('restore/PROTECTED-DEPLOYMENT-READBACK.json',{schema:'tracked-owner-protected-deployment/1',
-    profileId,baselineSHA256,manifestSHA256:deploymentManifestSHA256,files:1,bytes:7,
-    hardlinkIdentityAndBytesMatch:true,newOwnersDeployed:false,nativeEffects:false});
-  return {file:join(root,'LAUNCH.json'),launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256};
-}
-
 for(const count of [1,3,8])test('all released rows counted after stock readback: '+count,async t=>{
   const input=await fixture(t,count,{patched:count===3});
   const result=await inspectTrackedWindowCounts(input);
