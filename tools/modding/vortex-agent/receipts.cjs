@@ -3,7 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
-const operations = new Set(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'add_reviewed_after_rule', 'retire_download']);
+const operations = new Set(['install_download', 'install_local_archive', 'install_tracked_nexus_zip', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'add_reviewed_after_rule', 'retire_download']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\r\n\0]/.test(value);
 const dialogIdentity = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
@@ -46,7 +46,10 @@ const privateDialogPins = ['modId','archiveId','startRequestId','trackedReviewSH
   'dialogId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint','action'];
 function validParameters(a, operation) {
   if (!operations.has(operation)) return false;
-  const allowed = operation === 'respond_native_dialog'
+  const allowed = operation === 'install_tracked_nexus_zip'
+    ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds',
+      'downloadId','modId','size','sha256','nexusModId','nexusFileId','reviewSHA256']
+    : operation === 'respond_native_dialog'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','dialogId','fingerprint','action']
     : operation === 'advance_collection_update_prompt'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','oldModId','collectionId','collectionSlug','revisionNumber','action']
@@ -87,6 +90,11 @@ function validParameters(a, operation) {
   if (!['gamePath', 'stagingPath', 'downloadPath'].every(k => typeof a[k] === 'string' && path.isAbsolute(a[k])
     && typeof a.filesystemIds?.[k] === 'string' && /^\d+:\d+$/.test(a.filesystemIds[k]))) return false;
   if (!keys(a.filesystemIds, ['gamePath', 'stagingPath', 'downloadPath'])) return false;
+  if (operation === 'install_tracked_nexus_zip') return a.gameId==='cyberpunk2077'
+    && typeof a.downloadId==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(a.downloadId)
+    && id(a.modId) && /^[a-z0-9][a-z0-9 ._()+-]{0,179}$/i.test(a.modId) && !/[ .]$/.test(a.modId)
+    && [a.nexusModId,a.nexusFileId,a.size].every(n=>Number.isSafeInteger(n)&&n>0)
+    && a.size<=64*1024**2 && digest(a.sha256) && digest(a.reviewSHA256);
   if (['stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'pause_collection_install', 'dismiss_incomplete_private_collection'].includes(operation) && !(a.gameId === 'cyberpunk2077'
     && typeof a.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(a.modId)
     && typeof a.trackedReviewSHA256 === 'string' && /^[a-f0-9]{64}$/.test(a.trackedReviewSHA256))) return false;
@@ -184,6 +192,23 @@ function validDownloadRetirementPhase(value, attempt, heldArchivePath, phase) {
     && Object.entries(expected).every(([key,pin])=>value[key]===pin)
     && typeof value.sourceNodeId==='string' && /^\d{1,20}:\d{1,20}$/.test(value.sourceNodeId)
     && passed.every(key=>value[key]===true);
+}
+function trackedZipFields(value,a,fields) {
+  return keys(value,[...fields,'modId','downloadId',
+    'nexusModId','nexusFileId','reviewSHA256','installedRecordVerified','enabled','archiveSha256Verified',
+    'payloadFilesVerified','documentFiles'])
+    && ['modId','downloadId','nexusModId','nexusFileId','reviewSHA256'].every(key=>value[key]===a[key])
+    && value.installedRecordVerified===true && value.enabled===false && value.archiveSha256Verified===true
+    && Number.isSafeInteger(value.documentFiles) && value.documentFiles>=0 && value.documentFiles<=8
+    && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified>0
+    && value.payloadFilesVerified+value.documentFiles<=4096;
+}
+function validTrackedZipAcknowledgement(value,args) {
+  return object(value) && value.protocol===PROTOCOL && value.operation==='install_tracked_nexus_zip'
+    && validParameters(args,value.operation) && value.requestId===args.requestId
+    && value.operationCompleted===true && value.diskDeploymentVerified===false
+    && value.verificationRequired===VERIFICATION && trackedZipFields(value,args,
+      ['protocol','requestId','operation','operationCompleted','diskDeploymentVerified','verificationRequired']);
 }
 function validCompletion(value, attempt) {
   if (!base(value) || !same(value, attempt) || !validAttempt(attempt) || value.operationCompleted !== true || value.diskDeploymentVerified !== false
@@ -289,10 +314,11 @@ function validCompletion(value, attempt) {
   if (value.operation === 'download_nexus') return keys(value, [...fields, 'downloadId', 'reused', 'archiveSha256Verified', 'size', 'autoInstall', 'archiveCRCVerified'])
     && validDownloadId(value.downloadId) && typeof value.reused === 'boolean' && (!a.reuseOnly || value.reused) && value.archiveSha256Verified === true
     && value.size === a.size && value.autoInstall === false && value.archiveCRCVerified === false;
+  if (value.operation === 'install_tracked_nexus_zip') return trackedZipFields(value,a,fields);
   if (value.operation === 'install_local_archive') return keys(value, [...fields, 'modId', 'downloadId', 'installedRecordVerified', 'enabled', 'archiveSha256Verified', 'payloadFilesVerified'])
     && value.modId === path.basename(a.archivePath, '.zip') && validDownloadId(value.downloadId) && value.installedRecordVerified === true && value.enabled === false
     && value.archiveSha256Verified === true && Number.isSafeInteger(value.payloadFilesVerified)
     && value.payloadFilesVerified > 0 && value.payloadFilesVerified <= 4096;
   return false; // The legacy general-purpose install_download remains disabled.
 }
-module.exports = { VERSION, VERIFICATION, validAttempt, validParameters, validCompletion, validFailure, validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters, validEarlyPause };
+module.exports = { VERSION, VERIFICATION, validTrackedZipAcknowledgement, validAttempt, validParameters, validCompletion, validFailure, validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters, validEarlyPause };

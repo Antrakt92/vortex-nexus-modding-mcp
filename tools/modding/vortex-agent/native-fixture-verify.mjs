@@ -9,7 +9,8 @@ import paths from './paths.cjs';
 import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
 import { validInstallDiagnostics } from './install-diagnostics.cjs';
-import { assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeOrdinaryHold, ordinaryProcessesPreserved } from './native-fixture-snapshot.mjs';
+import { assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeOrdinaryHold,
+  ordinaryProcessesPreserved, pinOrdinaryFile, verifyTrackedFixtureDisk } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
 const [fixturePath, mode, ...extra] = process.argv.slice(2);
 assert.ok(fixturePath && !extra.length && (mode === undefined || mode === '--check-only'),
@@ -25,12 +26,32 @@ if (input.runtimeVersion) {
   assert.equal(input.runtimeSourceSha256, hash(path.join(paths.build, 'plugin/vortex-agent/index.js')));
 }
 function eventVersion(value) { return value.events.find(item => item.phase === 'authenticated-native-health')?.health?.extensionVersion; }
-assert.equal(receipt.status, 'passed'); assert.equal(result.fixtureExited, true); assert.equal(result.ordinaryUnchanged, true); assert.deepEqual(result.remainingFixturePids, []);
+assert.equal(receipt.status, 'passed'); assert.equal(result.fixtureExited, true); assert.deepEqual(result.remainingFixturePids, []);
+if (result.ordinaryMode === 'isolated-only') {
+  assert.equal(result.ordinaryUnchanged, undefined);
+  assert.equal(result.ordinaryManifestSha256, undefined);
+  assert.equal(result.processInventoryPreserved, true);
+} else assert.equal(result.ordinaryUnchanged, true);
 assert.equal(result.fixtureProcessRecordError, undefined, 'Expected a recorded fixture process');
 assert.deepEqual(result.fixtureTerminal, { event: 'exit', code: 0, signal: null }, 'Expected a clean fixture exit');
 assert.ok(hasGracefulFixtureClose(receipt), 'Expected a graceful fixture close request');
 const event = phase => { const found = receipt.events.filter(e => e.phase === phase); assert.equal(found.length, 1, phase); return found[0]; };
 const stock212 = input.hostVersion === '2.12.0';
+const isolated = result.ordinaryMode === 'isolated-only';
+assert.equal(input.trackedZipProbe === true, isolated);
+if (isolated) {
+  assert.ok(stock212 && input.installRoute === 'mcp-local-archive' && input.installedReadbackRequired === true);
+  assert.equal(input.root, root); assert.equal(result.root, root);
+  assert.match(input.runId, /^native_\d{17}$/); assert.equal(input.runId, rel);
+  assert.equal(input.game, path.join(root, 'game'));
+  assert.equal(input.stage, path.join(root, 'staging'));
+  assert.equal(input.downloads, path.join(root, 'downloads/cyberpunk2077'));
+  assert.equal(input.adapterReceipts, path.join(root, 'local-state/vortex-agent-build/receipts'));
+  assert.equal(input.archive, path.join(root, 'inbox/native-agent-synthetic.zip'));
+  assert.ok(!input.downloadRetirementProbe && !input.wizardProbe && !input.nativeDialogProbe
+    && !input.inputLoaderProbe && !input.ownLocalPlan && !input.candidateAssessment);
+  assert.equal(event('authenticated-native-health').listenerPort, 3702);
+}
 const reviewedModernStock = stock212 || input.hostVersion === '2.11.0';
 const namedArchiveOrder = reviewedModernStock || input.hostVersion === '2.10.1';
 const expectedOrder = namedArchiveOrder
@@ -358,7 +379,7 @@ if (input.ownLocalPlan) {
   }
 }
 const before = read('ordinary-before.json'), after = read('ordinary-after.json');
-if (before.mode !== 'stopped') {
+if (before.mode !== 'stopped' && before.mode !== 'isolated-only') {
   assertOrdinaryModSnapshot(before.mods);
   assertOrdinaryModSnapshot(after.mods);
 }
@@ -381,6 +402,16 @@ if (input.hostVersion) {
   assert.equal(input.appAsarSha256, reviewed.appAsarSha256);
   assert.equal(before.appAsar.sha256, input.appAsarSha256);
   if (reviewedModernStock) assert.equal(before.executable.sha256, reviewed.provenance.vortexExeSha256);
+  if (isolated) {
+    const support = reviewed.extensions.find(item => item.kind === 'user' && /^Cyberpunk 2077 Support for Vortex /.test(item.folder));
+    assert.deepEqual(input.supportSources, support.files);
+    for (const file of support.files) {
+      assert.equal(input.supportHashes[file.path], file.sha256);
+      assert.equal(hash(path.join(root, 'userdata/plugins/fixture-cyberpunk-support', file.path)), file.sha256);
+    }
+    assert.equal(hash(path.join(root, 'userdata/plugins/native-agent-fixture/runtime.cjs')), input.runtimeSourceSha256);
+    assert.equal(input.fixtureRuntimeSha256, input.runtimeSourceSha256);
+  }
   const readiness = event('authenticated-local-install-readiness').readiness;
   assert.equal(readiness.sourceAdmissionVerified, true);
   assert.equal(readiness.hostVersion, input.hostVersion);
@@ -389,7 +420,16 @@ if (input.hostVersion) {
   assert.equal(event('authenticated-local-install-readiness').readiness.sourceAdmissionVerified, true);
   assert.equal(event('authenticated-collection-health').collectionHealth.collectionSession.present, false);
 }
-if (before.mode === 'stopped') {
+assert.equal(before.mode === 'isolated-only', isolated);
+if (isolated) {
+  assert.deepEqual(Object.keys(before).sort(), ['appAsar', 'executable', 'mode', 'processes']);
+  assert.deepEqual(after, before);
+  assert.ok(!before.processes.length || ordinaryProcessesPreserved(before.processes, after.processes));
+  const exe = 'C:\\Program Files\\Vortex\\Vortex.exe';
+  assert.equal(fixtureExecutable, exe);
+  assert.deepEqual(pinOrdinaryFile(exe, 256 * 1024 * 1024), before.executable);
+  assert.deepEqual(pinOrdinaryFile(path.join(path.dirname(exe), 'resources/app.asar'), 512 * 1024 * 1024), before.appAsar);
+} else if (before.mode === 'stopped') {
   assert.equal(result.ordinaryMode, 'stopped');
   assert.equal(result.fixtureObserved, true);
   assert.equal(result.stoppedObservationFailure, undefined);
@@ -1503,6 +1543,59 @@ if (input.downloadRetirementProbe) {
     assert.equal(fs.existsSync(path.join(root, dir + refusedId + '.retirement-stage-intent.json')), false);
   }
 }
+if (isolated) {
+  assert.equal(receipt.nexusReuse.status,'synthetic');
+  assert.equal(receipt.nexusReuse.actualNexusDownload,false);
+  const observed = event('tracked-zip-disabled-and-rollback');
+  const zip = verifyTrackedFixtureDisk(input), modId = zip.modId, prefix = input.runId + '_tracked_';
+  assert.ok(receipt.events.indexOf(observed) > receipt.events.indexOf(rollback));
+  assert.equal(observed.requestId, prefix + 'install');
+  assert.equal(observed.modId, modId);
+  for (const [key, expected] of Object.entries({
+    archiveFiles: 35, stagedFiles: 34, documentFiles: 1, hardlinks: 34, dispatches: 1, imports: 0,
+    disabled: true, staleRefused: true, reconciled: true, duplicateRefused: true, restored: true,
+  })) assert.equal(observed[key], expected, key);
+  const receiptsDir = 'local-state/vortex-agent-build/receipts/';
+  const steps = { install: 'install_tracked_nexus_zip', enable: 'set_mods_enabled', deploy: 'deploy_mods',
+    disable: 'set_mods_enabled', restore: 'deploy_mods' };
+  const expectedFiles = [prefix+'stale.attempt.json',prefix+'stale.failed.json'];
+  const stale=read(receiptsDir+expectedFiles[0]), failure=read(receiptsDir+expectedFiles[1]);
+  assert.ok(receipts.validAttempt(stale) && receipts.validFailure(failure,stale));
+  assert.equal(stale.requestId,prefix+'stale');
+  assert.equal(stale.operation,'install_tracked_nexus_zip');
+  assert.equal(stale.parameters.reviewSHA256,'0'.repeat(64));
+  assert.equal(failure.errorCode,'TRACKED_ZIP_REVIEW_CHANGED');
+  assert.equal(failure.effectsMayHaveOccurred,false);
+  const plan=event('tracked-zip-plan').plan;
+  assert.equal(plan.unclaimedAcrossGames,true);
+  assert.equal(plan.nativeEffects,false);
+  assert.equal(plan.archiveFiles,35);
+  let last = Date.parse(failure.at);
+  for (const [step, operation] of Object.entries(steps)) {
+    const requestId = prefix + step;
+    expectedFiles.push(requestId + '.attempt.json', requestId + '.completion.json');
+    const attempt = read(receiptsDir + requestId + '.attempt.json');
+    const completion = read(receiptsDir + requestId + '.completion.json');
+    assert.ok(receipts.validAttempt(attempt) && receipts.validCompletion(completion, attempt), step);
+    assert.equal(attempt.operation, operation); assert.equal(attempt.requestId, requestId);
+    assert.equal(attempt.profileId, 'native-agent-fixture'); assert.equal(attempt.gameId, 'cyberpunk2077');
+    assert.ok(Date.parse(attempt.at) >= last); last = Date.parse(completion.at);
+    if (step === 'install') {
+      assert.equal(attempt.parameters.sha256, zip.sha256);
+      assert.equal(attempt.parameters.size, zip.bytes);
+      assert.equal(completion.reviewSHA256, attempt.parameters.reviewSHA256);
+      assert.deepEqual(attempt.parameters,{...stale.parameters,requestId,reviewSHA256:plan.reviewSHA256});
+      assert.equal(completion.downloadId, observed.downloadId); assert.equal(completion.modId, modId);
+      assert.equal(completion.nexusModId, 990001); assert.equal(completion.nexusFileId, 990002);
+      assert.equal(completion.enabled, false); assert.equal(completion.installedRecordVerified, true);
+      assert.equal(completion.archiveSha256Verified, true); assert.equal(completion.payloadFilesVerified, 34);
+      assert.equal(completion.documentFiles, 1);
+    } else if (operation === 'set_mods_enabled') {
+      assert.deepEqual(completion.modIds, [modId]); assert.equal(completion.enabled, step === 'enable');
+    }
+  }
+  assert.deepEqual(fs.readdirSync(input.adapterReceipts).filter(name => name.startsWith(prefix)).sort(), expectedFiles.sort());
+}
 const proof = { passed: true, root, checks: ['native import/install', 'authenticated compiled agent enable/deploy/disable/restore', 'manifest ownership', 'deployed hardlink identity', 'original hash and filesystem identity restored', 'post-shutdown game/staging hashes', 'ZIP size/SHA-256/CRC',
   input.ownLocalPlan ? 'eleven durable completions without unresolved marker' : completionSuffixes.length === 5 ? 'five durable completions without unresolved marker' : 'four durable completions without unresolved marker',
   ...(input.withExistingMod ? ['existing mod/flags/staged identity preserved', 'same-archive collision refused before effects'] : []),
@@ -1510,7 +1603,11 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(input.installedReadbackRequired ? ['authenticated profile, mod, download, lifecycle and fingerprint readback before activation'] : []),
   ...(input.ownLocalPlan ? ['actual two-ZIP runPlan with disabled installation checkpoints, strict receipts/journal, one final deployment and independent restoration'] : []),
   ...(input.candidateAssessment ? ['built native candidate assessment: compatible/conflict/choices/ignored/pending-profile, immutable state and no payload authority'] : []),
-  ...(before.mode === 'stopped'
+  ...(isolated
+    ? ['isolated stock executable and ASAR, test support copy and process census only',
+      'synthetic FAT/Deflate ZIP with 0644 attributes, 35 hashes, 34 staged scripts, archive-only document and five verified completions',
+      'stale review refused before effects, single tracked dispatch without reimport, duplicate refused, restored empty deployment']
+    : before.mode === 'stopped'
     ? ['ordinary host stayed stopped at observation checkpoints', 'ordinary deployment manifest and operation-marker state preserved',
       ...(input.installRoute === 'mcp-local-archive' ? ['authenticated local install readiness and inactive fixture collection session'] : [])]
     : ['ordinary health/profile/mod inventory/manifest/process preservation',

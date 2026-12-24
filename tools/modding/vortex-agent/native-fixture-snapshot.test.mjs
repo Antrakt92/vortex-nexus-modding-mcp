@@ -5,8 +5,129 @@ import fs from 'node:fs';
 import os from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
+import { crc32, deflateRawSync } from 'node:zlib';
+import { storedZip } from './stored-zip-test-fixture.mjs';
 import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeFixtureTerminal,
+  assertIsolatedSupportCopy, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot, verifyTrackedFixtureDisk,
   observeOrdinaryHold, ordinaryProcessesPreserved, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
+
+const isolatedSupport = 'F:/test/local-state/vortex-agent-native-fixture/native_20261201072130156/userdata/plugins/Cyberpunk 2077 Support for Vortex copy';
+const isolatedArgs = ['--run', '--isolated-only', '--tracked-zip-probe', '--mcp-local-archive', '--host-version', '2.12.0',
+  '--vortex-exe-sha256', 'a'.repeat(64), '--support-extension', isolatedSupport, '--support-index-sha256', 'b'.repeat(64)];
+
+test('isolated tracked fixture is exclusive to reviewed 2.12 stock and test support sources', () => {
+  assert.equal(isolatedFixtureMode(isolatedArgs), true);
+  assert.equal(isolatedFixtureMode([...isolatedArgs, '--with-existing-mod']), true);
+  assert.equal(isolatedFixtureMode(['--run', '--stopped-ordinary']), false);
+  for (const key of ['--isolated-only', '--tracked-zip-probe', '--mcp-local-archive', '2.12.0', '--support-extension'])
+    assert.throws(() => isolatedFixtureMode(isolatedArgs.filter(item => item !== key)), /ISOLATED_FIXTURE_OPTIONS/);
+  for (const key of ['--isolated-only', '--stopped-ordinary', '--ordinary-workspace', '--ordinary-manifest',
+    '--wizard-runner', '--input-loader-archive', '--required-wizard-probe', '--download-retirement-probe', 'unexpected'])
+    assert.throws(() => isolatedFixtureMode([...isolatedArgs, key]), /ISOLATED_FIXTURE_OPTIONS/);
+  assert.throws(() => isolatedFixtureMode(isolatedArgs.map(item => item === '2.12.0' ? '2.11.0' : item)), /ISOLATED_FIXTURE_OPTIONS/);
+  assertIsolatedSupportCopy(path.win32.normalize(isolatedSupport));
+  for (const folder of ['C:/ordinary/plugins/Cyberpunk 2077 Support for Vortex 1', isolatedSupport.replace('F:', '//server'),
+    isolatedSupport.replace('native_20261201072130156', '..'), isolatedSupport.replace('/test/', '/test/../')])
+    assert.throws(() => assertIsolatedSupportCopy(folder), /ISOLATED_FIXTURE_SUPPORT_COPY_REQUIRED/);
+});
+
+test('isolated launcher preflight uses only the test support copy, official binaries, process census and fixture port', async () => {
+  const source = fs.readFileSync(new URL('./native-fixture.mjs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('async function main()'), source.indexOf("  const runId = 'native_'"));
+  const calls = [], support = path.win32.normalize(isolatedSupport);
+  const exe = 'C:\\Program Files\\Vortex\\Vortex.exe';
+  const inventory = [{ pid: 3 }, { pid: 1 }];
+  const deny = () => { throw Error('ordinary access forbidden'); };
+  const scope = {
+    process: { argv: ['node', 'runner', ...isolatedArgs], platform: 'win32' },
+    path: path.win32, paths: { workspace: 'F:\\test', absolute: path.win32.normalize }, base: 'F:\\test\\local-state\\fixture',
+    must: (ok, code) => { if (!ok) throw Error(code); }, isolatedFixtureMode, assertIsolatedSupportCopy,
+    loadFixtureAdmission: () => ({admission:{provenance:{vortexExeSha256:'a'.repeat(64)}, appAsarSha256:'c'.repeat(64)}}),
+    reviewedFixtureExtensions: () => ({}), sha: () => 'b'.repeat(64),
+    fs: { existsSync: () => true, lstatSync: () => ({isSymbolicLink: () => false}),
+      readFileSync(file) { calls.push(file); return '{"name":"Cyberpunk 2077"}'; } },
+    net: {createServer: () => ({once() {}, listen(port, address, cb) { calls.push([port, address]); cb(); }, close(cb) { cb(); }})},
+    pinOrdinaryFile: file => calls.push(file),
+    isolatedHostSnapshot: (config, census) => isolatedHostSnapshot(config, census, file => {
+      calls.push(file); return {file, sha256:file === exe ? 'a'.repeat(64) : 'c'.repeat(64)};
+    }),
+    processes: allowEmpty => { assert.equal(allowEmpty, true); return [...inventory]; },
+    snapshot: deny, pairedSnapshot: deny, stoppedSnapshot: deny, tool: deny, observeOrdinaryHold: deny,
+    absentOrdinaryListener: deny, spawn: deny,
+  };
+  const run = () => vm.runInNewContext(body + '\nreturn before; }\nmain()', scope);
+  const expected = [path.win32.join(support, 'info.json'), path.win32.join(support, 'index.js')];
+  const first = await run();
+  assert.deepEqual(calls, [...expected, ...expected, [3702, '127.0.0.1'], exe, path.join(path.dirname(exe), 'resources/app.asar')]);
+  assert.deepEqual(first.processes, [{pid:1}, {pid:3}]);
+  assert.equal(first.mode, 'isolated-only');
+  inventory.length = 0;
+  assert.deepEqual((await run()).processes, []);
+  calls.length = 0;
+  scope.process.argv = scope.process.argv.map(item => item === isolatedSupport ? 'C:\\ordinary\\plugins\\support' : item);
+  await assert.rejects(run(), /ISOLATED_FIXTURE_SUPPORT_COPY_REQUIRED/);
+  assert.deepEqual(calls, []);
+});
+
+test('isolated host pin drift refuses the fixture and child workspace does not inherit caller overrides', () => {
+  const pins = {exe: path.resolve('synthetic.exe'), expectedExe:'a', expectedAsar:'b'};
+  for (const [exe, asar] of [['c','b'],['a','c']])
+    assert.throws(() => isolatedHostSnapshot(pins, () => [], file => ({sha256:file === pins.exe ? exe : asar})),
+      /ISOLATED_FIXTURE_HOST_CHANGED/);
+  const root = path.resolve('owned'), child = isolatedEnvironment(root, {
+    SystemRoot:'Windows', Path:'system', APPDATA:'ordinary', USERPROFILE:'ordinary', HOME:'ordinary',
+    NEXUS_RUNTIME_WORKSPACE:'ordinary', NEXUS_WORKSPACE:'ordinary', ELECTRON_USERDATA:'ordinary', NODE_OPTIONS:'ordinary',
+  });
+  assert.equal(child.SystemRoot, 'Windows'); assert.equal(child.Path, 'system');
+  assert.equal(child.NEXUS_RUNTIME_WORKSPACE, root);
+  assert.equal(child.USERPROFILE, path.join(root, 'home'));
+  assert.ok(!Object.values(child).includes('ordinary'));
+});
+
+test('tracked fixture post-exit proof rejects FAT metadata drift, a deployed document and a changed staged script', t => {
+  const { root } = holdFixture(t), modId = 'Fixture Scripts-990001-1-0';
+  const input = { stage: path.join(root, 'staging'), game: path.join(root, 'game'), downloads: path.join(root, 'downloads') };
+  for (const dir of Object.values(input)) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(input.game, 'vortex.deployment.json'), '{"files":[]}');
+  const dst = path.join(input.stage, modId, 'r6/scripts/McpFixture');
+  fs.mkdirSync(dst, {recursive:true});
+  const entries = Array.from({length:34}, (_, i) => {
+    const data = Buffer.from('// synthetic fixture member ' + i + '\n');
+    fs.writeFileSync(path.join(dst, 'file' + i + '.reds'), data);
+    return ['r6/scripts/McpFixture/file' + i + '.reds', data];
+  });
+  entries.push(['ReadMe.txt', Buffer.from('Synthetic archive-only document\n')]);
+  const zip = storedZip(entries.map(([name, data]) => [name, deflateRawSync(data)]));
+  let cursor = zip.readUInt32LE(zip.length - 6), last;
+  for (const [, data] of entries) {
+    const local = zip.readUInt32LE(cursor + 42);
+    zip.writeUInt16LE(8, local + 8); zip.writeUInt16LE(8, cursor + 10);
+    zip.writeUInt32LE(crc32(data), local + 14); zip.writeUInt32LE(crc32(data), cursor + 16);
+    zip.writeUInt32LE(data.length, local + 22); zip.writeUInt32LE(data.length, cursor + 24);
+    zip.writeUInt32LE(0x01a40000, cursor + 38);
+    last = cursor; cursor += 46 + zip.readUInt16LE(cursor + 28);
+  }
+  const archive = path.join(input.downloads, modId + '.zip');
+  fs.writeFileSync(archive, zip);
+  assert.equal(verifyTrackedFixtureDisk(input).bytes, zip.length);
+  for (const [offset, error] of [[5, /FAT host/], [38, /0644 attributes/]]) {
+    const changed = Buffer.from(zip); changed[last + offset] = 1;
+    fs.writeFileSync(archive, changed);
+    assert.throws(() => verifyTrackedFixtureDisk(input), error);
+  }
+  fs.writeFileSync(archive, zip);
+  const manifest = path.join(input.game, 'vortex.deployment.json');
+  fs.writeFileSync(manifest, '{"files":[{"source":"unexpected"}]}');
+  assert.throws(() => verifyTrackedFixtureDisk(input));
+  fs.unlinkSync(manifest);
+  assert.equal(verifyTrackedFixtureDisk(input).bytes, zip.length);
+  const leaked = path.join(input.game, 'ReadMe.txt');
+  fs.writeFileSync(leaked, 'unexpected');
+  assert.throws(() => verifyTrackedFixtureDisk(input));
+  fs.unlinkSync(leaked);
+  fs.appendFileSync(path.join(dst, 'file33.reds'), 'changed');
+  assert.throws(() => verifyTrackedFixtureDisk(input));
+});
 
 test('2.12 deferred pause requires one exact dependency round, no deployment and unchanged disk proofs', () => {
   const round = { game: 'cyberpunk2077', mod: 'root', recommendations: false };

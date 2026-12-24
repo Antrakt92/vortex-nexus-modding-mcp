@@ -34,6 +34,7 @@ disabled through MCP on the reviewed official Vortex 2.9.1, 2.10.1, 2.11.0 and 2
 | Compare installed variants | Assess exact collection requirements and installer choices, with explicit conflicts and unknowns | [Candidate assessment](docs/INSTALLED-CANDIDATES.md) |
 | Prepare a collection | Match exact Nexus mod/file IDs to existing tracked downloads | [Download reuse](docs/COLLECTION-DOWNLOADS.md) |
 | Install own builds, enable mods and deploy | Check a plan, install new own ZIPs disabled, apply explicit activation and deploy once at the end | [Plan format](docs/NO-RESTART-WORKFLOW.md#run-the-reviewed-plan-through-mcp) |
+| Install an existing Nexus download | Review a new Cyberpunk ZIP on stock Vortex 2.12.0, then install it disabled from Downloads | [Tracked ZIP installation](docs/TRACKED-NEXUS-HELPER-REVIEW.md#install-a-new-tracked-zip) |
 | Install a new own-local ZIP | Verify a reviewed host and archive, import once and install disabled without a temporary plugin | [Local ZIP installation](docs/STOCK-LOCAL-INSTALL.md) |
 | Check an interrupted plan | Read its saved intents and reconcile the exact operation receipts without replay | [Plan status](docs/NO-RESTART-WORKFLOW.md#inspect-a-plan-after-a-disconnect) |
 | Research Nexus Mods | Search public metadata and requirements through the community CLI | [Nexus CLI](tools/modding/nexus-cli/README.md) |

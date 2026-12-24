@@ -26,6 +26,7 @@
     "own-zip.cjs",
     "local-archive-policy.cjs",
     "local-archive-install.cjs",
+    "tracked-zip-install.cjs",
     "local-install-host.cjs",
     "local-install-binding.cjs",
     "official-vortex-hosts.cjs",

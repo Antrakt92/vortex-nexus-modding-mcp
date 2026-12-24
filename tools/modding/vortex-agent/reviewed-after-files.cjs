@@ -118,4 +118,21 @@ async function prepareAfterFiles(args, prior, owner, target) {
     return {proof:{manifestSHA256,priorSHA256,ownerSHA256,targetSHA256,generationSHA256},verify};
   });
 }
-module.exports = {prepareAfterFiles};
+// Also support a newly managed game without a deployment yet.
+function readDeploymentFile(args) {
+  const name=path.join(root(args.gamePath),'vortex.deployment.json');
+  if (!fs.lstatSync(name,{throwIfNoEntry:false})) return null;
+  try {
+    const sample=snapshot([name]);
+    need(sample.files[0].nlink===1n,'MANIFEST');
+    const {sha256,data}=read(name,sample.files[0],manifestLimit,true);
+    const m=parseStrictJSON(data,{maxBytes:manifestLimit,maxTokens:2000000});
+    need(m.gameId===args.gameId && m.deploymentMethod==='hardlink_activator'
+      && !path.relative(root(m.targetPath),root(args.gamePath))
+      && !path.relative(root(m.stagingPath),root(args.stagingPath))
+      && Array.isArray(m.files) && m.files.length<=50000
+      && snapshot([name]).generationSHA256===sample.generationSHA256,'MANIFEST');
+    return {pin:hash(sha256+sample.generationSHA256),files:m.files};
+  } catch {throw Error('TRACKED_ZIP_MANIFEST_UNVERIFIED');}
+}
+module.exports = {prepareAfterFiles,readDeploymentFile};

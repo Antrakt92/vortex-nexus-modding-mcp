@@ -25,7 +25,7 @@ function extraFields(bytes) {
 }
 
 // ZIP proof reads bounded buffers only. It neither extracts files nor runs installers.
-function inspectZip(bytes, decodePath, visitFile) {
+function inspectZip(bytes, decodePath, visitFile, checkAttributes) {
   need(Buffer.isBuffer(bytes) && bytes.length >= 22 && bytes.length <= LIMITS.archiveBytes, 'OWN_BINDER_ARCHIVE_LIMIT');
   let end = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65557); at--) {
@@ -48,6 +48,7 @@ function inspectZip(bytes, decodePath, visitFile) {
       && bytes.readUInt16LE(cursor + 34) === 0 && unpacked <= LIMITS.entryBytes, 'OWN_BINDER_UNSUPPORTED_ZIP');
     const rawName = bytes.subarray(cursor + 46, cursor + 46 + nameBytes);
     const { directory, clean } = decodePath(rawName, flags);
+    checkAttributes?.(bytes[cursor + 5], attributes, directory);
     const mode = (attributes >>> 16) & 0xf000;
     need((mode === 0 || mode === (directory ? 0x4000 : 0x8000)) && (!(attributes & 0x10) || directory)
       && !(attributes & (0x08 | 0x40 | 0x400)), 'OWN_BINDER_UNSUPPORTED_ZIP');
@@ -113,6 +114,41 @@ function plainCyberpunkPath(file) {
     || /^r6\/input\/[^/]+\.xml$/.test(file);
 }
 
+// The native list installer indexes the complete extracted archive by MD5.
+// Keep SHA-256 authoritative and refuse ambiguous keys, even for documents.
+function inspectTrackedZip(bytes) {
+  const members = new Map(), fileList = [], documents = [];
+  const proof = inspectZip(bytes, decodeOwnPath, (name, content) => {
+    need(name.split('/').every(part=>!/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9]) *(?:\.|$)/i.test(part)),
+      'TRACKED_ZIP_RESERVED_PATH');
+    const md5 = crypto.createHash('md5').update(content).digest('hex');
+    need(!members.has(md5), 'TRACKED_ZIP_AMBIGUOUS_MEMBER_DIGEST');
+    members.set(md5, name);
+    if (/^(?:read[ _-]?me|licen[cs]e|change[ _-]?log|credits)(?:\.txt|\.md)$/i.test(name)) {
+      need(documents.length < 8 && content.length <= 1024 * 1024, 'TRACKED_ZIP_DOCUMENT_LIMIT');
+      documents.push(name);
+      return;
+    }
+    need(plainCyberpunkPath(name) && /^(?:r6\/scripts\/.+\.reds|r6\/tweaks\/.+\.(?:yaml|yml|tweak|xl)|r6\/input\/[^/]+\.xml|archive\/pc\/mod\/[^/]+\.(?:archive|xl)|bin\/x64\/plugins\/cyber_engine_tweaks\/mods\/.+\.(?:lua|json|yaml|yml|txt|ini))$/i.test(name),
+      'TRACKED_ZIP_UNSUPPORTED_MEMBER');
+    fileList.push({path:name,md5});
+  }, (host, attr, dir) => {
+    const perm = attr >>> 16, dos = attr & 0xffff;
+    need([0,3,10].includes(host) && (dos & ~(dir ? 0x2030 : 0x2020)) === 0
+      && [0,dir?0x4000:0x8000].includes(perm & 0xf000) && (perm & 0x0e00) === 0, 'TRACKED_ZIP_UNSUPPORTED_ATTRIBUTES');
+  });
+  need(fileList.length > 0, 'TRACKED_ZIP_EMPTY_LAYOUT');
+  const payload = Object.create(null), directories = new Set();
+  for (const {path:name} of fileList) {
+    payload[name] = proof.payload[name];
+    const parts = name.split('/');
+    for (let i=1; i<parts.length; i++) directories.add(parts.slice(0,i).join('/'));
+  }
+  need(proof.payloadDirectories.every(dir => directories.has(dir)), 'TRACKED_ZIP_EMPTY_DIRECTORY');
+  return {...proof, payload, fileList, documents, payloadFiles:fileList.length,
+    archiveFiles:proof.payloadFiles, stagedBytes:fileList.reduce((n,f)=>n+proof.payloadSizes[f.path],0)};
+}
+
 function inspectPlainCyberpunkZip(bytes) {
   const fileDigests = Object.create(null);
   const proof = inspectZip(bytes, decodeOwnPath, (name, content, crc) => {
@@ -150,5 +186,5 @@ function inspectCollectionZip(bytes, visitRecipe) {
   return review;
 }
 
-module.exports = { LIMITS, inspectOwnZip, inspectCollectionZip, inspectPlainCyberpunkZip, plainCyberpunkPath,
+module.exports = { LIMITS, inspectOwnZip, inspectTrackedZip, inspectCollectionZip, inspectPlainCyberpunkZip, plainCyberpunkPath,
   relativePayloadPath: relative };

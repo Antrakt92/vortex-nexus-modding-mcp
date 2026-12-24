@@ -11,6 +11,7 @@ import credential from './credential.cjs';
 import ownZip from './own-zip.cjs';
 import { makeOwnedBinaryPatchCollection, makeOwnedBinaryPatchFixture } from './native-collection-patch-fixture.mjs';
 import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeFixtureTerminal,
+  assertIsolatedSupportCopy, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot,
   observeOrdinaryHold, ordinaryProcessesPreserved, pinOrdinaryFile, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -204,6 +205,7 @@ async function snapshot() {
 }
 async function main() {
   must(process.platform === 'win32' && process.argv[2] === '--run', 'USAGE_native-fixture.mjs_--run_--support-extension_PATH_--support-index-sha256_SHA');
+  const isolated = isolatedFixtureMode(process.argv.slice(2));
   must(!process.argv.includes('--candidate-assessment') || process.argv.includes('--mcp-local-archive')
     && process.argv.includes('--with-existing-mod'), 'CANDIDATE_ASSESSMENT_REQUIRES_EXISTING_CURATED_FIXTURE');
   must(!process.argv.includes('--own-local-plan') || process.argv.includes('--mcp-local-archive')
@@ -293,7 +295,6 @@ async function main() {
   const stockReview = (stopped || hostVersion) ? loadFixtureAdmission(hostVersion || '2.9.1') : null;
   let hostConfig;
   if (stockReview) {
-    const ordinary = paths.absolute(option('--ordinary-workspace'), 'ORDINARY_WORKSPACE');
     const expectedExe = option('--vortex-exe-sha256');
     if (reviewedModernStock) {
       must(expectedExe === stockReview.admission.provenance.vortexExeSha256, 'FIXTURE_EXECUTABLE_NOT_STOCK_REVIEWED');
@@ -302,11 +303,14 @@ async function main() {
       const relative = path.relative(parent, child);
       return path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
     };
-    must(/^[a-f0-9]{64}$/.test(expectedExe || '') && outside(ordinary, paths.workspace)
-      && outside(paths.workspace, ordinary), 'FIXTURE_ORDINARY_PINS_REQUIRED');
     hostConfig = { expectedAsar: stockReview.admission.appAsarSha256,
-      exe: 'C:\\Program Files\\Vortex\\Vortex.exe', expectedExe,
-      hold: path.join(ordinary, 'local-state/vortex-agent-build/receipts/unresolved.json') };
+      exe: 'C:\\Program Files\\Vortex\\Vortex.exe', expectedExe };
+    if (!isolated) {
+      const ordinary = paths.absolute(option('--ordinary-workspace'), 'ORDINARY_WORKSPACE');
+      must(/^[a-f0-9]{64}$/.test(expectedExe || '') && outside(ordinary, paths.workspace)
+        && outside(paths.workspace, ordinary), 'FIXTURE_ORDINARY_PINS_REQUIRED');
+      hostConfig.hold = path.join(ordinary, 'local-state/vortex-agent-build/receipts/unresolved.json');
+    }
     if (stopped) {
       const manifest = paths.absolute(option('--ordinary-manifest'), 'ORDINARY_DEPLOYMENT_MANIFEST');
       must(path.basename(manifest).toLowerCase() === 'vortex.deployment.json'
@@ -319,6 +323,11 @@ async function main() {
   must(supportIndex > 2 && hashIndex > 2 && process.argv[supportIndex + 1]
     && /^[a-f0-9]{64}$/.test(process.argv[hashIndex + 1] || ''), 'EXPLICIT_PINNED_SUPPORT_EXTENSION_REQUIRED');
   const support = paths.absolute(process.argv[supportIndex + 1], 'SUPPORT_EXTENSION');
+  if (isolated) {
+    assertIsolatedSupportCopy(support);
+    must(/^[a-z]:\\/i.test(paths.workspace), 'ISOLATED_FIXTURE_LOCAL_WORKSPACE_REQUIRED');
+    for (const name of ['info.json', 'index.js']) pinOrdinaryFile(path.join(support, name), 32 * 1024 * 1024);
+  }
   for (let p = support; p !== path.dirname(p); p = path.dirname(p)) must(!fs.lstatSync(p).isSymbolicLink(), 'SUPPORT_REPARSE_POINT');
   const supportInfo = JSON.parse(fs.readFileSync(path.join(support, 'info.json'), 'utf8'));
   must(typeof supportInfo.name === 'string' && /cyberpunk.*2077/i.test(supportInfo.name)
@@ -328,15 +337,24 @@ async function main() {
   await new Promise((resolve, reject) => { const s = net.createServer(); s.once('error', () => reject(Error('PORT_3702_OCCUPIED'))); s.listen(3702, '127.0.0.1', () => s.close(resolve)); });
   const reviewedInputs = curated && stockReview
     ? reviewedFixtureExtensions(stockReview, support, process.argv[hashIndex + 1], hostConfig.exe) : null;
-  const readOrdinary = stopped ? () => stoppedSnapshot(hostConfig)
+  const readOrdinary = isolated ? () => isolatedHostSnapshot(hostConfig, processes)
+    : stopped ? () => stoppedSnapshot(hostConfig)
     : stockReview ? () => pairedSnapshot(hostConfig) : snapshot;
   const before = await readOrdinary();
   const runId = 'native_' + new Date().toISOString().replace(/[^0-9]/g, '');
   const root = path.join(base, runId);
   fs.mkdirSync(base, { recursive: true });
+  if (isolated) must(!fs.lstatSync(base).isSymbolicLink() && fs.realpathSync.native(base).toLowerCase() === base.toLowerCase(),
+    'ISOLATED_FIXTURE_BASE_ALIAS');
   fs.mkdirSync(root);
   write(path.join(root, 'ordinary-before.json'), before);
   const input = { root, runId, adapterReceipts: path.join(root, 'local-state/vortex-agent-build/receipts'), userData: path.join(root, 'userdata'), earlyData: path.join(root, 'early-userdata'), game: path.join(root, 'game'), stage: path.join(root, 'staging'), downloads: path.join(root, 'downloads/cyberpunk2077'), archive: path.join(root, 'inbox/native-agent-synthetic.zip'), payloadPath: 'archive/pc/mod/native_agent_fixture.archive' };
+  if (isolated) {
+    input.trackedZipProbe = true;
+    // Electron resolves Windows known folders from the synthetic profile.
+    for (const dir of ['Documents','Downloads','Desktop'])
+      fs.mkdirSync(path.join(root, 'home', dir), {recursive:true});
+  }
   for (const p of [input.userData, input.earlyData, input.game, input.stage, input.downloads, path.dirname(input.archive), path.join(root, 'appdata/Vortex'), path.join(root, 'localappdata'), path.join(root, 'temp'), path.join(root, 'programdata')]) fs.mkdirSync(p, { recursive: true });
   const payload = Buffer.from('OWN SYNTHETIC VORTEX AGENT PAYLOAD\n'), sentinel = Buffer.from('ORIGINAL SYNTHETIC SENTINEL\n');
   const archive = zip(input.payloadPath, payload);
@@ -640,7 +658,7 @@ async function main() {
   write(path.join(root, 'prepared.json'), { ...input, runtimeSourceSha256: sha(Buffer.from(original)), fixtureRuntimeSha256: sha(Buffer.from(runtime)),
     runtimeModification: residentAdapter ? 'Stock loaded index.js with automatic listener disabled; worker calls the same exported start on 3702.'
       : 'None; fixture-only NEXUS_WORKSPACE isolates receipts; public start(api,3702).', supportHashes, sourcePin });
-  const env = { ...process.env, NEXUS_WORKSPACE: root, VORTEX_E2E: '1', VORTEX_E2E_HEADLESS: '1', VORTEX_ENABLE_LOGGING: '1', ELECTRON_USERDATA: input.earlyData, ELECTRON_APPDATA: path.join(root, 'appdata'), APPDATA: path.join(root, 'appdata'), LOCALAPPDATA: path.join(root, 'localappdata'), TEMP: path.join(root, 'temp'), TMP: path.join(root, 'temp'), ProgramData: path.join(root, 'programdata'), VORTEX_AGENT_NATIVE_FIXTURE: root };
+  const env = { ...(isolated ? isolatedEnvironment(root, process.env) : process.env), NEXUS_WORKSPACE: root, VORTEX_E2E: '1', VORTEX_E2E_HEADLESS: '1', VORTEX_ENABLE_LOGGING: '1', ELECTRON_USERDATA: input.earlyData, ELECTRON_APPDATA: path.join(root, 'appdata'), APPDATA: path.join(root, 'appdata'), LOCALAPPDATA: path.join(root, 'localappdata'), TEMP: path.join(root, 'temp'), TMP: path.join(root, 'temp'), ProgramData: path.join(root, 'programdata'), VORTEX_AGENT_NATIVE_FIXTURE: root };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256;
   const args = ['--user-data', input.userData, '--start-minimized'];
@@ -648,8 +666,8 @@ async function main() {
   if (stockReview) {
     must(JSON.stringify(await readOrdinary()) === JSON.stringify(before), 'ORDINARY_VORTEX_BASELINE_CHANGED');
   }
-  if (!stopped) must(mains.length === 1 && mains[0].exe && path.isAbsolute(mains[0].exe), 'ORDINARY_VORTEX_EXECUTABLE_UNVERIFIABLE');
-  const vortexExe = stopped ? before.executable.file : mains[0].exe;
+  if (!stopped && !isolated) must(mains.length === 1 && mains[0].exe && path.isAbsolute(mains[0].exe), 'ORDINARY_VORTEX_EXECUTABLE_UNVERIFIABLE');
+  const vortexExe = stopped || isolated ? before.executable.file : mains[0].exe;
   const log = fs.openSync(path.join(root, 'process-output.log'), 'wx');
   const child = spawn(vortexExe, args, { env, windowsHide: true, stdio: ['ignore', log, log] });
   const readTerminal = observeFixtureTerminal(child);
@@ -734,13 +752,15 @@ async function main() {
     after = null;
   }
   const same = (key) => JSON.stringify(before[key]) === JSON.stringify(after[key]);
-  const ordinaryUnchanged = after !== null && (stopped ? fixtureObserved && !stoppedObservationFailure
+  const baselineMatched = after !== null && (before.mode === 'isolated-only' ? JSON.stringify(before) === JSON.stringify(after)
+    : stopped ? fixtureObserved && !stoppedObservationFailure
     && JSON.stringify(before) === JSON.stringify(after)
     : ['health', 'profiles', 'mods', 'manifestSha256', 'executable', 'appAsar', 'manifest', 'hold'].every(same)
       && ordinaryProcessesPreserved(before.processes, after.processes)
       && (!stockReview || before.processes.length === after.processes.length));
   const result = { root, fixturePid: child.pid, nativeStatus: receipt.status, fixtureExited: fixtureTerminal?.event === 'exit', fixtureTerminal,
-    ordinaryUnchanged, ordinaryManifestSha256: after?.manifestSha256, error: receipt.error,
+    ...(before.mode === 'isolated-only' ? { ordinaryMode: 'isolated-only', processInventoryPreserved: baselineMatched }
+      : { ordinaryUnchanged: baselineMatched, ordinaryManifestSha256: after?.manifestSha256 }), error: receipt.error,
     ...(fixtureProcessRecordError ? { fixtureProcessRecordError } : {}),
     ...(nativeReceiptError ? { nativeReceiptError } : {}),
     ...(ordinaryAfterSnapshotError ? { ordinaryAfterSnapshotError } : {}),
@@ -749,7 +769,7 @@ async function main() {
     remainingFixturePids: after?.processes.filter(p => p.pid === child.pid || p.parent === child.pid).map(p => p.pid) ?? null };
   write(path.join(root, 'runner-result.json'), result); console.log(JSON.stringify(result));
   // No forced termination: preserve failed evidence and identify the exact fixture PID.
-  must(!fixtureProcessRecordError && cleanExit && receipt.status === 'passed' && hasGracefulFixtureClose(receipt) && ordinaryUnchanged
+  must(!fixtureProcessRecordError && cleanExit && receipt.status === 'passed' && hasGracefulFixtureClose(receipt) && baselineMatched
     && (!privateRestartProbe || restartResult?.status === 'passed')
     && result.remainingFixturePids?.length === 0, 'NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS');
 }

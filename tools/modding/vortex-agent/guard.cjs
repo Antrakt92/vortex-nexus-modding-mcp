@@ -459,6 +459,9 @@ function createOperations(api, actions, selectors, options = {}) {
     };
     return { original, recheck };
   }
+  const { trackedZip, observeTrackedInstall } = require('./tracked-zip-install.cjs');
+  const zipContext = {selectors,util:options.util,catalog,admit:options.admitLocalInstallHost,
+    check,prove:trackedProof,unclaimed:checkUnclaimedOriginal};
   // The facade captures this request's guard; its controller/observations are
   // retained per native API + receipts path inside native-dialog-operations.
   let nativeDialogs;
@@ -496,7 +499,11 @@ function createOperations(api, actions, selectors, options = {}) {
         requestId: args.requestId, gameId: args.gameId, profileId: args.profileId,
         parameters: args, at: new Date().toISOString() }, 'receipt');
       insist(receipts.validAttempt(receipt), 'INVALID_ATTEMPT_RECEIPT');
-      await durable(attempt, receipt);
+      try { await durable(attempt, receipt); }
+      catch (error) {
+        if (error.code === 'EEXIST' && name === 'install_tracked_nexus_zip') throw Error('TRACKED_ZIP_REQUEST_EXISTS_RECONCILE');
+        throw error;
+      }
       // Clock synchronization can move wall time backwards while a native operation runs.
       const terminalTime = () => new Date(Math.max(Date.now(), Date.parse(receipt.at))).toISOString();
       const key = diagnosticKey(dir, args.requestId);
@@ -542,7 +549,7 @@ function createOperations(api, actions, selectors, options = {}) {
         diagnostics?.finalizing();
         const commit = async () => {
           await commitCompletion(path.join(dir, args.requestId + '.completion.json'), completion,
-            verifyCompletion || diagnostics ? () => { measuredCheck(); if (name === 'install_local_archive') verifyCompletion(true); else verifyCompletion?.(); } : undefined,
+            verifyCompletion || diagnostics ? () => { measuredCheck(); if (name === 'install_local_archive' || name === 'install_tracked_nexus_zip') verifyCompletion(true); else verifyCompletion?.(); } : undefined,
             () => { completionPublished = true; }, settle);
           // Hold the original interlock if controller cleanup fails after a
           // valid completion. A client must reconcile that exact receipt.
@@ -734,6 +741,9 @@ function createOperations(api, actions, selectors, options = {}) {
       // (including an empty inventory) instead of claiming preflight guarantees.
       insist(false, 'INSTALL_DISABLED_NONREPLACEMENT_NOT_PROVABLE');
     }),
+    read_tracked_nexus_zip_plan: (args,signal) => trackedZip(api,args,zipContext,signal),
+    install_tracked_nexus_zip: (args,signal) => mutate('install_tracked_nexus_zip',args,
+      (effect,beforeCompletion) => trackedZip(api,args,zipContext,signal,effect,beforeCompletion)),
     install_local_archive: args => mutate('install_local_archive', args, async (effect, beforeCompletion, diagnostics, measuredCheck, measuredContextCheck) =>
       installLocalArchive(api, args, { check: measuredCheck, checkContext: measuredContextCheck, effect, beforeCompletion, admitHost: options.admitLocalInstallHost, diagnostics })),
     set_mods_enabled: args => mutate('set_mods_enabled', args, async (effect, beforeCompletion) => {
@@ -1020,6 +1030,11 @@ function createOperations(api, actions, selectors, options = {}) {
         try { download = observedDownloads(downloads.matchingDownloads(state.persistent?.downloads?.files || {}, attempt.parameters, state, selectors, catalog)); }
         catch { issues.push('DOWNLOAD_IDENTITY_UNVERIFIABLE'); }
       }
+      const trackedInstall = attempt?.operation==='install_tracked_nexus_zip'
+        ? await observeTrackedInstall(api,attempt.parameters,trackedProof) : undefined;
+      if (trackedInstall?.archiveVerified && completion
+        && (completion.payloadFilesVerified!==trackedInstall.payloadFiles || completion.documentFiles!==trackedInstall.documentFiles))
+        issues.push('TRACKED_ZIP_RECEIPT_COUNT_MISMATCH');
       let downloadRetirement;
       if (attempt?.operation==='retire_download') {
         const params=attempt.parameters;
@@ -1056,6 +1071,7 @@ function createOperations(api, actions, selectors, options = {}) {
       return { protocol: PROTOCOL, attempt, completion, failure, interlock, download, enabledFlags, deployment,
         ...(localInstall ? {localInstall,installDiagnostics,installDiagnosticsSource,
           diagnosticsIssues: diagnosticsIssues.length ? ['INVALID_INSTALL_DIAGNOSTICS'] : []} : {}),
+        ...(trackedInstall ? {trackedInstall} : {}),
         ...(downloadRetirement ? {downloadRetirement} : {}),
         receiptIssues: [...new Set(issues)], incompleteCompletionObserved: incomplete,
         adapterTerminalReceiptObserved: c.observed || f.observed,

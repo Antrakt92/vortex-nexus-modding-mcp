@@ -120,17 +120,17 @@ function requireHealth(result) {
   throw new Error('Wrong server on port 3701: vortex-agent/1 health required');
 }
 const INSTALL_ERROR_ACTION = 'Re-read health/context, inspect external receipts and Vortex UI/log privately. Never blindly retry a mutation.';
-const INSTALL_INPUT_REFUSAL = 'Input validation error: Invalid arguments for tool install_local_archive: ';
-function isInstallInputRefusal(result) {
+function isInstallInputRefusal(result, name) {
+  const prefix = 'Input validation error: Invalid arguments for tool ' + name + ': ';
   // SDK2 wraps its pre-handler Zod refusal in a text tool error. Its distinct
   // post-handler output-validation and runtime errors must still reconcile.
   const text = result?.content?.[0];
   return isObject(result) && result.isError === true && !Object.hasOwn(result, 'structuredContent')
     && Array.isArray(result.content) && result.content.length === 1 && text?.type === 'text'
-    && typeof text.text === 'string' && text.text.startsWith(INSTALL_INPUT_REFUSAL)
-    && text.text.length > INSTALL_INPUT_REFUSAL.length;
+    && typeof text.text === 'string' && text.text.startsWith(prefix)
+    && text.text.length > prefix.length;
 }
-async function isLocalInstallResult(result, args) {
+async function isInstallResult(result, args, tracked) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const { content, structuredContent, isError } = result;
   if (!Array.isArray(content) || content.length !== 1) return false;
@@ -147,6 +147,7 @@ async function isLocalInstallResult(result, args) {
   }
   if ((isError !== undefined && isError !== false) || !isObject(structuredContent)
     || !isDeepStrictEqual(structuredContent, parsed)) return false;
+  if (tracked) return receipts.validTrackedZipAcknowledgement(structuredContent,args);
   validateLocalInstallAcknowledgement(structuredContent, args);
   return true;
 }
@@ -206,12 +207,15 @@ export async function remote(method, params = {}, fetcher = fetch, tokenProvider
   let dispatched = false;
   const started = performance.now();
   let dispatchedAt;
-  if (isLocalArchiveInstall(method, params)) params = structuredClone(params);
+  const tracked = method==='tools/call' && params?.name==='install_tracked_nexus_zip';
+  if (tracked || isLocalArchiveInstall(method, params)) params = structuredClone(params);
   try { return await remoteRequest(method, params, fetcher, tokenProvider, () => {
     dispatched = true;
     dispatchedAt = Date.now();
   }, readSignal); }
   catch (error) {
+    if (dispatched && tracked && (error?.message===UNAVAILABLE || error instanceof UnusableResponse))
+      throw new Error('Tracked ZIP result uncertain. Call reconcile_operation with the original requestId. Do not retry install_tracked_nexus_zip.');
     if (dispatched && isLocalArchiveInstall(method, params)
       && (error?.message === UNAVAILABLE || error instanceof UnusableResponse)) {
       try {
@@ -246,7 +250,7 @@ async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch,
   if (!response.ok) {
     cancelBody(response.body);
     // An HTTP server failure does not establish whether the install handler ran.
-    if (isLocalArchiveInstall(method, params) && response.status >= 500 && response.status <= 599)
+    if ((isLocalArchiveInstall(method, params) || params?.name==='install_tracked_nexus_zip') && response.status >= 500 && response.status <= 599)
       throw new UnusableResponse();
     throw new Error(response.status === 401 ? 'Vortex MCP authentication failed. Run credential.cjs --initialize once as the same Windows user as Vortex, then verify extension and credential ownership.' : `Vortex MCP HTTP ${response.status}; verify the adapted extension and port ownership.`);
   }
@@ -324,17 +328,20 @@ async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch,
   if (Object.hasOwn(message, 'error') && (!message.error || typeof message.error !== 'object' || Array.isArray(message.error)))
     throw new UnusableResponse();
   const localInstall = isLocalArchiveInstall(method, params);
+  const trackedInstall = method==='tools/call' && params?.name==='install_tracked_nexus_zip';
   if (message.error) {
     // Only protocol-level parsing, routing and input refusals prove the tool was never invoked.
-    if (localInstall && (![-32700, -32600, -32601, -32602].includes(message.error.code)
+    if ((localInstall || trackedInstall) && (![-32700, -32600, -32601, -32602].includes(message.error.code)
       || typeof message.error.message !== 'string')) throw new UnusableResponse();
     throw new Error('Vortex MCP rejected the request; verify tool arguments and adapted protocol.');
   }
-  if (localInstall) {
-    if (isInstallInputRefusal(message.result))
-      return {isError: true, content: [{type: 'text', text: '{"error":"INVALID_LOCAL_INSTALL_ARGUMENTS"}'}]};
+  if (localInstall || trackedInstall) {
+    if (isInstallInputRefusal(message.result,params.name)) {
+      const error=trackedInstall?'INVALID_TRACKED_ZIP_ARGUMENTS':'INVALID_LOCAL_INSTALL_ARGUMENTS';
+      return {isError:true,content:[{type:'text',text:JSON.stringify({error})}]};
+    }
     try {
-      if (!await isLocalInstallResult(message.result, params.arguments)) throw new UnusableResponse();
+      if (!await isInstallResult(message.result, params.arguments, trackedInstall)) throw new UnusableResponse();
     } catch { throw new UnusableResponse(); }
   }
   if (method === 'tools/list') {
@@ -380,7 +387,7 @@ const CANCELLABLE_READS = new Set([
   'read_private_collection_patch_readiness', 'read_private_collection_start',
   'read_collection_update_prompt', 'read_collection_dialog', 'read_private_collection_dialog',
   'read_download_retirement_readiness', 'read_private_collection_install_specs',
-  'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', 'read_reviewed_after_rule',
+  'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', 'read_tracked_nexus_zip_plan', 'read_reviewed_after_rule',
   'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
 ]);
 async function cancellableRead(transport, method, params, signal) {
@@ -527,6 +534,21 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       || !Object.hasOwn(args, 'planId') || typeof args.planId !== 'string' || !/^[a-f0-9]{64}$/.test(args.planId))
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_ID', diskDeploymentVerified: false});
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
+  }
+  if (method==='tools/call' && (params.name==='read_tracked_nexus_original' && params.arguments?.requireUnclaimed===true
+    || ['read_tracked_nexus_zip_plan','install_tracked_nexus_zip'].includes(params.name))) {
+    // Older adapters cannot prove cross-game ownership. Never strip a guard
+    // or fall back to an unguarded install when the client is newer.
+    const inventory=await (params.name==='install_tracked_nexus_zip'?transport:read)('tools/list',{});
+    requireToolInventory(inventory);
+    const tools=inventory.tools.filter(tool=>tool.name===params.name);
+    const claims=tools[0]?.inputSchema?.properties?.requireUnclaimed;
+    if (tools.length!==1 || params.name==='read_tracked_nexus_original'
+      && !(claims?.const===true || isDeepStrictEqual(claims?.enum,[true]))) {
+      const error=params.name==='read_tracked_nexus_original'
+        ? 'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE' : 'TRACKED_ZIP_ADAPTER_UPDATE_REQUIRED';
+      return {isError:true,content:[{type:'text',text:JSON.stringify({error})}]};
+    }
   }
   if (method === 'tools/call' && params.name === 'read_tracked_nexus_install_readiness' && jinguji.matches(params.arguments))
     return jingujiReadiness(params.arguments,read,readSignal);

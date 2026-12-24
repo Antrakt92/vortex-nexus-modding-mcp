@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { inspectOwnZip, plainCyberpunkPath, LIMITS } = require('./own-zip.cjs');
+const { inspectOwnZip, inspectTrackedZip, plainCyberpunkPath, LIMITS } = require('./own-zip.cjs');
 const { validateLocalArchiveName, assertLocalArchiveAdmission } = require('./local-archive-policy.cjs');
 const { createInstallDiagnostics } = require('./install-diagnostics.cjs');
 const { TERMINAL, validDownloadId } = require('./download-identity.cjs');
@@ -62,7 +62,9 @@ function verifyFileBytes(file, size, sha256, code, block, assertWork, expectedGe
 const packageProof = args => verifyPackage(args, false);
 const trackedZipProof = args => verifyPackage(args, true);
 
-function verifyPackage(args, trackedRead) {
+const trackedInstallProof = args => verifyPackage(args, false, inspectTrackedZip);
+
+function verifyPackage(args, trackedRead, inspect = inspectOwnZip) {
   const file = args.archivePath;
   ordinary(file);
   const fd = fs.openSync(file, 'r');
@@ -79,7 +81,7 @@ function verifyPackage(args, trackedRead) {
     const bytes = Buffer.allocUnsafe(Number(before.size));
     readExact(fd, bytes, bytes.length, 'LOCAL_ARCHIVE_CHANGED');
     verify();
-    const proof = inspectOwnZip(bytes);
+    const proof = inspect(bytes);
     need(proof.sha256 === args.sha256, 'LOCAL_ARCHIVE_HASH_MISMATCH');
     // CRC and hash checks cover every member. A root ReadMe.txt is evidence
     // for a tracked download only. Never discard it or authorize deployment.
@@ -99,7 +101,7 @@ function verifyPackage(args, trackedRead) {
   } catch (error) { fs.closeSync(fd); throw error; }
 }
 function verifyStagedPayload(root, pkg, assertWork) {
-  const code = 'LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED';
+  const code = pkg.fileList ? 'TRACKED_ZIP_STAGED_BYTES_UNVERIFIED' : 'LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED';
   const block = Buffer.allocUnsafe(64 * 1024);
   const remaining = new Map(Object.keys(pkg.payload).map(name => [name.toLowerCase(), name]));
   const dirs = new Set(pkg.payloadDirectories.map(name => name.toLowerCase()));
@@ -124,6 +126,7 @@ function verifyStagedPayload(root, pkg, assertWork) {
         } else {
           const expected = remaining.get(key);
           need(entry.isFile() && expected !== undefined, code);
+          if (pkg.fileList) need(fs.lstatSync(file).nlink===1, code);
           remaining.delete(key);
           const size = pkg.payloadSizes[expected], sha256 = pkg.payload[expected];
           const generation = verifyFileBytes(file, size, sha256, code, block, assertWork);
@@ -411,4 +414,4 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     }
   }
 }
-module.exports = { installLocalArchive, packageProof, trackedZipProof, noNexus, verifyStagedPayload };
+module.exports = { installLocalArchive, packageProof, trackedZipProof, trackedInstallProof, noNexus, verifyStagedPayload };

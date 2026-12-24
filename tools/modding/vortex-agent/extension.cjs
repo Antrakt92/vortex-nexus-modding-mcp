@@ -106,7 +106,7 @@ function register(server, api, options = {}) {
   const catalog = catalogFromDisk(util);
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
   const retirementAdmission=()=>createWizardHostAdmission(api,util,{requiredBundledWizard:true});
-  const operations = createOperations(api, actions, selectors, { credentials, catalog, wizard, dialog, privateDialog, updatePrompt,
+  const operations = createOperations(api, actions, selectors, { util, credentials, catalog, wizard, dialog, privateDialog, updatePrompt,
     setDeploymentAutomation:(args,effect,verify)=>setDeploymentAutomation(api,actions,selectors,util,args,
       createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
     reviewedAfterRule:(args,original,effect,verify)=>reviewedAfterRule(api,actions,selectors,util,args,original,
@@ -187,13 +187,13 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const statusFields = { protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'add_reviewed_after_rule', 'retire_download']),
+    operation: z.enum(['install_download', 'install_local_archive', 'install_tracked_nexus_zip', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'add_reviewed_after_rule', 'retire_download']),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),
     downloadId: z.string().min(1).max(512).optional(), reused: z.boolean().optional(), archiveSha256Verified: z.boolean().optional(),
     size: z.number().int().positive().optional(), autoInstall: z.literal(false).optional(), archiveCRCVerified: z.literal(false).optional(),
-    payloadFilesVerified: z.number().int().positive().optional(),
+    payloadFilesVerified: z.number().int().positive().optional(),documentFiles:z.number().int().min(0).max(8).optional(),
     started: z.literal(true).optional(), rejectedUnaddressableVote: z.literal(true).optional(),
     requiredCount: z.number().int().min(1).max(512).optional(),
     archiveId: id.optional(), collectionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
@@ -280,7 +280,7 @@ function register(server, api, options = {}) {
     const version = api.getState()?.app?.appVersion;
     return {...operations.health(), inventoryPageVersion:1, inventoryMaxPageSize:2000,
       rendererAppVersion:typeof version === 'string' && /^\d{1,4}(?:\.\d{1,6}){2,3}$/.test(version) ? version : null};
-  }, false, 'rendererAppVersion reports the running renderer state. targetVortexVersion is a legacy compatibility pin. installSupported describes the disabled install_download route. Use read_local_install_readiness for local ZIPs and read_native_preflight for host evidence.');
+  }, false, 'rendererAppVersion reports the running renderer state. targetVortexVersion is a legacy compatibility pin. installSupported describes the disabled install_download route. Use read_local_install_readiness for local ZIPs, read_tracked_nexus_zip_plan for new Nexus ZIPs and read_native_preflight for host evidence.');
   add('read_inventory_page', {gameId:id, kind:z.enum(['list_mods','list_downloads']),
     offset:z.number().int().min(0).max(9999), generationSHA256:pins.sha256.optional(), pageSize:z.literal(2000).optional()},
     a => inventoryPage(api,selectors,util,a,catalog), false,
@@ -316,9 +316,15 @@ function register(server, api, options = {}) {
   add('read_tracked_nexus_original',{...contextPins,...retirementTarget,...pins,
     size:pins.size.max(16 * 1024 ** 3),requireUnclaimed:z.literal(true).optional()},operations.read_tracked_nexus_original,false,
     'Verify the exact finished Cyberpunk Nexus download against caller-supplied size and SHA-256. Checks ZIP, 7z or RAR header and tracked identity without extraction, payload proof or installation permission. Set requireUnclaimed to reject an archive ID or MD5 already used by any game.');
+  const trackedZipPins={...retirementTarget,...pins,size:pins.size.max(64*1024**2)};
+  add('read_tracked_nexus_zip_plan',{...contextPins,...trackedZipPins},operations.read_tracked_nexus_zip_plan,false,
+    'Review a new finished Cyberpunk Nexus ZIP on stock 2.12.0. Checks all games, previous owners, file conflicts and every member. Root documents stay in the archive. Returns modId and reviewSHA256 for a separate authorized disabled install.');
+  add('install_tracked_nexus_zip',{...write,...trackedZipPins,modId:id,reviewSHA256:pins.sha256},
+    operations.install_tracked_nexus_zip,true,
+    'Install a new original by downloadId using the exact read_tracked_nexus_zip_plan, disabled. No import, replacement, enable or deploy. On interruption call reconcile_operation with the same requestId. Never replay.');
   add('read_tracked_nexus_install_readiness', { ...contextPins, ...retirementTarget, ...pins,
     size: pins.size.max(64 * 1024 ** 2) }, operations.read_tracked_nexus_install_readiness, false,
-    'Check one pinned tracked Cyberpunk ZIP or exact Jinguji RAR5 (8318/139622), stock host and previous providers across profiles. A ZIP with a root ReadMe.txt includes that file in the verified count and requires layout review. For RAR5 require the maintained bridge and two verified members. No installation or replacement permission.');
+    'Check one pinned tracked Cyberpunk ZIP or exact Jinguji RAR5 (8318/139622), stock host and previous providers across profiles. A ZIP with a root ReadMe.txt includes that file in the verified count. Use read_tracked_nexus_zip_plan for new ZIP installs. For RAR5 require the maintained bridge and two verified members. No installation or replacement permission.');
   add('retire_download',{...write,...retirementTarget,...pins,archivePath:retirementPath,downloadPath:retirementPath,
     archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
     'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');

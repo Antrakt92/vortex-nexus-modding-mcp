@@ -1,7 +1,9 @@
 # Review a helper for tracked Nexus originals
 
 This is a task-owned preparation/review procedure, not an installer or activation approval.
-The permanent MCP still refuses tracked Nexus installation/replacement. New own-local ZIP installation is a separate scoped route. The automated
+For one new ZIP on stock 2.12.0, use the [resident installer](#install-a-new-tracked-zip)
+when the loaded adapter provides it. Updates and replacements remain separate.
+The automated
 [single-own-package preparer](NATIVE-HELPER-PREPARATION.md) does not support a
 multi-Nexus template; do not remove its admission checks to make one pass.
 No helper is installed, materialized, restarted or invoked by this procedure.
@@ -314,6 +316,107 @@ has an MD5. Header recognition is archive identity evidence. Payload contents,
 CRC, encryption and installer behavior require separate verification.
 `archivePayloadVerified`, `installSupported` and `nativeEffects` are false.
 
+## Install a new tracked ZIP
+
+This operation uses a finished Cyberpunk 2077 Nexus download already tracked
+by official Vortex 2.12.0. It uses the running adapter and the stock file
+list installer. The original archive stays in Downloads with its Nexus IDs.
+The installer receives a list derived from the verified ZIP. Callers cannot
+supply paths to extract, a custom installer, patches, or replacement options.
+
+1. Check the loaded adapter with `tools/list`. Require both
+   `read_tracked_nexus_zip_plan` and `install_tracked_nexus_zip`. The shipped
+   0.26.0 adapter lacks both commands. Updating a client alone cannot add
+   them to the host. A missing capability must stop the write. The legacy
+   `health.installSupported` field applies to `install_download` only.
+2. Close the game and coordinate exclusive use of Vortex. Require an idle
+   host with no pending deployment or prompts. Capture `gameId`, `profileId`,
+   `gamePath`, `stagingPath`, `downloadPath` and the complete `filesystemIds`
+   object from fresh `health`. Add `downloadId`, numeric `nexusModId` and
+   `nexusFileId`, archive byte count `size` and independently verified lowercase
+   `sha256`. Call `read_tracked_nexus_zip_plan` with these eleven fields.
+3. Review the intended owner, archive, staged and document counts. Pass the
+   same eleven fields plus the returned `modId` and `reviewSHA256` and one
+   new durable `requestId` to `install_tracked_nexus_zip` once. The request
+   is rechecked against current state immediately before native dispatch.
+4. Require the exact completion and `enabled: false`. Use
+   `reconcile_operation` with the original `requestId` before activation and
+   whenever a response is missing. Require `terminalOperationVerified`, a
+   matching completion, no failure or interlock, and `trackedInstall` flags
+   `installed`, `disabled`, `archiveVerified` and `stagedBytesVerified`.
+   They describe current evidence while the receipt records the original
+   outcome. Activation or a later deployment can change the current evidence.
+5. For separately authorized activation, refresh context and conflict checks,
+   require auto-deploy off, then use `set_mods_enabled` and `deploy_mods`
+   with distinct request IDs. Verify the manifest, deployed bytes, owners and
+   hardlinks independently. The disabled install never requests those steps.
+
+### What the review checks
+
+* A new owner only. Existing archive consumers in any game, an installed
+  version from the same Nexus page, conflicting references, profile entries,
+  duplicate archives or matching pending installs block the plan. A numeric
+  Nexus pair alone does not identify a download across different games.
+  `requireUnclaimed` belongs to `read_tracked_nexus_original`. The ZIP plan
+  always checks all games internally. A client seeing
+  `TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE` must keep that check required.
+* ZIP only, at most 64 MiB compressed, 256 MiB unpacked and 4,096 entries.
+  Stored and Deflate members must have consistent headers, sizes and CRCs.
+  Supported regular files include FAT permission bits 0644, the FAT archive
+  and non-indexed flags, and ordinary Unix and NTFS records. Links, encrypted
+  members, extra fields, unsafe paths, ambiguous MD5 file-list keys and
+  installer layouts are refused. SHA-256 covers the archive and each staged
+  file. The stock list installer needs MD5 as its lookup key.
+* Payloads are limited to scripts under `r6/scripts`, tweaks under
+  `r6/tweaks`, input XML under `r6/input`, `.archive` and `.xl` files
+  directly under `archive/pc/mod`, and supported scripts and data under the
+  Cyber Engine Tweaks mods directory. Native binaries require separate review.
+  Up to eight root text or Markdown documents, at most 1 MiB each, may have
+  ReadMe, License, Licence, Changelog or Credits names. They count toward
+  `archiveFiles` and `documentFiles` and stay in the original ZIP. The
+  nonempty `payloadFilesVerified` count covers only the installation list.
+* An existing game path, deployment entry or competing staged provider blocks
+  the operation even for a disabled mod. Before the final receipt the adapter
+  rechecks the disabled owner, every staged file, the download marker, paths,
+  manifest, previous mods, rules, flags and other downloads.
+
+### Recover without a second install
+
+A changed plan or pre-effect refusal requires a fresh review after correcting
+the cause. Check the failure receipt and absence of an interlock before using
+a new ID. On a timeout, lost response, uncertain effect, or partial result,
+read the original operation only. A matching folder alone cannot prove
+completion. Keep the original receipts and any interlock for investigation.
+Never send a second install to test whether the first one worked.
+
+### Isolated verification
+
+The stock [download handler](https://github.com/Nexus-Mods/Vortex/blob/a1de492abd5e1a6a93c3ff53fe042023e1537167/src/renderer/src/extensions/mod_management/eventHandlers.ts#L985-L1105)
+passes the existing download, profile, `allowAutoEnable` and file list to
+[InstallManager](https://github.com/Nexus-Mods/Vortex/blob/a1de492abd5e1a6a93c3ff53fe042023e1537167/src/renderer/src/extensions/mod_management/InstallManager.ts#L1464-L1969).
+The [list installer](https://github.com/Nexus-Mods/Vortex/blob/a1de492abd5e1a6a93c3ff53fe042023e1537167/src/renderer/src/extensions/mod_management/listInstaller.tsx)
+resolves the selected entries inside the original ZIP.
+
+Run `node --test tools/modding/vortex-agent/tracked-zip-install.test.mjs`
+for modeled refusals, ownership, context changes and interrupted responses.
+The isolated native route also requires a short dedicated workspace, its own
+compiled package, the pinned official executable and a verified support copy
+from an earlier isolated fixture. Set both workspace variables to the test
+workspace. From the repository root run
+
+```powershell
+$v = 'tools/modding/vortex-agent'
+node "$v/native-fixture.mjs" --run --isolated-only --tracked-zip-probe --mcp-local-archive --with-existing-mod --host-version 2.12.0 --vortex-exe-sha256 $exeSha --support-extension $fixtureSupport --support-index-sha256 $supportSha
+node "$v/native-fixture-verify.mjs" $fixtureRoot
+```
+
+Use the newly returned root for verification. The worker seeds one test
+download with synthetic Nexus metadata before measurement. It proves one
+dispatch, zero reimports, 34 staged scripts and one archive-only document,
+separate enable/deploy, 34 hardlinks, disable/restore, original preservation
+and post-exit checks. It does not test Nexus acquisition, a particular
+third-party mod, a user's profile or gameplay.
+
 ## Resident ZIP and previous-provider preflight
 
 For an authorized payload inspection, `read_tracked_nexus_install_readiness`
@@ -337,12 +440,9 @@ The pinned ZIP decoder recognizes the exact FAT file label ` 01A40000`
 for permission bits 0644. It requires `Folder = -` and the existing path,
 link, encryption, size and digest checks. No archive rewriting is needed.
 
-A direct install by download ID still needs an approved layout and a
-separate native registration path. Before enabling automatic selection,
-verify the full archive and the final file list, check conflicts across
-profiles, and exercise an interrupted disabled registration in isolation.
-Reconcile the original request before resuming. Enable and deploy remain
-separate actions.
+For a new ZIP, [request a separate installation plan](#install-a-new-tracked-zip).
+The plan reviews the exact layout. This older inspection tool cannot issue
+its approval digest.
 
 The one RAR5 exception is the exact Jinguji 8318/139622 original on stock
 2.12.0. Use the maintained Windows bridge. A direct adapter response with

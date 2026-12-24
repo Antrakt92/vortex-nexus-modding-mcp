@@ -164,7 +164,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_private_collection_dialog', 'respond_private_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
-      'read_mod_record_fingerprints', 'read_tracked_nexus_install_readiness',
+      'read_mod_record_fingerprints', 'read_tracked_nexus_install_readiness', 'read_tracked_nexus_zip_plan', 'install_tracked_nexus_zip',
       'read_private_collection_install_specs',
       'rebind_private_collection_ordering','read_reviewed_after_rule','add_reviewed_after_rule',
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
@@ -175,8 +175,11 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     for(const {name,annotations} of list.tools){
       const reason=new Error('read cancelled');
       const readSignal=AbortSignal.abort(reason);
-      let calls=0;
-      const result=clientRemote('tools/call',{name,arguments:{}},async()=>++calls,{readSignal});
+      let calls=0, inventories=0;
+      const result=clientRemote('tools/call',{name,arguments:{}},async method=>{
+        if(method==='tools/list') { inventories++;return list; }
+        return ++calls;
+      },{readSignal});
       if(annotations.readOnlyHint){
         await assert.rejects(result,error=>error===reason,name);
         assert.equal(calls,0,name);
@@ -184,6 +187,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
         assert.equal(await result,1,name);
         assert.equal(calls,1,name);
       }
+      assert.equal(inventories,name==='install_tracked_nexus_zip'?1:0,name);
     }
     const reviewAfter = list.tools.find(tool => tool.name === 'read_reviewed_after_rule');
     const addAfter = list.tools.find(tool => tool.name === 'add_reviewed_after_rule');
@@ -201,6 +205,15 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(originalTool.inputSchema.properties.requireUnclaimed.const, true);
     assert.deepEqual(originalTool.inputSchema.required.sort(), ['gameId','profileId','gamePath','stagingPath','downloadPath',
       'filesystemIds','downloadId','nexusModId','nexusFileId','size','sha256'].sort());
+    for (const [name,write] of [['read_tracked_nexus_zip_plan',false],['install_tracked_nexus_zip',true]]) {
+      const tool=list.tools.find(tool=>tool.name===name);
+      assert.equal(tool.annotations.readOnlyHint,!write);
+      assert.equal(tool.annotations.destructiveHint,write);
+      const required=[...originalTool.inputSchema.required,...(write?['modId','requestId','reviewSHA256']:[])].sort();
+      assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(),required);
+      assert.deepEqual(tool.inputSchema.required.sort(),required);
+      assert.equal(tool.inputSchema.additionalProperties,false);
+    }
     const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;
     assert.equal(finishSchema.properties.reuseReviewSHA256.type, 'string');
     assert.equal(finishSchema.required.includes('reuseReviewSHA256'), false);
