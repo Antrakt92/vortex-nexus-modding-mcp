@@ -11,7 +11,8 @@ import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
 import { validInstallDiagnostics } from './install-diagnostics.cjs';
 import { assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeOrdinaryHold,
-  ordinaryProcessesPreserved, pinOrdinaryFile, residentFixtureSource, verifyOwnerSwitch, verifyTrackedBatch, verifyTrackedFixtureDisk } from './native-fixture-snapshot.mjs';
+  ordinaryProcessesPreserved, pinOrdinaryFile, residentFixtureSource, verifyOwnerSwitch, verifyTrackedBatch,
+  verifyTrackedRemainder, verifyTrackedFixtureDisk } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
 const [fixturePath, mode, ...extra] = process.argv.slice(2);
 assert.ok(fixturePath && !extra.length && (mode === undefined || mode === '--check-only'),
@@ -41,8 +42,10 @@ const stock212 = input.hostVersion === '2.12.0';
 const isolated = result.ordinaryMode === 'isolated-only';
 const trackedRar5 = input.trackedRar5Probe === true;
 const trackedBatch = input.trackedBatchProbe === true;
+const trackedRemainder = input.trackedRemainderProbe === true;
 const ownerSwitch = input.ownerSwitchProbe === true;
-assert.equal([input.trackedZipProbe === true, trackedRar5, trackedBatch, ownerSwitch].filter(Boolean).length, Number(isolated));
+assert.equal([input.trackedZipProbe === true, trackedRar5, trackedBatch, trackedRemainder, ownerSwitch]
+  .filter(Boolean).length, Number(isolated));
 if (isolated) {
   assert.ok(stock212 && input.installRoute === 'mcp-local-archive' && input.installedReadbackRequired === true);
   assert.equal(input.root, root); assert.equal(result.root, root);
@@ -1552,13 +1555,16 @@ if (isolated) {
   assert.equal(receipt.nexusReuse.status,'synthetic');
   assert.equal(receipt.nexusReuse.actualNexusDownload,false);
 }
-if (trackedBatch || ownerSwitch) {
+if (trackedBatch || trackedRemainder || ownerSwitch) {
   assert.ok(!receipt.events.some(row=>/^tracked-(zip|rar5)-/.test(row.phase)));
-  assert.ok(!receipt.events.some(row=>row.phase.startsWith(ownerSwitch?'tracked-batch-':'owner-switch-')));
-  const preflight=event((ownerSwitch?'owner-switch':'tracked-batch')+'-client-preflight');
+  const prefix=ownerSwitch?'owner-switch':trackedRemainder?'tracked-remainder':'tracked-batch';
+  const preflight=event(prefix+'-client-preflight');
   const phases=ownerSwitch?['owner-switch-baseline',...['forward','reverse'].flatMap(direction=>
     ['intent','result','flags','deployed'].map(phase=>'owner-switch-'+direction+'-'+phase))]
+    :trackedRemainder?['intent','stopped','reviewed','preflight','result','disabled'].map(phase=>prefix+'-'+phase)
     :['tracked-batch-intent','tracked-batch-result','tracked-batch-disabled'];
+  assert.deepEqual(receipt.events.map(row=>row.phase).filter(phase=>/^(?:tracked-(?:batch|remainder)|owner-switch)-/.test(phase)),
+    [prefix+'-client-preflight',...phases]);
   const order=[preflight,install,rollback,...phases.map(event)].map(row=>receipt.events.indexOf(row));
   assert.deepEqual(order,[...order].sort((a,b)=>a-b));
   assert.equal(preflight.nativeEffects,false); assert.equal(preflight.entry,'session.mjs');
@@ -1577,9 +1583,10 @@ if (trackedBatch || ownerSwitch) {
   }
   const health=event('authenticated-native-health').health;
   if(ownerSwitch) verifyOwnerSwitch(input,health,event);
+  else if(trackedRemainder) verifyTrackedRemainder(input,health,event);
   else verifyTrackedBatch(input,health,event('tracked-batch-intent'),event('tracked-batch-result').result,event('tracked-batch-disabled'));
 } else if (isolated) {
-  assert.ok(!receipt.events.some(row=>row.phase.startsWith('tracked-batch-')));
+  assert.ok(!receipt.events.some(row=>/^tracked-(?:batch|remainder)-/.test(row.phase)));
   const phase = trackedRar5 ? 'tracked-rar5' : 'tracked-zip';
   assert.ok(!receipt.events.some(row => row.phase.startsWith(trackedRar5 ? 'tracked-zip-' : 'tracked-rar5-')));
   const observed = event(phase + '-disabled-and-rollback');
@@ -1651,6 +1658,10 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
     ? ['isolated stock host, native synthetic versions with a shared script path and a separate DEV control',
       'forward and reverse plans with four verified flag receipts, two inspected journals and no implicit deployment',
       'manual deployments, active hardlink identity, DEV preservation and independently verified rollback bytes']
+    : trackedRemainder
+    ? ['isolated stock host and copied session client, stopped after the confirmed ZIP installation',
+      'one separately reviewed RAR5 remainder, original request IDs and two canonical linked journals',
+      'two disabled installations, 68 staged files, two original documents, both replays refused before RPC']
     : trackedBatch
     ? ['isolated stock host and copied session client, authenticated synthetic ZIP and RAR5 batch',
       'two disabled installations, 68 staged files, two archive-only documents, two receipts with chained state pins',

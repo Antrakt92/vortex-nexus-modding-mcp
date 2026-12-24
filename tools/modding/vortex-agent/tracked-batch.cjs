@@ -12,12 +12,12 @@ const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const positive=value=>Number.isSafeInteger(value) && value>0;
 const need=(valid,code='INVALID_TRACKED_BATCH')=>{if(!valid)throw Error(code);};
 
-function validate(rows,reviewed){
+function validate(rows,reviewed,remainder=false){
   const keys=reviewed ? full : common;
   const unique=['requestId','downloadId','nexusModId','nexusFileId','sha256'];
   if(reviewed)unique.push('modId','sourceSHA256','archiveGenerationSHA256');
   const seen=new Set();
-  need(Array.isArray(rows) && rows.length>=2 && rows.length<=8 && Object.keys(rows).length===rows.length);
+  need(Array.isArray(rows) && rows.length>=(remainder?1:2) && rows.length<=(remainder?7:8) && Object.keys(rows).length===rows.length);
   let total=0;
   for(let i=0;i<rows.length;i++){
     const row=rows[i];
@@ -42,6 +42,7 @@ function validate(rows,reviewed){
 
 function validateBatchSources(sources){validate(sources,false);}
 function validateBatchSteps(steps){validate(steps,true);}
+function validateRemainderSteps(steps){validate(steps,true,true);}
 
 // The reviewed source never changes. Only the exact state attested by
 // the previous successful install may replace the original state pin.
@@ -51,4 +52,4 @@ function trackedReview(operation,sourceSHA256,stateSHA256){
   return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 }
 
-module.exports={isOwnerName,trackedReview,validateBatchSources,validateBatchSteps};
+module.exports={isOwnerName,trackedReview,validateBatchSources,validateBatchSteps,validateRemainderSteps};

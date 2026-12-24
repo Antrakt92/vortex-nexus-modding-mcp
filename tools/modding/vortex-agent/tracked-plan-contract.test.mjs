@@ -33,7 +33,19 @@ function journal(t, value) {
 test('both plan tools separate tracked installs from all legacy operations and deployment', () => {
   const schema = RUN_PLAN_TOOL.inputSchema.properties.plan;
   assert.deepEqual(PREFLIGHT_PLAN_TOOL.inputSchema.properties.plan, schema);
-  const [legacy, tracked, guarded] = schema.oneOf;
+  const [legacy, guarded] = schema.oneOf.filter(row => row.properties.version.const === 1);
+  const tracked = schema.oneOf.find(row => row.properties.version.const === 2 && !row.required.includes('remainingOf'));
+  const child = schema.oneOf.find(row => row.properties.version.const === 2 && row.required.includes('remainingOf'));
+  assert.equal(schema.oneOf.length, 4);
+  for (const shape of [legacy, guarded]) assert.deepEqual(shape.not.anyOf,
+    [{required: ['initialStateSHA256']}, {required: ['remainingOf']}]);
+  assert.deepEqual(tracked.not, {required: ['remainingOf']});
+  assert.deepEqual(child.required, ['initialStateSHA256', 'remainingOf']);
+  assert.deepEqual(child.properties, {...tracked.properties, steps: {...tracked.properties.steps, minItems: 1, maxItems: 7}});
+  const link = schema.properties.remainingOf;
+  assert.equal(link.additionalProperties, false);
+  assert.deepEqual(link.required, ['planId','evidenceSHA256']);
+  for (const name of link.required) assert.deepEqual(link.properties[name], schema.properties.initialStateSHA256);
   assert.deepEqual(legacy.properties.steps.items.not,{required:['switchGuard']});
   assert.equal(guarded.properties.version.const,1);
   assert.deepEqual(guarded.properties.steps,{minItems:1,maxItems:2,items:{required:['switchGuard']}});
@@ -55,6 +67,25 @@ test('both plan tools separate tracked installs from all legacy operations and d
     assert.equal(shape.additionalProperties, false);
     assert.deepEqual([...shape.required].sort(), Object.keys(step).sort());
     assert.equal(shape.properties.size.maximum, 64 * 1024 ** 2);
+  }
+});
+
+test('the 1–7 item exception requires exactly two digest pins and cannot enable or deploy', () => {
+  const remainingOf={planId:digest(15),evidenceSHA256:digest(16)};
+  for(let n=0;n<=9;n++) {
+    const child={...plan(n),remainingOf};
+    if(n>=1 && n<=7)assert.deepEqual(validatePlan(child),child);
+    else assert.throws(()=>validatePlan(child));
+  }
+  for(const bad of [null, [], {}, {planId:digest(8)}, {...remainingOf,extra:1},
+    {...remainingOf,planId:12}, {...remainingOf,evidenceSHA256:digest(16).slice(1)}])
+    assert.throws(()=>validatePlan({...plan(1),remainingOf:bad}));
+  assert.throws(()=>validatePlan({...plan(2),remainingOf,deploy:{requestId:'deploy_01'}}));
+  const activation={operation:'set_mods_enabled',modIds:['Older'],enabled:true,requestId:'activate_01'};
+  for(const version of [1,2]) {
+    const input={version,context:plan().context,steps:[activation],deploy:null,remainingOf};
+    if(version===2)input.initialStateSHA256=digest(17);
+    assert.throws(()=>validatePlan(input));
   }
 });
 

@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { handler, remote, clientRemote, runStdio } from './bridge.mjs';
 import {PassThrough} from 'node:stream';
-import {registerDispatchBoundaryTests} from './dispatch-boundary-fixture.mjs';
+import {batchInventory, registerDispatchBoundaryTests} from './dispatch-boundary-fixture.mjs';
 import credential from './credential.cjs';
 import {main as sessionCLI} from './session.mjs';
 import {waitForServerListening, closeOwnedTestServer} from './http-startup-test-support.mjs';
@@ -127,33 +127,6 @@ function batchFixture() {
   const plan={version:2,context,initialStateSHA256:'e'.repeat(64),deploy:null,
     steps:sources.map((source,i)=>({...source,modId:'owner'+i,sourceSHA256:String(i).repeat(64),archiveGenerationSHA256:String(i+2).repeat(64)}))};
   return {plan,context,sources};
-}
-
-function batchInventory() {
-  const strict=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
-  const text={type:'string',minLength:1,maxLength:200}, integer={type:'integer',exclusiveMinimum:0,maximum:Number.MAX_SAFE_INTEGER};
-  const digest={type:'string',pattern:'^[a-f0-9]{64}$'}, requestId={type:'string',pattern:'^[a-zA-Z0-9_-]{8,80}$'};
-  const paths={gamePath:text,stagingPath:text,downloadPath:text};
-  const context={gameId:{type:'string',const:'cyberpunk2077'},profileId:text,...paths,filesystemIds:strict(paths)};
-  const pins={downloadId:{type:'string',pattern:'^[A-Za-z0-9_-]{1,128}$'},nexusModId:integer,nexusFileId:integer,
-    size:{...integer,maximum:64*1024**2},sha256:digest};
-  const source={...pins,operation:{type:'string',enum:['install_tracked_nexus_zip','install_tracked_nexus_rar5']},requestId};
-  const flag={type:'boolean'};
-  const tool=(name,input,write=false)=>{
-    const common={protocol:{type:'string',const:'vortex-agent/1'},requestId:text,operation:{type:'string',enum:[name]},
-      operationCompleted:{type:'boolean',const:true},diskDeploymentVerified:{type:'boolean',const:false},
-      verificationRequired:{type:'string',const:receipts.VERIFICATION}};
-    const outputSchema=strict({...common,modId:text,downloadId:{type:'string',minLength:1,maxLength:512},
-      nexusModId:integer,nexusFileId:integer,reviewSHA256:digest,installedRecordVerified:flag,enabled:flag,
-      archiveSha256Verified:flag,payloadFilesVerified:integer,documentFiles:{type:'integer',minimum:0,maximum:8},
-      stateSHA256:digest,archiveGenerationSHA256:digest});
-    outputSchema.required=Object.keys(common);
-    return {name,inputSchema:strict(input),annotations:{readOnlyHint:!write,destructiveHint:write},
-      ...(write?{outputSchema}:{})};
-  };
-  return {tools:[tool(batchRead,{context:strict(context),sources:{type:'array',minItems:2,maxItems:8,items:strict(source)}}),
-    ...['zip','rar5'].flatMap(format=>[tool('read_tracked_nexus_'+format+'_plan',{...context,...pins}),
-      tool('install_tracked_nexus_'+format,{...context,...pins,requestId,modId:text,reviewSHA256:digest},true)])]};
 }
 
 registerDispatchBoundaryTests(batchInventory,batchFixture);

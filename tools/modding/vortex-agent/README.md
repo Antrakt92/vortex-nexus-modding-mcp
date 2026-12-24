@@ -165,6 +165,8 @@ version 2 plan unchanged to `preflight_mod_plan` and `run_mod_plan`. The client
 uses the single-archive writers below. Version 2 installs new mods disabled
 and always requires `deploy: null`. An interruption can leave a completed
 prefix. Preserve the plan ID and inspect every original request before recovery.
+For a stopped version 2 batch, use [`plan-remaining` or `inspect_mod_plan` with `reviewRemaining: true`](../../../docs/NO-RESTART-WORKFLOW.md#review-the-untouched-part-of-a-stopped-batch)
+to check earlier owners and review a separate plan for untouched steps.
 
 Supported writes are deliberately separate:
 
@@ -331,6 +333,7 @@ node --test tools/modding/vortex-agent/inspection-client.test.mjs
 node --test tools/modding/vortex-agent/own-local-install-plan.test.mjs tools/modding/vortex-agent/plan-journal.test.mjs tools/modding/vortex-agent/plan-status.test.mjs
 node --test tools/modding/vortex-agent/catalog-snapshot.test.mjs tools/modding/vortex-agent/collection-downloads.test.mjs
 node --test tools/modding/vortex-agent/tracked-zip-install.test.mjs tools/modding/vortex-agent/tracked-rar5.test.mjs
+node --test tools/modding/vortex-agent/tracked-plan-contract.test.mjs tools/modding/vortex-agent/tracked-remainder.test.mjs
 node --test tools/modding/vortex-agent/installed-switch.test.mjs tools/modding/vortex-agent/owner-guarded-rollback.test.mjs tools/modding/vortex-agent/native-fixture-snapshot.test.mjs
 python -B tools/modding/vortex-agent/install.test.py
 ```
@@ -342,6 +345,8 @@ extension pins. Run `native-fixture-verify.mjs` on the resulting directory.
 The probe uses synthetic versions, a second profile and a separate control
 mod. It verifies both journals, four flag receipts and the hardlinked files
 after two explicit deployments. Run `--tracked-batch-probe` separately.
+Use `--tracked-remainder-probe` in another isolated run to check cancellation
+after the first ZIP and the separate remaining RAR5 plan.
 
 The order-rebind tests optionally exercise the pinned Vortex 2.11.0 ordering
 and dependency listeners in an isolated store fixture. Set

@@ -118,7 +118,7 @@ const norm = p => path.resolve(p).toLowerCase();
 const sha = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 function verifyPlanClientSources() {
   const sourceRoot = input.planClientRoot, pins = input.planClientSources;
-  const isolatedClient=input.trackedBatchProbe || input.ownerSwitchProbe;
+  const isolatedClient=input.trackedBatchProbe || input.trackedRemainderProbe || input.ownerSwitchProbe;
   if (isolatedClient) must(sourceRoot===contained(path.join(root,'batch-client'))
     && pins?.['session.mjs'] && pins['plan-journal.mjs'] && pins['bridge.mjs'] && pins['tracked-batch.cjs']
     && isDeepStrictEqual(fs.readdirSync(sourceRoot).sort(),Object.keys(pins).sort()),
@@ -374,6 +374,9 @@ async function trackedArchiveProbe(api,token,health,boundary,note) {
 }
 
 async function trackedBatchProbe(api,token,health,boundary,note,client,journalClient) {
+  const split=input.trackedRemainderProbe===true;
+  const phase=split?'tracked-remainder':'tracked-batch';
+  const stop=split?new AbortController():undefined;
   const context=trackedContext(health), digest=data=>crypto.createHash('sha256').update(data).digest('hex');
   const check=()=>{
     boundary();
@@ -448,6 +451,7 @@ async function trackedBatchProbe(api,token,health,boundary,note,client,journalCl
     must(!fs.existsSync(journalRoot),'FIXTURE_BATCH_JOURNAL_EXISTS');
     const journal=journalClient.createPlanJournal({root:journalRoot});
     let prior=plan.initialStateSHA256,reviewed=false;
+    let parent,remaining,rarReview,allowRemainder=false;
     const call=async(name,args={})=>{
       boundary();
       if(name==='health' && isDeepStrictEqual(args,{})) return rpc(token,name,args);
@@ -459,11 +463,29 @@ async function trackedBatchProbe(api,token,health,boundary,note,client,journalCl
         reviewed=true;
         return fresh;
       }
+      if(split && parent && writes.length===1 && name==='read_tracked_nexus_rar5_plan'
+         && isDeepStrictEqual(args,{...context,...members[1].source})) {
+        check();
+        checkpoint(1);
+        const fresh=await rpc(token,name,args);
+        const step=plan.steps[1];
+        must(['modId','downloadId','nexusModId','nexusFileId','sourceSHA256','archiveGenerationSHA256']
+          .every(key=>fresh[key]===step[key]) && fresh.stateSHA256===prior
+          && /^[a-f0-9]{64}$/.test(fresh.reviewSHA256) && fresh.nativeEffects===false
+          && fresh.archiveFiles===35 && fresh.payloadFilesVerified===34 && fresh.documentFiles===1
+          && fresh.archiveCRCVerified===true && fresh.archiveSha256Verified===true
+          && fresh.unclaimedAcrossGames===true && fresh.conflictsChecked===true && fresh.archiveOnlyDocuments===true
+          && (!rarReview || isDeepStrictEqual(fresh,rarReview)),'FIXTURE_REMAINDER_REVIEW_DRIFT');
+        rarReview=structuredClone(fresh);
+        return fresh;
+      }
       // The client may only issue these two exact writes in order. Bind step
       // two to the state actually attested by step one's acknowledgement.
       check();
       const i=writes.length;
       must(reviewed && i<2,'FIXTURE_BATCH_UNEXPECTED_CALL');
+      if(split && i===1) must(allowRemainder && isDeepStrictEqual(journal.read(planId),parent)
+        && journal.read(remaining.remainingPlanId)?.pending===0,'FIXTURE_REMAINDER_AUTHORITY');
       const {operation,sourceSHA256,archiveGenerationSHA256,...pins}=plan.steps[i];
       const reviewSHA256=digest(JSON.stringify(['tracked-archive-review/2',operation,sourceSHA256,prior]));
       must(name===operation && isDeepStrictEqual(args,{...context,...pins,reviewSHA256}),'FIXTURE_BATCH_ARGUMENTS');
@@ -477,26 +499,72 @@ async function trackedBatchProbe(api,token,health,boundary,note,client,journalCl
         && /^[a-f0-9]{64}$/.test(ack.stateSHA256),'FIXTURE_BATCH_ACK');
       prior=ack.stateSHA256;
       checkpoint(i+1);
+      // The session must still reconcile this acknowledgement, append its
+      // observation and stop without creating a second intent.
+      if(i===0) stop?.abort();
       return ack;
     };
-    note('tracked-batch-intent',{plan,planId,protectedSHA256,archives:members.map(m=>m.original)});
-    const result=await client.runPlan(plan,{apply:true,call,journal});
-    note('tracked-batch-result',{result});
-    must(result.status==='completed' && result.planId===planId && result.completed?.length===2
+    note(phase+'-intent',{plan,planId,protectedSHA256,archives:members.map(m=>m.original)});
+    let result=await client.runPlan(plan,{apply:true,call,journal,signal:stop?.signal});
+    if(split) {
+      parent=journal.read(planId);
+      must(result.status==='stopped' && result.code==='PLAN_CANCELLED' && result.planId===planId
+        && result.diskDeploymentVerified===false && result.completed?.length===1
+        && result.completed[0].requestId===sources[0].requestId && result.completed[0].stateSHA256===prior
+        && result.completed[0].adapterReceiptVerified===true && writes.length===1
+        && parent?.state==='stopped' && parent.observed===1 && parent.pending===null
+        && parent.terminal?.code==='PLAN_CANCELLED' && parent.stateSHA256===prior
+        && isDeepStrictEqual(parent.events.map(e=>e.kind),['intent','observed','terminal']),
+      'FIXTURE_REMAINDER_STOP');
+      await waitTrackedIdle(token,boundary);
+      check();
+      note(phase+'-stopped',{result,events:parent.events,protectedSHA256:checkpoint(1)});
+      remaining=await client.reviewTrackedRemainder(planId,{call,journal});
+      const evidenceSHA256=remaining.plan?.remainingOf?.evidenceSHA256;
+      must(remaining.status==='review_required' && remaining.planId===planId
+        && remaining.applied===false && remaining.nativeEffects===false && remaining.diskDeploymentVerified===false
+        && remaining.retryAllowed===false && remaining.resumeSupported===false && remaining.snapshotAtomic===false
+        && remaining.completedCount===1 && remaining.remainingCount===1 && !!rarReview
+        && /^[a-f0-9]{64}$/.test(evidenceSHA256)
+        && isDeepStrictEqual(remaining.plan,{version:2,context,initialStateSHA256:prior,steps:[plan.steps[1]],
+          deploy:null,remainingOf:{planId,evidenceSHA256}})
+        && remaining.remainingPlanId===journalClient.canonicalPlanId(remaining.plan)
+        && remaining.remainingPlanId!==planId,'FIXTURE_REMAINDER_PLAN');
+      note(phase+'-reviewed',{review:remaining,rarReview});
+      const preflight=await client.preflightPlan(remaining.plan,{call,journal});
+      must(preflight.status==='ready' && preflight.planId===remaining.remainingPlanId && preflight.operationCount===1
+        && preflight.applied===false && preflight.nativeEffects===false && writes.length===1
+        && journal.read(remaining.remainingPlanId)===null && isDeepStrictEqual(journal.read(planId),parent),
+      'FIXTURE_REMAINDER_PREFLIGHT');
+      check();
+      note(phase+'-preflight',{preflight,protectedSHA256:checkpoint(1)});
+      allowRemainder=true;
+      result=await client.runPlan(remaining.plan,{apply:true,call,journal});
+      allowRemainder=false;
+    }
+    note(phase+'-result',{result});
+    const finalPlanId=split?remaining.remainingPlanId:planId,count=split?1:2;
+    must(result.status==='completed' && result.planId===finalPlanId && result.completed?.length===count
       && result.diskDeploymentVerified===false && writes.length===2,'FIXTURE_BATCH_INCOMPLETE');
-    const stored=journal.read(planId);
-    must(stored?.state==='completed' && stored.observed===2 && stored.pending===null
-      && stored.events.length===5 && stored.stateSHA256===prior,'FIXTURE_BATCH_JOURNAL');
+    const stored=journal.read(finalPlanId);
+    must(stored?.state==='completed' && stored.observed===count && stored.pending===null
+      && stored.events.length===2*count+1 && stored.stateSHA256===prior,'FIXTURE_BATCH_JOURNAL');
     let replayCalls=0;
-    const duplicate=await client.runPlan(plan,{apply:true,journal,call:async()=>{
-      replayCalls++; throw Error('FIXTURE_BATCH_REPLAY');
-    }});
-    must(replayCalls===0 && duplicate.status==='stopped' && duplicate.code==='PLAN_JOURNAL_EXISTS_HOLD'
-      && duplicate.planId===planId && isDeepStrictEqual(stored,journal.read(planId)),'FIXTURE_BATCH_REPLAY');
+    const refuseReplay=async expected=>{
+      const duplicate=await client.runPlan(expected.plan,{apply:true,journal,call:async()=>{
+        replayCalls++; throw Error('FIXTURE_BATCH_REPLAY');
+      }});
+      must(replayCalls===0 && duplicate.status==='stopped' && duplicate.code==='PLAN_JOURNAL_EXISTS_HOLD'
+        && duplicate.planId===expected.planId && isDeepStrictEqual(expected,journal.read(expected.planId)),
+      'FIXTURE_BATCH_REPLAY');
+      return duplicate.code;
+    };
+    const parentDuplicateCode=split?await refuseReplay(parent):undefined;
+    const duplicateCode=await refuseReplay(stored);
     await waitTrackedIdle(token,boundary);
     check();
-    note('tracked-batch-disabled',{events:stored.events,protectedSHA256:checkpoint(2),dispatches,writes,imports,deploys,
-      disabled:2,stagedFiles:68,documentFiles:2,duplicateCode:duplicate.code,replayCalls});
+    note(phase+'-disabled',{events:stored.events,protectedSHA256:checkpoint(2),dispatches,writes,imports,deploys,
+      disabled:2,stagedFiles:68,documentFiles:2,duplicateCode,replayCalls,...(split?{parentDuplicateCode}:{})});
   } finally {
     api.events.removeListener('import-downloads',imported);
     api.events.removeListener('deploy-mods',deployed);
@@ -1804,7 +1872,8 @@ async function run(api) {
   try {
     must(restartSHA256 === undefined || input.wizardProbe?.privateStage?.restart === true
       && /^[a-f0-9]{64}$/.test(restartSHA256), 'FIXTURE_RESTART_NOT_ADMITTED');
-    const trackedProbes=[input.trackedZipProbe,input.trackedRar5Probe,input.trackedBatchProbe,input.ownerSwitchProbe].filter(Boolean);
+    const trackedProbes=[input.trackedZipProbe,input.trackedRar5Probe,input.trackedBatchProbe,
+      input.trackedRemainderProbe,input.ownerSwitchProbe].filter(Boolean);
     if (trackedProbes.length) {
       must(trackedProbes.length===1 && trackedProbes[0]===true
         && stock212 && process.env.NEXUS_RUNTIME_WORKSPACE===root && input.installRoute==='mcp-local-archive'
@@ -1821,7 +1890,7 @@ async function run(api) {
       && input.nativeDialogProbe === true && reviewedModernStock
       && input.installRoute === 'mcp-local-archive', 'FIXTURE_NATIVE_DIALOG_MODE_INVALID');
     boundary(false); save();
-    if (input.ownLocalPlan || input.trackedBatchProbe || input.ownerSwitchProbe) {
+    if (input.ownLocalPlan || input.trackedBatchProbe || input.trackedRemainderProbe || input.ownerSwitchProbe) {
       // Preflight actual Electron ESM support before any fixture installation.
       verifyPlanClientSources(); must(sha(__filename) === input.fixtureWorkerSha256, 'FIXTURE_DRIVER_SOURCE_CHANGED');
       try {
@@ -1829,10 +1898,13 @@ async function run(api) {
         planJournalClient = await import(pathToFileURL(path.join(input.planClientRoot, 'plan-journal.mjs')).href);
       } catch { throw Error('FIXTURE_ELECTRON_CLIENT_ESM_UNAVAILABLE'); }
       must(typeof planClient.runPlan === 'function' && (!input.ownerSwitchProbe || typeof planClient.inspectPlan === 'function')
+        && (!input.trackedRemainderProbe || typeof planClient.reviewTrackedRemainder==='function'
+          && typeof planClient.preflightPlan==='function')
         && typeof planJournalClient.createPlanJournal === 'function'
         && typeof planJournalClient.canonicalPlanId === 'function', 'FIXTURE_CLIENT_API_UNAVAILABLE');
       verifyPlanClientSources();
-      const probeName=input.ownerSwitchProbe?'owner-switch':input.trackedBatchProbe?'tracked-batch':'own-local-plan';
+      const probeName=input.ownerSwitchProbe?'owner-switch':input.trackedRemainderProbe?'tracked-remainder'
+        :input.trackedBatchProbe?'tracked-batch':'own-local-plan';
       note(probeName+'-client-preflight', { entry: 'session.mjs', sources: input.planClientSources,
         fixtureWorkerSha256: input.fixtureWorkerSha256, nativeEffects: false });
     }
@@ -2849,10 +2921,12 @@ async function run(api) {
       await ownerSwitchProbe(api,token,health,boundary,note,planClient,planJournalClient);
       receipt.nexusReuse={status:'synthetic',actualNexusDownload:false,
         reason:'Two native installs with synthetic project IDs, plus a separate local DEV control.'};
-    } else if (input.trackedBatchProbe) {
+    } else if (input.trackedBatchProbe || input.trackedRemainderProbe) {
       await trackedBatchProbe(api,token,health,boundary,note,planClient,planJournalClient);
       receipt.nexusReuse={status:'synthetic',actualNexusDownload:false,
-        reason:'Two synthetic existing downloads installed disabled by the isolated batch client.'};
+        reason:input.trackedRemainderProbe
+          ? 'Synthetic ZIP installed disabled before cancellation, then the original RAR5 under a separate reviewed remainder.'
+          : 'Two synthetic existing downloads installed disabled by the isolated batch client.'};
     } else if (input.trackedZipProbe || input.trackedRar5Probe) {
       await trackedArchiveProbe(api,token,health,boundary,note);
       receipt.nexusReuse={status:'synthetic',actualNexusDownload:false,

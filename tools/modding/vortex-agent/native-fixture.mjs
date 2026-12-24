@@ -364,8 +364,9 @@ async function main() {
   write(path.join(root, 'ordinary-before.json'), before);
   const input = { root, runId, adapterReceipts: path.join(root, 'local-state/vortex-agent-build/receipts'), userData: path.join(root, 'userdata'), earlyData: path.join(root, 'early-userdata'), game: path.join(root, 'game'), stage: path.join(root, 'staging'), downloads: path.join(root, 'downloads/cyberpunk2077'), archive: path.join(root, 'inbox/native-agent-synthetic.zip'), payloadPath: 'archive/pc/mod/native_agent_fixture.archive' };
   if (isolated) {
-    if (process.argv.includes('--tracked-batch-probe') || process.argv.includes('--owner-switch-probe')) {
+    if (['--tracked-batch-probe','--tracked-remainder-probe','--owner-switch-probe'].some(flag=>process.argv.includes(flag))) {
       if (process.argv.includes('--owner-switch-probe')) input.ownerSwitchProbe = true;
+      else if (process.argv.includes('--tracked-remainder-probe')) input.trackedRemainderProbe = true;
       else input.trackedBatchProbe = true;
       Object.assign(input, prepareBatchClient(root));
     } else if (process.argv.includes('--tracked-rar5-probe')) input.trackedRar5Probe = true;
@@ -638,7 +639,8 @@ async function main() {
       helperFiles.push(name);
     }
   }
-  if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe || input.trackedBatchProbe || input.ownerSwitchProbe)
+  if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe || input.trackedBatchProbe
+      || input.trackedRemainderProbe || input.ownerSwitchProbe)
     must(JSON.stringify(planClientSources(releaseCaptureProbe,privateReuseRecoveryProbe,input.planClientRoot)) === JSON.stringify(input.planClientSources),
       'FIXTURE_CLIENT_SOURCE_CHANGED');
   if (input.candidateAssessment) {

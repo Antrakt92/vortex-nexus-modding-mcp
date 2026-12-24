@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
 import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
+import {parseStrictJSON} from './strict-json.cjs';
 import {createPlanJournal,canonicalPlanId} from './plan-journal.mjs';
 
 // tsup may suffix the local binding when bundling new dependencies.
@@ -28,7 +29,8 @@ export const ORDINARY_MOD_LIMIT = 500;
 // Neither the paired nor the stopped-host contract permits skipping its
 // ordinary reads. Synthetic tracked archives have an exclusive contract.
 export function isolatedFixtureMode(args) {
-  const probes = ['--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe', '--owner-switch-probe']
+  const probes = ['--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe',
+    '--tracked-remainder-probe', '--owner-switch-probe']
     .filter(key => args.includes(key));
   if (!args.includes('--isolated-only') && !probes.length) return false;
   if (probes.length !== 1) throw Error('ISOLATED_FIXTURE_OPTIONS');
@@ -124,11 +126,12 @@ function verifyFixtureRar5(bytes) {
 // Check the actual archive after shutdown, independently of the installer's
 // manifest and its choice to exclude the root document.
 export function verifyTrackedFixtureDisk(input) {
-  if (input.trackedBatchProbe) return [verifyTrackedTree(input, false), verifyTrackedTree(input, true)];
+  if (input.trackedBatchProbe || input.trackedRemainderProbe)
+    return [verifyTrackedTree(input, false), verifyTrackedTree(input, true)];
   return verifyTrackedTree(input, !!input.trackedRar5Probe);
 }
 function verifyTrackedTree(input, rar5) {
-  const tweaks = input.trackedBatchProbe && rar5;
+  const tweaks = (input.trackedBatchProbe || input.trackedRemainderProbe) && rar5;
   const modId = tweaks ? 'Fixture Tweaks-990003-1-0' : 'Fixture Scripts-990001-1-0';
   const archive = path.join(input.downloads, modId + (rar5 ? '.rar' : '.zip'));
   const pin = pinOrdinaryFile(archive, 1024 * 1024);
@@ -166,22 +169,99 @@ function verifyTrackedTree(input, rar5) {
   return { modId, sha256: pin.sha256, bytes: bytes.length };
 }
 
-// Verify the journal from disk rather than relying on the renderer's copy.
-// Independently bind each effective review to the preceding terminal receipt.
 export function verifyTrackedBatch(input, health, intent, result, observed) {
-  const {root,runId,adapterReceipts}=input, {plan,planId}=intent;
   assert.equal(input.trackedBatchProbe,true);
+  assert.ok(!input.trackedRemainderProbe);
+  verifyTrackedPair(input,health,intent,result,observed);
+}
+
+export function verifyTrackedRemainder(input,health,event) {
+  assert.equal(input.trackedRemainderProbe,true);
+  assert.ok(!input.trackedBatchProbe);
+  const phase=name=>event('tracked-remainder-'+name);
+  verifyTrackedPair(input,health,phase('intent'),phase('result').result,phase('disabled'),{
+    stopped:phase('stopped'),reviewed:phase('reviewed'),preflight:phase('preflight')});
+}
+
+// Independently reconstruct the link from the stopped journal and both
+// original adapter records. Only the canonical plan encoding has a newline.
+function verifyRemainderLink(split,parent,attempt,completion) {
+  const {plan,planId,events}=parent, {review,rarReview}=split.reviewed;
+  const canonical=value=>Array.isArray(value)?value.map(canonical):value && typeof value==='object'
+    ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+  const digest=(value,end='')=>crypto.createHash('sha256').update(JSON.stringify(canonical(value))+end).digest('hex');
+  const evidenceSHA256=digest(['tracked-remainder/1',planId,events,[[attempt,completion]]]);
+  const step=plan.steps[1],stateSHA256=completion.stateSHA256;
+  const expected={version:2,context:plan.context,initialStateSHA256:stateSHA256,steps:[step],deploy:null,
+    remainingOf:{planId,evidenceSHA256}};
+  assert.equal(planId,digest(plan,'\n'));
+  assert.deepEqual(review.plan,expected);
+  assert.equal(review.remainingPlanId,digest(expected,'\n'));
+  assert.equal(rarReview.stateSHA256,stateSHA256);
+  for(const key of ['modId','downloadId','nexusModId','nexusFileId','sourceSHA256','archiveGenerationSHA256'])
+    assert.equal(rarReview[key],step[key],key);
+  assert.match(rarReview.reviewSHA256,/^[a-f0-9]{64}$/);
+  for(const [key,value] of Object.entries({archiveFiles:35,payloadFilesVerified:34,documentFiles:1,nativeEffects:false,
+    archiveCRCVerified:true,archiveSha256Verified:true,archiveOnlyDocuments:true,conflictsChecked:true,
+    unclaimedAcrossGames:true})) assert.equal(rarReview[key],value,key);
+}
+
+function readPinnedRecord(file,limit) {
+  const pin=pinOrdinaryFile(file,limit),bytes=fs.readFileSync(file);
+  assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'),pin.sha256);
+  return parseStrictJSON(bytes);
+}
+
+// Read each immutable journal from disk and bind the actual request arguments
+// to the preceding completion, whether the two steps share a journal or not.
+function verifyTrackedPair(input,health,intent,result,observed,split) {
+  const {root,runId,adapterReceipts}=input, {plan,planId}=intent;
   assert.equal(plan.version,2); assert.equal(plan.deploy,null); assert.equal(plan.steps.length,2);
+  assert.ok(!Object.hasOwn(plan,'remainingOf'));
   assert.equal(canonicalPlanId(plan),planId);
   assert.equal(plan.context.gameId,'cyberpunk2077'); assert.equal(plan.context.profileId,'native-agent-fixture');
   for (const [key,expected] of Object.entries(plan.context)) assert.deepEqual(health[key],expected);
   const journalRoot=path.join(root,'batch-journals');
-  const stored=createPlanJournal({root:journalRoot}).read(planId);
-  assert.deepEqual(fs.readdirSync(journalRoot),[planId]);
-  assert.equal(stored.state,'completed'); assert.equal(stored.observed,2); assert.equal(stored.pending,null);
-  assert.equal(stored.events.length,5); assert.deepEqual(stored.events,observed.events); assert.deepEqual(stored.plan,plan);
-  assert.equal(result.status,'completed'); assert.equal(result.planId,planId);
-  assert.equal(result.diskDeploymentVerified,false); assert.equal(result.completed.length,2);
+  const journal=createPlanJournal({root:journalRoot}),parent=journal.read(planId);
+  assert.deepEqual(parent.plan,plan);
+  if(split) {
+    const {stopped,reviewed:{review},preflight:{preflight}}=split;
+    assert.equal(parent.state,'stopped'); assert.equal(parent.terminal.code,'PLAN_CANCELLED');
+    assert.equal(parent.observed,1); assert.equal(parent.pending,null);
+    assert.deepEqual(parent.events.map(e=>e.kind),['intent','observed','terminal']);
+    assert.deepEqual(parent.events,stopped.events);
+    assert.equal(stopped.result.status,'stopped'); assert.equal(stopped.result.code,'PLAN_CANCELLED');
+    assert.equal(stopped.result.planId,planId); assert.equal(stopped.result.completed.length,1);
+    assert.equal(stopped.result.diskDeploymentVerified,false);
+    assert.equal(stopped.protectedSHA256,intent.protectedSHA256);
+    assert.equal(review.status,'review_required'); assert.equal(review.planId,planId);
+    for (const key of ['applied','nativeEffects','diskDeploymentVerified','retryAllowed','resumeSupported','snapshotAtomic'])
+      assert.equal(review[key],false,key);
+    assert.equal(review.completedCount,1); assert.equal(review.remainingCount,1);
+    assert.equal(review.remainingPlanId,canonicalPlanId(review.plan)); assert.notEqual(review.remainingPlanId,planId);
+    assert.equal(preflight.status,'ready'); assert.equal(preflight.operationCount,1);
+    assert.equal(preflight.planId,review.remainingPlanId);
+    assert.equal(preflight.applied,false); assert.equal(preflight.nativeEffects,false);
+    assert.equal(split.preflight.protectedSHA256,intent.protectedSHA256);
+    assert.equal(observed.parentDuplicateCode,'PLAN_JOURNAL_EXISTS_HOLD');
+  }
+  const lastId=split?split.reviewed.review.remainingPlanId:planId,count=split?1:2;
+  const final=split?journal.read(lastId):parent;
+  const expectedFiles=[planId];
+  if(split) {
+    const lock='remaining-'+planId+'.json',stat=fs.lstatSync(journalRoot,{bigint:true});
+    assert.equal(journal.remainingId(planId),lastId);
+    assert.deepEqual(final.events[0].reviewedCounts,{payloadFilesVerified:34,documentFiles:1});
+    assert.deepEqual(readPinnedRecord(path.join(journalRoot,lock),4096),
+      {schema:'mod-plan-child/1',parentId:planId,planId:lastId,rootId:stat.dev+':'+stat.ino});
+    expectedFiles.push(lock,lastId);
+  }
+  assert.deepEqual(fs.readdirSync(journalRoot).sort(),expectedFiles.sort());
+  assert.equal(final.state,'completed'); assert.equal(final.observed,count); assert.equal(final.pending,null);
+  assert.equal(final.events.length,2*count+1); assert.deepEqual(final.events,observed.events);
+  assert.deepEqual(final.plan,split?split.reviewed.review.plan:plan);
+  assert.equal(result.status,'completed'); assert.equal(result.planId,lastId);
+  assert.equal(result.diskDeploymentVerified,false); assert.equal(result.completed.length,count);
   assert.match(intent.protectedSHA256,/^[a-f0-9]{64}$/); assert.equal(observed.protectedSHA256,intent.protectedSHA256);
   for (const [key,value] of Object.entries({imports:0,deploys:0,disabled:2,stagedFiles:68,documentFiles:2,
     duplicateCode:'PLAN_JOURNAL_EXISTS_HOLD',replayCalls:0})) assert.equal(observed[key],value,key);
@@ -190,12 +270,12 @@ export function verifyTrackedBatch(input, health, intent, result, observed) {
   assert.deepEqual(observed.dispatches,plan.steps.map(({modId,downloadId})=>({game:'cyberpunk2077',id:downloadId,owner:modId})));
   const files=[],read=name=>{
     files.push(name);
-    const file=path.join(adapterReceipts,name);
-    pinOrdinaryFile(file,1024*1024);
-    return JSON.parse(fs.readFileSync(file));
+    return readPinnedRecord(path.join(adapterReceipts,name),1024*1024);
   };
   let state=plan.initialStateSHA256, last=0;
   for (const [i,archive] of verifyTrackedFixtureDisk(input).entries()) {
+    const stored=i===0?parent:final,index=split?0:i;
+    const outcome=split && i===0?split.stopped.result:result;
     const suffix=i?'rar5':'zip', operation='install_tracked_nexus_'+suffix, requestId=runId+'_batch_'+suffix;
     const file=path.join(input.downloads,archive.modId+(i?'.rar':'.zip'));
     const stat=fs.lstatSync(file,{bigint:true});
@@ -211,7 +291,7 @@ export function verifyTrackedBatch(input, health, intent, result, observed) {
     const attempt=read(requestId+'.attempt.json'), completion=read(requestId+'.completion.json');
     assert.ok(receipts.validAttempt(attempt) && receipts.validCompletion(completion,attempt),operation);
     assert.equal(attempt.operation,operation);
-    assert.deepEqual(attempt.parameters,args); assert.deepEqual(stored.events[2*i].args,args);
+    assert.deepEqual(attempt.parameters,args); assert.deepEqual(stored.events[2*index].args,args);
     assert.ok(Date.parse(attempt.at)>=last); last=Date.parse(completion.at);
     assert.equal(completion.payloadFilesVerified,34); assert.equal(completion.documentFiles,1);
     assert.equal(completion.enabled,false); assert.equal(completion.reviewSHA256,reviewSHA256);
@@ -219,8 +299,9 @@ export function verifyTrackedBatch(input, health, intent, result, observed) {
     assert.equal(completion.archiveGenerationSHA256,crypto.createHash('sha256').update(stamp).digest('hex'));
     assert.equal(plan.steps[i].archiveGenerationSHA256,completion.archiveGenerationSHA256);
     state=completion.stateSHA256;
-    assert.equal(stored.events[2*i+1].stateSHA256,state);
-    assert.deepEqual(result.completed[i],{operation,requestId,adapterReceiptVerified:true,modId,downloadId,
+    assert.equal(stored.events[2*index+1].stateSHA256,state);
+    if(split && i===0)verifyRemainderLink(split,parent,attempt,completion);
+    assert.deepEqual(outcome.completed[index],{operation,requestId,adapterReceiptVerified:true,modId,downloadId,
       installedRecordVerified:true,enabled:false,archiveSha256Verified:true,payloadFilesVerified:34,documentFiles:1,
       stateSHA256:state});
   }

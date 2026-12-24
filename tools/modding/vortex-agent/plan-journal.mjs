@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import paths from './paths.cjs';
 import {createImmutableRecordIO, identity, generation} from './immutable-records.mjs';
-import { validatePlan, planQueue, resolvePlanItem } from './plan-contract.mjs';
+import { validatePlan, planQueue, resolvePlanItem, validReviewedCounts } from './plan-contract.mjs';
 
 const MAX_PLAN_BYTES = 1024 * 1024, MAX_EVENTS = 205;
 // The on-disk plan also includes schema, identity and filesystem pins.
@@ -61,7 +61,12 @@ function advance(planId, queue, progress, event, sequence) {
     && event.planId === planId && event.sequence === sequence
     && at(event.at) && !terminal, 'PLAN_JOURNAL_CORRUPT');
   if (event.kind === 'intent') {
-    need(exact(event, [...common, 'index', 'operation', 'args']) && pending === null && event.index === observed
+    // Only the single-item v2 remainder has an independent per-archive
+    // file count. Preserve it across a lost reply without changing wire args.
+    const single=tracked && queue.length===1;
+    need(exact(event, [...common, 'index', 'operation', 'args', ...(single?['reviewedCounts']:[])])
+      && (!single || validReviewedCounts(event.operation,event.reviewedCounts))
+      && pending === null && event.index === observed
       && event.index < queue.length && event.operation === queue[event.index].operation
       && encoded(event.args).equals(encoded(resolvePlanItem(queue[event.index], progress.stateSHA256).args)),
     'PLAN_JOURNAL_CORRUPT');
@@ -87,6 +92,28 @@ function advance(planId, queue, progress, event, sequence) {
     progress.terminal = event;
   }
 }
+// A stopped batch is immutable. Even an intent without an observed event
+// counts as attempted. Its original receipt must qualify before any proposal.
+export function stoppedBatch(record, planId) {
+  need(record?.valid === true && record.state === 'stopped' && record.planId === planId
+    && record.plan?.version === 2 && Array.isArray(record.events), 'TRACKED_REMAINDER_NOT_STOPPED');
+  const plan = frozenPlan(record.plan), queue = planQueue(plan), progress = initialProgress(plan);
+  need(canonicalPlanId(plan) === planId && record.events.length <= 2 * queue.length + 1, 'PLAN_JOURNAL_CORRUPT');
+  for (const [index, event] of record.events.entries()) advance(planId, queue, progress, event, index + 1);
+  need(progress.terminal?.status === 'stopped'
+    && Object.keys(progress).every(key => encoded(record[key]).equals(encoded(progress[key]))), 'PLAN_JOURNAL_CORRUPT');
+  const count = progress.observed + Number(progress.pending !== null);
+  need(count > 0 && count < queue.length, 'TRACKED_REMAINDER_EMPTY_OR_UNSTARTED');
+  return queue.slice(0, count);
+}
+
+export function remainingPlan({planId, plan, events}, proofs) {
+  const identity = ['tracked-remainder/1', planId, events, proofs];
+  const evidenceSHA256 = crypto.createHash('sha256').update(JSON.stringify(canonical(identity))).digest('hex');
+  return frozenPlan({...plan, initialStateSHA256: proofs.at(-1)[1].stateSHA256,
+    steps: plan.steps.slice(proofs.length), remainingOf: {planId, evidenceSHA256}});
+}
+
 function eventReadLimit(queue, progress) {
   const args = progress.pending === null ? queue[progress.observed]?.args : undefined;
   // Only the next intent can carry plan arguments. Allow legacy formatting
@@ -104,6 +131,46 @@ export function createPlanJournal(options = {}) {
     if (rootPins) { need(current, 'PLAN_JOURNAL_PATH_CHANGED'); sameAncestry(root, rootPins); }
     else if (current) rootPins = current;
     return current;
+  }
+  // The full child ID binds the evidence. A separate, parent-keyed
+  // reservation prevents another client with different evidence sending
+  // the same suffix, even if the first child died before recording intent.
+  const reservations=new Map();
+  const claimName=parentId=>'remaining-'+parentId+'.json';
+  function remainingId(parentId) {
+    return safe(()=>{
+      need(id(parentId),'PLAN_JOURNAL_INVALID_ID');
+      if(!roots(false))return null;
+      const file=path.join(root,claimName(parentId)), observed=new Map();
+      try { fs.lstatSync(file); }
+      catch(error) {
+        if(error.code!=='ENOENT')throw error;
+        need(!reservations.has(parentId),'PLAN_JOURNAL_CHANGED');
+        return null;
+      }
+      const claim=readJSON(file,observed,undefined,2048);
+      need(exact(claim,['schema','parentId','planId','rootId']) && claim.schema==='mod-plan-child/1'
+        && claim.parentId===parentId && id(claim.planId) && claim.rootId===rootPins.get(root),'PLAN_JOURNAL_CORRUPT');
+      sameAncestry(root,rootPins);
+      need(!reservations.has(parentId) || reservations.get(parentId)===observed.get(file),'PLAN_JOURNAL_CHANGED');
+      reservations.set(parentId,observed.get(file));
+      return claim.planId;
+    });
+  }
+  function checkClaim(plan,planId) {
+    if(plan.remainingOf)need(remainingId(plan.remainingOf.planId)===planId,'PLAN_JOURNAL_CHANGED');
+  }
+  function reserve(parentId,planId) {
+    const bytes=encoded({schema:'mod-plan-child/1',parentId,planId,rootId:rootPins.get(root)});
+    try {
+      const stamp=publish(root,claimName(parentId),bytes,rootPins,()=>{
+        need(remainingId(parentId)===null,'PLAN_JOURNAL_EXISTS_HOLD');
+      });
+      reservations.set(parentId,stamp);
+    } catch (error) {
+      if(error.code==='EEXIST')throw Error('PLAN_JOURNAL_EXISTS_HOLD');
+      throw error;
+    }
   }
   function read(planId) {
     return safe(() => {
@@ -140,6 +207,7 @@ export function createPlanJournal(options = {}) {
       need(JSON.stringify(directoryNames(dir, names.length, 'PLAN_JOURNAL_CHANGED')) === JSON.stringify(names)
         && [...observations].every(([file, stamp]) => generation(fs.lstatSync(file, { bigint: true })) === stamp), 'PLAN_JOURNAL_CHANGED');
       sameAncestry(dir, pins);
+      checkClaim(plan,planId);
       const { terminal, pending, observed } = progress;
       return { planId, plan, events, valid: true, state: terminal?.status ?? (pending !== null ? 'inflight' : observed ? 'running' : 'prepared'),
         ...progress };
@@ -150,6 +218,7 @@ export function createPlanJournal(options = {}) {
       const plan = frozenPlan(value), planId = canonicalPlanId(plan), queue = planQueue(plan);
       need(queue.length <= 101, 'PLAN_JOURNAL_LIMIT');
       roots(true);
+      if(plan.remainingOf)reserve(plan.remainingOf.planId,planId);
       const dir = path.join(root, planId);
       try { fs.mkdirSync(dir, { mode: 0o700 }); }
       catch (error) { if (error.code === 'EEXIST') throw Error('PLAN_JOURNAL_EXISTS_HOLD'); throw error; }
@@ -159,6 +228,7 @@ export function createPlanJournal(options = {}) {
       seen.add(planId);
       function guard() {
         need(!held, 'PLAN_JOURNAL_HELD'); sameAncestry(dir, pins);
+        checkClaim(plan,planId);
         const names = directoryNames(dir, files.size, 'PLAN_JOURNAL_CHANGED');
         need(JSON.stringify(names) === JSON.stringify([...files.keys()].sort()), 'PLAN_JOURNAL_CHANGED');
         for (const [name, stamp] of files) {
@@ -189,9 +259,16 @@ export function createPlanJournal(options = {}) {
         });
       }
       return Object.freeze({ planId,
-        intent(index, operation, args) {
+        verify() {
+          return safe(()=>{
+            try { guard(); }
+            catch(error) { held=true; throw error; }
+          });
+        },
+        intent(index, operation, args, reviewedCounts) {
           return safe(() => {
-            try { return append({ kind: 'intent', index, operation, args: JSON.parse(encoded(args)) }); }
+            try { return append({ kind: 'intent', index, operation, args: JSON.parse(encoded(args)),
+              ...(reviewedCounts===undefined?{}:{reviewedCounts:JSON.parse(encoded(reviewedCounts))}) }); }
             catch (error) { held = true; throw error; }
           });
         },
@@ -202,5 +279,5 @@ export function createPlanJournal(options = {}) {
       });
     });
   }
-  return Object.freeze({ begin, read });
+  return Object.freeze({ begin, read, remainingId });
 }

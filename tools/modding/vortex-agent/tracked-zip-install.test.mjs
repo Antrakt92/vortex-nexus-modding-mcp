@@ -9,6 +9,7 @@ import {storedRar5} from './stored-rar5-test-fixture.mjs';
 import {storedZip} from './stored-zip-test-fixture.mjs';
 import {createOperations} from './guard.cjs';
 import receipts from './receipts.cjs';
+import serialization from './serialization.cjs';
 import {preflightPlan,runPlan,inspectPlan} from './session.mjs';
 import {createPlanJournal} from './plan-journal.mjs';
 import {planQueue} from './plan-contract.mjs';
@@ -907,5 +908,51 @@ test('missing or unchanged terminal state is never a verified batch step, even a
     assert.equal(status.status,'partial');
     assert.equal(status.steps[1].state,'uncertain');
     assert.equal(f.dispatches,2);
+  }
+});
+
+test('a stopped tracked batch can review just its untouched last ZIP without changing the single install contract',windowsPlan,async t=>{
+  const f=batchFixture(t),plan=await f.proposal();
+  const controller=new AbortController();
+  const call=async(name,args)=>{
+    const value=await f.call(name,args);
+    if(name===plan.steps[0].operation)controller.abort();
+    return value;
+  };
+  const stop=await runPlan(plan,{...f,call,signal:controller.signal,apply:true});
+  assert.equal(stop.code,'PLAN_CANCELLED');
+  assert.equal(stop.completed.length,1);
+  const {requestId,operation,...pins}=f.sources[1];
+  const next=await f.ops.read_tracked_nexus_zip_plan({...f.context,...pins});
+  assert.equal(next.sourceSHA256,plan.steps[1].sourceSHA256);
+  assert.equal(next.archiveGenerationSHA256,plan.steps[1].archiveGenerationSHA256);
+  assert.equal(next.stateSHA256,stop.completed[0].stateSHA256);
+  const {reviewTrackedRemainder}=await import('./session.mjs');
+  const review=await reviewTrackedRemainder(stop.planId,f);
+  assert.equal(review.status,'review_required',JSON.stringify(review));
+  assert.deepEqual(review.plan.steps,[plan.steps[1]]);
+  assert.notEqual(planQueue(review.plan)[0].args.reviewSHA256,next.reviewSHA256);
+  assert.equal(f.dispatches,1);
+  assert.equal((await preflightPlan(review.plan,f)).status,'ready');
+  const done=await runPlan(review.plan,{...f,apply:true});
+  assert.equal(done.status,'completed',JSON.stringify(done));
+  assert.equal(done.planId,review.remainingPlanId);
+  assert.deepEqual(done.completed.map(x=>x.requestId),[requestId]);
+  assert.equal((await inspectPlan(done.planId,f)).status,'completed');
+  assert.equal((await inspectPlan(stop.planId,f)).status,'partial');
+  assert.equal((await reviewTrackedRemainder(stop.planId,f)).status,'blocked');
+  assert.equal(f.dispatches,2);
+});
+
+test('single tracked reviews preserve exact digests and refuse non-string pins before serialization',()=>{
+  const text='a'.repeat(64);
+  for (const {plan} of receipts.TRACKED_ARCHIVES) {
+    for(const key of ['reviewSHA256','sourceSHA256','stateSHA256','archiveGenerationSHA256']) {
+      assert.deepEqual(serialization.safe({[key]:text},null,plan),{[key]:text});
+      for (const bad of [false,null,0,[],[text],{unexpected:true},'invalid']) {
+        assert.throws(()=>serialization.safe({[key]:bad},null,plan),/OPERATIONAL_VALUE_NOT_CURATED/);
+      }
+      assert.throws(()=>serialization.safe({[key]:text},null,plan,['aaa']),/OPERATIONAL_SECRET_OVERLAP/);
+    }
   }
 });

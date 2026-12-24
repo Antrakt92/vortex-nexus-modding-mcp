@@ -402,7 +402,7 @@ function operational(kind, trail) {
   }
   if ((kind === 'read_tracked_nexus_zip_plan' || kind === 'read_tracked_nexus_rar5_plan') && trail.length === 1) {
     if (['modId','downloadId'].includes(trail[0])) return trail[0];
-    if (trail[0] === 'reviewSHA256') return 'sha256';
+    if (['reviewSHA256','sourceSHA256','archiveGenerationSHA256','stateSHA256'].includes(trail[0])) return 'sha256';
     if (['nexusModId','nexusFileId'].includes(trail[0])) return 'wizardPositive';
   }
   if (kind === 'read_tracked_nexus_install_readiness' && trail.length === 1) {
@@ -619,6 +619,8 @@ function safe(value, api, kind = 'display', additionalCredentials = []) {
     if(kind==='reconcile_operation'&&['attempt','completion','failure','interlock'].includes(trail[0])&&value?.[trail[0]]?.operation==='respond_native_dialog'){const record=value[trail[0]];policyKind=record.operationCompleted===false&&Object.hasOwn(record,'errorCode')&&!Object.hasOwn(record,'schema')?'native_dialog_failure':'respond_native_dialog';policyTrail=trail.slice(1);}
     const type = kind === 'read_inventory_page' && policyKind === 'list_downloads'
       && policyTrail.length === 2 && policyTrail[1] === 'state' ? 'inventoryState' : operational(policyKind, policyTrail);
+    if (type==='sha256' && TRACKED_ARCHIVES.some(route=>route.plan===kind))
+      insist(typeof item==='string','OPERATIONAL_VALUE_NOT_CURATED');
     if (['previousStateSHA256','stateSHA256','archiveGenerationSHA256'].includes(key) && (kind==='reconcile_operation' ? trail.length===2 && trail[0]==='completion' : trail.length===1)) {
       const operation=kind==='reconcile_operation' ? value.completion?.operation
         : ['receipt','operation_status'].includes(kind) ? value.operation : kind;

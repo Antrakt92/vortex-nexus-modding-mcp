@@ -204,10 +204,11 @@ node tools/modding/vortex-agent/bridge.mjs --call inspect_mod_plan '{"planId":"F
 ```
 
 Replace `FULL_PLAN_ID` with the 64-character lowercase SHA returned by offline
-validation or apply. The MCP tool accepts only `{ "planId": "..." }`; it has no
-apply, resume or lock-clearing option. It reads the frozen local journal and
-reconciles only its exact recorded intent IDs, at most four at a time. It does
-not read the collection or resubmit commands.
+validation or apply. With `{ "planId": "..." }` the client reads the frozen
+journal and checks the exact recorded intent IDs, up to four at a time.
+Inspecting a remaining-work plan also checks its earlier journals and receipts.
+A stop includes `journalStopCode` even when all individual operations have
+receipts. Inspect the reason and verify current state separately.
 
 Each planned step reports `adapter_completed`, `uncertain` or
 `intent_not_recorded`. The last state means the inspected journal contained no
@@ -234,6 +235,43 @@ means no journal was found in this configured location, not that another client
 or workspace performed no effects. Adapter receipts and unresolved-operation
 interlocks remain authoritative; never delete journals or change workspaces to
 get past a refusal. Plans created by older clients have no retroactive journal.
+
+### Review the untouched part of a stopped batch
+
+On the same client workspace, check `plan-status` first. For a stopped version
+2 batch with at least one confirmed installation and one untouched step, use
+one of these read-only commands.
+
+```powershell
+node tools/modding/vortex-agent/session.mjs plan-remaining FULL_PLAN_ID
+node tools/modding/vortex-agent/bridge.mjs --call inspect_mod_plan '{"planId":"FULL_PLAN_ID","reviewRemaining":true}'
+```
+
+1. Require `status: "review_required"`. Check `completedCount`, `remainingCount`
+   and every source in `plan.steps` against the original request. Extract only
+   the `plan` object. Keep `remainingOf`, the context and original request IDs intact.
+2. Validate it offline with `run_mod_plan` and match `remainingPlanId`. Call
+   `preflight_mod_plan`. A stale archive, changed generation, used request ID,
+   unresolved intent, changed profile or modified installed file stops recovery.
+   A single remaining archive requires an adapter that reports all three
+   [source and state pins](TRACKED-NEXUS-HELPER-REVIEW.md#install-several-new-tracked-downloads).
+3. After approval, pass the exact plan to `run_mod_plan` with `apply: true` once.
+   Installations stay disabled. Verify the complete set of owners and staged
+   bytes before a separate enable or deploy decision.
+
+For a single remaining archive the client saves the expected installed and
+archive-only document counts in its intent before dispatch. If the receipt
+disagrees, even a later status read reports `TRACKED_REMAINDER_COUNTS_CHANGED`
+and the step stays uncertain.
+
+The original journal stays stopped. The new plan has its own ID and a
+`remaining-PARENT_ID.json` reservation beside the journal directories. Preserve
+this file. A competing client or changed receipt cannot reserve another child.
+On `PLAN_JOURNAL_EXISTS_HOLD` inspect the previously reserved `remainingPlanId`.
+If that child was also stopped, request review against the child ID.
+A missing child journal after reservation, an unclosed journal or an intent
+without a verified completion requires investigation. Never clear a reservation
+or generate replacement IDs to continue.
 
 ## Download and activation phases
 

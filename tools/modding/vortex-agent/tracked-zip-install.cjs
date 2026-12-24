@@ -402,7 +402,7 @@ function sourceDigest(args,{original,modId,match,pkg,before},manifest,single=fal
     args.nexusModId,args.nexusFileId];
   const archive=[args.sha256,original.generationSHA256,original.filenameSHA256];
   const contents=[manifest,match,pkg.fileList,pkg.documents];
-  // Preserve the single-review digest and wire shape for older clients.
+  // Preserve the single-review digest and write arguments for older clients.
   // Only a batch review binds its source and its evolving state separately.
   return single
     ? hash(['tracked-nexus-'+original.format+'/1',...identities,...archive,before,...contents])
@@ -489,7 +489,11 @@ async function trackedInstall(api,args,context,signal,effect,beforeCompletion) {
       nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,archiveSha256Verified:true};
     if (!effect) {
       permit(false);
-      return {...summary,archiveFiles:pkg.archiveFiles,archiveCRCVerified:pkg.crcVerified,unclaimedAcrossGames:true,
+      // A one-item remainder must still match its original batch pins. The
+      // independent single-install digest stays unchanged for old callers.
+      return {...summary,sourceSHA256:sourceDigest(args,candidate,manifest),stateSHA256:before,
+        archiveGenerationSHA256:candidate.original.generationSHA256,
+        archiveFiles:pkg.archiveFiles,archiveCRCVerified:pkg.crcVerified,unclaimedAcrossGames:true,
         archiveOnlyDocuments:true,conflictsChecked:true,nativeEffects:false};
     }
     need(args.modId===modId && args.reviewSHA256===reviewSHA256,'REVIEW_CHANGED');

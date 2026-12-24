@@ -2,8 +2,8 @@ import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MAX_RESPONSE_BYTES, readStableInputFile, remote, clientRemote, cancellableRead, withTransportDeadline } from './bridge.mjs';
-import {CONTEXT_KEYS, ROOTS, validateContext, validatePlan, hasSwitchGuard, planQueue, resolvePlanItem} from './plan-contract.mjs';
-import {canonicalPlanId, createPlanJournal} from './plan-journal.mjs';
+import {CONTEXT_KEYS, ROOTS, validateContext, validatePlan, hasSwitchGuard, planQueue, resolvePlanItem, validReviewedCounts} from './plan-contract.mjs';
+import {canonicalPlanId, createPlanJournal, stoppedBatch, remainingPlan} from './plan-journal.mjs';
 import {switchPhase,switchPlan} from './owner-switch.cjs';
 import strictJSON from './strict-json.cjs';
 import downloadIdentity from './download-identity.cjs';
@@ -278,7 +278,7 @@ export function validateLocalInstallAcknowledgement(value, args) {
     && typeof args.archivePath === 'string' && args.archivePath.endsWith('.zip'), 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
   verifiedAcknowledgement(value, 'install_local_archive', args);
 }
-function verifiedReceipt(value, {operation,args,archiveGenerationSHA256}, acknowledgement, priorState) {
+function verifiedReceipt(value, {operation,args,archiveGenerationSHA256,reviewedCounts}, acknowledgement, priorState) {
   insist(object(value) && value.protocol === PROTOCOL && value.terminalOperationVerified === true
     && value.adapterTerminalReceiptObserved === true && value.incompleteCompletionObserved === false
     && Array.isArray(value.receiptIssues) && value.receiptIssues.length === 0 && value.failure === null && value.interlock === null
@@ -293,6 +293,8 @@ function verifiedReceipt(value, {operation,args,archiveGenerationSHA256}, acknow
     // acknowledgement and never appended its observation to the journal.
     insist(value.completion.archiveGenerationSHA256===archiveGenerationSHA256,
       'TRACKED_BATCH_RECEIPT_GENERATION_CHANGED');
+    if(reviewedCounts)insist(value.completion.payloadFilesVerified===reviewedCounts.payloadFilesVerified
+      && value.completion.documentFiles===reviewedCounts.documentFiles,'TRACKED_REMAINDER_COUNTS_CHANGED');
   }
   if (operation === 'install_local_archive') {
     insist(same(installAuthority(acknowledgement), installAuthority(value.completion)), 'ACK_RECEIPT_MISMATCH');
@@ -308,6 +310,7 @@ function receiptSummary(value, item) {
       // A failed or lost acknowledgement leaves only the durable receipt
       // available. Verify it against the attempted step, as plan status does.
       verifiedReceipt(value, item, value.completion, item.priorState);
+      if(item.predecessors)requireTrackedChain(value,item.predecessors);
       terminalOperationVerified = true;
     } catch (error) {
       const issue = errorCode(error);
@@ -320,6 +323,13 @@ function receiptSummary(value, item) {
 
 const digest=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 
+function requireTrackedChain({attempt,completion},previous) {
+  insist(!previous.some(entry=>entry.priorState===completion.stateSHA256),
+    'TRACKED_BATCH_RECEIPT_STATE_CHANGED');
+  const last=previous.at(-1);
+  if(last)insist(Date.parse(attempt.at)>=Date.parse(last.acknowledgement.at),'TRACKED_BATCH_RECEIPT_ORDER_CHANGED');
+}
+
 function requireTrackedObservation(value, latest) {
   const fact=value.trackedInstall, completion=value.completion;
   insist(fact?.installed===true && fact.disabled===true && fact.archiveVerified===true
@@ -329,16 +339,151 @@ function requireTrackedObservation(value, latest) {
     && (!latest || value.trackedStateMatchesCompletion===true),'TRACKED_BATCH_OBSERVATION_UNCERTAIN');
 }
 
-async function recheckTrackedStep({item,acknowledgement,priorState},read,latest) {
+async function recheckTrackedStep({item,acknowledgement,priorState,attempt},read,latest) {
   const fact=await read('reconcile_operation',{requestId:item.args.requestId});
   verifiedReceipt(fact,item,acknowledgement,priorState);
+  if (attempt) insist(same(fact.attempt,attempt) && same(fact.completion,acknowledgement),'TRACKED_REMAINDER_RECEIPT_CHANGED');
   requireTrackedObservation(fact,latest);
 }
 
-async function checkTrackedPlan(plan,read) {
-  const sources=plan.steps.map(({modId,sourceSHA256,archiveGenerationSHA256,...source})=>source);
-  const review=await read('read_tracked_nexus_batch_plan',{context:structuredClone(plan.context),sources});
-  insist(same(validatePlan(review),plan),'TRACKED_BATCH_PLAN_CHANGED');
+async function recheckOwners(tracked,read) {
+  for (const [index,entry] of tracked.entries())
+    await recheckTrackedStep(entry,read,index===tracked.length-1);
+}
+
+function checkSingleRemainder(fact,step,state) {
+  insist(digest(fact?.sourceSHA256) && digest(fact.archiveGenerationSHA256) && digest(fact.stateSHA256),
+    'TRACKED_REMAINDER_ADAPTER_UPDATE_REQUIRED');
+  insist(['modId','downloadId','nexusModId','nexusFileId','sourceSHA256','archiveGenerationSHA256']
+    .every(key=>fact[key]===step[key]) && fact.stateSHA256===state && digest(fact.reviewSHA256)
+    && fact.nativeEffects===false && fact.conflictsChecked===true && fact.unclaimedAcrossGames===true
+    && fact.archiveSha256Verified===true && fact.archiveCRCVerified===true && fact.archiveOnlyDocuments===true
+    && validReviewedCounts(step.operation,{payloadFilesVerified:fact.payloadFilesVerified,documentFiles:fact.documentFiles})
+    && fact.archiveFiles===fact.payloadFilesVerified+fact.documentFiles,
+    'TRACKED_BATCH_PLAN_CHANGED');
+}
+
+async function reviewSources({remainingOf,...expected},read) {
+  const context=structuredClone(expected.context);
+  const sources=expected.steps.map(({modId,sourceSHA256,archiveGenerationSHA256,...source})=>source);
+  if (remainingOf && sources.length===1) {
+    // Keep the 2–8 item batch API strict. The single archive read also
+    // provides the original v2 pins, independent of its own write digest.
+    const [{operation,requestId,...source}]=sources;
+    const route=receipts.TRACKED_ARCHIVES.find(row=>row.install===operation);
+    const fact=await read(route.plan,{...context,...source});
+    checkSingleRemainder(fact,expected.steps[0],expected.initialStateSHA256);
+    return {payloadFilesVerified:fact.payloadFilesVerified,documentFiles:fact.documentFiles};
+  }
+  const fresh=await read('read_tracked_nexus_batch_plan',{context,sources});
+  insist(same(validatePlan(fresh),expected),'TRACKED_BATCH_PLAN_CHANGED');
+}
+
+// At most seven predecessors. Every child must equal the original untouched
+// suffix, in order, and bind the actual intents and durable adapter receipts.
+async function trackedHistory(store,parentId,read,{historical=false}={}) {
+  const ancestors=new Map(), tracked=[];
+  for(let id=parentId; id; ) {
+    insist(ancestors.size<7 && !ancestors.has(id),'TRACKED_REMAINDER_HISTORY');
+    const record=structuredClone(synchronousJournal(store.read(id)));
+    ancestors.set(id,{record,queue:stoppedBatch(record,id)});
+    id=record.plan.remainingOf?.planId;
+  }
+  let plan;
+  for (const {record,queue} of [...ancestors.values()].reverse()) {
+    if (plan) insist(same(plan,record.plan),'TRACKED_REMAINDER_HISTORY');
+    let priorState=record.plan.initialStateSHA256;
+    const proofs=[];
+    for (const [index,queued] of queue.entries()) {
+      const item=resolvePlanItem(queued,priorState);
+      const fact=await read('reconcile_operation',{requestId:item.args.requestId});
+      verifiedReceipt(fact,item,fact?.completion,priorState);
+      const {attempt,completion}=structuredClone(fact);
+      const observed=record.events[index*2+1];
+      requireTrackedChain(fact,tracked);
+      insist(observed.kind!=='observed' || observed.stateSHA256===completion.stateSHA256,
+        'TRACKED_BATCH_RECEIPT_STATE_CHANGED');
+      if(!historical)requireTrackedObservation(fact,record.planId===parentId && index===queue.length-1);
+      proofs.push([attempt,completion]);
+      tracked.push({item,priorState,acknowledgement:completion,attempt});
+      priorState=completion.stateSHA256;
+    }
+    plan=remainingPlan(record,proofs);
+  }
+  function verifyRecovery() {
+    for(const [id,{record}] of ancestors)
+      insist(same(synchronousJournal(store.read(id)),record),'TRACKED_REMAINDER_HISTORY_CHANGED');
+  }
+  verifyRecovery();
+  return {plan,tracked,verifyRecovery};
+}
+
+function requireAvailable(store,plan,planId) {
+  insist(synchronousJournal(store.read(planId))===null,'PLAN_JOURNAL_EXISTS_HOLD');
+  if(plan.remainingOf)
+    insist(synchronousJournal(store.remainingId(plan.remainingOf.planId))===null,'PLAN_JOURNAL_EXISTS_HOLD');
+}
+
+async function checkTrackedPlan(plan,read,store,history) {
+  if(plan.remainingOf) {
+    history??=await trackedHistory(store,plan.remainingOf.planId,read);
+    insist(same(history.plan,plan),'TRACKED_REMAINDER_HISTORY');
+  }
+  const reviewedCounts=await reviewSources(plan,read);
+  history?.verifyRecovery();
+  return history && {...history,reviewedCounts};
+}
+
+async function checkUnused(queue,read) {
+  const results=await readPool(queue.map(({args})=>async()=>{
+    cleanUnusedReceipt(await read('reconcile_operation',{requestId:args.requestId}));
+  }),4,{stopOnError:true});
+  const index=results.findIndex(result=>result?.error);
+  if(index!==-1) {
+    const {operation,args:{requestId}}=queue[index];
+    return {code:results[index].error,operation,requestId};
+  }
+}
+
+// Checking a large archive can take long enough for another client to
+// use a later ID or for a previously installed tree to change.
+async function recheckRemainder(history,queue,read) {
+  const refusal=await checkUnused(queue,read);
+  if(refusal)return refusal;
+  await recheckOwners(history.tracked,read);
+  history.verifyRecovery();
+}
+
+export async function reviewTrackedRemainder(planId,{call=createToolCaller(),journal}={}) {
+  const base={...(digest(planId)?{planId}:{}),applied:false,nativeEffects:false,diskDeploymentVerified:false,
+    snapshotAtomic:false,retryAllowed:false,resumeSupported:false};
+  try {
+    insist(digest(planId),'INVALID_PLAN_ID');
+    const store=journal??createPlanJournal();
+    const existing=synchronousJournal(store.remainingId(planId));
+    if(existing!==null) {
+      insist(digest(existing),'PLAN_JOURNAL_CORRUPT');
+      return {...base,status:'blocked',code:'PLAN_JOURNAL_EXISTS_HOLD',remainingPlanId:existing,
+        instruction:'Inspect the previously reserved plan by remainingPlanId. Do not retry an uncertain operation.'};
+    }
+    const history=await trackedHistory(store,planId,call);
+    const {plan,tracked}=history;
+    base.remainingPlanId=canonicalPlanId(plan);
+    const checkAbsent=()=>requireAvailable(store,plan,base.remainingPlanId);
+    checkAbsent();
+    freshContext(await call('health',{}),plan.context);
+    const queue=planQueue(plan), refusal=await checkUnused(queue,call);
+    if(refusal)return {...base,status:'blocked',...refusal};
+    await checkTrackedPlan(plan,call,store,history);
+    freshContext(await call('health',{}),plan.context);
+    const late=await recheckRemainder(history,queue,call);
+    if(late)return {...base,status:'blocked',...late};
+    checkAbsent();
+    return {...base,status:'review_required',completedCount:tracked.length,remainingCount:plan.steps.length,plan,
+      instruction:'Review and preflight this separate disabled-install plan before explicit apply. Keep all original IDs. No activation or deployment.'};
+  } catch(error) {
+    return {...base,status:'blocked',code:errorCode(error)};
+  }
 }
 
 function requireLocalInstallReadiness(readiness) {
@@ -402,22 +547,18 @@ export async function preflightPlan(input, {call = createToolCaller(), journal} 
     diskDeploymentVerified: false, snapshotAtomic: false};
   try {
     const store = journal ?? createPlanJournal();
-    insist(synchronousJournal(store.read(planId)) === null, 'PLAN_JOURNAL_EXISTS_HOLD');
+    requireAvailable(store,plan,planId);
     freshContext(await call('health', {}), plan.context);
-    const results = await readPool(queue.map(({args}) => async () => {
-      cleanUnusedReceipt(await call('reconcile_operation', {requestId: args.requestId}));
-    }), 4, {stopOnError: true});
-    const failed = results.findIndex(result => result?.error);
-    if (failed !== -1) {
-      const {operation, args: {requestId}} = queue[failed];
-      return {...base, status: 'blocked', code: results[failed].error, operation, requestId};
-    }
+    const refusal=await checkUnused(queue,call);
+    if(refusal)return {...base,status:'blocked',...refusal};
     const localInstallChecked = queue.some(item => item.operation === 'install_local_archive');
     if (localInstallChecked) requireLocalInstallReadiness(await call('read_local_install_readiness', {}));
-    if (plan.version===2) await checkTrackedPlan(plan,call);
-    const review=plan.steps[0]?.switchGuard && await checkSwitchPlan(plan,call,store);
+    const review=plan.version===2 ? await checkTrackedPlan(plan,call,store)
+      : plan.steps[0]?.switchGuard && await checkSwitchPlan(plan,call,store);
     freshContext(await call('health', {}), plan.context);
-    insist(synchronousJournal(store.read(planId)) === null, 'PLAN_JOURNAL_EXISTS_HOLD');
+    const late=plan.remainingOf && await recheckRemainder(review,queue,call);
+    if(late)return {...base,status:'blocked',...late};
+    requireAvailable(store,plan,planId);
     review?.verifyRecovery?.();
     return {...base, status: 'ready', localInstallChecked,
       message: 'Preflight checks passed. Apply still checks its own guards and can refuse if state changes.'};
@@ -451,55 +592,74 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
     }).finally(() => signal.removeEventListener('abort', onAbort));
   }
   try {
-    execution = synchronousJournal((journal ?? createPlanJournal()).begin(plan));
-    insist(object(execution) && execution.planId === planId
-      && ['intent', 'observed', 'finish'].every(key => typeof execution[key] === 'function'), 'PLAN_JOURNAL_INVALID_WRITER');
-    // Check the entire queue before any effect: a used later ID must not cause a partial replay.
+    const store=journal??createPlanJournal();
+    function begin() {
+      execution=synchronousJournal(store.begin(plan));
+      insist(object(execution) && execution.planId===planId
+        && ['intent','observed','finish'].every(key=>typeof execution[key]==='function'),'PLAN_JOURNAL_INVALID_WRITER');
+    }
+    // A legacy adapter or missing predecessor must not consume the only
+    // child identity. begin() still claims it exclusively before intent.
+    if(plan.remainingOf) requireAvailable(store,plan,planId);
+    else begin();
     checkCancellation();
-    const preflight = await readPool(queue.map(item => async () => {
-      cleanUnusedReceipt(await readBeforeEffect('reconcile_operation', {requestId: item.args.requestId}));
-    }), 4, {stopOnError: true});
+    const refusal=await checkUnused(queue,readBeforeEffect);
     checkCancellation();
-    const failed = preflight.findIndex(result => result?.error);
-    if (failed !== -1) {
-      current = {...queue[failed], invoked: false};
-      throw Error(preflight[failed].error);
+    if(refusal) {
+      current={operation:refusal.operation,args:{requestId:refusal.requestId},invoked:false};
+      throw Error(refusal.code);
     }
     if (queue.some(item => item.operation === 'install_local_archive')) {
       checkCancellation();
       requireLocalInstallReadiness(await readBeforeEffect('read_local_install_readiness', {}));
       checkCancellation();
     }
-    if (plan.version===2) {
-      freshContext(await readBeforeEffect('health', {}),plan.context);
-      await checkTrackedPlan(plan,readBeforeEffect);
-    }
-    const tracked=[];
-    const review=plan.steps[0]?.switchGuard && await checkSwitchPlan(plan,readBeforeEffect,journal);
+    if (plan.version===2) freshContext(await readBeforeEffect('health', {}),plan.context);
+    const review=plan.version===2 ? await checkTrackedPlan(plan,readBeforeEffect,store)
+      : plan.steps[0]?.switchGuard && await checkSwitchPlan(plan,readBeforeEffect,store);
+    const tracked=review?.tracked??[];
+    const checkHistory=()=>{
+      review?.verifyRecovery?.();
+      if(execution?.verify)recorded(execution.verify());
+      if(execution && plan.remainingOf)
+        insist(synchronousJournal(store.remainingId(plan.remainingOf.planId))===planId,'PLAN_JOURNAL_CHANGED');
+    };
     let priorState=review?.stateSHA256 ?? plan.initialStateSHA256;
     for (const [index, queued] of queue.entries()) {
       checkCancellation();
       const item=resolvePlanItem(queued,priorState);
-      // Catch changes after the previous observation before issuing a new
-      // write. Revisit all owners together at the end, keeping work linear.
-      if(tracked.length)await recheckTrackedStep(tracked.at(-1),readBeforeEffect,true);
-      current = {...item, priorState, invoked: false};
-      cleanUnusedReceipt(await readBeforeEffect('reconcile_operation', {requestId: item.args.requestId}));
+      if(!plan.remainingOf && tracked.length)await recheckTrackedStep(tracked.at(-1),readBeforeEffect,true);
+      current = {...item, priorState, invoked: false,
+        ...(plan.version===2?{predecessors:tracked.slice(),reviewedCounts:review?.reviewedCounts}: {})};
+      if(!plan.remainingOf)cleanUnusedReceipt(await readBeforeEffect('reconcile_operation', {requestId: item.args.requestId}));
       checkCancellation();
       freshContext(await readBeforeEffect('health', {}), plan.context);
+      if(plan.remainingOf) {
+        const late=await recheckRemainder(review,queue.slice(index),readBeforeEffect);
+        if(late) {
+          current={operation:late.operation,args:{requestId:late.requestId},invoked:false};
+          throw Error(late.code);
+        }
+      }
       checkCancellation();
       // Persist uncertainty before sending. A failed durable write must never
       // become permission to dispatch without an inspectable original intent.
-      review?.verifyRecovery?.();
-      recorded(execution.intent(index, item.operation, item.args));
-      review?.verifyRecovery?.();
+      checkHistory();
+      if (!execution) {
+        begin();
+        checkHistory();
+        checkCancellation();
+      }
+      recorded(current.reviewedCounts ? execution.intent(index,item.operation,item.args,current.reviewedCounts)
+        : execution.intent(index,item.operation,item.args));
+      checkHistory();
       checkCancellation();
       current.invoked = true;
       const acknowledgement = await call(item.operation, item.args, canSend => {
         // The default transport may still have been acquiring a credential
         // after intent. A local refusal here precedes the HTTP request.
         current.invoked=false;
-        review?.verifyRecovery?.();
+        checkHistory();
         checkCancellation();
         current.invoked=canSend;
       });
@@ -507,10 +667,12 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
       // An in-flight mutation is not abandoned on cancellation: establish its
       // exact receipt first, then stop before invoking any later step.
       const reconciled=await call('reconcile_operation', {requestId: item.args.requestId});
-      verifiedReceipt(reconciled, item, acknowledgement, priorState);
+      verifiedReceipt(reconciled, current, acknowledgement, priorState);
       if (plan.version===2) {
+        requireTrackedChain(reconciled,tracked);
         requireTrackedObservation(reconciled,true);
-        tracked.push({item,acknowledgement,priorState});
+        const {attempt,completion}=structuredClone(reconciled);
+        tracked.push({item,acknowledgement:completion,attempt,priorState});
         priorState=reconciled.completion.stateSHA256;
       }
       if(item.args.switchGuard) {
@@ -532,14 +694,13 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
     if (tracked.length) {
       // The final receipt describes the whole protected state. Earlier
       // receipts must still match their own exact owners and payloads.
-      for (const [index,entry] of tracked.entries())
-        await recheckTrackedStep(entry,readBeforeEffect,index===tracked.length-1);
+      await recheckOwners(tracked,readBeforeEffect);
       freshContext(await readBeforeEffect('health', {}),plan.context);
       checkCancellation();
     }
     // A confirmed effect must remain recorded even if the original
     // recovery evidence was lost while the adapter settled.
-    review?.verifyRecovery?.();
+    checkHistory();
     recorded(execution.finish('completed'));
     return {status: 'completed', planId, completed, diskDeploymentVerified: false,
       verificationRequired: 'Independently verify archive CRC, preserved state, deployment manifest, owners, hashes and hardlinks. Installation receipts describe their guarded installation only; they do not prove current disk deployment, safe migration or gameplay acceptance.'};
@@ -575,6 +736,8 @@ export async function inspectPlan(planId, {call = createToolCaller(), journal} =
     const plan = validatePlan(stored.plan, {historical: true});
     insist(canonicalPlanId(plan) === planId, 'PLAN_JOURNAL_ID_MISMATCH');
     const queue = planQueue(plan, {historical: true}), intents = stored.events.filter(event => event.kind === 'intent');
+    const history=plan.remainingOf && await trackedHistory(store,plan.remainingOf.planId,call,{historical:true});
+    if (history) insist(same(history.plan,plan),'TRACKED_REMAINDER_HISTORY');
     const initial=plan.steps[0];
     const recovery=initial?.enabled && initial.switchGuard ? stoppedSwitch(store,plan) : undefined;
     const observedStates=new Map(stored.events.filter(event=>event.kind==='observed')
@@ -590,13 +753,25 @@ export async function inspectPlan(planId, {call = createToolCaller(), journal} =
       // Status is deliberately conservative about a current global interlock.
       // It never relaxes the execution gate or infers current flags from history.
       insist(!object(value?.interlock), 'CURRENT_INTERLOCK_OBSERVED');
-      verifiedReceipt(value, item, value.completion, prior);
+      verifiedReceipt(value,{...item,reviewedCounts:event.reviewedCounts},value.completion,prior);
       if(item.args.switchGuard && observedStates.has(event.index))
         insist(observedStates.get(event.index)===value.completion.stateSHA256,'OWNER_SWITCH_CHAIN_CHANGED');
       if(plan.version===2 && observedStates.has(event.index))
         insist(observedStates.get(event.index)===value.completion.stateSHA256,'TRACKED_BATCH_RECEIPT_STATE_CHANGED');
-      return {adapterReceiptVerified: true};
+      return plan.version===2 ? {prior,attempt:value.attempt,completion:value.completion} : {adapterReceiptVerified: true};
     }), 4);
+    if(plan.version===2) {
+      // Parallel reads finish out of order. Judge their state and time
+      // transitions in the original journal order, never in arrival order.
+      const previous=history?.tracked??[];
+      for(const row of reads) {
+        if(row.error)continue;
+        try {
+          requireTrackedChain(row.value,previous);
+          previous.push({priorState:row.value.prior,acknowledgement:row.value.completion});
+        } catch(error) {row.error=errorCode(error);}
+      }
+    }
     const byIndex = new Map(intents.map((event, n) => [event.index, reads[n]]));
     const steps = queue.map((item, index) => {
       const observed = byIndex.get(index);
@@ -608,9 +783,11 @@ export async function inspectPlan(planId, {call = createToolCaller(), journal} =
     try {
       const after = synchronousJournal(store.read(planId));
       insist(after !== null && same(after.plan, stored.plan), 'PLAN_JOURNAL_CHANGED');
+      history?.verifyRecovery();
       journalAdvanced = !same(after.events, stored.events) || (!!recovery && !same(recovery,stoppedSwitch(store,plan)));
     } catch (error) {journalIssue = errorCode(error);}
     return {...base, journalObserved: true, journalState: stored.state,
+      ...(stored.terminal?.status==='stopped'?{journalStopCode:stored.terminal.code}:{}),
       journalAdvanced, ...(journalIssue ? {journalIssue} : {}),
       status: !journalAdvanced && !journalIssue && steps.every(step => step.state === 'adapter_completed') ? 'completed' : 'partial',
       steps, instruction: 'Historical exact receipts only. An intent without verified completion remains uncertain. Do not resubmit this plan, clear locks or generate replacement request IDs. Independently verify current state and disk deployment.'};
@@ -658,11 +835,21 @@ export async function main(argv = process.argv.slice(2), {call, read = readPlan,
       } else result = await runPlan(plan, {apply: applying, call: toolCall,
         read: controller && makeRead ? makeRead(controller.signal) : undefined, journal, signal: controller?.signal});
     }
+    else if (argv.length===2 && argv[0]==='plan-remaining') {
+      if (call) result=await reviewTrackedRemainder(argv[1],{call,journal});
+      else {
+        const reply=await clientRemote('tools/call',{name:'inspect_mod_plan',
+          arguments:{planId:argv[1],reviewRemaining:true}},transport,{journal});
+        insist(object(reply.structuredContent),'INVALID_TOOL_RESPONSE');
+        result=reply.structuredContent;
+      }
+    }
     else if (argv.length === 2 && argv[0] === 'plan-status') result = await inspectPlan(argv[1], {call: toolCall, journal});
     else throw new Error('USAGE_INSPECT_OR_PLAN_FILE_OPTIONAL_APPLY');
   } catch (error) { result = {status: 'stopped', code: errorCode(error), diskDeploymentVerified: false}; }
   finally { if (controller) interrupts.off('SIGINT', onInterrupt); }
   output(result);
+  if (argv[0]==='plan-remaining') return result.status==='review_required' ? 0 : 1;
   return ['ok', 'validated', 'completed'].includes(result.status) ? 0 : 1;
 }
 

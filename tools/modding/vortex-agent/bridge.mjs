@@ -16,7 +16,7 @@ import strictJSON from './strict-json.cjs';
 import receipts from './receipts.cjs';
 // A connected stdio client may outlive its release tree. Bind all local tools
 // before initialization. Session and bridge use each other's bindings only at call time.
-import {validateLocalInstallAcknowledgement, inspectSession, createToolCaller, validatePlan, runPlan, preflightPlan, inspectPlan} from './session.mjs';
+import {validateLocalInstallAcknowledgement, inspectSession, createToolCaller, validatePlan, runPlan, preflightPlan, inspectPlan, reviewTrackedRemainder} from './session.mjs';
 import {findCollectionDownloads} from './collection-downloads.mjs';
 import {runCollectionWizard} from './collection-wizard-runner.mjs';
 export const ENDPOINT = 'http://127.0.0.1:3701/mcp';
@@ -705,9 +705,16 @@ async function callClientTool(method, params, transport, signal, readSignal, jou
   }
   if (method === 'tools/call' && params.name === 'inspect_mod_plan') {
     const args = params.arguments;
-    if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length !== 1
+    if (!args || typeof args !== 'object' || Array.isArray(args)
+      || Object.keys(args).some(key=>key!=='planId' && (key!=='reviewRemaining' || args[key]!==true))
       || !Object.hasOwn(args, 'planId') || typeof args.planId !== 'string' || !/^[a-f0-9]{64}$/.test(args.planId))
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_ID', diskDeploymentVerified: false});
+    if (Object.hasOwn(args,'reviewRemaining')) {
+      const inventory=await read('tools/list',{});
+      if(!supportsTrackedBatch(inventory,true))return localToolResult({status:'blocked',
+        code:'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED',applied:false,nativeEffects:false,diskDeploymentVerified:false});
+      return localToolResult(await reviewTrackedRemainder(args.planId,{call:createToolCaller(read),journal}));
+    }
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
   }
   const tracked=method==='tools/call' && TRACKED_ARCHIVES.find(route=>route.plan===params.name || route.install===params.name);

@@ -227,7 +227,9 @@ conflict. Verify installation before preparing activation and deployment.
 An interrupted batch with completed A, uncertain B and unscheduled C stops at B.
 Inspect original receipts and current state. Do not replay A/B, deploy a partial
 batch or use fresh IDs to evade uncertainty. A later remaining-work plan needs
-resolved original attempts and fresh assessment; historical journals do not resume.
+resolved original attempts and fresh assessment. For tracked version 2 batches
+use the [remaining work review](NO-RESTART-WORKFLOW.md#review-the-untouched-part-of-a-stopped-batch).
+Historical journals stay closed.
 
 On 2026-11-03 the actual client executor passed an isolated official Vortex 2.9.1
 run: two new own ZIPs installed disabled, explicit batched enablement and one final

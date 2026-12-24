@@ -1,8 +1,9 @@
 import path from 'node:path';
+import { TRACKED_ARCHIVES } from './receipts.cjs';
 import {validSwitchPlan} from './owner-switch.cjs';
 import serialization from './serialization.cjs';
 import localArchivePolicy from './local-archive-policy.cjs';
-import { trackedReview, validateBatchSteps } from './tracked-batch.cjs';
+import { trackedReview, validateBatchSteps, validateRemainderSteps } from './tracked-batch.cjs';
 
 export const CONTEXT_KEYS = ['gameId', 'profileId', 'gamePath', 'stagingPath', 'downloadPath', 'filesystemIds'];
 export const ROOTS = ['gamePath', 'stagingPath', 'downloadPath'];
@@ -37,11 +38,17 @@ export function hasSwitchGuard(plan) {
 export function validatePlan(input, {historical = false} = {}) {
   if (input?.version === 2) {
     const plan = structuredClone(input);
-    insist(keys(plan, ['version', 'context', 'initialStateSHA256', 'steps', 'deploy'])
+    const remainder = Object.hasOwn(plan, 'remainingOf');
+    insist(keys(plan, ['version', 'context', 'initialStateSHA256', 'steps', 'deploy', ...(remainder ? ['remainingOf'] : [])])
       && plan.version === 2 && plan.deploy === null && typeof plan.initialStateSHA256 === 'string'
       && /^[a-f0-9]{64}$/.test(plan.initialStateSHA256), 'INVALID_PLAN');
     insist(validateContext(plan.context).gameId === 'cyberpunk2077', 'INVALID_PLAN_CONTEXT');
-    validateBatchSteps(plan.steps);
+    if (remainder) {
+      insist(keys(plan.remainingOf, ['planId', 'evidenceSHA256'])
+        && [plan.remainingOf.planId, plan.remainingOf.evidenceSHA256]
+          .every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)), 'INVALID_TRACKED_BATCH');
+      validateRemainderSteps(plan.steps);
+    } else validateBatchSteps(plan.steps);
     for (const {requestId, downloadId, modId} of plan.steps)
       curated({requestId, downloadId, modId}, 'INVALID_PLAN_STEP');
     return plan;
@@ -95,6 +102,14 @@ export function validatePlan(input, {historical = false} = {}) {
   insist(input.steps.length > 0 || input.deploy !== null, 'EMPTY_PLAN');
   // Detach the queue from caller changes while asynchronous checks are pending.
   return JSON.parse(JSON.stringify(input));
+}
+
+export function validReviewedCounts(operation, counts) {
+  const route=TRACKED_ARCHIVES.find(row=>row.install===operation);
+  return !!route && keys(counts,['payloadFilesVerified','documentFiles'])
+    && Number.isSafeInteger(counts.payloadFilesVerified) && counts.payloadFilesVerified>0
+    && Number.isSafeInteger(counts.documentFiles) && counts.documentFiles>=0 && counts.documentFiles<=8
+    && counts.payloadFilesVerified+counts.documentFiles<=route.maxEntries;
 }
 
 export function planQueue(input, options) {

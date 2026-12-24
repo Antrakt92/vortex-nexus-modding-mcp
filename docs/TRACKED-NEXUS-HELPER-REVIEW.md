@@ -366,8 +366,10 @@ the precise state established by the previous confirmation. The client
 rechecks the preceding owner before advancing and all owners before finishing.
 Each step's completion receipt includes the original file generation and the
 new state digest. The journal binds the generation to the original plan,
-even if the caller loses the response. Single installs retain their earlier
-response shape.
+even if the caller loses the response. Single-install writes retain their
+existing digest and arguments. Single ZIP and RAR5 plan reads additionally
+return `sourceSHA256`, `archiveGenerationSHA256` and `stateSHA256`. These pins
+allow a final single item to be verified against its original batch review.
 
 A stopped plan can leave mods installed. Use [plan status](NO-RESTART-WORKFLOW.md#inspect-a-plan-after-a-disconnect)
 and `reconcile_operation` for each original request. Keep the journal and
@@ -378,6 +380,16 @@ files. `trackedStateMatchesCompletion` compares the current protected state
 with **that step** and normally becomes false on earlier steps as the batch
 advances. Never replay a batch, issue replacement IDs for an uncertain step,
 activate a partial result or infer a rollback.
+
+For a stopped version 2 batch, [review remaining work](NO-RESTART-WORKFLOW.md#review-the-untouched-part-of-a-stopped-batch)
+to obtain a separate plan for the exact final 1–7 untouched steps. The
+`remainingOf` field binds the parent plan ID, events and exact attempted
+operations with their terminal receipts. A lost reply can qualify only with
+a verified original completion. Every earlier owner must still be disabled
+and match its archive, generation and staged bytes. The last confirmed state
+must match the current state. The client checks the remaining request IDs
+and earlier owners again before each write. Changes during observation can
+still cause a hold. Installation and deployment remain separate.
 
 ## Install a new tracked RAR5
 
@@ -539,6 +551,12 @@ After the separate fixture setup, the batch checks for two disabled installs,
 68 staged files, two documents retained in the archives, zero reimports and
 zero deployments. A second apply attempt must stop before any RPC. Verify
 the resulting directory with `native-fixture-verify.mjs` after process exit.
+
+Use `--tracked-remainder-probe` separately to interrupt that mixed batch after
+the ZIP confirmation. The verifier checks the original stopped journal, the
+separate RAR5 plan, both original receipts, the exclusive parent reservation
+and both replay refusals after exit. The stock 2.12.0 run uses synthetic
+archives and a separate fixture profile.
 
 ### Measure the joint review
 

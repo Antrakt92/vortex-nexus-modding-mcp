@@ -41,21 +41,25 @@ const operationsOf = steps => ({items: {properties: {operation: {enum: steps.map
 
 export const RUN_PLAN_TOOL = {
   name: 'run_mod_plan',
-  description: 'Validate offline (default) or apply an authorized plan. Version 1 supports pinned Nexus downloads, new own-local Cyberpunk ZIP installs (disabled before explicit flag changes) and one optional final deploy. For installed Cyberpunk version switches supply the exact version 1 plan from read_installed_switch_plan, with no deploy. For version 2 supply the exact read_tracked_nexus_batch_plan result. It installs 2–8 new tracked Cyberpunk ZIP or RAR5 downloads disabled on stock 2.12.0, up to 64 MiB each and 256 MiB total. It preserves download IDs and excludes activation and deployment. No replacement, FOMOD or automatic migration. Apply records intent before each write. Reconcile original request IDs after interruption. Journals cannot be replayed or resumed. Cancellation stops later steps after reconciliation. Verify disk deployment separately.',
+  description: 'Validate offline (default) or apply an authorized plan. Version 1 supports pinned Nexus downloads, new own-local Cyberpunk ZIP installs (disabled before explicit flag changes) and one optional final deploy. For installed Cyberpunk version switches supply the exact version 1 plan from read_installed_switch_plan, with no deploy. For version 2 supply the exact read_tracked_nexus_batch_plan result. After a stopped batch, inspect_mod_plan with reviewRemaining=true can propose its untouched suffix with the original IDs. A full batch installs 2–8 new tracked Cyberpunk ZIP or RAR5 downloads disabled on stock 2.12.0, up to 64 MiB each and 256 MiB total. It preserves download IDs and excludes activation and deployment. No replacement, FOMOD or automatic migration. Apply records intent before each write. Reconcile original request IDs after interruption. Journals cannot be replayed or resumed. Cancellation stops later steps after reconciliation. Verify disk deployment separately.',
   inputSchema: {type: 'object', required: ['plan'], additionalProperties: false, properties: {
     apply: {type: 'boolean', default: false},
     plan: {type: 'object', additionalProperties: false, required: ['version', 'context', 'steps', 'deploy'],
       properties: {version: {enum: [1, 2]}, context, initialStateSHA256: digest,
+        remainingOf: strict({planId: digest, evidenceSHA256: digest}),
         steps: {type: 'array', maxItems: 100, items: {oneOf: [...legacySteps, switchStep, ...trackedSteps]}},
         deploy: {oneOf: [{type: 'null'}, strict({requestId})]}},
       oneOf: [
         {properties: {version: {const: 1}, steps: {items: {...operationsOf(legacySteps).items, not:{required:['switchGuard']}}}},
-          not: {required: ['initialStateSHA256']}},
+          not: {anyOf: [{required: ['initialStateSHA256']}, {required: ['remainingOf']}]}},
         {properties: {version: {const: 2}, context: {properties: {gameId: {const: 'cyberpunk2077'}}},
           steps: {...operationsOf(trackedSteps), minItems: 2, maxItems: 8}, deploy: {type: 'null'}},
-          required: ['initialStateSHA256']},
+          required: ['initialStateSHA256'], not: {required: ['remainingOf']}},
+        {properties: {version: {const: 2}, context: {properties: {gameId: {const: 'cyberpunk2077'}}},
+          steps: {...operationsOf(trackedSteps), minItems: 1, maxItems: 7}, deploy: {type: 'null'}},
+          required: ['initialStateSHA256','remainingOf']},
         {properties:{version:{const:1},context:{properties:{gameId:{const:'cyberpunk2077'}}},
-          steps:{minItems:1,maxItems:2,items:{required:['switchGuard']}},deploy:{type:'null'}},not:{required:['initialStateSHA256']}},
+          steps:{minItems:1,maxItems:2,items:{required:['switchGuard']}},deploy:{type:'null'}},not:{anyOf:[{required:['initialStateSHA256']},{required:['remainingOf']}]}},
       ],
       anyOf: [{properties: {steps: {minItems: 1}}}, {properties: {deploy: {type: 'object'}}}],
     },
@@ -72,8 +76,8 @@ export const PREFLIGHT_PLAN_TOOL = {
 
 export const INSPECT_PLAN_TOOL = {
   name: 'inspect_mod_plan',
-  description: 'Read a durable local plan journal by its full planId and reconcile only its exact recorded intent request IDs, with at most four reads in flight. Reports historical adapter receipts and uncertainty; never resumes, retries or clears a lock. Missing local history does not prove no effects in another workspace. Not current-state or disk deployment proof.',
+  description: 'Read the local journal by full planId and check historical receipts. For a stopped version 2 tracked batch only, set reviewRemaining=true to verify previous owners, sources, current state and unused IDs. Returns a separate plan for untouched steps requiring explicit review, preflight and apply. Never resumes, retries or clears locks. Missing local history cannot exclude effects in other workspaces. Verify deployment separately.',
   inputSchema: {type: 'object', required: ['planId'], additionalProperties: false,
-    properties: {planId: {type: 'string', pattern: '^[a-f0-9]{64}$'}}},
+    properties: {planId: digest, reviewRemaining: {type: 'boolean', const: true}}},
   annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false},
 };
