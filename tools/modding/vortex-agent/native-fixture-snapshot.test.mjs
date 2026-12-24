@@ -8,11 +8,11 @@ import vm from 'node:vm';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { crc32, deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 import { storedZip } from './stored-zip-test-fixture.mjs';
 import receipts from './receipts.cjs';
 import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeFixtureTerminal,
-  assertIsolatedSupportCopy, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot, verifyTrackedBatch, verifyTrackedFixtureDisk,
+  assertIsolatedSupportCopy, residentFixtureSource, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot, verifyOwnerSwitch, verifyTrackedBatch, verifyTrackedFixtureDisk,
   observeOrdinaryHold, ordinaryProcessesPreserved, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
 
 const isolatedSupport = 'F:/test/local-state/vortex-agent-native-fixture/native_20261201072130156/userdata/plugins/Cyberpunk 2077 Support for Vortex copy';
@@ -20,6 +20,16 @@ const isolatedArgs = ['--run', '--isolated-only', '--tracked-zip-probe', '--mcp-
   '--vortex-exe-sha256', 'a'.repeat(64), '--support-extension', isolatedSupport, '--support-index-sha256', 'b'.repeat(64)];
 const rarArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--tracked-rar5-probe' : item);
 const batchArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--tracked-batch-probe' : item);
+const switchArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--owner-switch-probe' : item);
+
+test('switch fixture requires its own isolated 2.12 host, archived inputs and private journal', () => {
+  assert.equal(isolatedFixtureMode(switchArgs), true);
+  for (const arg of ['--isolated-only','--mcp-local-archive','--support-index-sha256','--vortex-exe-sha256'])
+    assert.throws(() => isolatedFixtureMode(switchArgs.filter(key => key !== arg)), /ISOLATED_FIXTURE_OPTIONS/);
+  for (const arg of ['--owner-switch-probe','--tracked-batch-probe','--tracked-zip-probe','--tracked-rar5-probe',
+    '--journal','--plan-client-root','--ordinary-workspace','--stopped-ordinary','--wizard-runner'])
+    assert.throws(() => isolatedFixtureMode([...switchArgs,arg]), /ISOLATED_FIXTURE_OPTIONS/);
+});
 
 test('mixed batch requires a fresh isolated fixture and excludes every other probe and path override', () => {
   assert.equal(isolatedFixtureMode(batchArgs), true);
@@ -81,7 +91,7 @@ test('isolated launcher preflight uses only the test support copy, official bina
   assert.deepEqual(first.processes, [{pid:1}, {pid:3}]);
   assert.equal(first.mode, 'isolated-only');
   inventory.length = 0;
-  for (const args of [rarArgs, batchArgs]) {
+  for (const args of [rarArgs, batchArgs, switchArgs]) {
     scope.process.argv = ['node', 'runner', ...args];
     calls.length = 0;
     assert.deepEqual((await run()).processes, []);
@@ -131,9 +141,9 @@ function trackedWorker(bindings = {}) {
     Buffer, require: name => { assert.equal(name, 'node:zlib'); return { crc32, deflateRawSync }; },
     must: (ok, code) => { if (!ok) throw Error(code); }, ...bindings,
   };
-  const helpers=bindings.input?.trackedBatchProbe
+  const helpers=bindings.input?.trackedBatchProbe || bindings.input?.ownerSwitchProbe
     ? source.slice(source.indexOf('const norm = p =>'),source.indexOf('const wait = async')) : '';
-  return vm.compileFunction(helpers+body+'\nreturn {scriptsRar5,trackedArchiveProbe,trackedBatchProbe};',
+  return vm.compileFunction(helpers+body+'\nreturn {scriptsRar5,trackedArchiveProbe,trackedBatchProbe,ownerSwitchProbe};',
     Object.keys(scope))(...Object.values(scope));
 }
 
@@ -270,6 +280,151 @@ test('real session and journal chain two modeled archives, refuse replay and exp
   });
 for(const drift of ['client','setup','profile','deploy','receipt'])
   test('isolated batch stops before step two on '+drift+' drift',{skip:process.platform!=='win32'},t=>batchScenario(t,drift));
+
+// The worker and copied client are real. Only synthetic temporary folders,
+// transport and archive events model the host. No MCP connection is created.
+async function switchScenario(t,drift) {
+  const {root,parent}=holdFixture(t),G='cyberpunk2077',P='native-agent-fixture',protocol='vortex-agent/1';
+  const {planClient,planJournalClient,...pins}=await batchClient(root);
+  const worker=fileURLToPath(new URL('./native-fixture-worker.cjs',import.meta.url));
+  const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+  const input={...pins,root,runId:'native_20261201072130156',ownerSwitchProbe:true,fixtureWorkerSha256:sha(fs.readFileSync(worker)),
+    adapterReceipts:parent,downloads:path.join(root,'sources'),game:path.join(root,'links'),stage:path.join(root,'owners')};
+  for(const dir of [input.downloads,input.game,input.stage,path.join(root,'inbox')])fs.mkdirSync(dir);
+  const context={gameId:G,profileId:P,gamePath:input.game,stagingPath:input.stage,downloadPath:input.downloads,
+    filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'1:4'}};
+  const health={...context,protocol},profiles={[P]:{modState:{}}}, owners={}, files={}, events={},observations={},writes=[];
+  const state={persistent:{profiles,mods:{[G]:owners},downloads:{files}},settings:{automation:{deploy:false},gameMode:{discovered:{}}}};
+  const api={events:new EventEmitter(),getState:()=>state,store:{dispatch:run=>run()}};
+  const actions={setModAttribute:(_,id,key,value)=>()=>{owners[id].attributes[key]=value;},
+    setDownloadModInfo:(id,key,value)=>()=>{files[id][key]=value;},setProfile:row=>()=>{profiles[row.id]=row;}};
+  const native=async(_,name,args)=>{
+    const [arg,options]=args(()=>{});
+    if(name==='import-downloads') {
+      const file=arg[0],localPath=path.basename(file),id='synthetic'+Object.keys(files).length;
+      const bytes=fs.readFileSync(file);
+      fs.copyFileSync(file,path.join(input.downloads,localPath));
+      files[id]={localPath,size:bytes.length,state:'finished',fileMD5:crypto.createHash('md5').update(bytes).digest('hex')};
+      return [id];
+    }
+    assert.equal(name,'start-install-download');
+    assert.deepEqual(options,{allowAutoEnable:false,profileId:P});
+    const modId=files[arg].localPath.slice(0,-4), zip=fs.readFileSync(path.join(input.downloads,files[arg].localPath));
+    const offset=30+zip.readUInt16LE(26), relative=zip.subarray(30,offset).toString();
+    const data=inflateRawSync(zip.subarray(offset,offset+zip.readUInt32LE(18)));
+    const mock=path.join(input.stage,modId,relative);
+    fs.mkdirSync(path.dirname(mock),{recursive:true});fs.writeFileSync(mock,data,{flag:'wx'});
+    owners[modId]={state:'installed',archiveId:arg,installationPath:modId,relative,attributes:{modSize:data.length}};
+    profiles[P].modState[modId]={enabled:false};
+    return modId;
+  };
+  const manifest=path.join(input.game,'vortex.deployment.json');
+  const current=()=>sha(JSON.stringify(state)), deployed=new Map();
+  function deploy() {
+    api.events.emit('deploy-mods');
+    const rows=[];
+    for(const [id,owner] of Object.entries(owners)) if(profiles[P].modState[id]?.enabled) {
+      rows.push({source:id,relPath:owner.relative});
+      if(deployed.get(owner.relative)===id)continue;
+      const link=path.join(input.game,owner.relative);
+      fs.mkdirSync(path.dirname(link),{recursive:true});
+      if(deployed.has(owner.relative))fs.unlinkSync(link);
+      fs.linkSync(path.join(input.stage,id,owner.relative),link);
+      deployed.set(owner.relative,id);
+    }
+    fs.writeFileSync(manifest,JSON.stringify({gameId:G,deploymentMethod:'hardlink_activator',
+      targetPath:input.game,stagingPath:input.stage,files:rows}));
+  }
+  const rpc=async(token,tool,args,_errors,structured)=>{
+    assert.equal(token,'synthetic');
+    if(tool==='health')return health;
+    if(tool==='read_deployment_automation')return {enabled:false,idle:true,pendingDeployment:false};
+    if(tool==='reconcile_operation')return {protocol,receiptIssues:[],incompleteCompletionObserved:false,
+      adapterTerminalReceiptObserved:false,terminalOperationVerified:false,attempt:null,completion:null,
+      failure:null,interlock:null,...observations[args.requestId]};
+    if(tool==='read_installed_switch_plan') {
+      const {pairs,requestPrefix}=args;
+      const switchGuard={pairs,requestPrefix,stateSHA256:current(),lifecycleSHA256:sha('fixture life'),
+        manifestSHA256:sha(fs.readFileSync(manifest)),filesSHA256:sha('fixture files')};
+      const steps=[false,true].map(enabled=>({operation:'set_mods_enabled',enabled,switchGuard,
+        requestId:requestPrefix+(enabled?'-enable':'-disable'),modIds:[enabled?pairs[0].nextId:pairs[0].priorId]}));
+      const plan={version:1,context:args.context,steps,deploy:drift==='plan'?{requestId:'unexpected-deploy'}:null};
+      return {plan,nativeEffects:false,status:'review_required',stateSHA256:switchGuard.stateSHA256,
+        lifecycleSHA256:switchGuard.lifecycleSHA256,deploymentManifestSHA256:switchGuard.manifestSHA256,
+        switchFilesSHA256:switchGuard.filesSHA256};
+    }
+    assert.equal(structured,true);
+    const {requestId,modIds,enabled,switchGuard}=args,previousStateSHA256=current();
+    writes.push(requestId);
+    if(tool==='deploy_mods')deploy();
+    else {
+      assert.equal(tool,'set_mods_enabled');
+      for(const id of modIds)profiles[P].modState[id]={enabled};
+    }
+    if(switchGuard && drift==='profile')profiles['fixture-switch-inactive'].modState[modIds[0]].enabled=true;
+    if(switchGuard && drift==='deploy')api.events.emit('deploy-mods');
+    const ack={protocol,operation:tool,requestId,verificationRequired:receipts.VERIFICATION,
+      operationCompleted:true,diskDeploymentVerified:false,...(tool==='deploy_mods'?{deploymentPromiseResolved:true}
+        :{enabledFlagsVerified:true,modIds,enabled,...(switchGuard?{previousStateSHA256,stateSHA256:current()}:{})})};
+    const internal={gameId:G,profileId:P,at:new Date().toISOString(),receiptVersion:receipts.VERSION};
+    const attempt={protocol,operation:tool,requestId,parameters:args,...internal},completion={...ack,...internal};
+    for(const [suffix,record] of Object.entries({attempt,completion}))
+      fs.writeFileSync(path.join(parent,requestId+'.'+suffix+'.json'),JSON.stringify(record),{flag:'wx'});
+    observations[requestId]={attempt,completion,adapterTerminalReceiptObserved:true,terminalOperationVerified:true,
+      enabledFlags:(modIds??[]).map(modId=>({modId,enabled,installed:true,requested:enabled,requestedFlagObserved:true}))};
+    if(switchGuard && drift==='receipt')completion.stateSHA256='0'.repeat(64);
+    return ack;
+  };
+  const {ownerSwitchProbe}=trackedWorker({input,root,stock212:true,__filename:worker,fs,path,crypto,G,P,
+    process:{env:{NEXUS_RUNTIME_WORKSPACE:root,NEXUS_WORKSPACE:root}},isDeepStrictEqual,native,
+    wait:check=>assert.ok(check()),actions,rpc});
+  const run=()=>ownerSwitchProbe(api,'synthetic',health,()=>{},(key,row)=>{events[key]=structuredClone(row);},planClient,planJournalClient);
+  const base=input.runId+'_switch_';
+  if(drift) {
+    await assert.rejects(run(),drift==='plan'?/FIXTURE_SWITCH_PLAN/:/FIXTURE_SWITCH_INCOMPLETE/);
+    assert.deepEqual(writes,[base+'setup',base+'baseline',...(drift==='plan'?[]:[base+'forward-disable'])]);
+  } else {
+    await run();
+    assert.deepEqual(writes,['setup','baseline','forward-disable','forward-enable','forward-deploy',
+      'forward-undo-disable','forward-undo-enable','forward-undo-deploy'].map(id=>base+id));
+  }
+  assert.deepEqual(api.events.eventNames(),[]);
+  return {input,health,events};
+}
+
+test('two actual client plans and inspections preserve DEV links across modeled forward and reverse deployments',
+  {skip:process.platform!=='win32'},async t=>{
+    const {input,health,events}=await switchScenario(t);
+    const verify=()=>verifyOwnerSwitch(input,health,phase=>events[phase]);
+    verify();
+    const forward=events['owner-switch-forward-flags'],step=forward.writes[1];
+    for(const [object,key,value] of [[forward,'deployEvents',1],[step,'previousStateSHA256','0'.repeat(64)],
+      [forward.inspection.steps[0],'state','uncertain'],[forward.flags.rows[2],'enabled',false],
+      [events['owner-switch-reverse-deployed'],'protectedSHA256','a'.repeat(64)]]) {
+      const old=object[key];object[key]=value;
+      assert.throws(verify);object[key]=old;
+    }
+    const baseline=events['owner-switch-baseline'];
+    delete baseline.toolTimestamp;
+    assert.throws(verify,assert.AssertionError);
+    baseline.toolTimestamp=null;
+    const journalFile=path.join(input.root,'switch-journals',events['owner-switch-forward-intent'].planId,'000004.json');
+    const original=fs.readFileSync(journalFile);
+    const observed=forward.events[3],pin=observed.stateSHA256;
+    observed.stateSHA256='e'.repeat(64);
+    fs.writeFileSync(journalFile,JSON.stringify(observed));
+    assert.throws(verify,assert.AssertionError);
+    observed.stateSHA256=pin;
+    fs.writeFileSync(journalFile,original);
+    verify();
+    const row=events['owner-switch-reverse-deployed'].rows[0];
+    fs.unlinkSync(row.game.path);
+    fs.copyFileSync(row.staged.path,row.game.path);
+    assert.throws(verify);
+  });
+for(const drift of ['plan','profile','deploy','receipt'])
+  test('isolated switch refuses '+drift+' drift before enabling the other version',{skip:process.platform!=='win32'},
+    t=>switchScenario(t,drift));
 
 test('stored RAR5 fixture proves every member and rejects header, body, tail, duplicate and staged drift', t => {
   const {input, modId, entries, dst} = stagedScripts(t);
@@ -669,4 +824,17 @@ test('fixture host admission is chosen from tracked versions and exhausts only t
   manifest.vortexVersion = '2.10.1';
   delete manifest.provenance.vortexSourceCommit;
   assert.throws(() => loadFixtureAdmission('2.10.1'), /FIXTURE_HOST_ADMISSION_INVALID/);
+});
+
+test('fixture changes only the recognized bootstrap for both emitted local binding names',()=>{
+  const build=id=>['module.exports = function('+id+') {','  initializePrivateCollectionActivation('+id+');',
+    '  '+id+'.once(() => start('+id+'.api));','  return true;','};','module.exports.start = start;'].join('\n');
+  for(const name of ['context','context2']){
+    const source=build(name);
+    assert.ok(!residentFixtureSource(source).includes('.once('));
+    assert.ok(residentFixtureSource(source,true).includes('start('+name+'.api, port, options)'));
+    for(const bad of [source+source,source.replace('return true','return false'),source.replace('start('+name,'start(other')])
+      assert.throws(()=>residentFixtureSource(bad));
+  }
+  assert.throws(()=>residentFixtureSource(build('context3')));
 });

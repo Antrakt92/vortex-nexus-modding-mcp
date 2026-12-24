@@ -357,6 +357,78 @@ Tests use modeled adapter responses and make no live Vortex writes:
 node --test tools/modding/vortex-agent/session.test.mjs
 ```
 
+## Switch installed Cyberpunk versions
+
+Use `read_installed_switch_plan` on stock Vortex 2.12.0 when the old and
+new versions are already installed. No restart is required with a compatible
+resident adapter. Check the loaded tool list for the reader and the
+`switchGuard` input on `set_mods_enabled`. Stop on
+`OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED`. Never remove the guard to make a plan
+work with an older client or adapter.
+
+Keep the game closed, automatic deployment off and other writers idle.
+Start from a settled hardlink deployment. Review 1–10 pairs of exact
+installed IDs. Each pair must have a common Nexus project, distinct
+downloads, one active prior version and one inactive replacement. The
+checks include dormant variants, references across games, other profiles
+and every enabled provider. Active requirements on a selected owner,
+custom installation types, ambiguous ordering, competing files and unsafe
+links can all block the switch. Resolve the cause before continuing.
+
+1. From `health` take only `gameId`, `profileId`, `gamePath`, `stagingPath`,
+   `downloadPath` and `filesystemIds` as `context`. Choose a new request
+   prefix of 8–60 lowercase letters, digits, hyphens or underscores.
+   Reserve the `-undo` suffix for reversal. For example, with an authenticated
+   reader and the two exact local IDs, request a preview.
+
+   ```js
+   const pairs = [{priorId: oldModId, nextId: newModId}]
+   const requestPrefix = 'review-01'
+   const review = await read('read_installed_switch_plan',
+     {context, pairs, requestPrefix})
+   ```
+
+2. Require `review_required` and `nativeEffects: false`. Build `before`
+   from the same context, `read_collection_release_state`, its lowercase
+   SHA-256 over UTF-8 `JSON.stringify(state)`, the `switch-scope` lifecycle
+   read and the independently verified deployment manifest digest. Include
+   `before.switchFilesSHA256 = review.switchFilesSHA256`. This binds file
+   identities, link counts and generations. Check actual bytes separately.
+   Run the [offline checks](#review-owner-changes-offline) for `update`,
+   `switch-selection` and `pre-switch`. Compare the entire plan and all
+   four digests with the adapter preview. Keep the disk proof and plan ID.
+   Older snapshots without the file digest can reconstruct historical plans.
+   Do not use them to downgrade a guarded switch.
+3. Pass `{plan: review.plan}` to `preflight_mod_plan` and check `ready`
+   with the same plan ID. With authorization, send that exact plan once to
+   `run_mod_plan` with `apply: true`. The plan disables all prior IDs and
+   enables all replacements in two separate writes. The adapter checks the
+   first receipt, resulting state and original file generations again before
+   the second write. The [stock profile reducer](https://github.com/Nexus-Mods/Vortex/blob/a1de492abd5e1a6a93c3ff53fe042023e1537167/src/renderer/src/extensions/profile_management/reducers/profiles.ts#L51-L71)
+   stamps each changed flag. Both receipts bind the preceding and resulting
+   state digests. The two writes are **not atomic**.
+4. Verify plan history, receipts, flags, other profiles, conflicts and the
+   unchanged on-disk deployment. The flag plan has `deploy: null`. When
+   authorized, deploy separately as `<prefix>-deploy`. Verify winners,
+   contents, hardlinks, settings and conflicts again. Keep the original
+   versions and the evidence for rollback.
+
+For reversal after both writes, swap each pair in place and use
+`<prefix>-undo`. Require both forward receipts. Use `parked-check` before
+Deploy or `deployed-check` afterwards. Only the exact parked switch may
+carry a pending deployment into this reversal. After Deploy obtain a fresh
+reverse preview with the new manifest and file generations. Verify the
+reverse plan and any separate reverse Deploy with the checks below.
+
+On interruption, inspect the original journal and reconcile the same IDs.
+Never repeat an uncertain write. A verified cancellation after disable,
+with **no enable intent**, can qualify for a separate one-step plan. Keep
+the stopped plan's pairs and prefix. Use `recovery: 'restore'` for a prior
+version still on disk, or `recovery: 'recover'` for an interrupted parked
+undo. Require the corresponding `interrupted-check` or `undo-stopped`
+proof and compare the exact proposal before preflight. Unknown outcomes,
+changed files or missing receipts require reconciliation.
+
 ## Review owner changes offline
 
 Run `node tools/modding/vortex-agent/owner-review.mjs MODE SHA256` with the exact

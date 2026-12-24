@@ -115,6 +115,33 @@ function resolveDownload(item, state, selectors, lookupDomain = () => undefined,
   return { gameId, domain, modId, fileId, ambiguous: ambiguous || games.length > 1,
     complete: !ambiguous && !!gameId && !!modId && !!fileId, games };
 }
+function originalIdentity(record,projected,original) {
+  function insist(ok,code) { if(!ok)throw Error(code); }
+  const info = record?.modInfo, nexusIds = info?.nexus?.ids;
+  const collectionFields = ['collectionId', 'collectionSlug', 'revisionId', 'revisionNumber'];
+  insist(info?.source === 'nexus' && nexusIds?.gameId === 'cyberpunk2077'
+    && (nexusIds.type === undefined || nexusIds.type === 0)
+    && collectionFields.every(field => info[field] === undefined && nexusIds[field] === undefined)
+    && positiveId(nexusIds.modId) === original.nexusModId
+    && positiveId(nexusIds.fileId) === original.nexusFileId
+    && projected.complete && !projected.ambiguous && projected.games.length === 1
+    && projected.gameId === 'cyberpunk2077' && projected.domain === 'cyberpunk2077'
+    && projected.modId === original.nexusModId && projected.fileId === original.nexusFileId
+    && record.size === original.size, 'TRACKED_ORIGINAL_IDENTITY_MISMATCH');
+  const md5 = record.fileMD5;
+  insist(md5 == null || typeof md5 === 'string' && /^[a-f0-9]{32}$/i.test(md5),
+    'TRACKED_ORIGINAL_MD5_UNVERIFIED');
+  // These additional IDs are consumed by the native installer. Contradictions
+  // must not be hidden by the simpler download lookup projection.
+  const modIds = [info.modId, info.ids?.modId, info.meta?.details?.modId, info.nexus?.modInfo?.mod_id];
+  const fileIds = [info.fileId, info.ids?.fileId, info.meta?.details?.fileId, info.nexus?.fileInfo?.file_id];
+  const idsMatch = (values, expected) => values.every(value =>
+    value === undefined || positiveId(value) === expected);
+  insist(idsMatch(modIds, original.nexusModId) && idsMatch(fileIds, original.nexusFileId),
+    'TRACKED_ORIGINAL_IDENTITY_MISMATCH');
+  return md5?.toLowerCase() ?? null;
+}
+
 function matchingDownloadIndex(files, state, selectors, catalog) {
   const index = new Map();
   const snapshot = catalogSnapshot(catalog);
@@ -166,5 +193,5 @@ function matchingDownloads(files, args, state, selectors, catalog) {
   });
   return matchDownloadRows(rows, args, state, selectors, catalogSnapshot(catalog));
 }
-module.exports = { ACTIVE, TERMINAL, validDownloadId, positiveId, resolveDownload, matchingDownloads,
+module.exports = { ACTIVE, TERMINAL, originalIdentity, validDownloadId, positiveId, resolveDownload, matchingDownloads,
   matchingDownloadIndex, catalogFromDisk, catalogSnapshot, gameDomainSnapshot };

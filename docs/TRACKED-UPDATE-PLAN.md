@@ -69,13 +69,15 @@ the preceding stock return and settlement, use the next zero-based `INDEX`
 to obtain a fresh observation. An index selects a read and cannot prove a
 previous operation finished. Never reuse a previous baseline for a new window.
 
-Group compatible registrations before switching versions. After every new
-owner is verified disabled and all prior owners and profiles reconcile,
-review the intended switches together and request one final deployment via
-the [normal plan](NO-RESTART-WORKFLOW.md). Independently verify the deployed
-files, links, settings and conflicts. The normal plan supports downloads,
-own ZIPs, flags and deployment without a restart. Tracked side-by-side
-registration still needs a qualified renderer and a verified return to stock.
+Group compatible registrations before switching versions. Once the new
+owners are verified disabled and all prior owners and profiles reconcile,
+use the [installed switch review](NO-RESTART-WORKFLOW.md#switch-installed-cyberpunk-versions)
+for eligible pairs. Keep both flag steps together. Verify the receipts and
+unchanged deployment before a separate final Deploy. Check files, hardlinks,
+settings and conflicts again. Older snapshots remain readable for historical
+review. Never remove the switch guard to work around an incompatible adapter.
+Tracked side-by-side registration still needs a qualified renderer and a
+verified return to stock.
 
 ## Reconcile a hold
 

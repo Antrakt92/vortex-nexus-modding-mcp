@@ -167,29 +167,7 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
     const resolved = downloads.resolveDownload(record, state, selectors, downloads.catalogSnapshot(catalog));
     const projected = { state: record?.state, localPath: record?.localPath, ...resolved };
     if (original) {
-      const info = record?.modInfo, nexusIds = info?.nexus?.ids;
-      const collectionFields = ['collectionId', 'collectionSlug', 'revisionId', 'revisionNumber'];
-      insist(info?.source === 'nexus' && nexusIds?.gameId === 'cyberpunk2077'
-        && (nexusIds.type === undefined || nexusIds.type === 0)
-        && collectionFields.every(field => info[field] === undefined && nexusIds[field] === undefined)
-        && downloads.positiveId(nexusIds.modId) === original.nexusModId
-        && downloads.positiveId(nexusIds.fileId) === original.nexusFileId
-        && projected.complete && !projected.ambiguous && projected.games.length === 1
-        && projected.gameId === 'cyberpunk2077' && projected.domain === 'cyberpunk2077'
-        && projected.modId === original.nexusModId && projected.fileId === original.nexusFileId
-        && record.size === args.size, 'TRACKED_ORIGINAL_IDENTITY_MISMATCH');
-      const md5 = record.fileMD5;
-      insist(md5 == null || typeof md5 === 'string' && /^[a-f0-9]{32}$/i.test(md5),
-        'TRACKED_ORIGINAL_MD5_UNVERIFIED');
-      projected.fileMD5 = md5?.toLowerCase() ?? null;
-      // These additional IDs are consumed by the native installer. Contradictions
-      // must not be hidden by the simpler download lookup projection.
-      const modIds = [info.modId, info.ids?.modId, info.meta?.details?.modId];
-      const fileIds = [info.fileId, info.ids?.fileId, info.meta?.details?.fileId, info.nexus?.fileInfo?.file_id];
-      const idsMatch = (values, expected) => values.every(value =>
-        value === undefined || downloads.positiveId(value) === expected);
-      insist(idsMatch(modIds, original.nexusModId) && idsMatch(fileIds, original.nexusFileId),
-        'TRACKED_ORIGINAL_IDENTITY_MISMATCH');
+      projected.fileMD5 = downloads.originalIdentity(record, projected, {...original, size:args.size});
     }
     return projected;
   };
@@ -546,7 +524,8 @@ function createOperations(api, actions, selectors, options = {}) {
         let verifyCompletion, settle;
         const result = await run(effect, (verify, wait) => {
           verifyCompletion = verify;
-          if (name === 'add_reviewed_after_rule' && wait) settle = () => wait(measuredCheck);
+          if (wait && (name === 'add_reviewed_after_rule' || name === 'set_mods_enabled' && args.switchGuard))
+            settle = () => wait(measuredCheck);
           if (name === 'download_nexus') {
             insist(typeof wait === 'function', 'DOWNLOAD_RECHECK_REQUIRED');
             settle = wait;
@@ -653,7 +632,12 @@ function createOperations(api, actions, selectors, options = {}) {
     check(args);
     return options.reviewedAfterRule(args,original,effect,verify);
   }
+  const {readSwitch,applySwitch}=require('./installed-switch.cjs');
+  const switchHost=()=>({api,actions,selectors,catalog,util:options.util,admit:options.switchAdmission(),check,
+    pin:args=>assertContext(api,selectors,args,noRunningTools),
+    read:args=>operations.reconcile_operation(args)});
   const operations = {
+    read_installed_switch_plan:args=>readSwitch(switchHost(),args),
     read_reviewed_after_rule: args => afterRule(args),
     add_reviewed_after_rule: args => mutate('add_reviewed_after_rule',args,(effect,verify)=>afterRule(args,effect,verify)),
     read_native_dialog: args => dialogs().read_native_dialog(args),
@@ -763,6 +747,7 @@ function createOperations(api, actions, selectors, options = {}) {
     install_local_archive: args => mutate('install_local_archive', args, async (effect, beforeCompletion, diagnostics, measuredCheck, measuredContextCheck) =>
       installLocalArchive(api, args, { check: measuredCheck, checkContext: measuredContextCheck, effect, beforeCompletion, admitHost: options.admitLocalInstallHost, diagnostics })),
     set_mods_enabled: args => mutate('set_mods_enabled', args, async (effect, beforeCompletion) => {
+      if(Object.hasOwn(args,'switchGuard'))return applySwitch(switchHost(),args,effect,beforeCompletion);
       const initialState = api.getState();
       const before = flags(args, initialState);
       const modIds = [...new Set(args.modIds)];

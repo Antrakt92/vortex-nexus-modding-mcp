@@ -20,6 +20,12 @@ export const RUN_COLLECTION_WIZARD_TOOL = {
 
 const digest = {type: 'string', pattern: '^[a-f0-9]{64}$'};
 const archiveSize = {...positive, maximum: 64 * 1024 * 1024};
+const switchStep = strict({operation:{const:'set_mods_enabled'},requestId,enabled:{type:'boolean'},
+  modIds:{type:'array',minItems:1,maxItems:10,uniqueItems:true,items:id},switchGuard:strict({
+    requestPrefix:{type:'string',pattern:'^[a-z0-9_-]{8,65}$'},
+    pairs:{type:'array',minItems:1,maxItems:10,items:strict({priorId:id,nextId:id})},
+    stateSHA256:digest,lifecycleSHA256:digest,manifestSHA256:digest,filesSHA256:digest,
+  })});
 const legacySteps = [
   strict({operation: {const: 'set_mods_enabled'}, requestId, modIds: {type: 'array', minItems: 1, maxItems: 100, uniqueItems: true, items: id}, enabled: {type: 'boolean'}}),
   strict({operation: {const: 'download_nexus'}, requestId, nexusModId: positive, nexusFileId: positive,
@@ -35,18 +41,21 @@ const operationsOf = steps => ({items: {properties: {operation: {enum: steps.map
 
 export const RUN_PLAN_TOOL = {
   name: 'run_mod_plan',
-  description: 'Validate offline (default) or apply an authorized plan. Version 1 supports pinned Nexus downloads, new own-local Cyberpunk ZIP installs (disabled before explicit flag changes) and one optional final deploy. For version 2 supply the exact read_tracked_nexus_batch_plan result. It installs 2–8 new tracked Cyberpunk ZIP or RAR5 downloads disabled on stock 2.12.0, up to 64 MiB each and 256 MiB total. It preserves download IDs and excludes activation and deployment. No replacement, FOMOD or automatic migration. Apply records intent before each write. Reconcile original request IDs after interruption. Journals cannot be replayed or resumed. Cancellation stops later steps after reconciliation. Verify disk deployment separately.',
+  description: 'Validate offline (default) or apply an authorized plan. Version 1 supports pinned Nexus downloads, new own-local Cyberpunk ZIP installs (disabled before explicit flag changes) and one optional final deploy. For installed Cyberpunk version switches supply the exact version 1 plan from read_installed_switch_plan, with no deploy. For version 2 supply the exact read_tracked_nexus_batch_plan result. It installs 2–8 new tracked Cyberpunk ZIP or RAR5 downloads disabled on stock 2.12.0, up to 64 MiB each and 256 MiB total. It preserves download IDs and excludes activation and deployment. No replacement, FOMOD or automatic migration. Apply records intent before each write. Reconcile original request IDs after interruption. Journals cannot be replayed or resumed. Cancellation stops later steps after reconciliation. Verify disk deployment separately.',
   inputSchema: {type: 'object', required: ['plan'], additionalProperties: false, properties: {
     apply: {type: 'boolean', default: false},
     plan: {type: 'object', additionalProperties: false, required: ['version', 'context', 'steps', 'deploy'],
       properties: {version: {enum: [1, 2]}, context, initialStateSHA256: digest,
-        steps: {type: 'array', maxItems: 100, items: {oneOf: [...legacySteps, ...trackedSteps]}},
+        steps: {type: 'array', maxItems: 100, items: {oneOf: [...legacySteps, switchStep, ...trackedSteps]}},
         deploy: {oneOf: [{type: 'null'}, strict({requestId})]}},
       oneOf: [
-        {properties: {version: {const: 1}, steps: operationsOf(legacySteps)}, not: {required: ['initialStateSHA256']}},
+        {properties: {version: {const: 1}, steps: {items: {...operationsOf(legacySteps).items, not:{required:['switchGuard']}}}},
+          not: {required: ['initialStateSHA256']}},
         {properties: {version: {const: 2}, context: {properties: {gameId: {const: 'cyberpunk2077'}}},
           steps: {...operationsOf(trackedSteps), minItems: 2, maxItems: 8}, deploy: {type: 'null'}},
           required: ['initialStateSHA256']},
+        {properties:{version:{const:1},context:{properties:{gameId:{const:'cyberpunk2077'}}},
+          steps:{minItems:1,maxItems:2,items:{required:['switchGuard']}},deploy:{type:'null'}},not:{required:['initialStateSHA256']}},
       ],
       anyOf: [{properties: {steps: {minItems: 1}}}, {properties: {deploy: {type: 'object'}}}],
     },
@@ -56,7 +65,7 @@ export const RUN_PLAN_TOOL = {
 
 export const PREFLIGHT_PLAN_TOOL = {
   name: 'preflight_mod_plan',
-  description: 'Check a reviewed plan against live Vortex without applying it. Checks local journal absence, pinned game/profile/filesystem context, unused request IDs and adapter interlock. Version 1 checks own-local install readiness when applicable. Version 2 checks the reviewed tracked archive batch. Observations can become stale and do not prove deployment.',
+  description: 'Check a reviewed plan against live Vortex without applying it. Checks local journal absence, pinned game/profile/filesystem context, unused request IDs and adapter interlock. Version 1 checks own-local install readiness or revalidates the installed version switch, when present. Version 2 checks the reviewed tracked archive batch. Observations can become stale and do not prove deployment.',
   inputSchema: strict({plan: RUN_PLAN_TOOL.inputSchema.properties.plan}),
   annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false},
 };

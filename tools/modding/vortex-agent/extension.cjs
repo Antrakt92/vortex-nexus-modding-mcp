@@ -107,6 +107,7 @@ function register(server, api, options = {}) {
   const admitLocalInstallHost = localInstallAdmission(api, util, options.localInstallHostBinding);
   const retirementAdmission=()=>createWizardHostAdmission(api,util,{requiredBundledWizard:true});
   const operations = createOperations(api, actions, selectors, { util, credentials, catalog, wizard, dialog, privateDialog, updatePrompt,
+    switchAdmission:()=>createWizardHostAdmission(api,util,{requiredBundledWizard:true,switchCache:true}),
     setDeploymentAutomation:(args,effect,verify)=>setDeploymentAutomation(api,actions,selectors,util,args,
       createWizardHostAdmission(api,util,{requiredBundledWizard:true}),effect,verify),
     reviewedAfterRule:(args,original,effect,verify)=>reviewedAfterRule(api,actions,selectors,util,args,original,
@@ -236,6 +237,7 @@ function register(server, api, options = {}) {
     installDiagnostics: diagnosticsSchema.optional(),
   };
   const status = z.strictObject(statusFields);
+  const flagStatus = z.strictObject({...statusFields,previousStateSHA256:pins.sha256.optional(),stateSHA256:pins.sha256.optional()});
   const trackedStatus = z.strictObject({...statusFields, stateSHA256:pins.sha256.optional(),
     archiveGenerationSHA256:pins.sha256.optional()});
   const pauseStatus = z.strictObject({ ...statusFields, deploymentManifestPreserved:z.boolean(),
@@ -249,6 +251,7 @@ function register(server, api, options = {}) {
     inputSchema: z.strictObject(fields), annotations: { readOnlyHint: !writes, destructiveHint: writes },
     ...(writes ? { outputSchema: name === 'pause_collection_install' ? pauseStatus
       : name === 'dismiss_incomplete_private_collection' ? incompleteStatus
+      : name==='set_mods_enabled' ? flagStatus
       : TRACKED_ARCHIVES.some(route=>route.install===name) ? trackedStatus : status } : {}),
   }, async (args, extra) => {
     const release = ingress.acquire('tool');
@@ -256,6 +259,8 @@ function register(server, api, options = {}) {
     try {
       const response = await fn(args, options.requestSignal ?? extra?.signal);
       const result = safe(response, api, name, credentials);
+      if(name==='read_installed_switch_plan' && JSON.stringify(result)!==JSON.stringify(response))
+        throw Error('OWNER_SWITCH_PLAN_NOT_CURATED');
       if (name==='read_tracked_nexus_batch_plan' && JSON.stringify(result)!==JSON.stringify(response))
         throw Error('TRACKED_BATCH_PLAN_NOT_CURATED');
       if (['read_collection_release_state','read_private_collection_install_specs'].includes(name)
@@ -527,7 +532,16 @@ function register(server, api, options = {}) {
   add('install_download', { ...write, ...pins, downloadId: id }, operations.install_download, true);
   add('install_local_archive', { ...write, ...pins, archivePath: z.string().min(1).max(4096) }, operations.install_local_archive, true,
     'Install one NEW own-local noninteractive Cyberpunk ZIP, disabled and without deploy. Requires reviewed official-host/loaded-extension source admission, exact archive size/SHA256 and active context pins. Refuses metadata matches, existing names/downloads and replacements. Supports ordinary files under archive/pc/mod, r6/scripts, r6/tweaks, direct r6/input/*.xml, red4ext/plugins and CET mods. Unknown outcome blocks later writes; reconcile original request, never retry with a new ID. Not a Nexus update or FOMOD installer.');
-  add('set_mods_enabled', { ...write, modIds: z.array(id).min(1).max(100), enabled: z.boolean() }, operations.set_mods_enabled, true);
+  const selection={requestPrefix:z.string().regex(/^[a-z0-9_-]{8,65}$/),
+    pairs:z.array(z.strictObject({priorId:id,nextId:id})).min(1).max(10)};
+  add('read_installed_switch_plan',{context:z.strictObject({...contextPins,gameId:trackedGame}),...selection,
+    recovery:z.enum(['restore','recover']).optional()}, operations.read_installed_switch_plan,false,
+    'Review a version switch for 1–10 pairs of installed Cyberpunk Nexus owners on stock 2.12.0. Requires automatic deployment off and a settled deployment. Use a unique lowercase requestPrefix (8–60 characters). Reserve -undo for a verified reversal. Checks native dependents, profiles, file generations, competing providers and hardlinks. Review the separate disk proof before using the exact plan with preflight_mod_plan and run_mod_plan. Recovery requires the original stopped journal and verified disable. Never installs, removes or deploys.');
+  const switchGuard=z.strictObject({...selection,stateSHA256:pins.sha256,lifecycleSHA256:pins.sha256,
+    manifestSHA256:pins.sha256,filesSHA256:pins.sha256});
+  add('set_mods_enabled', { ...write, modIds: z.array(id).min(1).max(100), enabled: z.boolean(),
+    switchGuard:switchGuard.optional() }, operations.set_mods_enabled, true,
+    'Set exact flags in the active profile. For version changes, use the complete read_installed_switch_plan result with run_mod_plan. Never strip a switchGuard or retry an uncertain write. No automatic deployment.');
   add('deploy_mods', write, operations.deploy_mods, true);
   add('download_nexus', { ...write, ...pins, nexusModId: z.number().int().positive(), nexusFileId: z.number().int().positive(), reuseOnly: z.boolean().default(false) }, operations.download_nexus, true);
 }

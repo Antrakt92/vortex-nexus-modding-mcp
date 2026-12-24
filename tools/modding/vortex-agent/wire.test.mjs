@@ -147,6 +147,23 @@ test('CLI refuses a missing RAR5 writer before opening a journal or dispatching 
   assert.deepEqual(calls,['tools/list']);
 });
 
+test('CLI detects an older adapter before reserving any version switch ID', async () => {
+  const {context}=batchFixture(),calls=[];
+  const switchGuard={requestPrefix:'switch-01',pairs:[{priorId:'Old',nextId:'New'}],
+    stateSHA256:'a'.repeat(64),lifecycleSHA256:'b'.repeat(64),manifestSHA256:'c'.repeat(64),filesSHA256:'d'.repeat(64)};
+  const plan={version:1,context,deploy:null,steps:[false,true].map(enabled=>({enabled,switchGuard,
+    operation:'set_mods_enabled',requestId:'switch-01-'+(enabled?'enable':'disable'),modIds:[enabled?'New':'Old']}))};
+  let result;
+  const exit=await sessionCLI(['plan','synthetic','--apply'],{
+    read:async()=>plan,output:value=>{result=value;},
+    transport:async method=>{calls.push(method);return batchInventory();},
+    journal:{begin:()=>assert.fail('unsupported journal')},
+  });
+  assert.equal(exit,1);
+  assert.equal(result.code,'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED');
+  assert.deepEqual(calls,['tools/list']);
+});
+
 async function checkBatchPreflight(inventory) {
   const {plan,context,sources}=batchFixture(), calls=[];
   const result=await clientRemote('tools/call',{name:'preflight_mod_plan',arguments:{plan}},async (method,params)=>{
@@ -342,12 +359,24 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints', 'read_tracked_nexus_install_readiness', 'read_tracked_nexus_zip_plan', 'install_tracked_nexus_zip',
       'read_tracked_nexus_rar5_plan', 'install_tracked_nexus_rar5', 'read_tracked_nexus_batch_plan',
-      'read_private_collection_install_specs',
+      'read_installed_switch_plan', 'read_private_collection_install_specs',
       'rebind_private_collection_ordering','read_reviewed_after_rule','add_reviewed_after_rule',
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
     await checkBatchPreflight(list);
+    const switchReader='read_installed_switch_plan';
+    const switchReady=await clientRemote('tools/call',{name:switchReader,arguments:{}},
+      async method=>method==='tools/list'?list:{recognized:true});
+    assert.deepEqual(switchReady,{recognized:true});
+    for(const method of [switchReader,'set_mods_enabled']) {
+      const inventory=structuredClone(list);
+      const writer=inventory.tools.find(t=>t.name==='set_mods_enabled');
+      delete writer.inputSchema.properties.switchGuard;
+      const response=await clientRemote('tools/call',{name:method,arguments:method===switchReader?{}:{switchGuard:{}}},
+        async method=>{assert.equal(method,'tools/list');return inventory;});
+      assert.equal(JSON.parse(response.content[0].text).error,'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED');
+    }
     assert.ok(Object.isFrozen(OPERATION_NAMES));
     const writers=list.tools.filter(tool=>tool.annotations.readOnlyHint===false).map(tool=>tool.name);
     // The disabled legacy tool is still a valid historical receipt kind.

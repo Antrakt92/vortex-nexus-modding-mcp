@@ -55,6 +55,7 @@ const initialProgress = plan => ({ observed: 0, pending: null, terminal: null,
 function advance(planId, queue, progress, event, sequence) {
   const { observed, pending, terminal } = progress;
   const tracked = Object.hasOwn(progress, 'stateSHA256');
+  const guarded = !!queue[0]?.args.switchGuard;
   const common = ['schema', 'planId', 'sequence', 'at', 'kind'];
   need(object(event) && event.schema === (tracked ? 'mod-plan-event/2' : 'mod-plan-event/1')
     && event.planId === planId && event.sequence === sequence
@@ -66,8 +67,13 @@ function advance(planId, queue, progress, event, sequence) {
     'PLAN_JOURNAL_CORRUPT');
     progress.pending = event.index;
   } else if (event.kind === 'observed') {
-    need(exact(event, [...common, 'index', ...(tracked ? ['stateSHA256'] : [])])
+    need(exact(event, [...common, 'index', ...(tracked || guarded ? ['stateSHA256'] : [])])
       && pending !== null && event.index === pending, 'PLAN_JOURNAL_CORRUPT');
+    if (guarded) {
+      need(id(event.stateSHA256) && event.stateSHA256!==(progress.switchState??queue[0].args.switchGuard.stateSHA256),
+        'PLAN_JOURNAL_CORRUPT');
+      progress.switchState=event.stateSHA256;
+    }
     if (tracked) {
       need(id(event.stateSHA256) && event.stateSHA256 !== progress.stateSHA256, 'PLAN_JOURNAL_CORRUPT');
       progress.stateSHA256 = event.stateSHA256;
@@ -190,7 +196,7 @@ export function createPlanJournal(options = {}) {
           });
         },
         observed(index, stateSHA256) {
-          return append({ kind: 'observed', index, ...(plan.version === 2 ? {stateSHA256} : {}) });
+          return append({ kind: 'observed', index, ...(plan.version === 2 || plan.steps[0]?.switchGuard ? {stateSHA256} : {}) });
         },
         finish(status, reason) { return append({ kind: 'terminal', status, code: reason ?? null }); },
       });

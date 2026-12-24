@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import credential from './credential.cjs';
 import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import diagnostics from './install-diagnostics.cjs';
+import {hasSwitchGuard} from './plan-contract.mjs';
 import strictJSON from './strict-json.cjs';
 import receipts from './receipts.cjs';
 // A connected stdio client may outlive its release tree. Bind all local tools
@@ -150,6 +151,26 @@ function supportsTrackedArchive(inventory,route,write) {
       && schema.properties.gameId.const==='cyberpunk2077';
   };
   return matches(route.plan,false,TRACKED_PINS) && (!write || matches(route.install,true,TRACKED_WRITE_PINS));
+}
+
+const SWITCH_READ='read_installed_switch_plan';
+function supportsSwitch(inventory) {
+  requireToolInventory(inventory);
+  const review=trackedTool(inventory,SWITCH_READ),write=trackedTool(inventory,'set_mods_enabled');
+  const input=review?.inputSchema, fields=input?.properties, guard=write?.inputSchema?.properties?.switchGuard;
+  const pins={stateSHA256:'string',lifecycleSHA256:'string',manifestSHA256:'string',filesSHA256:'string'};
+  return review?.annotations?.readOnlyHint===true && review.annotations.destructiveHint===false
+    && input.additionalProperties===false && ['context','pairs','requestPrefix'].every(k=>input.required?.includes(k))
+    && input.required.length===3 && matchesPins(fields?.context,CONTEXT_PINS)
+    && fields.context.properties.gameId.const==='cyberpunk2077' && matchesPins(fields.context.properties.filesystemIds,PATH_PINS)
+    && isDeepStrictEqual(fields.recovery?.enum,['restore','recover'])
+    && write?.annotations?.readOnlyHint===false && write.annotations.destructiveHint===true
+    && write.inputSchema.additionalProperties===false
+    && matchesPins(guard,{...pins,requestPrefix:'string',pairs:'array'})
+    && [guard.properties,fields].every(s=>s.pairs?.minItems===1 && s.pairs.maxItems===10
+      && matchesPins(s.pairs.items,{priorId:'string',nextId:'string'}) && s.requestPrefix?.pattern==='^[a-z0-9_-]{8,65}$')
+    && Object.keys(pins).every(k=>guard.properties[k].pattern==='^[a-f0-9]{64}$')
+    && ['previousStateSHA256','stateSHA256'].every(k=>write.outputSchema?.properties?.[k]?.pattern==='^[a-f0-9]{64}$');
 }
 
 function supportsTrackedBatch(inventory,withWriters) {
@@ -454,7 +475,7 @@ const CANCELLABLE_READS = new Set([
   'read_private_collection_patch_readiness', 'read_private_collection_start',
   'read_collection_update_prompt', 'read_collection_dialog', 'read_private_collection_dialog',
   'read_download_retirement_readiness', 'read_private_collection_install_specs',
-  'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', TRACKED_BATCH_READ, ...TRACKED_ARCHIVES.map(route=>route.plan), 'read_reviewed_after_rule',
+  'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', TRACKED_BATCH_READ, ...TRACKED_ARCHIVES.map(route=>route.plan), SWITCH_READ, 'read_reviewed_after_rule',
   'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
 ]);
 async function cancellableRead(transport, method, params, signal) {
@@ -587,19 +608,20 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
     try {
       const apply=args.apply??false;
       let plan=args.plan;
-      if (plan?.version===2 && (preflight || apply)) {
+      const switching=hasSwitchGuard(plan);
+      if ((plan?.version===2 || switching) && (preflight || apply)) {
         plan=validatePlan(plan);
         const inventory=await (signal ? cancellableRead(transport,'tools/list',{},signal) : read('tools/list',{}));
-        if (!supportsTrackedBatch(inventory,true)) return localToolResult({status:preflight?'blocked':'stopped',
-          code:'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED',applied:false,nativeEffects:false,diskDeploymentVerified:false});
+        if (!(switching ? supportsSwitch(inventory) : supportsTrackedBatch(inventory,true))) return localToolResult({status:preflight?'blocked':'stopped',
+          code:switching?'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED':'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED',applied:false,nativeEffects:false,diskDeploymentVerified:false});
       }
       if (preflight) return localToolResult(await preflightPlan(plan, {call: createToolCaller(read), journal}));
       return localToolResult(await runPlan(plan, {apply, call: createToolCaller(transport),
         read: readPreflight, signal, journal}));
     }
     catch (error) {
-      const code = signal?.aborted && args.plan?.version===2 ? 'PLAN_CANCELLED'
-        : /^(?:INVALID_PLAN(?:_CONTEXT|_STEPS|_STEP|_SIGNAL)?|INVALID_TRACKED_BATCH|TRACKED_BATCH_DUPLICATE|TRACKED_BATCH_SIZE_LIMIT|INVALID_DEPLOY_STEP|INVALID_APPLY_FLAG|DUPLICATE_REQUEST_ID|EMPTY_PLAN)$/.test(error?.message)
+      const code = signal?.aborted && (args.plan?.version===2 || hasSwitchGuard(args.plan)) ? 'PLAN_CANCELLED'
+        : /^(?:INVALID_PLAN(?:_CONTEXT|_STEPS|_STEP|_SIGNAL)?|INVALID_SWITCH_PLAN|INVALID_TRACKED_BATCH|TRACKED_BATCH_DUPLICATE|TRACKED_BATCH_SIZE_LIMIT|INVALID_DEPLOY_STEP|INVALID_APPLY_FLAG|DUPLICATE_REQUEST_ID|EMPTY_PLAN)$/.test(error?.message)
         ? error.message : 'PLAN_VALIDATION_FAILED';
       return localToolResult({status: 'stopped', code, diskDeploymentVerified: false});
     }
@@ -614,15 +636,17 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
   const tracked=method==='tools/call' && TRACKED_ARCHIVES.find(route=>route.plan===params.name || route.install===params.name);
   const batch=method==='tools/call' && params.name===TRACKED_BATCH_READ;
   const unclaimed=method==='tools/call' && params.name==='read_tracked_nexus_original' && params.arguments?.requireUnclaimed===true;
-  if (tracked || unclaimed || batch) {
+  const switching=method==='tools/call' && (params.name===SWITCH_READ
+    || params.name==='set_mods_enabled' && params.arguments?.switchGuard!==undefined);
+  if (tracked || unclaimed || batch || switching) {
     // Older adapters cannot prove cross-game ownership. Never strip a guard
     // or fall back to an unguarded install when the client is newer.
     params=structuredClone(params);
-    const write=tracked && params.name===tracked.install;
+    const write=tracked && params.name===tracked.install || switching && params.name==='set_mods_enabled';
     const inventory=await (write?transport:read)('tools/list',{});
-    if (!(batch ? supportsTrackedBatch(inventory,false)
+    if (!(switching ? supportsSwitch(inventory) : batch ? supportsTrackedBatch(inventory,false)
       : unclaimed ? supportsUnclaimedOriginal(inventory) : supportsTrackedArchive(inventory,tracked,write))) {
-      const error=unclaimed
+      const error=switching?'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED':unclaimed
         ? 'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE' : 'TRACKED_'+(batch?'BATCH':tracked.format)+'_ADAPTER_UPDATE_REQUIRED';
       return {isError:true,content:[{type:'text',text:JSON.stringify({error})}]};
     }

@@ -7,6 +7,20 @@ import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
 import {createPlanJournal,canonicalPlanId} from './plan-journal.mjs';
 
+// tsup may suffix the local binding when bundling new dependencies.
+export function residentFixtureSource(source,lifecycle=false) {
+  const starts=source.match(/\bcontext\d*\.once\(\(\) => start\(context\d*\.api\)\);/g)??[];
+  assert.equal(starts.length,1,'WIZARD_FIXTURE_BOOTSTRAP_CHANGED');
+  const name=starts[0].split('.')[0];
+  const hook=name+'.once(() => start('+name+'.api));';
+  const registration=['module.exports = function('+name+') {','  initializePrivateCollectionActivation('+name+');',
+    '  '+hook,'  return true;','};','module.exports.start = start;'].join('\n');
+  assert.ok(['context','context2'].includes(name) && source.includes(registration),'WIZARD_FIXTURE_BOOTSTRAP_CHANGED');
+  return source.replace(hook,lifecycle
+    ? 'module.exports.fixtureStart = (port, options) => start('+name+'.api, port, options);'
+    : '/* Paired fixture calls the same exported start on port 3702. */');
+}
+
 // The curated mod list has no total count or pagination token. At the limit,
 // equality of before/after slices cannot prove preservation of the inventory.
 export const ORDINARY_MOD_LIMIT = 500;
@@ -14,7 +28,8 @@ export const ORDINARY_MOD_LIMIT = 500;
 // Neither the paired nor the stopped-host contract permits skipping its
 // ordinary reads. Synthetic tracked archives have an exclusive contract.
 export function isolatedFixtureMode(args) {
-  const probes = ['--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe'].filter(key => args.includes(key));
+  const probes = ['--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe', '--owner-switch-probe']
+    .filter(key => args.includes(key));
   if (!args.includes('--isolated-only') && !probes.length) return false;
   if (probes.length !== 1) throw Error('ISOLATED_FIXTURE_OPTIONS');
   const switches = new Set(['--run', '--isolated-only', probes[0], '--mcp-local-archive', '--with-existing-mod']);
@@ -214,6 +229,147 @@ export function verifyTrackedBatch(input, health, intent, result, observed) {
 
 // 2.12 InstallDriver skips finalization on an incomplete required round.
 // Prove the round actually ended, not merely that the deploy event was absent.
+// Read the actual closed fixture files and plan journals. The transient
+// forward deployment evidence must reference the very same staged identities
+// as the final reverse deployment, including the unchanged DEV hardlink.
+export function verifyOwnerSwitch(input,health,event) {
+  assert.equal(input.ownerSwitchProbe,true);
+  const {root,runId,adapterReceipts,stage,game,downloads}=input;
+  const context=Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds']
+    .map(key=>[key,health[key]]));
+  assert.equal(context.gameId,'cyberpunk2077'); assert.equal(context.profileId,'native-agent-fixture');
+  for(const [key,p] of [['gamePath',game],['stagingPath',stage],['downloadPath',downloads]])
+    assert.equal(path.resolve(context[key]).toLowerCase(),path.resolve(p).toLowerCase());
+  const digest=data=>crypto.createHash('sha256').update(data).digest('hex');
+  const readFile=(file,links=1)=>{
+    ordinaryParentPins(file);
+    const stat=fs.lstatSync(file,{bigint:true});
+    realOrdinaryPath(file,stat);
+    assert.ok(stat.isFile() && stat.size>0n && stat.size<1024n*1024n && stat.nlink===BigInt(links));
+    const data=fs.readFileSync(file);
+    assert.equal(fileGeneration(fs.lstatSync(file,{bigint:true})),fileGeneration(stat));
+    return {data,pin:{path:file,size:data.length,sha256:digest(data),filesystemId:stat.dev+':'+stat.ino,links}};
+  };
+  const manifest=readFile(path.join(game,'vortex.deployment.json')), model=JSON.parse(manifest.data);
+  assert.equal(model.gameId,context.gameId);
+  assert.equal(model.deploymentMethod,'hardlink_activator'); assert.equal(model.files.length,2);
+  assert.equal(path.relative(stage,model.stagingPath),''); assert.equal(path.relative(game,model.targetPath),'');
+  const old='fixture-legacy-alpha',next='fixture-candidate-beta',dev='fixture-preserved-dev';
+  const base=event('owner-switch-baseline');
+  assert.match(base.protectedSHA256,/^[a-f0-9]{64}$/);
+  const owners=[old,next,dev].map((modId,i)=>{
+    const rel=i===2?'r6/scripts/FixtureDev/keep.reds':'r6/scripts/FixtureSwitch/owner.reds';
+    const body=['// synthetic owner one\n','// synthetic owner two\n','// synthetic local DEV\n'][i];
+    const {downloadId}=base.rows[i];
+    assert.match(downloadId,/^[A-Za-z0-9_-]{1,128}$/);
+    const file=modId+'.zip', archive=readFile(path.join(downloads,file));
+    assert.equal(readFile(path.join(root,'inbox',file)).pin.sha256,archive.pin.sha256);
+    const zip=ownZip.inspectOwnZip(archive.data);
+    assert.equal(zip.payloadFiles,1); assert.equal(zip.payload[rel],digest(body));
+    let folder=path.join(stage,modId);
+    for(const part of rel.split('/')) {
+      assert.ok(fs.lstatSync(folder).isDirectory());
+      assert.deepEqual(fs.readdirSync(folder),[part]);
+      folder=path.join(folder,part);
+    }
+    const staged=readFile(folder,modId===next?1:2).pin;
+    assert.equal(staged.sha256,digest(body));
+    const target=path.join(game,rel);
+    if(modId!==next) {
+      assert.deepEqual(readFile(target,2).pin,{...staged,path:target});
+      assert.ok(model.files.some(row=>row.source===modId && row.relPath.replaceAll('\\','/')===rel));
+    }
+    return {modId,downloadId,target,archive:archive.pin,staged};
+  });
+  assert.equal(new Set(owners.map(row=>row.downloadId)).size,3);
+  assert.equal(new Set(owners.flatMap(row=>[row.archive.filesystemId,row.staged.filesystemId])).size,6);
+  const checkFrame=(frame,active,deployed)=>{
+    assert.ok(frame.toolTimestamp===null || Number.isSafeInteger(frame.toolTimestamp));
+    assert.equal(frame.protectedSHA256,base.protectedSHA256);
+    assert.equal(frame.manifest.path,manifest.pin.path); assert.match(frame.manifest.sha256,/^[a-f0-9]{64}$/);
+    assert.deepEqual(frame.rows,owners.map(({modId,downloadId,target,archive,staged})=>{
+      const linked=modId===deployed || modId===dev;
+      return {modId,downloadId,enabled:modId===active || modId===dev,archive,
+        staged:{...staged,links:linked?2:1},game:linked?{...staged,path:target,links:2}:null};
+    }));
+  };
+  checkFrame(base,old,old);
+  const journalRoot=path.join(root,'switch-journals'),journal=createPlanJournal({root:journalRoot});
+  const journalIds=[], receiptFiles=[], prefix=runId+'_switch_';
+  let last=0;
+  const operation=(name,args)=>{
+    const get=kind=>{
+      const file=args.requestId+'.'+kind+'.json';
+      receiptFiles.push(file);
+      return JSON.parse(readFile(path.join(adapterReceipts,file)).data);
+    };
+    const attempt=get('attempt'), completion=get('completion');
+    assert.ok(receipts.validAttempt(attempt) && receipts.validCompletion(completion,attempt),args.requestId);
+    assert.equal(attempt.operation,name); assert.deepEqual(attempt.parameters,{...context,...args});
+    assert.ok(Date.parse(attempt.at)>=last); last=Date.parse(completion.at);
+    return completion;
+  };
+  operation('set_mods_enabled',{requestId:prefix+'setup',modIds:[old,dev],enabled:true});
+  operation('deploy_mods',{requestId:prefix+'baseline'});
+  let previous=base,switchedState;
+  for(const [direction,priorId,nextId] of [['forward',old,next],['reverse',next,old]]) {
+    const get=phase=>event('owner-switch-'+direction+'-'+phase);
+    const {proposed,planId,start}=get('intent'),{result}=get('result');
+    const {inspection,events,writes,flags,deployEvents}=get('flags'),after=get('deployed');
+    const {plan,stateSHA256,lifecycleSHA256,deploymentManifestSHA256:manifestSHA256,switchFilesSHA256:filesSHA256}=proposed;
+    const requestPrefix=prefix+(direction==='forward'?'forward':'forward-undo'),pairs=[{priorId,nextId}];
+    if(direction==='reverse')assert.equal(stateSHA256,switchedState);
+    assert.equal(proposed.nativeEffects,false); assert.equal(proposed.status,'review_required');
+    checkFrame(start,priorId,priorId); checkFrame(flags,nextId,priorId); checkFrame(after,nextId,nextId);
+    assert.equal(deployEvents,0); assert.deepEqual(start.manifest,previous.manifest);
+    assert.deepEqual(flags.manifest,start.manifest); assert.equal(manifestSHA256,start.manifest.sha256);
+    assert.notEqual(after.manifest.sha256,manifestSHA256);
+    const switchGuard={requestPrefix,pairs,stateSHA256,lifecycleSHA256,manifestSHA256,filesSHA256};
+    const steps=[false,true].map(enabled=>({operation:'set_mods_enabled',enabled,switchGuard,
+      requestId:requestPrefix+(enabled?'-enable':'-disable'),modIds:[enabled?nextId:priorId]}));
+    assert.deepEqual(plan,{version:1,context,steps,deploy:null}); assert.equal(canonicalPlanId(plan),planId);
+    const stored=journal.read(planId);
+    journalIds.push(planId);
+    assert.equal(stored.state,'completed'); assert.equal(stored.observed,2); assert.equal(stored.pending,null);
+    assert.equal(stored.events.length,5); assert.deepEqual(stored.events,events); assert.deepEqual(stored.plan,plan);
+    assert.equal(result.status,'completed'); assert.equal(result.planId,planId);
+    assert.equal(result.completed.length,2); assert.equal(result.diskDeploymentVerified,false);
+    assert.equal(inspection.status,'completed'); assert.equal(inspection.planId,planId);
+    assert.equal(inspection.journalAdvanced,false); assert.equal(inspection.journalState,'completed');
+    assert.equal(inspection.steps.length,2); assert.equal(inspection.retryAllowed,false);
+    assert.equal(writes.length,2);
+    for(const [index,{operation:name,...args}] of steps.entries()) {
+      const completed=operation(name,args);
+      assert.equal(completed.enabledFlagsVerified,true); assert.match(completed.stateSHA256,/^[a-f0-9]{64}$/);
+      const previousStateSHA256=index?writes[index-1].stateSHA256:stateSHA256;
+      assert.equal(completed.previousStateSHA256,previousStateSHA256);
+      assert.deepEqual(stored.events[index*2].args,{...context,...args});
+      assert.equal(stored.events[index*2+1].stateSHA256,completed.stateSHA256);
+      if(direction==='forward' && index===1)switchedState=completed.stateSHA256;
+      assert.deepEqual(writes[index],{operation:name,requestId:args.requestId,previousStateSHA256,stateSHA256:completed.stateSHA256});
+      const resultStep=result.completed[index];
+      assert.equal(resultStep.operation,name); assert.equal(resultStep.requestId,args.requestId);
+      assert.equal(resultStep.adapterReceiptVerified,true);
+      assert.deepEqual(inspection.steps[index],{index,operation:name,requestId:args.requestId,
+        state:'adapter_completed',remoteChecked:true});
+    }
+    assert.equal(start.toolTimestamp,previous.toolTimestamp);
+    assert.equal(flags.toolTimestamp,start.toolTimestamp);
+    const deployId=requestPrefix+'-deploy';
+    const deploy=operation('deploy_mods',{requestId:deployId});
+    if(after.toolTimestamp!==start.toolTimestamp) {
+      const attempt=JSON.parse(readFile(path.join(adapterReceipts,deployId+'.attempt.json')).data);
+      assert.ok(Number.isSafeInteger(start.toolTimestamp) && Number.isSafeInteger(after.toolTimestamp)
+        && after.toolTimestamp>start.toolTimestamp && after.toolTimestamp>=Date.parse(attempt.at)
+        && after.toolTimestamp<=Date.parse(deploy.at));
+    }
+    previous=after;
+  }
+  assert.deepEqual(previous.manifest,manifest.pin);
+  assert.deepEqual(fs.readdirSync(journalRoot).sort(),journalIds.sort());
+  assert.deepEqual(fs.readdirSync(adapterReceipts).filter(name=>name.startsWith(prefix)).sort(),receiptFiles.sort());
+}
+
 export function assertPauseRound(version, modId, paused) {
   assert.ok(['2.11.0', '2.12.0'].includes(version));
   const deferred = version === '2.12.0';

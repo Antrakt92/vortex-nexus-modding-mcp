@@ -1,191 +1,29 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
-import {reviewContext,ownerKey,safeComponent,persistentSegment} from './owner-context.mjs';
+import {reviewContext} from './owner-context.mjs';
 import {validatePlan} from './plan-contract.mjs';
 import {canonicalPlanId} from './plan-journal.mjs';
 
-const gameId = 'cyberpunk2077';
+import {inspect as inspectSelection,guardedPreview,switchStep} from './owner-switch.cjs';
+export {protectedSwitchMods,prepareSwitchScope} from './owner-switch.cjs';
+
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
-const positive = value => Number.isSafeInteger(value) && value > 0;
 const need = (ok, code) => { if (!ok) throw Error('OWNER_UPDATE_' + code); };
 
-// Compare the projected Windows directory names only. Physical directory
-// identity, links and contents still require the independent disk check.
-function stageKey(leaf) {
-  need(safeComponent(leaf), 'STAGE_PATH');
-  return ownerKey(leaf);
-}
-
-function index(rows) {
-  need(Array.isArray(rows) && rows.length <= 12000 && rows.every(row => id(row?.id)), 'INVENTORY');
-  need(new Set(rows.map(row => ownerKey(row.id))).size === rows.length, 'AMBIGUOUS_ID');
-  return new Map(rows.map(row => [row.id, row]));
-}
-
-// Read every local owner of a selected archive. Other games are not in the
-// release projection and must still be excluded by native archiveReferences.
-function switchScope(mods,pairs) {
-  need(Array.isArray(pairs) && pairs.length>=1 && pairs.length<=10,'INPUT');
-  const selected=new Set(), archives=new Map(), byKey=new Map();
-  for(const pair of pairs) {
-    need(pair && same(Object.keys(pair).sort(),['nextId','priorId']),'PAIR');
-    for(const key of [pair.priorId,pair.nextId]) {
-      const row=mods.get(key);
-      need(row && !selected.has(key),'PAIR');
-      need(persistentSegment(key),'PERSISTENCE_KEY');
-      const archive=row.archiveId;
-      need(typeof archive==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(archive),'SOURCE');
-      need(!byKey.has(ownerKey(archive)),'LINEAGE');
-      byKey.set(ownerKey(archive),archive);
-      selected.add(key);
-      archives.set(archive,[key]);
-    }
-  }
-  const additional=[];
-  for(const mod of mods.values()) {
-    if(selected.has(mod.id) || typeof mod.archiveId!=='string') continue;
-    const archive=byKey.get(ownerKey(mod.archiveId));
-    if(archive===undefined) continue;
-    need(archive===mod.archiveId && persistentSegment(mod.id),'ARCHIVE_ALIAS');
-    archives.get(archive).push(mod.id);
-    additional.push(mod.id);
-  }
-  const modIds=[...selected,...additional];
-  need(modIds.length<=20,'TARGETS');
-  // Unicode lowercase equivalence can differ from the uppercase inventory key.
-  need(new Set(modIds.map(id=>id.toLowerCase())).size===modIds.length,'AMBIGUOUS_ID');
-  return {modIds,archives,additional,selected};
-}
-
-// Use the same order for physical rollback samples as for the native read.
-export function protectedSwitchMods(mods,pairs) {
-  return switchScope(mods,pairs).modIds.map(id=>mods.get(id));
-}
-
-export function prepareSwitchScope({state,stateSHA256,pairs}) {
-  need(state?.gameId===gameId && id(state.profileId) && digest(state)===stateSHA256
-    && state.nativeEffects===false && state.diskDeploymentVerified===false
-    && state.raw?.serializationSchema==='sorted-object-keys-arrays-ordered-Date-ISO-v1','CONTEXT');
-  const {modIds,additional}=switchScope(index(state.raw.mods),pairs);
-  return {status:'review_required',arguments:{gameId,modIds,expectedStateSHA256:stateSHA256},
-    additionalOwners:additional.length,nativeEffects:false,flagsAuthorized:false};
-}
-
-function inspect(snapshot, pairs, priorEnabled = true) {
-  const {context, state, stateSHA256, deploymentManifestSHA256, lifecycle} = snapshot;
-  const {profileId} = reviewContext(context,'OWNER_UPDATE_CONTEXT');
-  need(context.gameId === gameId && state?.gameId === gameId && state.profileId === profileId
-    && state.automation?.deploy === false && state.nativeEffects === false && state.diskDeploymentVerified === false
-    && sha(deploymentManifestSHA256) && digest(state) === stateSHA256
-    && state.raw?.serializationSchema === 'sorted-object-keys-arrays-ordered-Date-ISO-v1', 'CONTEXT');
-  const {raw} = state;
-  const mods = index(raw.mods), downloads = index(raw.downloads), profiles = index(raw.profiles);
-  const profile = profiles.get(profileId);
-  need(profile?.gameId === gameId && sha(profile.recordSHA256) && profile.modState
-    && typeof profile.modState === 'object' && !Array.isArray(profile.modState), 'PROFILE');
-  need(lifecycle?.protocol === 'vortex-agent/1' && lifecycle.gameId === gameId && lifecycle.profileId === profileId
-    && lifecycle.metadataOnly === true && lifecycle.effectsAllowed === false && lifecycle.unknownProfileFlagCount === 0
-    && lifecycle.profileCount === profiles.size && lifecycle.modCount === mods.size, 'LIFECYCLE');
-  const targets = index(lifecycle.mods);
-  const scope=switchScope(mods,pairs);
-  need(targets.size===scope.modIds.length && scope.modIds.every(key=>targets.has(key)),'TARGETS');
-  const canonicalMods = new Map([...mods.keys()].map(id=>[ownerKey(id),id]));
-  need(persistentSegment(profileId) && [...targets.keys()].every(persistentSegment), 'PERSISTENCE_KEY');
-  for (const candidate of profiles.values()) {
-    if (candidate.gameId !== gameId) continue;
-    for (const flag of Object.keys(candidate.modState)) {
-      const known = canonicalMods.get(ownerKey(flag));
-      need(known === undefined || known === flag, 'FLAG_ALIAS');
-      need(persistentSegment(flag), 'PERSISTENCE_KEY');
-    }
-  }
-  const projects = new Set();
-  const requires = new Map();
-  let ruleCount = 0, matcherChecks = 0;
-  const stageCounts = new Map(), refreshing = new Set();
-  for (const mod of mods.values()) {
-    need(Array.isArray(mod.rules) && mod.rules.every(r=>typeof r?.type==='string'), 'RULE_COVERAGE');
-    const count = mod.rules.filter(rule=>rule.type==='requires').length;
-    requires.set(mod.id,count);
-    matcherChecks += count*targets.size;
-    ruleCount += mod.rules.length;
-    const leaf = stageKey(mod.installationPath);
-    stageCounts.set(leaf, (stageCounts.get(leaf) ?? 0) + 1);
-    // 2.12 refreshMods strips any one character followed by installing.
-    const refreshed = mod.installationPath.replace(/.installing$/i, '');
-    if (refreshed !== mod.installationPath) refreshing.add(ownerKey(refreshed));
-    const present = Object.hasOwn(profile.modState, mod.id);
-    const enabled = present ? profile.modState[mod.id]?.enabled : false;
-    need(typeof enabled === 'boolean' && mod.enabled === enabled && sha(mod.recordSHA256), 'FLAGS');
-  }
-
-  need(ruleCount === lifecycle.ruleCount && matcherChecks === lifecycle.matcherChecks, 'RULE_COVERAGE');
-
-  need(lifecycle.stateSHA256 === stateSHA256, 'LIFECYCLE_GENERATION');
-  function owner(key, enabled) {
-    const references=scope.archives.get(mods.get(key).archiveId);
-    const row = mods.get(key), target = targets.get(key);
-    need(row?.state === 'installed' && row.enabled === enabled && typeof row.type === 'string' && row.type !== 'collection'
-      && id(row.installationPath) && same(row.rules, []) && same(row.fileOverrides, []), 'OWNER');
-    const leaf = stageKey(row.installationPath);
-    need(!/.installing$/i.test(row.installationPath) && !refreshing.has(leaf)
-      && stageCounts.get(leaf) === 1, 'STAGE_ALIAS');
-    const attr = row.attributes, archive = downloads.get(row.archiveId);
-    need(attr?.source === 'nexus' && attr.downloadGame === gameId && positive(attr.modId) && positive(attr.fileId)
-      && archive?.state === 'finished' && sha(archive.recordSHA256), 'SOURCE');
-    need(target?.installationState === 'installed' && target.activeEnabled === enabled
-      && target.archiveId === row.archiveId && target.type === row.type
-      && Array.isArray(target.archiveReferences) && target.archiveReferences.length===references.length
-      && target.archiveReferences.every(ref=>ref?.gameId===gameId && same(ref,{gameId,modId:ref.modId}))
-      && same(new Set(target.archiveReferences.map(r=>r.modId)),new Set(references))
-      && Array.isArray(target.incomingRequires) && Array.isArray(target.profiles), 'BINDING');
-    const flags = index(target.profiles);
-    for (const candidate of profiles.values()) {
-      if (candidate.gameId !== gameId) continue;
-      const present = Object.hasOwn(candidate.modState, key);
-      if (!present && candidate.id !== profileId) continue;
-      const flag = flags.get(candidate.id);
-      need(flag?.gameId === gameId && flag.pendingRemove === false && flag.present === present
-        && typeof flag.enabled === 'boolean' && flag.enabled === (present ? candidate.modState[key]?.enabled : false), 'BINDING');
-      flags.delete(candidate.id);
-    }
-    need(flags.size === 0, 'BINDING');
-    const matched = new Map();
-    for (const rule of target.incomingRequires) {
-      const consumer = mods.get(rule?.ownerId);
-      need(consumer && consumer.type === rule.ownerType && consumer.enabled === false && !targets.has(consumer.id), 'DEPENDENCY');
-      const count = (matched.get(consumer.id) ?? 0) + 1;
-      need(count <= requires.get(consumer.id), 'RULE_COVERAGE');
-      matched.set(consumer.id,count);
-    }
-    return row;
-  }
-
-  for (const pair of pairs) {
-    const prior = owner(pair.priorId, priorEnabled), next = owner(pair.nextId, false);
-    const project = prior.attributes.modId;
-    need(!projects.has(project) && project === next.attributes.modId && prior.attributes.fileId !== next.attributes.fileId
-      && prior.type === next.type && prior.archiveId !== next.archiveId, 'LINEAGE');
-    projects.add(project);
-  }
-  for(const key of scope.additional) {
-    const variant=owner(key,false);
-    const primary=mods.get(scope.archives.get(variant.archiveId)[0]);
-    const attr=variant.attributes;
-    need(variant.type===primary.type && attr.modId===primary.attributes.modId && attr.fileId===primary.attributes.fileId
-      && typeof attr.fileMD5==='string' && /^[a-f0-9]{32}$/.test(attr.fileMD5)
-      && attr.fileMD5===primary.attributes.fileMD5,'ARCHIVE_VARIANT');
-  }
-  for (const row of mods.values()) {
-    if (row.enabled && projects.has(Number(row.attributes?.modId))) need(scope.selected.has(row.id), 'EXTRA_PROVIDER');
-  }
+function inspect(snapshot,pairs,priorEnabled=true) {
+  reviewContext(snapshot.context,'OWNER_UPDATE_CONTEXT');
+  inspectSelection(snapshot,pairs,priorEnabled);
 }
 
 function preview(snapshot, pairs, requestPrefix) {
   need(Array.isArray(pairs) && pairs.length > 0 && pairs.length <= 10
     && typeof requestPrefix === 'string' && /^[a-z0-9_-]{8,65}$/.test(requestPrefix), 'INPUT');
+  if (Object.hasOwn(snapshot,'switchFilesSHA256')) {
+    reviewContext(snapshot.context,'OWNER_UPDATE_CONTEXT');
+    const review=guardedPreview(snapshot,pairs,requestPrefix);
+    validatePlan(review.plan);
+    return {...review,planId:canonicalPlanId(review.plan)};
+  }
   inspect(snapshot, pairs);
   const steps = [false, true].map(enabled => ({
     operation:'set_mods_enabled', enabled, requestId:requestPrefix + (enabled ? '-enable' : '-disable'),
@@ -240,6 +78,21 @@ export function previewParkedUpdate(input) {
   return rollbackSelection(input,true);
 }
 
+function inverseSelection(before,after,reverse,requestPrefix) {
+  const guarded=Object.hasOwn(before,'switchFilesSHA256');
+  const snapshot=guarded ? {...after,switchFilesSHA256:before.switchFilesSHA256} : after;
+  need(!Object.hasOwn(after,'switchFilesSHA256') || guarded && before.switchFilesSHA256===after.switchFilesSHA256,'GUARD');
+  return preview(snapshot,reverse,requestPrefix+'-undo');
+}
+
+// Deploy rewrites the manifest. Bind the reverse request to that actual
+// observation, never to the pre-deploy digest from the parked switch.
+export function deployedInverse({before,deployed,pairs,requestPrefix},inverse) {
+  if(!Object.hasOwn(before,'switchFilesSHA256')) return inverse;
+  need(Object.hasOwn(deployed,'switchFilesSHA256'),'GUARD');
+  return preview(deployed,pairs.map(({priorId,nextId})=>({priorId:nextId,nextId:priorId})),requestPrefix+'-undo');
+}
+
 function rollbackSelection({before, pairs, requestPrefix, reviewed, completion, after, history}, parked) {
   const original = previewOwnerUpdate({before, pairs, requestPrefix});
   need(same(reviewed, original), 'REVIEW');
@@ -247,7 +100,7 @@ function rollbackSelection({before, pairs, requestPrefix, reviewed, completion, 
   else checkFlagCompletion(original,completion);
   need(same(before.context, after.context) && before.deploymentManifestSHA256 === after.deploymentManifestSHA256, 'DRIFT');
   const reverse = pairs.map(({priorId,nextId}) => ({priorId:nextId, nextId:priorId}));
-  const rollback = preview(after, reverse, requestPrefix + '-undo');
+  const rollback = inverseSelection(before,after,reverse,requestPrefix);
   verifyDelta(before, after, pairs, true);
   return rollback;
 }
@@ -329,13 +182,18 @@ export function previewStoppedUndo(forward,inverse,completion,history,stopped) {
 
 function restorePriorFlags(before,after,pairs,stepToEnable,requestId) {
   need(same(before.context,after.context) && before.deploymentManifestSHA256 === after.deploymentManifestSHA256,'DRIFT');
+  need(!Object.hasOwn(after,'switchFilesSHA256') || after.switchFilesSHA256===stepToEnable.switchGuard?.filesSHA256,'GUARD');
   inspect(after,pairs,false);
   verifyDelta(before,after,pairs,false);
-  const step = {...stepToEnable,enabled:true,requestId};
+  const step = stepToEnable.switchGuard
+    ? switchStep(stepToEnable.switchGuard,stepToEnable.enabled?'recover':'restore')
+    : {...stepToEnable,enabled:true,requestId};
+  need(step.requestId===requestId,'RESTORE_ID');
   const plan = validatePlan({version:1,context:after.context,steps:[step],deploy:null});
   return {status:'review_required',nativeEffects:false,plan,planId:canonicalPlanId(plan),
     stateSHA256:after.stateSHA256,lifecycleSHA256:digest(after.lifecycle),
-    deploymentManifestSHA256:after.deploymentManifestSHA256};
+    deploymentManifestSHA256:after.deploymentManifestSHA256,
+    ...(step.switchGuard?{switchFilesSHA256:step.switchGuard.filesSHA256}:{})};
 }
 
 // Validate the reverse transition by replaying the disable in memory.

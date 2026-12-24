@@ -11,7 +11,7 @@ import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
 import { validInstallDiagnostics } from './install-diagnostics.cjs';
 import { assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeOrdinaryHold,
-  ordinaryProcessesPreserved, pinOrdinaryFile, verifyTrackedBatch, verifyTrackedFixtureDisk } from './native-fixture-snapshot.mjs';
+  ordinaryProcessesPreserved, pinOrdinaryFile, residentFixtureSource, verifyOwnerSwitch, verifyTrackedBatch, verifyTrackedFixtureDisk } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
 const [fixturePath, mode, ...extra] = process.argv.slice(2);
 assert.ok(fixturePath && !extra.length && (mode === undefined || mode === '--check-only'),
@@ -41,7 +41,8 @@ const stock212 = input.hostVersion === '2.12.0';
 const isolated = result.ordinaryMode === 'isolated-only';
 const trackedRar5 = input.trackedRar5Probe === true;
 const trackedBatch = input.trackedBatchProbe === true;
-assert.equal(Number(input.trackedZipProbe === true) + Number(trackedRar5) + Number(trackedBatch), Number(isolated));
+const ownerSwitch = input.ownerSwitchProbe === true;
+assert.equal([input.trackedZipProbe === true, trackedRar5, trackedBatch, ownerSwitch].filter(Boolean).length, Number(isolated));
 if (isolated) {
   assert.ok(stock212 && input.installRoute === 'mcp-local-archive' && input.installedReadbackRequired === true);
   assert.equal(input.root, root); assert.equal(result.root, root);
@@ -410,10 +411,15 @@ if (input.hostVersion) {
     assert.deepEqual(input.supportSources, support.files);
     for (const file of support.files) {
       assert.equal(input.supportHashes[file.path], file.sha256);
-      assert.equal(hash(path.join(root, 'userdata/plugins/fixture-cyberpunk-support', file.path)), file.sha256);
+      assert.equal(hash(path.join(root, 'userdata/plugins', ownerSwitch ? support.folder : 'fixture-cyberpunk-support', file.path)), file.sha256);
     }
-    assert.equal(hash(path.join(root, 'userdata/plugins/native-agent-fixture/runtime.cjs')), input.runtimeSourceSha256);
-    assert.equal(input.fixtureRuntimeSha256, input.runtimeSourceSha256);
+    if (ownerSwitch) {
+      assert.equal(input.ownerSwitchSupportFolder, path.join(root, 'userdata/plugins', support.folder));
+      assert.equal(fs.existsSync(path.join(root, 'userdata/plugins/native-agent-fixture/runtime.cjs')), false);
+    } else {
+      assert.equal(hash(path.join(root, 'userdata/plugins/native-agent-fixture/runtime.cjs')), input.runtimeSourceSha256);
+      assert.equal(input.fixtureRuntimeSha256, input.runtimeSourceSha256);
+    }
   }
   const readiness = event('authenticated-local-install-readiness').readiness;
   assert.equal(readiness.sourceAdmissionVerified, true);
@@ -607,13 +613,8 @@ if (input.wizardProbe) {
   }
   assert.equal(fixtureFile(path.join(root, 'game/bin/x64/Cyberpunk2077.exe')), probe.versionSha256);
   const adapter = path.join(root, 'userdata/plugins/vortex-agent/index.js');
-  const startup = 'context.once(() => start(context.api));';
   const original = fs.readFileSync(path.join(paths.build, 'plugin/vortex-agent/index.js'), 'utf8');
-  assert.equal(original.split(startup).length, 2);
-  assert.equal(fs.readFileSync(adapter, 'utf8'),
-    original.replace(startup, probe.privateStage?.lifecycle
-      ? 'module.exports.fixtureStart = (port, options) => start(context.api, port, options);'
-      : '/* Paired fixture calls the same exported start on port 3702. */'));
+  assert.equal(fs.readFileSync(adapter, 'utf8'),residentFixtureSource(original,!!probe.privateStage?.lifecycle));
   assert.equal(fixtureFile(adapter), input.fixtureRuntimeSha256);
   const provenance = read('userdata/plugins/vortex-agent/provenance.json');
   assert.equal(provenance.pluginSha256, input.fixtureRuntimeSha256);
@@ -1462,19 +1463,20 @@ function verifyRetirementRecycleEntry({ heldArchivePath, sha256, size }, after) 
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size === size, 'Recycled bytes are not a regular unique file');
   assert.equal(hash(recycled), sha256, 'Recycled synthetic archive differs from the original');
 }
-if (input.downloadRetirementProbe) {
+if (input.downloadRetirementProbe || ownerSwitch) {
   assert.equal(reviewedModernStock, true);
   assert.equal(input.installRoute, 'mcp-local-archive');
   assert.equal(input.downloads, path.join(root, 'downloads', 'cyberpunk2077'));
   const original = fs.readFileSync(path.join(paths.build, 'plugin/vortex-agent/index.js'), 'utf8');
-  const startup = 'context.once(() => start(context.api));';
-  assert.equal(original.split(startup).length, 2);
-  const modified = original.replace(startup, '/* Paired fixture calls the same exported start on port 3702. */');
+  const modified = residentFixtureSource(original);
+  assert.doesNotMatch(modified,/\.once\(\(\) => start\(/);
   const adapter = path.join(input.userData, 'plugins', 'vortex-agent');
   assert.equal(hash(path.join(adapter, 'index.js')), input.fixtureRuntimeSha256);
   assert.equal(crypto.createHash('sha256').update(modified).digest('hex'), input.fixtureRuntimeSha256);
   assert.equal(read('userdata/plugins/vortex-agent/provenance.json').pluginSha256, input.fixtureRuntimeSha256);
 
+}
+if (input.downloadRetirementProbe) {
   const [target, sibling] = input.downloadRetirementProbe, observed = event('native-download-retirement');
   const stamp = input.runId.slice('native_'.length);
   const requestId = `dr_${stamp}_target`;
@@ -1550,11 +1552,14 @@ if (isolated) {
   assert.equal(receipt.nexusReuse.status,'synthetic');
   assert.equal(receipt.nexusReuse.actualNexusDownload,false);
 }
-if (trackedBatch) {
+if (trackedBatch || ownerSwitch) {
   assert.ok(!receipt.events.some(row=>/^tracked-(zip|rar5)-/.test(row.phase)));
-  const preflight=event('tracked-batch-client-preflight'), intent=event('tracked-batch-intent');
-  const done=event('tracked-batch-result'), observed=event('tracked-batch-disabled');
-  const order=[preflight,install,rollback,intent,done,observed].map(row=>receipt.events.indexOf(row));
+  assert.ok(!receipt.events.some(row=>row.phase.startsWith(ownerSwitch?'tracked-batch-':'owner-switch-')));
+  const preflight=event((ownerSwitch?'owner-switch':'tracked-batch')+'-client-preflight');
+  const phases=ownerSwitch?['owner-switch-baseline',...['forward','reverse'].flatMap(direction=>
+    ['intent','result','flags','deployed'].map(phase=>'owner-switch-'+direction+'-'+phase))]
+    :['tracked-batch-intent','tracked-batch-result','tracked-batch-disabled'];
+  const order=[preflight,install,rollback,...phases.map(event)].map(row=>receipt.events.indexOf(row));
   assert.deepEqual(order,[...order].sort((a,b)=>a-b));
   assert.equal(preflight.nativeEffects,false); assert.equal(preflight.entry,'session.mjs');
   assert.equal(preflight.fixtureWorkerSha256,input.fixtureWorkerSha256);
@@ -1570,7 +1575,9 @@ if (trackedBatch) {
     assert.equal([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':'),pin.generation);
     assert.equal(hash(path.join(path.dirname(fileURLToPath(import.meta.url)),name)),pin.sha256);
   }
-  verifyTrackedBatch(input,event('authenticated-native-health').health,intent,done.result,observed);
+  const health=event('authenticated-native-health').health;
+  if(ownerSwitch) verifyOwnerSwitch(input,health,event);
+  else verifyTrackedBatch(input,health,event('tracked-batch-intent'),event('tracked-batch-result').result,event('tracked-batch-disabled'));
 } else if (isolated) {
   assert.ok(!receipt.events.some(row=>row.phase.startsWith('tracked-batch-')));
   const phase = trackedRar5 ? 'tracked-rar5' : 'tracked-zip';
@@ -1640,7 +1647,11 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(input.installedReadbackRequired ? ['authenticated profile, mod, download, lifecycle and fingerprint readback before activation'] : []),
   ...(input.ownLocalPlan ? ['actual two-ZIP runPlan with disabled installation checkpoints, strict receipts/journal, one final deployment and independent restoration'] : []),
   ...(input.candidateAssessment ? ['built native candidate assessment: compatible/conflict/choices/ignored/pending-profile, immutable state and no payload authority'] : []),
-  ...(trackedBatch
+  ...(ownerSwitch
+    ? ['isolated stock host, native synthetic versions with a shared script path and a separate DEV control',
+      'forward and reverse plans with four verified flag receipts, two inspected journals and no implicit deployment',
+      'manual deployments, active hardlink identity, DEV preservation and independently verified rollback bytes']
+    : trackedBatch
     ? ['isolated stock host and copied session client, authenticated synthetic ZIP and RAR5 batch',
       'two disabled installations, 68 staged files, two archive-only documents, two receipts with chained state pins',
       'protected state preserved, no batch import or deployment, duplicate plan stopped before RPC']

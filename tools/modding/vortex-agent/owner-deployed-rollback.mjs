@@ -6,7 +6,9 @@ import {isDeepStrictEqual as same} from 'node:util';
 import schema from './receipts.cjs';
 import {planQueue,groupedReviewReads} from './plan-contract.mjs';
 import {ownerKey,safeComponent} from './owner-context.mjs';
-import {protectedSwitchMods,previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection,previewParkedUpdate,checkFlagHistory,previewStoppedUndo} from './owner-update-plan.mjs';
+import {protectedSwitchMods,switchOwners,guardedPreview} from './owner-switch.cjs';
+export {switchOwners};
+import {deployedInverse,previewOwnerRollback,verifyRestoredSelection,previewInterruptedUpdate,verifyInterruptedSelection,previewParkedUpdate,checkFlagHistory,previewStoppedUndo} from './owner-update-plan.mjs';
 import {reviewedDiskSource,LIMITS} from './capture-disk-baseline.mjs';
 import {parseStrictJSON} from './strict-json.cjs';
 
@@ -134,30 +136,6 @@ function packet(view,proof,pairs) {
   return {stable,external,settings:disk.settings,discovery:disk.preferenceDiscovery};
 }
 
-// Caller has validated the full state and pair identities with previewOwnerUpdate.
-export function switchOwners(before,pairs) {
-  const mods=before.state.raw.mods;
-  const rollback=protectedSwitchMods(new Map(mods.map(mod=>[mod.id,mod])),pairs);
-  const selected=new Set(rollback.map(mod=>mod.id));
-  const others=mods.filter(m=>m.enabled && !selected.has(m.id));
-  const ordered=rollback.concat(others);
-  need(others.length+pairs.length<=500 && ordered.length<=510,'OWNERS');
-  const providers=new Map(), refreshing=new Set();
-  for(const mod of mods) {
-    const key=ownerKey(mod.installationPath);
-    providers.set(key,providers.has(key)?null:mod);
-    // Stock refreshMods strips any one character followed by installing.
-    const normalized=mod.installationPath.replace(/.installing$/i,'');
-    if(normalized!==mod.installationPath) refreshing.add(ownerKey(normalized));
-  }
-  for(const mod of ordered) {
-    const key=ownerKey(mod.installationPath);
-    need(mod.state==='installed' && providers.get(key)===mod
-      && !/.installing$/i.test(mod.installationPath) && !refreshing.has(key),'TREE');
-  }
-  return ordered;
-}
-
 // The first trees cover pairs and dormant variants, followed by every other
 // enabled owner in release inventory order. Check the deployed ledger too:
 // a staged losing file is not necessarily a current deployment winner.
@@ -237,25 +215,51 @@ function terminal(response,item,last,currentEnabled=item.args.enabled) {
 // baseline. Require an independent post-deploy observation of the same state.
 export function previewDeployedRollback(input) {
   const {before,after,deployed,pairs,requestPrefix,reviewed,priorProof,currentProof,receipts}=input;
-  const inverse=previewOwnerRollback(input);
+  const parked=previewOwnerRollback(input);
   need(['context','state','stateSHA256','lifecycle'].every(k=>same(after[k],deployed[k]))
     && digest(deployed.deploymentManifestSHA256)
     && deployed.deploymentManifestSHA256!==before.deploymentManifestSHA256,'STATE');
+  const inverse=deployedInverse(input,parked);
+  if(reviewed.plan.steps[0].switchGuard)
+    need(deployed.switchFilesSHA256!==before.switchFilesSHA256,'SWITCH_PREVIEW');
   const first=packet(before,priorProof,pairs);
   const last=packet(deployed,currentProof,pairs);
   need(same(first,last),'DRIFT');
-  verifySequence(reviewed.plan,requestPrefix,priorProof,currentProof,receipts);
+  verifySequence(reviewed.plan,requestPrefix,priorProof,currentProof,receipts,deployed.stateSHA256);
   return {...inverse,deploymentManifestSHA256:deployed.deploymentManifestSHA256,
     originalPlanId:reviewed.planId,proofSHA256:hash(JSON.stringify({priorProof,currentProof,receipts})),
     deploymentAuthorized:false,currentDiskVerified:false,conflictRefreshRequired:true,
     independentRedeployRequired:true};
 }
 
-function verifySequence(plan,requestPrefix,priorProof,currentProof,receipts) {
+// A deploy receipt belongs to a separate operation. It cannot be appended
+// to the executable switch plan, even when verifying historical evidence.
+function withDeploy(plan,prefix) {
+  return [...planQueue(plan),...planQueue({version:1,context:plan.context,steps:[],deploy:{requestId:prefix+'-deploy'}})];
+}
+
+// A terminal receipt identifies one operation. Follow only the flag changes
+// in this capture, skipping the separately verified Deploy and unused IDs.
+function checkSwitchChain(queue,receipts,observed) {
+  const guard=queue[0].args.switchGuard;
+  if(!guard)return;
+  let state=guard.stateSHA256;
+  for(const [i,{args}] of queue.entries()) {
+    const completion=receipts[i]?.completion;
+    if(!args.switchGuard || !completion)continue;
+    need(completion.previousStateSHA256===state && digest(completion.stateSHA256)
+      && completion.stateSHA256!==state,'SWITCH_CHAIN');
+    state=completion.stateSHA256;
+  }
+  need(state===observed,'SWITCH_CHAIN');
+}
+
+function verifySequence(plan,requestPrefix,priorProof,currentProof,receipts,observed) {
   let at=Math.max(clock(priorProof.disk.atUTC),clock(priorProof.trees.atUTC));
-  const queue=planQueue({...plan,deploy:{requestId:requestPrefix+'-deploy'}});
+  const queue=withDeploy(plan,requestPrefix);
   need(Array.isArray(receipts) && receipts.length===queue.length,'RECEIPTS');
   for(const [i,item] of queue.entries()) at=terminal(receipts[i],item,at);
+  checkSwitchChain(queue,receipts,observed);
   need(Math.min(clock(currentProof.disk.observedAtUTC),clock(currentProof.trees.atUTC))>=at
     && clock(currentProof.disk.atUTC)>=clock(currentProof.disk.observedAtUTC)
     && clock(priorProof.disk.atUTC)>=clock(priorProof.disk.observedAtUTC)
@@ -271,7 +275,7 @@ export function verifyOwnerRestoration({forward,proposal,restored,restoredProof,
   need(digest(restored.deploymentManifestSHA256) && restored.deploymentManifestSHA256!==deployed.deploymentManifestSHA256,
     'RESTORE_MANIFEST');
   need(same(packet(deployed,currentProof,pairs),packet(restored,restoredProof,pairs)),'RESTORE_DRIFT');
-  verifySequence(inverse.plan,requestPrefix+'-undo',currentProof,restoredProof,receipts);
+  verifySequence(inverse.plan,requestPrefix+'-undo',currentProof,restoredProof,receipts,restored.stateSHA256);
   return {status:'evidence_matched',planId:inverse.planId,stateSHA256:restored.stateSHA256,
     manifestSHA256:restored.deploymentManifestSHA256,proofSHA256:hash(JSON.stringify({restoredProof,receipts})),
     nativeEffects:false,currentDiskVerified:false,conflictRefreshRequired:true};
@@ -282,7 +286,8 @@ export function verifyOwnerRestoration({forward,proposal,restored,restoredProof,
 export async function captureInterruptedReceipts(read,forward) {
   const input=structuredClone(forward);
   const inverse=previewInterruptedUpdate(input);
-  return captureFlags(read,input,[...input.reviewed.plan.steps,...inverse.plan.steps]);
+  return captureFlags(read,input,[...input.reviewed.plan.steps,...inverse.plan.steps],
+    input.reviewed.plan.steps[0].switchGuard?{pending:true}:{});
 }
 
 // Capture the reserved recovery ID even before a recovery is proposed.
@@ -296,7 +301,6 @@ export async function captureStoppedUndoReceipts(read,check) {
 }
 
 function rollbackQueue(input,inverse) {
-  const withDeploy=(plan,prefix)=>planQueue({...plan,deploy:{requestId:prefix+'-deploy'}});
   return [...withDeploy(input.reviewed.plan,input.requestPrefix),...withDeploy(inverse.plan,input.requestPrefix+'-undo')];
 }
 
@@ -336,14 +340,28 @@ async function captureFlags(read,input,requests,{pending,manifestSHA256=input.be
   const receipts=await groupedReviewReads(requests,async({requestId})=>({
     requestId,response:structuredClone(await read('reconcile_operation',{requestId})),
   }));
+  const snapshot={context,state,stateSHA256,lifecycle,deploymentManifestSHA256:initial.sha256};
+  if(pending===false && input.reviewed.plan.steps[0].switchGuard) {
+    // The first Deploy changes the manifest and link generations. Only a
+    // fresh, read-only observation in the reverse direction can bind undo.
+    if(stateSHA256===input.after.stateSHA256) {
+      const requestPrefix=input.requestPrefix+'-undo';
+      const pairs=input.pairs.map(({priorId,nextId})=>({priorId:nextId,nextId:priorId}));
+      const fresh=structuredClone(await read('read_installed_switch_plan',structuredClone({context,pairs,requestPrefix})));
+      snapshot.switchFilesSHA256=fresh?.switchFilesSHA256;
+      need(digest(snapshot.switchFilesSHA256) && snapshot.switchFilesSHA256!==input.before.switchFilesSHA256
+        && same(fresh,guardedPreview(snapshot,pairs,requestPrefix)),'SWITCH_PREVIEW');
+    } else verifyRestoredSelection(input.after,snapshot,input.pairs);
+  }
   need(hash(JSON.stringify(await read('read_collection_release_state',{gameId,profileId})))===stateSHA256,'STATE');
   await checkContext();
   if(pending!==undefined) checkAutomation(context,await automation(),pending);
   const final=await manifest();
   need(initial.sha256===final.sha256 && initial.generation===final.generation,'MANIFEST');
-  const snapshot={context,state,stateSHA256,lifecycle,deploymentManifestSHA256:final.sha256};
   const atUTC=new Date().toISOString();
-  return {snapshot,receipts:{observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts,...(pending!==undefined?{automation:status}:{})}};
+  return {snapshot,receipts:{observedAtUTC,atUTC,stateSHA256,lifecycleSHA256,rows:receipts,
+    ...(snapshot.switchFilesSHA256?{switchFilesSHA256:snapshot.switchFilesSHA256}:{}),
+    ...(pending!==undefined?{automation:status}:{})}};
 }
 
 function flagEvidence(queue,capture,snapshot,proof) {
@@ -352,10 +370,14 @@ function flagEvidence(queue,capture,snapshot,proof) {
     && clock(observedAtUTC)<=clock(atUTC) && clock(atUTC)<=clock(proof.disk.observedAtUTC),'CAPTURE');
   need(Array.isArray(receipts) && receipts.length===queue.length && queue.every(({args},i)=>
     receipts[i]?.requestId===args.requestId),'RECEIPTS');
+  if(queue[0].args.switchGuard && capture.automation?.pendingDeployment===true && Object.hasOwn(snapshot,'switchFilesSHA256'))
+    need(snapshot.switchFilesSHA256===queue[0].args.switchGuard.filesSHA256,'SWITCH_PREVIEW');
+  checkSwitchChain(queue,receipts.map(row=>row.response),snapshot.stateSHA256);
   return queue;
 }
 
 function interruptionEvidence(forward,inverse,capture,snapshot,proof) {
+  if(forward.reviewed.plan.steps[0].switchGuard)checkAutomation(forward.before.context,capture.automation);
   return flagEvidence([...planQueue(forward.reviewed.plan),...planQueue(inverse.plan)],capture,snapshot,proof);
 }
 
@@ -389,7 +411,8 @@ export function reviewInterruptedDisk({forward,priorProof,stoppedProof,receipts}
   unused(receipts.rows[1].response);
   unused(receipts.rows[2].response);
   unchangedDeployment(forward.before,forward.pairs,priorProof,stoppedProof,[[receipts.rows[0].response,first]]);
-  return {...inverse,originalPlanId:forward.reviewed.planId,proofSHA256:hash(JSON.stringify({
+  return {...inverse,...(first.args.switchGuard?{pendingDeployment:true,switchFilesSHA256:first.args.switchGuard.filesSHA256}:{}),
+    originalPlanId:forward.reviewed.planId,proofSHA256:hash(JSON.stringify({
     forward,priorProof,stoppedProof,receipts})),retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,
     conflictRefreshRequired:true,deploymentAuthorized:false};
 }
@@ -410,6 +433,7 @@ export function verifyInterruptedRestoration({check,proposal,restored,restoredPr
   unchangedDeployment(forward.before,forward.pairs,check.stoppedProof,restoredProof,[[receipts.rows[2].response,restore]]);
   return {status:'evidence_matched',planId:inverse.planId,stateSHA256:restored.stateSHA256,
     manifestSHA256:restored.deploymentManifestSHA256,
+    ...(first.args.switchGuard?{pendingDeployment:true}:{}),
     proofSHA256:hash(JSON.stringify({proposal,restored,restoredProof,receipts})),
     nativeEffects:false,retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,conflictRefreshRequired:true};
 }
@@ -484,7 +508,9 @@ export function reviewStoppedUndo({check,proposal,completion,history,stopped,sto
   need(same(inverse,proposal),'PROPOSAL');
   const recovery=previewStoppedUndo(check.forward,inverse,completion,history,stopped);
   undoEvidence(check,inverse,recovery,receipts,stopped,stoppedProof);
-  return {...recovery,originalPlanId:check.forward.reviewed.planId,stoppedPlanId:inverse.planId,
+  const guard=recovery.plan.steps[0].switchGuard;
+  return {...recovery,...(guard?{switchFilesSHA256:guard.filesSHA256}:{}),
+    originalPlanId:check.forward.reviewed.planId,stoppedPlanId:inverse.planId,
     proofSHA256:hash(JSON.stringify({proposal,completion,history,stopped,stoppedProof,receipts})),
     retryAllowed:false,currentDiskVerified:false,currentStateVerified:false,pendingDeployment:true,
     conflictRefreshRequired:true,deploymentAuthorized:false};
@@ -520,6 +546,8 @@ function deploymentEvidence(forward,capture,proof,previous) {
   const inverse=previewOwnerRollback(forward);
   const queue=flagEvidence(rollbackQueue(forward,inverse),receipts,snapshot,proof);
   checkAutomation(forward.before.context,receipts.automation,false);
+  if(queue[0].args.switchGuard && !previous)
+    need(digest(snapshot.switchFilesSHA256) && snapshot.switchFilesSHA256===receipts.switchFilesSHA256,'SWITCH_PREVIEW');
   const replies=receipts.rows.map(row=>row.response);
   if(previous){
     for(const i of [0,1,2]){

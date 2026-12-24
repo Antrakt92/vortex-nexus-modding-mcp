@@ -152,6 +152,13 @@ checks native identity and recorded installation specifications, incoming rules,
 profile usage and review gates. It never authorizes a migration or checks disk
 payloads. See the [candidate guide](../../../docs/INSTALLED-CANDIDATES.md).
 
+For [switching installed Cyberpunk versions](../../../docs/NO-RESTART-WORKFLOW.md#switch-installed-cyberpunk-versions)
+use `read_installed_switch_plan` on stock Vortex 2.12.0. Preserve the complete
+version 1 plan with both `switchGuard` inputs. Review the independent disk
+proof and preflight before applying. Each write checks the current state and
+files. The second requires a verified disable receipt. Reversal checks both
+forward receipts. Keep automatic deployment off and deploy separately.
+
 For [2–8 tracked ZIP or RAR5 downloads](../../../docs/TRACKED-NEXUS-HELPER-REVIEW.md#install-several-new-tracked-downloads)
 on stock Vortex 2.12.0, use `read_tracked_nexus_batch_plan`. Send the returned
 version 2 plan unchanged to `preflight_mod_plan` and `run_mod_plan`. The client
@@ -324,8 +331,17 @@ node --test tools/modding/vortex-agent/inspection-client.test.mjs
 node --test tools/modding/vortex-agent/own-local-install-plan.test.mjs tools/modding/vortex-agent/plan-journal.test.mjs tools/modding/vortex-agent/plan-status.test.mjs
 node --test tools/modding/vortex-agent/catalog-snapshot.test.mjs tools/modding/vortex-agent/collection-downloads.test.mjs
 node --test tools/modding/vortex-agent/tracked-zip-install.test.mjs tools/modding/vortex-agent/tracked-rar5.test.mjs
+node --test tools/modding/vortex-agent/installed-switch.test.mjs tools/modding/vortex-agent/owner-guarded-rollback.test.mjs tools/modding/vortex-agent/native-fixture-snapshot.test.mjs
 python -B tools/modding/vortex-agent/install.test.py
 ```
+
+On a prepared isolated stock 2.12.0 fixture, add `--owner-switch-probe`
+to the `native-fixture.mjs --run --isolated-only --mcp-local-archive
+--with-existing-mod` invocation with the reviewed executable and support
+extension pins. Run `native-fixture-verify.mjs` on the resulting directory.
+The probe uses synthetic versions, a second profile and a separate control
+mod. It verifies both journals, four flag receipts and the hardlinked files
+after two explicit deployments. Run `--tracked-batch-probe` separately.
 
 The order-rebind tests optionally exercise the pinned Vortex 2.11.0 ordering
 and dependency listeners in an isolated store fixture. Set

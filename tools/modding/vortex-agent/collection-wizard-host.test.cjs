@@ -179,3 +179,18 @@ for(const version of ['2.11.0','2.12.0'])test(version+' admits only the scoped w
  }
  await assert.rejects(f.make()(),/COLLECTION_WIZARD_UNREVIEWED_HOST/);
 });
+
+test('switch requests share generation hashing but keep independent proofs and fresh censuses',async()=>{
+ const f=fixture('2.12.0'),options={switchCache:true,requiredBundledWizard:true};
+ const first=f.make(null,options),next=f.make(null,options);
+ const a=await first(),b=await next();
+ assert.equal(f.counters().factories,1);assert.equal(f.counters().proves,2);
+ assert.equal(first.revalidate(a),a);assert.equal(next.revalidate(b),b);
+ assert.throws(()=>next.revalidate(a),/HOST_PROOF_REQUIRED/);
+ f.extensions.push({name:'new-builtin',dynamic:false});
+ assert.throws(()=>first.revalidate(a),/EXTENSIONS_CHANGED/);
+ await f.make(null,options)();
+ assert.equal(f.counters().factories,2);
+ f.put(f.pkg,'changed source');
+ await assert.rejects(f.make(null,options)());
+});

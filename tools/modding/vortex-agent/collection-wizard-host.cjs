@@ -80,6 +80,9 @@ function freeze(value){if(value&&typeof value==='object'){for(const item of Obje
 // This scopes the workflow only. The exact ASAR, extensions and live generation
 // are verified separately before any operation.
 const supportsPrivateCollection = version => version === '2.11.0' || version === '2.12.0';
+// A new HTTP request gets its own proof and census. Share only the
+// verifier's file-generation cache, for the exact same reviewed sources.
+const switchVerifiers=new WeakMap();
 function createWizardHostAdmission(api,util,options={}){
  const disk=options.fsSyncImpl||fs;
  const packagePath=path.join(path.dirname(process.execPath),'resources/app.asar');
@@ -133,7 +136,15 @@ function createWizardHostAdmission(api,util,options={}){
    for(const file of external){const id=norm(file.path);if(pinned.has(id)){need(pinned.get(id)===file.sha256,'COLLECTION_WIZARD_SOURCE_HASH_CONFLICT');continue;}pinned.set(id,file.sha256);additionalSources.push(file);}
    const expected={appAsarSha256,dynamic,...(additionalSources.length?{additionalSources}: {})};
    const key=JSON.stringify({expected,loaded,metadata});
-   if(!verifier||key!==verifierKey){verifier=createLocalInstallHostAdmission({packagePath,expected,api,fsImpl:options.fsImpl||fs.promises});verifierKey=key;}
+   if(!verifier||key!==verifierKey){
+    const fsImpl=options.fsImpl||fs.promises;
+    const shared=options.switchCache===true && options.requiredBundledWizard===true;
+    const cached=shared && switchVerifiers.get(api);
+    verifier=cached && cached.key===key && cached.fsImpl===fsImpl && cached.disk===disk
+      ? cached.verifier : createLocalInstallHostAdmission({packagePath,expected,api,fsImpl});
+    verifierKey=key;
+    if(shared)switchVerifiers.set(api,{key,fsImpl,disk,verifier});
+   }
    const sources=await verifier();
    need(sources.appAsarSha256===appAsarSha256,'COLLECTION_WIZARD_UNREVIEWED_HOST');
    const proof=freeze({...sources,hostVersion:version,sourceAdmitted:true,loadedExtensions:loaded,metadata,reviewedHelpersAbsent:!present,

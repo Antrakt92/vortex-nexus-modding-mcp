@@ -132,7 +132,7 @@ function readDeploymentFile(args) {
       && !path.relative(root(m.stagingPath),root(args.stagingPath))
       && Array.isArray(m.files) && m.files.length<=50000
       && snapshot([name]).generationSHA256===sample.generationSHA256,'MANIFEST');
-    return {pin:hash(sha256+sample.generationSHA256),files:m.files};
+    return {pin:hash(sha256+sample.generationSHA256),sha256,files:m.files};
   } catch {throw Error('TRACKED_ZIP_MANIFEST_UNVERIFIED');}
 }
 module.exports = {prepareAfterFiles,readDeploymentFile};

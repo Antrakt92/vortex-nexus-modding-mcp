@@ -33,7 +33,14 @@ function journal(t, value) {
 test('both plan tools separate tracked installs from all legacy operations and deployment', () => {
   const schema = RUN_PLAN_TOOL.inputSchema.properties.plan;
   assert.deepEqual(PREFLIGHT_PLAN_TOOL.inputSchema.properties.plan, schema);
-  const [legacy, tracked] = schema.oneOf;
+  const [legacy, tracked, guarded] = schema.oneOf;
+  assert.deepEqual(legacy.properties.steps.items.not,{required:['switchGuard']});
+  assert.equal(guarded.properties.version.const,1);
+  assert.deepEqual(guarded.properties.steps,{minItems:1,maxItems:2,items:{required:['switchGuard']}});
+  assert.equal(guarded.properties.deploy.type,'null');
+  const flagShapes=schema.properties.steps.items.oneOf.filter(s=>s.properties.operation.const==='set_mods_enabled');
+  assert.equal(flagShapes.length,2);
+  assert.equal(flagShapes.filter(s=>s.required.includes('switchGuard')).length,1);
   assert.equal(legacy.properties.version.const, 1);
   assert.equal(tracked.properties.version.const, 2);
   assert.deepEqual(tracked.required, ['initialStateSHA256']);

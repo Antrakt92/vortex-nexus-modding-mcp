@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {validSwitchPlan} from './owner-switch.cjs';
 import serialization from './serialization.cjs';
 import localArchivePolicy from './local-archive-policy.cjs';
 import { trackedReview, validateBatchSteps } from './tracked-batch.cjs';
@@ -29,6 +30,10 @@ export function validateContext(value) {
   return value;
 }
 
+export function hasSwitchGuard(plan) {
+  return plan?.version===1 && Array.isArray(plan.steps) && plan.steps.some(step=>step && Object.hasOwn(step,'switchGuard'));
+}
+
 export function validatePlan(input, {historical = false} = {}) {
   if (input?.version === 2) {
     const plan = structuredClone(input);
@@ -44,6 +49,11 @@ export function validatePlan(input, {historical = false} = {}) {
   insist(keys(input, ['version', 'context', 'steps', 'deploy']) && input.version === 1, 'INVALID_PLAN');
   validateContext(input.context);
   insist(Array.isArray(input.steps) && input.steps.length <= 100, 'INVALID_PLAN_STEPS');
+  if (hasSwitchGuard(input)) {
+    insist(validSwitchPlan(input),'INVALID_SWITCH_PLAN');
+    for (const step of input.steps) curated(step,'INVALID_SWITCH_PLAN');
+    return structuredClone(input);
+  }
   // Windows receipt paths alias by case. Legacy non-install v1 journals used
   // exact-case IDs; accept those only while reconstructing their history.
   const legacyIds = historical && !input.steps.some(step => step?.operation === 'install_local_archive');

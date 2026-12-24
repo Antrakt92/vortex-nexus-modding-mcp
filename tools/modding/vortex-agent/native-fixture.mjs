@@ -12,7 +12,7 @@ import ownZip from './own-zip.cjs';
 import { makeOwnedBinaryPatchCollection, makeOwnedBinaryPatchFixture } from './native-collection-patch-fixture.mjs';
 import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeFixtureTerminal,
   assertIsolatedSupportCopy, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot,
-  observeOrdinaryHold, ordinaryProcessesPreserved, pinOrdinaryFile, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
+  observeOrdinaryHold, ordinaryProcessesPreserved, pinOrdinaryFile, residentFixtureSource, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
 const here = path.dirname(fileURLToPath(import.meta.url));
 const must = (ok, code) => { if (!ok) throw Error(code); };
@@ -364,8 +364,9 @@ async function main() {
   write(path.join(root, 'ordinary-before.json'), before);
   const input = { root, runId, adapterReceipts: path.join(root, 'local-state/vortex-agent-build/receipts'), userData: path.join(root, 'userdata'), earlyData: path.join(root, 'early-userdata'), game: path.join(root, 'game'), stage: path.join(root, 'staging'), downloads: path.join(root, 'downloads/cyberpunk2077'), archive: path.join(root, 'inbox/native-agent-synthetic.zip'), payloadPath: 'archive/pc/mod/native_agent_fixture.archive' };
   if (isolated) {
-    if (process.argv.includes('--tracked-batch-probe')) {
-      input.trackedBatchProbe = true;
+    if (process.argv.includes('--tracked-batch-probe') || process.argv.includes('--owner-switch-probe')) {
+      if (process.argv.includes('--owner-switch-probe')) input.ownerSwitchProbe = true;
+      else input.trackedBatchProbe = true;
       Object.assign(input, prepareBatchClient(root));
     } else if (process.argv.includes('--tracked-rar5-probe')) input.trackedRar5Probe = true;
     else input.trackedZipProbe = true;
@@ -607,15 +608,13 @@ async function main() {
   input.runtimeVersion = provenance.version; input.runtimeSourceSha256 = provenance.pluginSha256;
   must(provenance.sources?.['paths.cjs'] && original.includes('module.exports.start = start;'), 'UNEXPECTED_RUNTIME_BUNDLE');
   let runtime = original;
-  const residentAdapter = wizardProbe || downloadRetirementProbe;
+  // The switch uses the same pinned host and helper census as ordinary
+  // profile operations. Its source verifier needs the installed provenance.
+  const residentAdapter = wizardProbe || downloadRetirementProbe || input.ownerSwitchProbe;
   if (residentAdapter) {
     // Load the candidate in the stock extension layout. The paired worker owns
     // its loopback listener and token so the ordinary port is never contested.
-    const startup = 'context.once(() => start(context.api));';
-    must(original.split(startup).length === 2, 'WIZARD_FIXTURE_BOOTSTRAP_CHANGED');
-    runtime = original.replace(startup, privateLifecycleProbe
-      ? 'module.exports.fixtureStart = (port, options) => start(context.api, port, options);'
-      : '/* Paired fixture calls the same exported start on port 3702. */');
+    runtime = residentFixtureSource(original,privateLifecycleProbe);
     const adapter = path.join(plugins, 'vortex-agent');
     fs.mkdirSync(adapter);
     fs.writeFileSync(path.join(adapter, 'index.js'), runtime, { flag: 'wx' });
@@ -639,7 +638,7 @@ async function main() {
       helperFiles.push(name);
     }
   }
-  if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe || input.trackedBatchProbe)
+  if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe || input.trackedBatchProbe || input.ownerSwitchProbe)
     must(JSON.stringify(planClientSources(releaseCaptureProbe,privateReuseRecoveryProbe,input.planClientRoot)) === JSON.stringify(input.planClientSources),
       'FIXTURE_CLIENT_SOURCE_CHANGED');
   if (input.candidateAssessment) {
@@ -653,6 +652,7 @@ async function main() {
   const supportDest = path.join(plugins, residentAdapter ? path.basename(support) : 'fixture-cyberpunk-support');
   if (wizardProbe) input.wizardProbe.supportFolder = supportDest;
   if (downloadRetirementProbe) input.downloadRetirementSupportFolder = supportDest;
+  if (input.ownerSwitchProbe) input.ownerSwitchSupportFolder = supportDest;
   fs.mkdirSync(supportDest);
   const supportHashes = {};
   for (const name of ['index.js', 'info.json', 'LICENSE', 'gameart.png', 'gameicon.jpg', 'REDdeploy.png', 'REDLauncher.png', 'SaveEditor.jpg']) { const src = path.join(support, name); must(!fs.lstatSync(src).isSymbolicLink(), 'SUPPORT_REPARSE_POINT'); fs.copyFileSync(src, path.join(supportDest, name), fs.constants.COPYFILE_EXCL); supportHashes[name] = sha(fs.readFileSync(src)); must(sha(fs.readFileSync(path.join(supportDest, name))) === supportHashes[name], 'SUPPORT_COPY_CHANGED'); }

@@ -2,8 +2,9 @@ import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MAX_RESPONSE_BYTES, readStableInputFile, remote, clientRemote } from './bridge.mjs';
-import {CONTEXT_KEYS, ROOTS, validateContext, validatePlan, planQueue, resolvePlanItem} from './plan-contract.mjs';
+import {CONTEXT_KEYS, ROOTS, validateContext, validatePlan, hasSwitchGuard, planQueue, resolvePlanItem} from './plan-contract.mjs';
 import {canonicalPlanId, createPlanJournal} from './plan-journal.mjs';
+import {switchPhase,switchPlan} from './owner-switch.cjs';
 import strictJSON from './strict-json.cjs';
 import downloadIdentity from './download-identity.cjs';
 import receipts from './receipts.cjs';
@@ -224,6 +225,8 @@ function installAuthority(value) {return Object.fromEntries(INSTALL_AUTHORITY_KE
 function verifiedAcknowledgement(value, operation, args) {
   insist(object(value) && value.protocol === PROTOCOL && value.operation === operation && value.requestId === args.requestId
     && value.operationCompleted === true && value.diskDeploymentVerified === false, 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
+  if (args.switchGuard) insist(digest(value.stateSHA256) && digest(value.previousStateSHA256)
+    && value.stateSHA256!==value.previousStateSHA256,'OWNER_SWITCH_ACK_UNCERTAIN');
   const tracked=receipts.TRACKED_ARCHIVES.find(route=>route.install===operation);
   if (tracked) insist(tracked.accepts(value,args) && digest(value.stateSHA256),'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
   else if (operation === 'deploy_mods') insist(value.deploymentPromiseResolved === true, 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
@@ -252,7 +255,9 @@ function verifiedReceipt(value, {operation,args,archiveGenerationSHA256}, acknow
     && Array.isArray(value.receiptIssues) && value.receiptIssues.length === 0 && value.failure === null && value.interlock === null
     && value.attempt?.operation === operation && same(value.attempt.parameters, args)
     && receipts.validCompletion(value.completion, value.attempt), 'TERMINAL_RECEIPT_UNCERTAIN');
-  if (priorState!==undefined) {
+  if (args.switchGuard) {
+    if (priorState!==undefined) insist(value.completion.previousStateSHA256===priorState,'OWNER_SWITCH_CHAIN_CHANGED');
+  } else if (priorState!==undefined) {
     insist(digest(value.completion.stateSHA256) && value.completion.stateSHA256!==priorState,
       'TRACKED_BATCH_RECEIPT_STATE_CHANGED');
     // Compare with the reviewed source even if the client lost the
@@ -314,6 +319,50 @@ function requireLocalInstallReadiness(readiness) {
     && readiness.reviewedDynamicExtensions <= 256, 'LOCAL_INSTALL_READINESS_UNCERTAIN');
 }
 
+// A recovery is a separate plan tied to one acknowledged disable. Merely
+// finding a terminal cancellation or a missing enable receipt is insufficient.
+function stoppedSwitch(store,plan) {
+  const original=switchPlan(plan.context,plan.steps[0].switchGuard);
+  const id=canonicalPlanId(original);
+  const stopped=synchronousJournal(store.read(id));
+  insist(stopped?.planId===id && same(stopped.plan,original) && stopped.valid===true
+    && stopped.state==='stopped' && stopped.observed===1 && stopped.pending===null
+    && same(stopped.events.map(e=>e.kind),['intent','observed','terminal'])
+    && stopped.events[0].index===0 && stopped.events[1].index===0
+    && digest(stopped.events[1].stateSHA256) && stopped.events[2].status==='stopped'
+    && stopped.events[2].code==='PLAN_CANCELLED','OWNER_SWITCH_RECOVERY_HISTORY');
+  return stopped;
+}
+
+// The adapter rechecks the same scope inside each mutation. Recovery is a
+// separate reviewed plan, never the missing step of an interrupted journal.
+async function checkSwitchPlan(plan,read,journal) {
+  const first=plan.steps[0], guard=first?.switchGuard;
+  if(!guard)return;
+  const {requestPrefix,pairs}=guard;
+  const phase=switchPhase(first);
+  const recovery=phase==='disable'?undefined:phase;
+  let prior;
+  if(recovery) {
+    const store=journal??createPlanJournal();
+    prior=stoppedSwitch(store,plan);
+    const history=await inspectPlan(prior.planId,{call:read,journal:store});
+    insist(history.status==='partial' && history.journalState==='stopped' && history.journalAdvanced===false
+      && history.journalObserved===true && !Object.hasOwn(history,'journalIssue')
+      && history.steps[0].state==='adapter_completed' && history.steps[1].state==='intent_not_recorded',
+      'OWNER_SWITCH_RECOVERY_HISTORY');
+  }
+  const fresh=await read('read_installed_switch_plan',structuredClone({context:plan.context,requestPrefix,pairs,
+    ...(recovery?{recovery}:{})}));
+  insist(fresh?.nativeEffects===false && fresh.status==='review_required' && same(validatePlan(fresh.plan),plan)
+    && fresh.switchFilesSHA256===guard.filesSHA256 && fresh.deploymentManifestSHA256===guard.manifestSHA256
+    && (recovery || fresh.stateSHA256===guard.stateSHA256 && fresh.lifecycleSHA256===guard.lifecycleSHA256),
+    'OWNER_SWITCH_PLAN_CHANGED');
+  if(prior)insist(fresh.stateSHA256===prior.events[1].stateSHA256 && digest(fresh.lifecycleSHA256)
+    && same(prior,stoppedSwitch(journal??createPlanJournal(),plan)),'OWNER_SWITCH_RECOVERY_HISTORY');
+  return fresh.stateSHA256;
+}
+
 export async function preflightPlan(input, {call = createToolCaller(), journal} = {}) {
   const plan = validatePlan(input), queue = planQueue(plan), planId = canonicalPlanId(plan);
   const base = {planId, operationCount: queue.length, applied: false, nativeEffects: false,
@@ -333,6 +382,7 @@ export async function preflightPlan(input, {call = createToolCaller(), journal} 
     const localInstallChecked = queue.some(item => item.operation === 'install_local_archive');
     if (localInstallChecked) requireLocalInstallReadiness(await call('read_local_install_readiness', {}));
     if (plan.version===2) await checkTrackedPlan(plan,call);
+    if (plan.steps[0]?.switchGuard) await checkSwitchPlan(plan,call,store);
     freshContext(await call('health', {}), plan.context);
     insist(synchronousJournal(store.read(planId)) === null, 'PLAN_JOURNAL_EXISTS_HOLD');
     return {...base, status: 'ready', localInstallChecked,
@@ -392,6 +442,7 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
     }
     const tracked=[];
     let priorState=plan.initialStateSHA256;
+    if(plan.steps[0]?.switchGuard) priorState=await checkSwitchPlan(plan,readBeforeEffect,journal);
     for (const [index, queued] of queue.entries()) {
       checkCancellation();
       const item=resolvePlanItem(queued,priorState);
@@ -419,13 +470,19 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
         tracked.push({item,acknowledgement,priorState});
         priorState=reconciled.completion.stateSHA256;
       }
+      if(item.args.switchGuard) {
+        const {enabled,modIds}=item.args;
+        insist(same(reconciled.enabledFlags,modIds.map(modId=>({modId,enabled,installed:true,requested:enabled,
+          requestedFlagObserved:true}))),'OWNER_SWITCH_FLAGS_CHANGED');
+        priorState=reconciled.completion.stateSHA256;
+      }
       completed.push({operation: item.operation, requestId: item.args.requestId, adapterReceiptVerified: true,
         ...(item.operation === 'install_local_archive' || plan.version===2 ? {modId: acknowledgement.modId, downloadId: acknowledgement.downloadId,
           installedRecordVerified: true, enabled: false, archiveSha256Verified: true, payloadFilesVerified: acknowledgement.payloadFilesVerified} : {}),
         ...(plan.version===2 ? {documentFiles:acknowledgement.documentFiles,stateSHA256:priorState} : {}),
         ...(item.operation === 'download_nexus' ? {downloadId: acknowledgement.downloadId, reused: acknowledgement.reused,
           size: acknowledgement.size, archiveSha256Verified: true, archiveCRCVerified: false} : {})});
-      recorded(plan.version===2 ? execution.observed(index,priorState) : execution.observed(index));
+      recorded(plan.version===2 || item.args.switchGuard ? execution.observed(index,priorState) : execution.observed(index));
       current = undefined;
       checkCancellation();
     }
@@ -472,19 +529,24 @@ export async function inspectPlan(planId, {call = createToolCaller(), journal} =
     const plan = validatePlan(stored.plan, {historical: true});
     insist(canonicalPlanId(plan) === planId, 'PLAN_JOURNAL_ID_MISMATCH');
     const queue = planQueue(plan, {historical: true}), intents = stored.events.filter(event => event.kind === 'intent');
+    const initial=plan.steps[0];
+    const recovery=initial?.enabled && initial.switchGuard ? stoppedSwitch(store,plan) : undefined;
     const observedStates=new Map(stored.events.filter(event=>event.kind==='observed')
       .map(event=>[event.index,event.stateSHA256]));
     const reads = await readPool(intents.map(event => async () => {
       // Reconstruct from the journal's preceding proof. Never use a fresh
       // baseline to explain a historical write after an interrupted plan.
-      const prior=event.index===0 ? plan.initialStateSHA256 : observedStates.get(event.index-1);
+      const prior=event.index===0 ? (recovery?.events[1].stateSHA256??initial?.switchGuard?.stateSHA256??plan.initialStateSHA256)
+        : observedStates.get(event.index-1);
       const item=resolvePlanItem(queue[event.index],prior);
-      if(plan.version===2)insist(same(item.args,event.args),'PLAN_JOURNAL_CORRUPT');
+      if(plan.version===2 || item.args.switchGuard)insist(same(item.args,event.args),'PLAN_JOURNAL_CORRUPT');
       const value = await call('reconcile_operation', {requestId: item.args.requestId});
       // Status is deliberately conservative about a current global interlock.
       // It never relaxes the execution gate or infers current flags from history.
       insist(!object(value?.interlock), 'CURRENT_INTERLOCK_OBSERVED');
       verifiedReceipt(value, item, value.completion, prior);
+      if(item.args.switchGuard && observedStates.has(event.index))
+        insist(observedStates.get(event.index)===value.completion.stateSHA256,'OWNER_SWITCH_CHAIN_CHANGED');
       if(plan.version===2 && observedStates.has(event.index))
         insist(observedStates.get(event.index)===value.completion.stateSHA256,'TRACKED_BATCH_RECEIPT_STATE_CHANGED');
       return {adapterReceiptVerified: true};
@@ -500,7 +562,7 @@ export async function inspectPlan(planId, {call = createToolCaller(), journal} =
     try {
       const after = synchronousJournal(store.read(planId));
       insist(after !== null && same(after.plan, stored.plan), 'PLAN_JOURNAL_CHANGED');
-      journalAdvanced = !same(after.events, stored.events);
+      journalAdvanced = !same(after.events, stored.events) || (!!recovery && !same(recovery,stoppedSwitch(store,plan)));
     } catch (error) {journalIssue = errorCode(error);}
     return {...base, journalObserved: true, journalState: stored.state,
       journalAdvanced, ...(journalIssue ? {journalIssue} : {}),
@@ -535,9 +597,9 @@ export async function main(argv = process.argv.slice(2), {call, read = readPlan,
       result = await inspectSession({call: makeRead ? makeRead(AbortSignal.timeout(300000)) : toolCall, diagnostics: argv[1] === '--diagnostics'});
     else if ((argv.length === 2 || applying) && argv[0] === 'plan') {
       const plan=await read(argv[1]);
-      if(applying && plan?.version===2 && call===undefined) {
+      if(applying && (plan?.version===2 || hasSwitchGuard(plan)) && call===undefined) {
         // Use the same writer capability check as stdio before the journal
-        // is created. A partial adapter must not start a mixed batch.
+        // is created. A partial adapter cannot start a batch or switch.
         const reply=await clientRemote('tools/call',{name:'run_mod_plan',arguments:{plan,apply:true}},transport,
           {signal:controller?.signal,journal});
         // The local client marks stopped plans as errors but also reports

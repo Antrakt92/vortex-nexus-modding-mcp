@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {orderReview} from './owner-switch.cjs';
 import {ownerKey, safeComponent} from './owner-context.mjs';
 import {win32} from 'node:path';
 import {reviewDestinations} from './owner-destinations.mjs';
@@ -11,44 +12,6 @@ const need = (condition,code) => {if (!condition) throw Error('OWNER_CONFLICT_' 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const exact = (row, keys) => row && typeof row === 'object' && !Array.isArray(row)
   && Object.keys(row).length === keys.length && keys.every(key => Object.hasOwn(row,key));
-
-// Only an exact enabled ID is an unambiguous edge in the release projection.
-// Hints, tags, inactive IDs and compound references need the native matcher.
-function ordering(enabled) {
-  const edges = new Map(), incoming = new Map();
-  for (const id of enabled.keys()) {
-    edges.set(id,new Set());
-    incoming.set(id,0);
-  }
-  let edgeCount = 0, unresolved = 0;
-  for (const {id,rules} of enabled.values()) for (const {type,reference} of rules) {
-    if (type !== 'before' && type !== 'after') continue;
-    if (!exact(reference,['id']) || !enabled.has(reference.id)) { unresolved++; continue; }
-    const [from,to] = type === 'before' ? [id,reference.id] : [reference.id,id];
-    if (edges.get(from).has(to)) continue;
-    edges.get(from).add(to);
-    incoming.set(to,incoming.get(to)+1);
-    edgeCount++;
-  }
-  const queue = [...enabled.keys()].filter(id => !incoming.get(id));
-  for (let i=0; i<queue.length; i++) {
-    for (const target of edges.get(queue[i])) {
-      incoming.set(target,incoming.get(target)-1);
-      if (!incoming.get(target)) queue.push(target);
-    }
-  }
-  return {edgeCount, unresolved, cycleDetected:queue.length !== enabled.size};
-}
-
-function orderReview(enabled) {
-  const order=ordering(enabled), reasons=[];
-  // Release projections omit the reference of a declared conflict.
-  if ([...enabled.values()].some(row => row.rules.some(rule => rule.type === 'conflicts')))
-    reasons.push('UNRESOLVED_CONFLICT_RULE');
-  if (order.cycleDetected) reasons.push('ORDER_CYCLE');
-  if (order.unresolved) reasons.push('UNRESOLVED_ORDER');
-  return {order,reasons};
-}
 
 // Offline preparation. Keep the names in the private review, never in the
 // shareable conflict summary. A selection does not authorize file reads.

@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const {switchPhase} = require('./owner-switch.cjs');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
@@ -85,7 +86,10 @@ const privateDialogPins = ['modId','archiveId','startRequestId','trackedReviewSH
   'dialogId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint','action'];
 function validParameters(a, operation) {
   if (!operations.has(operation)) return false;
-  const allowed = trackedRoute(operation)
+  const guarded=operation==='set_mods_enabled' && object(a) && Object.hasOwn(a,'switchGuard');
+  const allowed = guarded
+    ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','modIds','enabled','switchGuard']
+    : trackedRoute(operation)
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds',
       'downloadId','modId','size','sha256','nexusModId','nexusFileId','reviewSHA256']
     : operation === 'respond_native_dialog'
@@ -193,6 +197,7 @@ function validParameters(a, operation) {
   if (operation === 'advance_collection_update_prompt' && !(a.gameId === 'cyberpunk2077' && id(a.oldModId) && typeof a.collectionSlug === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(a.collectionSlug)
     && ['collectionId','revisionNumber'].every(key => Number.isSafeInteger(a[key]) && a[key] > 0)
     && a.action === 'download_update')) return false;
+  if (guarded && (a.gameId!=='cyberpunk2077' || !switchPhase(a))) return false;
   if (operation === 'set_mods_enabled' && !(Array.isArray(a.modIds) && a.modIds.length >= 1 && a.modIds.length <= 100 && a.modIds.every(id) && typeof a.enabled === 'boolean')) return false;
   if (['download_nexus', 'install_download', 'install_local_archive'].includes(operation) && !(Number.isSafeInteger(a.size) && a.size > 0 && typeof a.sha256 === 'string' && /^[a-f0-9]{64}$/.test(a.sha256))) return false;
   if (operation === 'install_local_archive' && !(typeof a.archivePath === 'string' && path.isAbsolute(a.archivePath) && /\.zip$/.test(a.archivePath))) return false;
@@ -355,8 +360,14 @@ function validCompletion(value, attempt) {
     && Array.isArray(value.oldModIds) && value.oldModIds.length > 0 && value.oldModIds.length <= 100 && value.oldModIds.every(dialogIdentity)
     && new Set(value.oldModIds).size === value.oldModIds.length && JSON.stringify(value.oldModIds) === JSON.stringify([...value.oldModIds].sort())
     && value.nativeDialogDismissalVerified === true && value.installationCompleted === false;
-  if (value.operation === 'set_mods_enabled') return keys(value, [...fields, 'modIds', 'enabled', 'enabledFlagsVerified'])
-    && JSON.stringify(value.modIds) === JSON.stringify(a.modIds) && value.enabled === a.enabled && value.enabledFlagsVerified === true;
+  if (value.operation === 'set_mods_enabled') {
+    const guarded=Object.hasOwn(a,'switchGuard');
+    return keys(value, [...fields, 'modIds', 'enabled', 'enabledFlagsVerified',...(guarded?['previousStateSHA256','stateSHA256']:[])])
+      && JSON.stringify(value.modIds) === JSON.stringify(a.modIds) && value.enabled === a.enabled && value.enabledFlagsVerified === true
+      && (!guarded || digest(value.stateSHA256) && digest(value.previousStateSHA256)
+        && value.stateSHA256!==value.previousStateSHA256
+        && (a.enabled || value.previousStateSHA256===a.switchGuard.stateSHA256));
+  }
   if (value.operation === 'deploy_mods') return keys(value, [...fields, 'deploymentPromiseResolved']) && value.deploymentPromiseResolved === true;
   if (value.operation === 'download_nexus') return keys(value, [...fields, 'downloadId', 'reused', 'archiveSha256Verified', 'size', 'autoInstall', 'archiveCRCVerified'])
     && validDownloadId(value.downloadId) && typeof value.reused === 'boolean' && (!a.reuseOnly || value.reused) && value.archiveSha256Verified === true
