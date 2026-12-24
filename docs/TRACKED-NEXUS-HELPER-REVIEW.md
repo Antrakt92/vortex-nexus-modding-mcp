@@ -325,6 +325,25 @@ within the [local ZIP limits](STOCK-LOCAL-INSTALL.md), including the 64 MiB
 archive cap. It verifies the original download, member CRCs and payload paths
 without extracting files. Unsupported inputs fail the check.
 
+A tracked ZIP may include one root `ReadMe.txt` (case insensitive)
+alongside supported files. The read-only check verifies every member,
+including the document. For example, 34 scripts and one readme yield
+`payloadFilesVerified: 35`, `rootReadmeVerified: true` and
+`layoutReviewRequired: true`. This grants no permission to omit or deploy
+the document. The own-local installer still refuses this layout. A readme
+alone, duplicate names, unrelated root files and invalid CRCs fail the check.
+
+The pinned ZIP decoder recognizes the exact FAT file label ` 01A40000`
+for permission bits 0644. It requires `Folder = -` and the existing path,
+link, encryption, size and digest checks. No archive rewriting is needed.
+
+A direct install by download ID still needs an approved layout and a
+separate native registration path. Before enabling automatic selection,
+verify the full archive and the final file list, check conflicts across
+profiles, and exercise an interrupted disabled registration in isolation.
+Reconcile the original request before resuming. Enable and deploy remain
+separate actions.
+
 The one RAR5 exception is the exact Jinguji 8318/139622 original on stock
 2.12.0. Use the maintained Windows bridge. A direct adapter response with
 `clientPayloadCheckRequired: true` only confirms the original and the

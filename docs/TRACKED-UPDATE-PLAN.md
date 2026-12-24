@@ -53,6 +53,11 @@ archive generations and member hashes. For patches it reads the compiled
 postimages as well. If other games have inventories, the adapter must support
 `read_tracked_nexus_original` with `requireUnclaimed: true`. This checks
 archive ID and MD5 consumers without exposing other games' records.
+The CLI checks this capability once per affected window. If it reports
+`TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE`, the connected adapter
+does not advertise the required check. Use a matching reviewed adapter
+before proceeding. Never remove the flag to retry. The per-download
+`unclaimedAcrossGames` result remains mandatory even with a matching schema.
 `durationsMs` measures planning, reads with verification and draft assembly.
 `checks` reports each window separately.
 

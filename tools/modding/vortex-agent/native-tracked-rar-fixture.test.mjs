@@ -274,7 +274,10 @@ test('payload proof invokes the pinned decoder for ZIP, 7z, RAR4 and RAR5 with i
 test('pinned ZIP decoder proves FAT entries with external permission bits', {
   skip: process.platform !== 'win32' || !decoderDirectory,
 }, async t=>{
-  const {proveTrackedNativePayload}=await import('./tracked-native-payload.mjs');
+  const {proveTrackedNativePayload,admittedTrackedDecoder}=await import('./tracked-native-payload.mjs');
+  const pin=async name=>createHash('sha256').update(await fs.readFile(path.join(decoderDirectory,name))).digest('hex');
+  assert.ok(path.isAbsolute(decoderDirectory));
+  assert.ok(admittedTrackedDecoder('zip',await pin('7z.exe'),await pin('7z.dll')));
   const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'vortex-tracked-zip-fat-'));
   const archive=path.join(cwd,'fat.zip');
   t.after(async()=>{
@@ -297,6 +300,10 @@ with ZipFile(argv[1], 'x') as output:
     permission_only = ZipInfo('r6/permissions.reds')
     permission_only.create_system = 0
     output.writestr(permission_only, b'owned FAT fixture')
+    ordinary = ZipInfo('r6/regular.reds')
+    ordinary.create_system = 0
+    ordinary.external_attr = 0o644 << 16
+    output.writestr(ordinary, b'owned FAT fixture', compress_type=8)
     unindexed = ZipInfo('r6/unindexed.archive')
     unindexed.create_system = 0
     unindexed.external_attr = 0x2020
@@ -308,10 +315,11 @@ with ZipFile(argv[1], 'x') as output:
   const bytes=await fs.readFile(archive);
   const expected={format:'zip',bytes:bytes.length,sha256:sha(bytes)};
   const data=Buffer.from('owned FAT fixture');
-  const members=['r6/fat.reds','r6/permissions.reds','r6/unindexed.archive'].map(path=>({path,bytes:data.length,sha256:sha(data)}));
+  const members=['r6/fat.reds','r6/permissions.reds','r6/regular.reds','r6/unindexed.archive'].map(path=>({path,bytes:data.length,sha256:sha(data)}));
   const listing=execFileSync(path.join(decoderDirectory,'7z.exe'),
     ['l','-slt','-bd','--',archive],{cwd,windowsHide:true,timeout:5000}).toString().replaceAll('\r\n','\n');
   assert.match(listing,/^Attributes = AI$/m);
+  assert.match(listing,/^Attributes =  01A40000$/m);
   assert.match(listing,/^Attributes = XU 81A40000$/m);
   assert.match(listing,/^Attributes = DvXPUM 41A40000$/m);
   assert.match(listing,/^Attributes =  01800000$/m);
@@ -323,6 +331,7 @@ with ZipFile(argv[1], 'x') as output:
     ['XU 81A40000','vXPUMB 81A40000'],
     ['XU 81A40000','XU A1FF0000'],
     [' 01800000',' 01800400'],
+    [' 01A40000',' 01A40400'],
     ['Host OS = FAT','Host OS = Unix'],
     ['Path = r6\\fat.reds\nFolder = -','Path = r6\\fat.reds\nFolder = +'],
     ['Attributes = XU 81A40000\nEncrypted = -','Attributes = XU 81A40000\nEncrypted = +'],
@@ -334,15 +343,16 @@ with ZipFile(argv[1], 'x') as output:
   }
 });
 
-test('AI is specific to ordinary FAT ZIP files', async()=>{
+for(const label of ['AI',' 01A40000']) test('exact '+label+' is specific to ordinary FAT ZIP files', async()=>{
   const {parseTrackedPayloadListing}=await import('./tracked-native-payload.mjs');
   const reviewed=new Map([['a.txt',{bytes:1,sha256:'b'.repeat(64)}]]);
   const listing='--\nType = zip\nPhysical Size = 99\n----------\nPath = a.txt\nFolder = -\n'
-    +'Size = 1\nAttributes = AI\nHost OS = FAT\nEncrypted = -\nCRC = D3D99E8B\n';
+    +'Size = 1\nAttributes = '+label+'\nHost OS = FAT\nEncrypted = -\nCRC = D3D99E8B\n';
   const parse=(text,format='zip')=>parseTrackedPayloadListing('header\n'+text,format,99,reviewed);
   assert.equal(parse(listing).files.length,1);
   for(const [from,to] of [['Folder = -','Folder = +'],['Folder = -\n',''],['FAT','Unix'],
-    ['AI','IA'],['AI','AIL'],['Encrypted = -','Encrypted = +'],['AI','AI\nSymbolic Link = target']]){
+    [label,'IA'],[label,label.trim()+'L'],[label,' '+label],[label,' 01A40400'],[label,' A1A40000'],
+    ['Encrypted = -','Encrypted = +'],[label,label+'\nSymbolic Link = target'],[label,label+'\nHard Link = target']]){
     assert.throws(()=>parse(listing.replace(from,to)),/TRACKED_PAYLOAD_ENTRY_REFUSED/);
   }
   assert.throws(()=>parse(listing.replace('Type = zip','Type = Rar5'),'rar5'),/TRACKED_PAYLOAD_ENTRY_REFUSED/);

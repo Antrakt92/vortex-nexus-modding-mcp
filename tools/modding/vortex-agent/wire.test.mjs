@@ -198,6 +198,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.deepEqual(readiness.inputSchema.required, originalTool.inputSchema.required);
     assert.equal(readiness.inputSchema.properties.size.maximum, 64 * 1024 ** 2);
     assert.equal(originalTool.annotations.readOnlyHint, true);
+    assert.equal(originalTool.inputSchema.properties.requireUnclaimed.const, true);
     assert.deepEqual(originalTool.inputSchema.required.sort(), ['gameId','profileId','gamePath','stagingPath','downloadPath',
       'filesystemIds','downloadId','nexusModId','nexusFileId','size','sha256'].sort());
     const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;

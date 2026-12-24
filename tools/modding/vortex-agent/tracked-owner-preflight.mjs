@@ -104,6 +104,28 @@ export function validateTrackedPackages(packages,profileId,reviewRoute=true) {
   return ownerIds;
 }
 
+// Each window owns its reader. Check the advertised capability once for all
+// parallel originals; a newer CLI can be connected to an older adapter.
+export function createTrackedWindowReader(transport) {
+  const call=createToolCaller(transport);
+  let capability;
+  async function checkClaims(){
+    const inventory=await transport('tools/list',{});
+    const tools=Array.isArray(inventory?.tools)
+      ? inventory.tools.filter(t=>t?.name==='read_tracked_nexus_original') : [];
+    const key=tools[0]?.inputSchema?.properties?.requireUnclaimed;
+    require(tools.length===1 && (key?.const===true || isDeepStrictEqual(key?.enum,[true])),
+      'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE');
+  }
+  return async (name,args)=>{
+    if(name==='read_tracked_nexus_original' && args?.requireUnclaimed===true){
+      capability??=checkClaims();
+      await capability;
+    }
+    return call(name,args);
+  };
+}
+
 /** Read-only observation. This never approves a renderer or starts file custody. */
 export async function inspectTrackedOwnerWindow(packages, profileId, reader, {includeBaseline=false,reviewRoute=false,payloadBytes,patchSource,localDownloadIds,signal:caller}={}) {
   const stop=new AbortController();
@@ -112,7 +134,7 @@ export async function inspectTrackedOwnerWindow(packages, profileId, reader, {in
   // Abort only this observation's HTTP requests. An injected reader may
   // ignore cancellation, so drain every started read before returning.
   require(reader===undefined || typeof reader==='function','TRACKED_WINDOW_READER');
-  const read=reader??createToolCaller((method,params)=>remote(method,params,undefined,undefined,signal));
+  const read=reader??createTrackedWindowReader((method,params)=>remote(method,params,undefined,undefined,signal));
   async function guarded(fn){
     signal.throwIfAborted();
     try{

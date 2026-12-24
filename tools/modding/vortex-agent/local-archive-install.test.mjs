@@ -18,20 +18,28 @@ const payloadPath = 'archive/pc/mod/own_test.archive';
 const payload = Buffer.from('own bounded synthetic mod payload\n');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
-function zip(entryPath) {
-  const name = Buffer.from(entryPath), packed = deflateRawSync(payload);
-  const local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22);
-  local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
-  local.writeUInt32LE(crc32(payload), 14); local.writeUInt32LE(packed.length, 18);
-  local.writeUInt32LE(payload.length, 22); local.writeUInt16LE(name.length, 26);
-  central.writeUInt32LE(0x02014b50); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
-  central.writeUInt16LE(8, 10); central.writeUInt32LE(crc32(payload), 16);
-  central.writeUInt32LE(packed.length, 20); central.writeUInt32LE(payload.length, 24);
-  central.writeUInt16LE(name.length, 28);
-  const first = Buffer.concat([local, name, packed]), directory = Buffer.concat([central, name]);
-  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(first.length, 16);
-  return Buffer.concat([first, directory, end]);
+function zip(...paths) {
+  const packed = deflateRawSync(payload), crc = crc32(payload);
+  const blocks = [], records = [];
+  let offset = 0;
+  for (const entryPath of paths) {
+    const name = Buffer.from(entryPath), local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(packed.length, 18);
+    local.writeUInt32LE(payload.length, 22); local.writeUInt16LE(name.length, 26);
+    central.writeUInt32LE(0x02014b50); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10); central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(packed.length, 20); central.writeUInt32LE(payload.length, 24);
+    central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
+    if (paths.length > 1) central.writeUInt32LE(0o644 << 16, 38);
+    blocks.push(local, name, packed);
+    records.push(central, name);
+    offset += local.length + name.length + packed.length;
+  }
+  const end = Buffer.alloc(22), directory = Buffer.concat(records);
+  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(paths.length, 8); end.writeUInt16LE(paths.length, 10);
+  end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...blocks, directory, end]);
 }
 
 function fixture(t, options = {}) {
@@ -191,6 +199,43 @@ test('tracked Nexus ZIP read rejects drift during host admission', async t => {
     await assert.rejects(f.ops.read_tracked_nexus_install_readiness(f.args), error);
     assert.deepEqual(f.calls, []);
   }
+});
+
+test('tracked readiness verifies a root readme separately without extending own-local installation', async t => {
+  const f = trackedFixture(t);
+  const scripts = Array.from({ length: 34 }, (_, n) => 'r6/scripts/mod/test' + n + '.reds');
+  const bytes = zip(...scripts, 'ReadMe.txt');
+  fs.writeFileSync(f.file, bytes);
+  f.record.size = bytes.length;
+  const args = { ...f.args, size: bytes.length, sha256: sha(bytes) };
+  const before = structuredClone(f.state);
+  const result = guard.safe(await f.ops.read_tracked_nexus_install_readiness(args), f.api,
+    'read_tracked_nexus_install_readiness');
+  assert.deepEqual(result, { archiveSha256Verified: true, archiveCRCVerified: true, payloadFilesVerified: 35,
+    rootReadmeVerified: true, layoutReviewRequired: true, previousProviderCandidates: 1, otherProfilesUsingPrevious: 1,
+    alreadyAssociated: false, stockHostVerified: true, nativeInstallSupported: false, effectsAllowed: false });
+  assert.throws(() => installer.packageProof({ ...args, archivePath: f.file }), /LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED/);
+  assert.deepEqual(f.state, before);
+  assert.deepEqual(f.calls, []);
+});
+
+test('tracked readme cannot hide bad CRCs, duplicate paths or unsupported content', async t => {
+  const f = trackedFixture(t);
+  const read = bytes => {
+    fs.writeFileSync(f.file, bytes);
+    f.record.size = bytes.length;
+    return f.ops.read_tracked_nexus_install_readiness({ ...f.args, size: bytes.length, sha256: sha(bytes) });
+  };
+  for (const names of [['readme.txt'], [payloadPath, 'readme.txt.exe'], [payloadPath, 'docs/Readme.txt'],
+    [payloadPath, 'README.txt', 'autorun.cmd']])
+    await assert.rejects(read(zip(...names)), /LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED/);
+  await assert.rejects(read(zip(payloadPath, 'readme.txt', 'ReadMe.txt')), /OWN_BINDER_DUPLICATE_ZIP_PATH/);
+  const bytes = zip(payloadPath, 'README.TXT');
+  const central = bytes.lastIndexOf(Buffer.from('504b0102', 'hex'));
+  bytes[bytes.readUInt32LE(central + 42) + 14] ^= 1;
+  bytes[central + 16] ^= 1;
+  await assert.rejects(read(bytes), /OWN_BINDER_ZIP_CONTENT_INVALID/);
+  assert.deepEqual(f.calls, []);
 });
 
 test('tracked Nexus ZIP read rejects matching hashes with an incorrect CRC', async t => {

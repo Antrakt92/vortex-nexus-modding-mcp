@@ -8,7 +8,7 @@ const { performance } = require('node:perf_hooks');
 const { safe } = require('./serialization.cjs');
 const downloads = require('./download-identity.cjs');
 const receipts = require('./receipts.cjs');
-const { installLocalArchive, packageProof } = require('./local-archive-install.cjs');
+const { installLocalArchive, trackedZipProof } = require('./local-archive-install.cjs');
 const jinguji = require('./tracked-jinguji.cjs');
 const { LIMITS: ZIP_LIMITS } = require('./own-zip.cjs');
 const { privateRootDownloadProjection } = require('./private-collection-activation.cjs');
@@ -837,13 +837,14 @@ function createOperations(api, actions, selectors, options = {}) {
           clientPayloadCheckRequired:true, ...providers, stockHostVerified:true, nativeInstallSupported:false,
           effectsAllowed:false };
       }
-      const pkg = packageProof({ archivePath: original.archivePath, size: args.size, sha256: args.sha256 });
+      const pkg = trackedZipProof({ archivePath: original.archivePath, size: args.size, sha256: args.sha256 });
       try {
         const providers = trackedProviders(current(), args, record);
         pkg.verify();
         recheck();
         current();
         return { archiveSha256Verified: true, archiveCRCVerified: pkg.crcVerified,
+          ...(pkg.rootReadmeVerified === true ? { rootReadmeVerified: true, layoutReviewRequired: true } : {}),
           payloadFilesVerified: pkg.payloadFiles, ...providers, stockHostVerified: true,
           nativeInstallSupported: false, effectsAllowed: false };
       } finally { pkg.close(); }

@@ -4,9 +4,40 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { inspectTrackedOwnerWindow } from './tracked-owner-preflight.mjs';
+import { createTrackedWindowReader, inspectTrackedOwnerWindow } from './tracked-owner-preflight.mjs';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
+
+test('an older adapter never receives an unknown cross-game flag or a weaker retry', async () => {
+  const name = 'read_tracked_nexus_original';
+  for (const properties of [{}, {requireUnclaimed:{const:false}}, {requireUnclaimed:{enum:[true,false]}}]) {
+    const calls = [];
+    const read = createTrackedWindowReader(async method => {
+      calls.push(method);
+      return {tools:[{name,inputSchema:{properties}}]};
+    });
+    await assert.rejects(read(name,{requireUnclaimed:true}), /TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE/);
+    assert.deepEqual(calls, ['tools/list']);
+  }
+});
+
+test('one capability read covers the parallel originals in this window only', async () => {
+  const name = 'read_tracked_nexus_original', calls = [];
+  const transport = async (method,params) => {
+    calls.push([method,params.arguments]);
+    if (method === 'tools/list') return {tools:[{name,inputSchema:{properties:{requireUnclaimed:{const:true}}}}]};
+    return {structuredContent:{unclaimedAcrossGames:params.arguments.requireUnclaimed===true}};
+  };
+  const read = createTrackedWindowReader(transport);
+  await read(name,{downloadId:'single'});
+  assert.deepEqual(calls,[['tools/call',{downloadId:'single'}]]);
+  const rows = ['one','two'].map(downloadId => ({downloadId,requireUnclaimed:true}));
+  const proofs = await Promise.all(rows.map(args => read(name,args)));
+  assert.ok(proofs.every(p => p.unclaimedAcrossGames));
+  assert.deepEqual(calls.slice(1), [['tools/list',undefined], ...rows.map(args => ['tools/call',args])]);
+  await createTrackedWindowReader(transport)(name,rows[0]);
+  assert.equal(calls.filter(([method]) => method === 'tools/list').length,2);
+});
 
 async function fixture(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tracked-preflight-')));

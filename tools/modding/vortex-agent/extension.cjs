@@ -318,7 +318,7 @@ function register(server, api, options = {}) {
     'Verify the exact finished Cyberpunk Nexus download against caller-supplied size and SHA-256. Checks ZIP, 7z or RAR header and tracked identity without extraction, payload proof or installation permission. Set requireUnclaimed to reject an archive ID or MD5 already used by any game.');
   add('read_tracked_nexus_install_readiness', { ...contextPins, ...retirementTarget, ...pins,
     size: pins.size.max(64 * 1024 ** 2) }, operations.read_tracked_nexus_install_readiness, false,
-    'Check one pinned tracked Cyberpunk ZIP or exact Jinguji RAR5 (8318/139622), stock host and previous providers across profiles. For RAR5 require the maintained bridge and two verified members. No installation or replacement permission.');
+    'Check one pinned tracked Cyberpunk ZIP or exact Jinguji RAR5 (8318/139622), stock host and previous providers across profiles. A ZIP with a root ReadMe.txt includes that file in the verified count and requires layout review. For RAR5 require the maintained bridge and two verified members. No installation or replacement permission.');
   add('retire_download',{...write,...retirementTarget,...pins,archivePath:retirementPath,downloadPath:retirementPath,
     archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
     'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');

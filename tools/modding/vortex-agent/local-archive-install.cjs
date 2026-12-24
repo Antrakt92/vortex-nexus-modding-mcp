@@ -58,7 +58,11 @@ function verifyFileBytes(file, size, sha256, code, block, assertWork, expectedGe
   } finally { fs.closeSync(fd); }
 }
 
-function packageProof(args) {
+// The install entry point never accepts read-only layout exceptions from callers.
+const packageProof = args => verifyPackage(args, false);
+const trackedZipProof = args => verifyPackage(args, true);
+
+function verifyPackage(args, trackedRead) {
   const file = args.archivePath;
   ordinary(file);
   const fd = fs.openSync(file, 'r');
@@ -77,9 +81,13 @@ function packageProof(args) {
     verify();
     const proof = inspectOwnZip(bytes);
     need(proof.sha256 === args.sha256, 'LOCAL_ARCHIVE_HASH_MISMATCH');
-    // This first installer handles ordinary own Cyberpunk files, never installer code.
-    need(Object.keys(proof.payload).every(plainCyberpunkPath),
-      'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
+    // CRC and hash checks cover every member. A root ReadMe.txt is evidence
+    // for a tracked download only. Never discard it or authorize deployment.
+    const extra = Object.keys(proof.payload).filter(name => !plainCyberpunkPath(name));
+    const readme = trackedRead && extra.length === 1 && proof.payloadFiles > 1
+      && extra[0].toLowerCase() === 'readme.txt';
+    need(extra.length === 0 || readme, 'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
+    if (readme) proof.rootReadmeVerified = true;
     verify();
     const verifyPath = (afterSync = false) => {
       need(args.archivePath === file, 'LOCAL_ARCHIVE_CHANGED');
@@ -403,4 +411,4 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     }
   }
 }
-module.exports = { installLocalArchive, packageProof, noNexus, verifyStagedPayload };
+module.exports = { installLocalArchive, packageProof, trackedZipProof, noNexus, verifyStagedPayload };
