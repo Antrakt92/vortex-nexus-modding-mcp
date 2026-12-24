@@ -313,7 +313,7 @@ for(const [file,change,reason] of [
 });
 
 // Real files and download receipts in a private fixture, modeled renderer.
-async function settledDisk(t){
+async function settledDisk(t,{overlap=false}={}){
   const {execFileSync}=await import('node:child_process');
   const {storedZip}=await import('./stored-zip-test-fixture.mjs');
   const {createOperations,identity:rootId}=await import('./guard.cjs');
@@ -345,7 +345,9 @@ async function settledDisk(t){
     Object.assign(plan,{stage:stagingPath,python,pythonSHA256});
     for(const [index,row] of plan.rows.entries()){
       const s=row.selection;
-      const entries=['one','two'].map((key,i)=>[row.files[i].path,Buffer.from(key.slice(0,2)+index)]);
+      // A fresh two-archive proposal must not plan the same game path twice.
+      const entries=['one','two'].map((key,i)=>[
+        index===2 && !overlap?'r6/new-'+key+'.reds':row.files[i].path,Buffer.from(key.slice(0,2)+index)]);
       const zip=storedZip(entries);
       row.files=entries.map(([path,data])=>({path,bytes:data.length,sha256:hash(data)}));
       s.size=zip.length;
@@ -387,12 +389,16 @@ async function settledDisk(t){
     }));
   }
   const fixed={health:context,read_collection_health:{collectionSession:{present:false}},
-    read_native_host_activity:{activity:{available:true,runningToolCount:0,modActivityCount:0,otherActivityCount:0,
+    read_native_host_activity:{...scope,nativeEffects:false,activity:{available:true,runningToolCount:0,modActivityCount:0,otherActivityCount:0,
       deploymentPending:false,deploying:false,purging:false}},
     read_deployment_automation:{...scope,enabled:false,pendingDeployment:false,idle:true,nativeEffects:false,globalSetting:true},
-    read_native_preflight:{appVersion:{available:true,value:'2.12.0'},updater:{available:true,state:'idle',sequence:1}}};
+    read_native_preflight:{context,nativeEffects:false,appVersion:{available:true,value:'2.12.0'},updater:{available:true,state:'idle',sequence:1}}};
   async function read(name,args){
     if(name==='read_collection_release_state')return project();
+    if(name==='list_downloads'){
+      const {listDownloads}=await import('./inspection.cjs');
+      return listDownloads(api,{...selectors,knownGames:()=>[{id:gameId}]},args);
+    }
     if(name==='read_tracked_nexus_original'||name==='reconcile_operation')return ops[name](args);
     assert.ok(Object.hasOwn(fixed,name));
     return structuredClone(fixed[name]);
@@ -422,4 +428,12 @@ test('recheck a settled three-ZIP batch through original receipts, retained byte
       return disk.read(name,args);
     },input),/STAGE_GENERATION/);
     assert.equal(modified,true);
+  });
+
+test('a remaining ZIP plan cannot silently claim the same destination twice',
+  {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
+    const {reviewRemainingBatch}=await import('./tracked-remaining-review.mjs');
+    const disk=await settledDisk(t,{overlap:true});
+    const input=await settledFixture(t,disk.patches,undefined,disk);
+    await assert.rejects(reviewRemainingBatch(disk.read,input),/TRACKED_WINDOW_PATH_COLLISION/);
   });

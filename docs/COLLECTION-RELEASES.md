@@ -45,6 +45,12 @@ proof. A complete capture must also bind it to the exact candidate and persist
 it before the first installation effect. The metadata read alone does not
 prove installation or satisfy the collection project's publication gate.
 
+An entry in `raw.downloads` can include `installedForOtherGame: true` when
+the installed marker names a different game listed on that download. This
+flag exposes no foreign owner or path. The field is absent on older adapters
+and whenever that assignment is unconfirmed. Compare captures using the same
+adapter version.
+
 Use the collector from the same reviewed adapter checkout and runtime workspace:
 
 ```powershell

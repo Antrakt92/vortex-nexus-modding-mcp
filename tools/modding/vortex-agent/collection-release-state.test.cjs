@@ -200,3 +200,21 @@ test('local download evidence refuses ambiguous selection, unsupported sources a
     assert.throws(()=>f.read(),/COLLECTION_RELEASE_LOCAL_DOWNLOAD/);
   }
 });
+
+test('other-game installed links have a minimal proof without disclosing the other owner',()=>{
+  const {api,state}=fixture();
+  const extra={state:'finished',game:['skyrim'],installed:{gameId:'skyrim',modId:'other-private-owner'}};
+  state.persistent.downloads.files.extra=extra;
+  const observe=()=>safe(readCollectionReleaseState(api,selectors,args),api,'read_collection_release_state')
+    .raw.downloads.find(row=>row.id==='extra');
+  const initial=observe();
+  assert.equal(initial.installedForOtherGame,true);
+  assert(!JSON.stringify(initial).includes('other-private-owner'));
+  for(const gameId of ['Cyberpunk2077','cyberpunk2077','','unrelated',undefined]){
+    extra.installed.gameId=gameId;
+    assert.equal(Object.hasOwn(observe(),'installedForOtherGame'),false);
+  }
+  extra.game=['cyberpunk2077','skyrim'];
+  extra.installed.gameId='skyrim';
+  assert.equal(observe().installedForOtherGame,true);
+});

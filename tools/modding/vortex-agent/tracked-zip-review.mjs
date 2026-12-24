@@ -14,6 +14,10 @@ function requireDense(rows){
 
 // The manifest digest covers the entire original document including whitespace.
 export function bindZipReview(packages,bytes){
+  return inspectZipManifest(packages,bytes).rows;
+}
+
+export function inspectZipManifest(packages,bytes){
   check(Buffer.isBuffer(bytes) && bytes.length<=16*1024*1024 && Array.isArray(packages)
     && packages.length>=1 && packages.length<=8,'INPUT');
   requireDense(packages);
@@ -33,7 +37,7 @@ export function bindZipReview(packages,bytes){
   });
   // This is a lower bound. The final launch still needs its own size check.
   check(Buffer.byteLength(JSON.stringify(rows))<=2*1024*1024,'LAUNCH_LIMIT');
-  return rows;
+  return {rows,items:doc.packages};
 }
 
 // Never run more than two stock decoders. Wait for both private directories

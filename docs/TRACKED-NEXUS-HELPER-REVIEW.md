@@ -1243,6 +1243,13 @@ Nexus request IDs in launch order. After registration use
 preflight baseline. Pass its result as `downloadMarkers` to
 `compareTrackedOwnerPersistedState` for the same release-state snapshot.
 
+`TRACKED_MARKER_OWNER_CONFLICT` means another download already claims the
+proposed owner, including a case variant or a discovery alias. Check both
+download records before proceeding. `TRACKED_MARKER_INVENTORY_INCOMPLETE`
+means the listing is short or hides an unverified installed marker. A
+matching adapter can confirm a foreign assignment in the release snapshot.
+If the adapter cannot supply that evidence, keep the operation on hold.
+
 The marker and batch recovery readers issue up to three independent reads
 at once. Use an authenticated client supporting concurrent reads. For each
 group, every download receipt must match before any original in that group

@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {createHash} from 'node:crypto';
 import {readTrackedOwnerMarkers} from './tracked-owner-markers.mjs';
 
-function setup({legacy=false, drift=false, oldHost=false, missing=false, collision=false, capabilities={}}={}) {
+function setup({legacy=false, drift=false, oldHost=false, missing=false, collision=false, competing, capabilities={}}={}) {
   const gameId='cyberpunk2077', profileId='profile', requestId='request-123', downloadId='asset';
   const context={gameId, profileId, gamePath:'F:/Game', stagingPath:'F:/Stage', downloadPath:'F:/Downloads',
     filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'1:4'}};
@@ -15,6 +15,11 @@ function setup({legacy=false, drift=false, oldHost=false, missing=false, collisi
   list.push({id:downloadId,gameId,nexusModId:5,nexusFileId:8,size:12,identityVerified:true,
     identityAmbiguous:false,state:'finished',installedModId:missing ? undefined : 'owner'});
   if(collision)list.splice(0,604,{...list.at(-1),id:'redirect',installedModId:undefined,state:'redirect'});
+  if(competing){
+    if(legacy)list.splice(0,603);
+    Object.assign(list.at(-2),{gameId,nexusModId:15,nexusFileId:18,identityVerified:true,
+      identityAmbiguous:false,installedModId:competing});
+  }
   const raw={gameDownloads:list.length,downloads:list.map(({id,state})=>({id,state})),mods:[]};
   const owner={id:'owner',archiveId:downloadId,state:'installed',attributes:{modId:5,fileId:8}};
   const calls=[];
@@ -73,5 +78,16 @@ test('legacy markers reject a competing redirect and unsupported page protocols 
     const unknown=setup({legacy:true,capabilities});
     await assert.rejects(unknown.run(),/INVENTORY_CAPABILITIES/);
     assert.deepEqual(unknown.calls,['health']);
+  }
+});
+
+test('a different Nexus file claiming the same owner blocks positive readback on either protocol',async()=>{
+  for(const legacy of [false,true]){
+    for(const competing of ['owner','OWNER','Owner.installing','OwnerXinstalling']){
+      const {calls,run}=setup({legacy,competing});
+      await assert.rejects(run(),/TRACKED_MARKER_OWNER_CONFLICT/);
+      assert(!calls.includes('reconcile_operation'));
+    }
+    assert.equal((await setup({legacy,competing:'Owner Other'}).run()).status,'ok');
   }
 });

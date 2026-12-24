@@ -36,7 +36,16 @@ The maintained patched candidates are exact DDR and NG+ builds. Private
 one-off candidates, including NCTO, need their own qualification. The planner
 accepts no renderer path or executable hash from the input. Unknown candidates,
 overlapping destinations and file/directory collisions hold the batch.
-Invalid pins, duplicate requests or identities reject it.
+Invalid pins, duplicate requests or identities reject it. Owner names and
+download IDs must also be distinct after case normalization. Update batches
+select one version per Nexus project. A standalone `--review-payload` can
+check separate files of one project with distinct IDs and destinations.
+
+Planning checks the encoded row sizes before the first host read. Automatic
+ZIP grouping reserves 16 KiB of the 2 MiB launch limit for controller fields.
+An oversized group stays separate. An indivisible input that cannot fit even
+the minimum launch document stops with `TRACKED_BATCH_DRAFT_LIMIT`. The
+controller still checks the exact launch bytes, including paths and pins.
 
 ## Read the running session before registration
 
@@ -48,18 +57,27 @@ node tracked-update-plan.mjs --review-window ABS_INPUT INPUT_SHA256 INDEX [LOCAL
 Use the same input bytes. Require exclusive access, an idle stock host, the
 intended active profile and automatic deployment off. `all` checks every
 window against the same protected state before preparing the first draft.
-It verifies the original downloads and their receipts, stage occupancy,
-archive generations and member hashes. For patches it reads the compiled
-postimages as well. If other games have inventories, the adapter must support
+It takes an initial inventory and one more at every window boundary. Three
+windows require four inventories. Each must match the initial protected
+state, active profile, native activity, updater and deployment manifest.
+These reads are not atomic. Keep exclusive access until the review ends.
+
+Within each group of up to three downloads, every receipt must match before
+the originals are hashed. The check covers stage occupancy, file generations
+and member hashes. Compiled patch outputs are rechecked after all windows.
+The draft covers the first window only. A later `INDEX` invocation starts a
+new observation. If other games have inventories, the adapter must support
 `read_tracked_nexus_original` with `requireUnclaimed: true`. This checks
 archive ID and MD5 consumers without exposing other games' records.
-The CLI checks this capability once per affected window. If it reports
+The CLI checks this capability once per review. If it reports
 `TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE`, the connected adapter
 does not advertise the required check. Use a matching reviewed adapter
 before proceeding. Never remove the flag to retry. The per-download
 `unclaimedAcrossGames` result remains mandatory even with a matching schema.
 `durationsMs` measures planning, reads with verification and draft assembly.
-`checks` reports each window separately.
+`checks` reports each window separately. The initial inventory contributes
+to the first window. Shared final disk checks contribute to the last window.
+These times exclude registration and deployment.
 
 Keep the resulting `observation.baseline`, `draft.packages` and `draft.rows`
 together. For merged ZIPs use the exact returned `draft.payloadText`. They

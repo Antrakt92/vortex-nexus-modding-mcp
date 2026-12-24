@@ -398,6 +398,15 @@ for(const [reason,change] of Object.entries({
   });
 }
 
+test('a short legacy listing cannot conceal an installed marker beyond its prefix',async()=>{
+  const {run,visible}=largeCatalog(501);
+  visible.at(-1).installedModId=rows[0].selection.ownerId;
+  await assert.rejects(run(read=>async(name,args)=>{
+    const result=await read(name,args);
+    return name==='list_downloads'?result.slice(0,499):result;
+  }),/TRACKED_MARKER_INVENTORY_INCOMPLETE/);
+});
+
 test('full inventory marker evidence cannot cross snapshots',async()=>{
   const {input,run}=largeCatalog(598);
   const markers=await run();

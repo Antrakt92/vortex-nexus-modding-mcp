@@ -5,14 +5,12 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
 import {ownerKey} from './owner-context.mjs';
-import {assertTrackedArchiveGeneration} from './tracked-owner-host.mjs';
-import {inspectStageNames} from './tracked-owner-persisted-readback.mjs';
-import {validateTrackedPackages,inspectTrackedOwnerWindow} from './tracked-owner-preflight.mjs';
+import {validateTrackedPackages,inspectTrackedPlanWindows} from './tracked-owner-preflight.mjs';
 import {plainRenderer212,reviewedPatchedRenderer212} from './tracked-owner-start.mjs';
 import {validatePatchedOwnerEvidence} from './tracked-owner-patched-payload.mjs';
 import {patchFitsNativeCap,reviewedCodec} from './collection-hdiff.mjs';
 import fs from 'node:fs/promises';
-import {bindZipReview} from './tracked-zip-review.mjs';
+import {inspectZipManifest} from './tracked-zip-review.mjs';
 import {reviewedOwnerFiles} from './tracked-native-payload.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_BATCH_'+code);};
@@ -33,7 +31,14 @@ export function isPatchedTaskFile(file,root=localState){
 
 // Early draft check only. Never pass a fabricated approval to the pinned
 // renderer binder, which repeats the complete check at custody time.
-export async function inspectCompiledPayload(window,context,{localStateRoot=localState,signal}={}){
+export async function inspectCompiledPayload(window,context,options){
+  const review=await beginCompiledReview(window,context,options);
+  return review.finish();
+}
+
+// Keep the first generations across intervening windows. A count is returned
+// only after the second full byte verification, never from the initial scan.
+export async function beginCompiledReview(window,context,{localStateRoot=localState,signal}={}){
   const {patchedPayloadFile:file,payloadSHA256,rows}=structuredClone(window);
   const task=path.dirname(file);
   const outside=(a,b)=>{const rel=path.relative(a,b);return rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel);};
@@ -69,16 +74,21 @@ export async function inspectCompiledPayload(window,context,{localStateRoot=loca
       pins.push({member,row,generation:observed.generation});
     }
   }
-  // Directory timestamps cannot detect an in-place change to an earlier file.
-  for(const {member,row,generation} of pins){
+  return {async finish(){
     signal?.throwIfAborted();
-    const current=await observeOrdinary(member,row.bytes);
-    check(current.sha256===row.sha256 && current.generation===generation,'COMPILED_FILE');
-  }
-  for(const {census,before} of directories)check(same(before,await census()),'COMPILED_TREE');
-  const end=await observeOrdinary(file,1024**2);
-  check(end.sha256===start.sha256 && end.generation===start.generation,'PATCH_BINDING');
-  return pins.length;
+    const end=await observeOrdinary(file,1024**2);
+    check(end.sha256===start.sha256 && end.generation===start.generation,'PATCH_BINDING');
+    // Directory timestamps cannot detect an in-place change to an earlier file.
+    for(const {member,row,generation} of pins){
+      signal?.throwIfAborted();
+      const current=await observeOrdinary(member,row.bytes);
+      check(current.sha256===row.sha256 && current.buffer.length===row.bytes
+        && current.generation===generation,'COMPILED_FILE');
+    }
+    for(const {census,before} of directories)check(same(before,await census()),'COMPILED_TREE');
+    signal?.throwIfAborted();
+    return pins.length;
+  }};
 }
 
 // Compare the compiler's three immutable inputs in memory. The controller must
@@ -150,27 +160,69 @@ function patchedWindow({packages,payloadText,evidenceText,replayText}){
     patches:receipt.operations.length,payloadSHA256:manifestSHA256};
 }
 
-// Re-bind a newly combined ZIP manifest only after validating every input pin.
-// Do not split an approved group, reorder rows or merge across renderer types.
-function zipWindow(packages,payloadText){
-  const rows=bindZipReview(packages,Buffer.from(payloadText));
-  return {...plainRenderer212(packages),packages,payloadText,rows,patches:0,payloadSHA256:hash(payloadText)};
+const launchLimit=2*1024**2;
+// Leave room when automatically combining archives. The launch controller
+// checks the real paths, approvals, binary pins and final serialized size.
+const combinedRowsLimit=launchLimit-16*1024;
+const maxManifestBytes=16*1024**2;
+const jsonBytes=value=>Buffer.byteLength(JSON.stringify(value));
+
+function draftRow(window,index,profileId,ownerId,installTime,archiveGenerationSHA256){
+  const p=window.packages[index];
+  const selection={profileId,downloadId:p.downloadId,ownerId,fileName:p.archiveFilename,
+    nexusModId:p.modId,nexusFileId:p.fileId,size:p.bytes,md5:p.md5,version:p.version,installTime};
+  const row={selection,format:p.format,archiveSHA256:p.sha256,archiveGenerationSHA256};
+  if(window.kind==='patched')row.collectionInstallSpec=window.rows[index].collectionInstallSpec;
+  row.files=window.rows[index].files.map(({path,bytes,sha256})=>({path,bytes,sha256}));
+  return row;
 }
-function combined(left,right){
-  if(left?.kind!=='plain-zip' || right.kind!=='plain-zip' || left.packages.length+right.packages.length>8)return;
-  const items=w=>parse(w.payloadText,16*1024**2).packages;
-  const payloadText=JSON.stringify({packages:[...items(left),...items(right)]})+'\n';
-  if(Buffer.byteLength(payloadText)>16*1024**2)return;
+
+// IDs are fixed by the reviewed filenames. ISO timestamps and SHA-256 fields
+// have fixed JSON widths. Count only here, never emit a provisional digest.
+function draftBytes(window,profileId,names){
+  const width='x'.repeat(64);
+  return jsonBytes(names.map((name,i)=>({
+    ...draftRow(window,i,profileId,name,'x'.repeat(24),width),requestSHA256:width,
+  })));
+}
+
+function zipWindow(packages,payloadText){
+  check(payloadText.isWellFormed(),'DOCUMENT');
+  const {rows,items}=inspectZipManifest(packages,Buffer.from(payloadText));
+  const window={...plainRenderer212(packages),packages,payloadText,rows,patches:0,payloadSHA256:hash(payloadText)};
+  return {window,items};
+}
+
+// Preserve the exact bytes of a single input. Re-bind a combined manifest once,
+// after checking the pins of each constituent, without splitting any source.
+function finishZip(group){
+  const {window,items,inputs}=group;
+  if(inputs.length===1)return {...window,inputs};
+  const payloadText=JSON.stringify({packages:items})+'\n';
   const manifestSHA256=hash(payloadText);
-  const packages=[...left.packages,...right.packages].map(p=>({...p,manifestSHA256}));
-  try{return zipWindow(packages,payloadText);}
-  catch(error){if(error.message!=='TRACKED_ZIP_LAUNCH_LIMIT')throw error;}
+  const packages=group.packages.map(p=>({...p,manifestSHA256}));
+  return {...zipWindow(packages,payloadText).window,inputs};
+}
+
+export function overlappingDestinations(rows){
+  const paths=new Map(),directories=new Set();
+  for(const row of rows)for(const file of row.files){
+    const key=ownerKey(file.path);
+    for(let end=key.indexOf('/');end>=0;end=key.indexOf('/',end+1))directories.add(key.slice(0,end));
+    paths.set(key,(paths.get(key)??0)+1);
+  }
+  return [...paths].filter(([key,n])=>n>1 || directories.has(key)).length;
 }
 
 export function prepareTrackedUpdate({profileId,sources}){
   check(Array.isArray(sources) && sources.length>0 && sources.length<=32,'SOURCES');
   sources=structuredClone(sources);
-  const windows=[],owners=[],all=[],paths=new Map(),directories=new Set();
+  const windows=[],owners=[],all=[],destinations=[];
+  let pending;
+  function flush(){
+    if(pending)windows.push(finishZip(pending));
+    pending=undefined;
+  }
   for(const [index,source] of sources.entries()){
     const {kind,packages,payloadText}=source;
     check(exact(source,kind==='patched'?'kind packages payloadText evidenceText replayText':
@@ -179,28 +231,46 @@ export function prepareTrackedUpdate({profileId,sources}){
     owners.push(...names.map(ownerKey));
     all.push(...packages);
     check(all.length<=32,'LIMIT');
-    let window;
+    let window,items;
     if(kind==='patched')window=patchedWindow(source);
-    else if(kind==='zip' && typeof payloadText==='string')window=zipWindow(packages,payloadText);
+    else if(kind==='zip' && typeof payloadText==='string')({window,items}=zipWindow(packages,payloadText));
     else{
       check(kind==='rar5' && packages.length===1 && packages[0].format==='rar5','KIND');
       const route=plainRenderer212(packages);
       window={kind:route.kind,candidateAsarSHA256:route.candidateAsarSHA256,packages,
         rows:[{files:route.files}],patches:0,payloadSHA256:packages[0].manifestSHA256};
     }
-    for(const row of window.rows)for(const file of row.files){
-      const key=ownerKey(file.path);
-      for(let end=key.indexOf('/');end>=0;end=key.indexOf('/',end+1))directories.add(key.slice(0,end));
-      paths.set(key,(paths.get(key)??0)+1);
+    destinations.push(...window.rows);
+    const bytes=draftBytes(window,profileId,names);
+    const schema=kind==='patched'?'tracked-owner-patched-launch/1':'tracked-owner-launch/1';
+    check(bytes+jsonBytes({schema,profileId,rows:[]})-2<=launchLimit,'DRAFT_LIMIT');
+    if(kind!=='zip'){
+      flush();
+      windows.push({...window,inputs:[index]});
+      continue;
     }
-    const last=windows.at(-1),merged=combined(last,window);
-    if(merged)windows[windows.length-1]={...merged,inputs:[...last.inputs,index]};
-    else windows.push({...window,inputs:[index]});
+    const manifestBytes=jsonBytes({packages:items})+1;
+    // Joining two non-empty arrays replaces "][" with ",". For the manifest
+    // also remove a repeated object wrapper and the extra trailing newline.
+    const delta=manifestBytes-jsonBytes({packages:[]});
+    if(pending && pending.packages.length+packages.length<=8 && pending.bytes+bytes-1<=combinedRowsLimit
+      && pending.manifestBytes+delta<=maxManifestBytes){
+      pending.inputs.push(index);
+      pending.packages.push(...packages);
+      pending.items.push(...items);
+      pending.bytes+=bytes-1;
+      pending.manifestBytes+=delta;
+    }else{
+      flush();
+      pending={window,items,inputs:[index],packages:packages.slice(),bytes,manifestBytes};
+    }
   }
-  check(new Set(owners).size===owners.length && new Set(all.map(p=>ownerKey(p.requestId))).size===all.length
-    && ['downloadId','fileId','modId','md5','sha256']
+  flush();
+  check(new Set([...owners,...all.map(p=>ownerKey(p.downloadId))]).size===2*all.length
+    && new Set(all.map(p=>ownerKey(p.requestId))).size===all.length
+    && ['fileId','modId','md5','sha256']
     .every(k=>new Set(all.map(p=>p[k])).size===all.length),'DUPLICATE');
-  const conflicts=[...paths].filter(([key,n])=>n>1 || directories.has(key)).length;
+  const conflicts=overlappingDestinations(destinations);
   const unknown=windows.filter(w=>!w.candidateAsarSHA256).length;
   const report={schema:'tracked-update-plan/1',status:unknown||conflicts?'held':'review_required',
     profileId,gameId:'cyberpunk2077',appVersion:'2.12.0',archives:all.length,
@@ -218,42 +288,16 @@ export async function inspectPreparedWindow(input,index,read,options={}){
   const started=performance.now();
   const {signal}=options;
   signal?.throwIfAborted();
-  const localDownloadIds=structuredClone(options.localDownloadIds);
-  const {report,windows}=prepareTrackedUpdate(input);
-  const all=index==='all', first=all?0:index;
-  check(report.status==='review_required' && Number.isInteger(first) && first>=0 && first<windows.length,
-    'WINDOW_HELD');
-  // Freeze the patch bindings before the first asynchronous host read.
-  const patchInputs=windows.map(w=>w.kind==='patched'?structuredClone(input.sources[w.inputs[0]]):undefined);
-  const planned=performance.now();
-  const checks=[],originals=[];
-  let observation;
-  for(let i=first;i<(all?windows.length:first+1);i++){
-    const w=windows[i],start=performance.now();
-    const current=await inspectTrackedOwnerWindow(w.packages,report.profileId,read,{
-      signal,localDownloadIds,includeBaseline:i===first,reviewRoute:true,
-      patchSource:patchInputs[i],payloadBytes:w.payloadText===undefined?undefined:Buffer.from(w.payloadText)});
-    check(current.routeReview.candidateAsarSHA256===w.candidateAsarSHA256
-      && current.routeReview.inputSHA256===report.windows[i].requestSetSHA256,'REVIEW_CHANGED');
-    if(i===first)observation=current;
-    else check(same(observation.context,current.context)
-      && observation.protectedStateSHA256===current.protectedStateSHA256
-      && observation.deploymentManifestSHA256===current.deploymentManifestSHA256
-      && same(observation.updater,current.updater)
-      && observation.deploymentPending===current.deploymentPending,'BASELINE_CHANGED');
-    originals.push(...current.planned);
-    checks.push({index:i,receipts:current.planned.length,filesVerified:current.routeReview.payloadFilesVerified,
-      readAndVerifyMs:performance.now()-start});
-  }
-  if(checks.length>1){
-    const {stagingPath,downloadPath}=observation.context;
-    await inspectStageNames(stagingPath,originals.map(x=>x.ownerId),0);
-    for(const row of originals)assertTrackedArchiveGeneration(
-      path.join(downloadPath,row.archiveName),row.archiveGenerationSHA256);
-  }
+  const {report,first,window,observation,reviews,planned}=await inspectTrackedPlanWindows(input,index,read,options);
+  const checks=reviews.map(({routeReview,planned,readAndVerifyMs},offset)=>{
+    const i=first+offset;
+    check(routeReview.candidateAsarSHA256===report.windows[i].candidateAsarSHA256
+      && routeReview.inputSHA256===report.windows[i].requestSetSHA256,'REVIEW_CHANGED');
+    return {index:i,receipts:planned.length,filesVerified:routeReview.payloadFilesVerified,readAndVerifyMs};
+  });
   signal?.throwIfAborted();
   const verified=performance.now();
-  const draft=prepareWindowRows(windows[first],observation);
+  const draft=prepareWindowRows(window,observation);
   return {report,index:first,checks,observation,draft,durationsMs:{plan:planned-started,
     readAndVerify:verified-planned,assemble:performance.now()-verified}};
 }
@@ -262,17 +306,12 @@ export async function inspectPreparedWindow(input,index,read,options={}){
 // private draft lacks an approval, launch session, binary paths and deadline.
 function prepareWindowRows(window,observation){
   const {profileId}=observation.context;
-  const rows=window.packages.map((p,i)=>{
+  const rows=window.packages.map((_,i)=>{
     const original=observation.planned[i];
-    const selection={profileId,downloadId:p.downloadId,ownerId:original.ownerId,fileName:p.archiveFilename,
-      nexusModId:p.modId,nexusFileId:p.fileId,size:p.bytes,md5:p.md5,version:p.version,
-      installTime:observation.observedAtUTC};
-    const row={selection,format:p.format,archiveSHA256:p.sha256,archiveGenerationSHA256:original.archiveGenerationSHA256};
-    if(window.kind==='patched')row.collectionInstallSpec=window.rows[i].collectionInstallSpec;
-    row.files=window.rows[i].files.map(({path,bytes,sha256})=>({path,bytes,sha256}));
+    const row=draftRow(window,i,profileId,original.ownerId,observation.observedAtUTC,original.archiveGenerationSHA256);
     return {...row,requestSHA256:hash(JSON.stringify(row))};
   });
-  check(Buffer.byteLength(JSON.stringify(rows))<=2*1024**2,'DRAFT_LIMIT');
+  check(jsonBytes(rows)<=launchLimit,'DRAFT_LIMIT');
   return {schema:'tracked-update-window-draft/1',packages:window.packages,rows,
     ...(window.payloadText===undefined?{}:{payloadText:window.payloadText}),
     ...(window.kind==='patched'?{patchedPayloadFile:window.patchedPayloadFile,patchedPayloadSHA256:window.payloadSHA256}:{}),
@@ -280,7 +319,8 @@ function prepareWindowRows(window,observation){
     stateSHA256:observation.protectedStateSHA256,approved:false,nativeEffects:false};
 }
 
-if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){
+// Finish module evaluation before loading the planner or CLI dependencies.
+async function main(){
   const stop=new AbortController();
   const cancel=()=>stop.abort(Error('TRACKED_BATCH_CANCELLED'));
   process.on('SIGINT',cancel);
@@ -304,3 +344,5 @@ if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){
     process.exitCode=1;
   }finally{process.off('SIGINT',cancel);}
 }
+
+if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) void main();

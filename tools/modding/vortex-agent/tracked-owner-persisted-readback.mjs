@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
-import { ownerKey, reviewContext, persistentSegment } from './owner-context.mjs';
+import { ownerKey, reviewContext, persistentSegment, claimsName, discoveredLeaf, installedLinksCovered } from './owner-context.mjs';
 import { validateContext } from './plan-contract.mjs';
 
 const gameId = 'cyberpunk2077';
@@ -118,12 +118,6 @@ function observations({plan,before,after}) {
   return {initial,persisted,rows,targetOwners,targetDownloads};
 }
 
-function claimsName(id,ownerId) {
-  if(typeof id!=='string')return false;
-  const leaf=id.replace(/.installing$/i,'');
-  return ownerKey(leaf)===ownerKey(ownerId) || leaf.toLowerCase()===ownerId.toLowerCase();
-}
-
 function unclaimed(initial,persisted,{ownerId,downloadId,nexusModId,nexusFileId,md5}) {
   const competes=mod=>mod.state==='installing' || claimsName(mod.id,ownerId)
     || claimsName(mod.installationPath,ownerId) || mod.archiveId===downloadId
@@ -162,6 +156,7 @@ export function diagnoseTrackedOwnerProgress({plan,before,after,inventoryPageSet
     'TRACKED_READBACK_PROGRESS_INVENTORY');
   const visible=inventory(inventoryPageSet.rows,x=>x.id,x=>name(x?.id)
     && persisted.downloads.has(x.id) && persisted.downloads.get(x.id).state===x.state);
+  need(installedLinksCovered(persisted.state.raw,visible),'TRACKED_READBACK_PROGRESS_INVENTORY');
   need(persisted.downloads.size===initial.downloads.size
     && persisted.state.raw.gameDownloads===initial.state.raw.gameDownloads
     && [...persisted.mods.keys()].every(id=>initial.mods.has(id)||targetOwners.has(id)),
@@ -326,7 +321,7 @@ export async function inspectStageNames(stage,ids,heldCount){
     need(++count<=20000 && entry.name.isWellFormed() && !entry.name.includes('\ufffd'),
       'TRACKED_READBACK_STAGE_LIST');
     // Match stock refreshMods, including its wildcard before "installing".
-    const leaf=entry.name.replace(/.installing$/i,'');
+    const leaf=discoveredLeaf(entry.name);
     for(const [index,id] of ids.entries()){
       if(ownerKey(leaf)!==ownerKey(id) && leaf.toLowerCase()!==id.toLowerCase())continue;
       need(index<heldCount && entry.name===id && !found.has(id),'TRACKED_READBACK_STAGE_OCCUPIED');

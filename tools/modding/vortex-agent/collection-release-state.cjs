@@ -135,6 +135,21 @@ function fingerprintLocalDownload(downloadId, item, gameId, owner) {
   return {...row,bindingSHA256:localBinding(row)};
 }
 
+// A game-filtered inventory page can omit a download's installed marker.
+// Prove a foreign marker from the same canonical record as its digest. Omit
+// the flag for missing, case-aliased or contradictory game assignments.
+function projectedDownload(id,item,gameId){
+  const record=canonical(item);
+  const marker=record.installed;
+  const other=marker?.gameId;
+  const foreign=typeof other==='string' && other.length>0 && other.trim()===other
+    && other.toLowerCase()!==gameId.toLowerCase()
+    && typeof marker.modId==='string' && marker.modId.length>0
+    && (Array.isArray(record.game)?record.game.includes(other):record.game===other);
+  return {id,state:record.state,recordKeys:Object.keys(record).sort(),recordSHA256:sha(record),
+    ...(foreign?{installedForOtherGame:true}:{})};
+}
+
 function readCollectionReleaseState(api, selectors, {gameId, profileId, localDownloadIds}) {
   const state = api.getState();
   const native = state.persistent;
@@ -209,8 +224,7 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId, localDow
       return {id, referenceTag, referenceTags:[...referenceTags]};
     }),
     raw:{serializationSchema:SCHEMA, mods, profiles,
-      downloads:downloads.map(([id, item]) => ({id, state:item.state, recordKeys:Object.keys(item).sort(),
-        recordSHA256:sha(canonical(item))})),
+      downloads:downloads.map(([id,item])=>projectedDownload(id,item,gameId)),
       gameDownloads:downloads.filter(([, item]) => Array.isArray(item.game)
         ? item.game.includes(gameId) : item.game === gameId).length},
     otherGames:Object.fromEntries(allMods.filter(([id]) => id !== gameId)

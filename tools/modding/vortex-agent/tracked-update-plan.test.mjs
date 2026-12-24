@@ -75,6 +75,9 @@ test('reject corruption, cross-group aliases, duplicate request and protected pr
     [a=>a.sources[1].payloadText+=' ',/MANIFEST_PIN/],
     [a=>a.sources[1].packages[0].sha256=hash('tampered'),/ZIP_ROW/],
     [a=>a.sources[1].packages[0].archiveFilename='OWNER-201.zip',/BATCH_DUPLICATE/],
+    [a=>a.sources[1].packages[0].downloadId='DOWNLOAD-201',/BATCH_DUPLICATE/],
+    [a=>a.sources[1].packages[0].downloadId='OWNER-201',/BATCH_DUPLICATE/],
+    [a=>a.sources[1].packages[0].archiveFilename='Download-201.zip',/BATCH_DUPLICATE/],
     [a=>a.sources[1].packages[0].requestId='request-201',/BATCH_DUPLICATE/],
     [a=>a.sources[1].packages[0].requestId='REQUEST-201',/BATCH_DUPLICATE/],
     [a=>a.profileId='__proto__',/WINDOW_REVIEW_INPUT/],
@@ -139,3 +142,60 @@ test('refuse a staged file colliding with an ancestor on a different row or wind
   input.packages[1].requestId=input.packages[0].requestId.toUpperCase();
   assert.throws(()=>prepareTrackedUpdate(makeInput(input)),/WINDOW_DUPLICATE/);
 });
+
+test('every combined window accounts for the complete draft before any host call',async()=>{
+  const large=Array.from({length:8},(_,i)=>{
+    const source=zip([i]);
+    const doc=JSON.parse(source.payloadText);
+    const item=doc.packages[0],p=source.packages[0];
+    item.archiveBytes=p.bytes=1048576;
+    item.files=Array.from({length:1939+(i<2?1:0)},(_,j)=>({
+      path:'r6/scripts/ownerfolderx'+i+'/m'+String(j).padStart(4,'0')+'.reds',
+      bytes:501,sha256:hash('member'+j)}));
+    source.payloadText=JSON.stringify(doc);
+    p.manifestSHA256=hash(source.payloadText);
+    return source;
+  });
+  // 15,502 members fit as rows alone, but even the minimum launch JSON
+  // would exceed 2 MiB. Keep space for the controller's enclosing fields.
+  const tight=large.map((source,i)=>{
+    const doc=JSON.parse(source.payloadText);
+    doc.packages[0].files.length=i<6?1938:1937;
+    const payloadText=JSON.stringify(doc);
+    return {...source,payloadText,packages:source.packages.map(p=>({...p,manifestSHA256:hash(payloadText)}))};
+  });
+  assert.deepEqual(prepareTrackedUpdate(makeInput(...tight)).report.windows.map(w=>w.archives),[7,1]);
+  const first=zip([21,22,23,24,25,26,27,28]);
+  const {report,windows}=prepareTrackedUpdate(makeInput(first,...large));
+  assert.deepEqual(report.windows.map(w=>w.archives),[8,7,1]);
+  assert.equal(windows[2].payloadText,large.at(-1).payloadText);
+  const payloadText=JSON.stringify({packages:large.flatMap(x=>JSON.parse(x.payloadText).packages)});
+  const packages=large.flatMap(x=>x.packages).map(p=>({...p,manifestSHA256:hash(payloadText)}));
+  await assert.rejects(inspectPreparedWindow(makeInput(first,{kind:'zip',packages,payloadText}),'all',
+    ()=>assert.fail('capacity must be checked before the first read')),/TRACKED_BATCH_DRAFT_LIMIT/);
+});
+
+test('prepare a full set of single-archive ZIP inputs in original order',
+  {skip:process.env.VORTEX_BENCH_TRACKED_PLAN!=='1'},t=>{
+    const input=makeInput(...Array.from({length:32},(_,i)=>{
+      const source=zip([i]);
+      const manifest=JSON.parse(source.payloadText);
+      const item=manifest.packages[0],p=source.packages[0];
+      item.archiveBytes=p.bytes=1048576;
+      item.files=Array.from({length:400},(_,j)=>({
+        path:'r6/scripts/package'+i+'/m'+j+'.reds',bytes:501,sha256:hash('member'+j)}));
+      source.payloadText=JSON.stringify(manifest);
+      p.manifestSHA256=hash(source.payloadText);
+      return source;
+    }));
+    const samples=[];
+    for(let i=0;i<8;i++){
+      const start=performance.now();
+      const {report,windows}=prepareTrackedUpdate(input);
+      if(i)samples.push(Math.round(performance.now()-start));
+      assert.deepEqual(report.windows.map(w=>[w.archives,w.stagedFiles]),Array(4).fill([8,3200]));
+      assert.deepEqual(windows.flatMap(w=>w.packages.map(p=>p.fileId)),input.sources.map(s=>s.packages[0].fileId));
+      assert(windows.every(w=>w.packages.every(p=>p.manifestSHA256===hash(w.payloadText))));
+    }
+    t.diagnostic(JSON.stringify({sources:32,files:12800,samples,medianMs:samples.toSorted((a,b)=>a-b)[3]}));
+  });

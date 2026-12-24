@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createHash} from 'node:crypto';
 import downloadIdentity from './download-identity.cjs';
+import {claimsName,installedLinksCovered} from './owner-context.mjs';
 import {validateContext,groupedReviewReads} from './plan-contract.mjs';
 
 const digest=value=>createHash('sha256').update(value).digest('hex');
@@ -81,6 +82,32 @@ export function trackedSnapshotReader(read,{gameId,profileId},baseline){
   };
 }
 
+// Read only the installed-owner links exposed by Vortex. Never downgrade a
+// failed page to the older capped listing or expose private inventory fields.
+export async function visibleDownloadLinks(read,gameId,raw,pageVersion){
+ // Keep the legacy standalone reader independent of the paged client modules.
+ // Once paging is advertised, a failed page must never trigger a prefix read.
+ const list=pageVersion.version===1
+   ? await (await import('./session.mjs')).readInventoryPages(read,gameId,'list_downloads',pageVersion.maximum)
+   : await read('list_downloads',{gameId,limit:500,states:[...downloadIdentity.INVENTORY_STATES]});
+ assert(Array.isArray(list) && list.length<=(pageVersion.version===1 ? 10000 : 500)
+   && list.every(x=>downloadIdentity.validInventoryRow(x,gameId)),'TRACKED_MARKER_INVENTORY_INVALID');
+ const visibleIds=new Set(list.map(x=>x.id));
+ assert(visibleIds.size===list.length,'TRACKED_MARKER_INVENTORY_INVALID');
+ // Explicit game assignments are a lower bound. Hidden installed records
+ // need their own proof, even below the limit or on an inferred game page.
+ const minimum=pageVersion.version===1?raw.gameDownloads:Math.min(500,raw.gameDownloads);
+ assert(list.length>=minimum && installedLinksCovered(raw,visibleIds),'TRACKED_MARKER_INVENTORY_INCOMPLETE');
+ const states=new Map(raw.downloads.map(d=>[d.id,d.state]));
+ assert(list.every(x=>states.has(x.id) && states.get(x.id)===x.state));
+ return list;
+}
+
+export function assertNoCompetingMarker(list,ownerId,downloadId){
+ assert(!list.some(row=>row.id!==downloadId && claimsName(row.installedModId,ownerId)),
+   'TRACKED_MARKER_OWNER_CONFLICT');
+}
+
 // The list is only a positive marker witness. Full-pair uniqueness comes from
 // reconciliation of each original download request, never from the capped list.
 export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
@@ -117,16 +144,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  assert(ids.every(id=>typeof id==='string' && id.length>0) && unique(ids));
  assert(same(ids.slice().sort(),expectedIds),
    'TRACKED_MARKER_INVENTORY_CHANGED');
- // Keep the legacy standalone reader independent of the paged client modules.
- // Once paging is advertised, a failed page must never trigger a prefix read.
- const list=pageVersion.version===1
-   ? await (await import('./session.mjs')).readInventoryPages(read,gameId,'list_downloads',pageVersion.maximum)
-   : await read('list_downloads',{gameId,limit:500,states:[...downloadIdentity.INVENTORY_STATES]});
- assert(Array.isArray(list) && list.length<=(pageVersion.version===1 ? 10000 : 500)
-   && list.every(x=>downloadIdentity.validInventoryRow(x,gameId)) && new Set(list.map(x=>x.id)).size===list.length,
-   'TRACKED_MARKER_INVENTORY_INVALID');
- const states=new Map(raw.downloads.map(d=>[d.id,d.state]));
- assert(list.every(x=>states.has(x.id) && states.get(x.id)===x.state));
+ const list=await visibleDownloadLinks(read,gameId,raw,pageVersion);
  const files=rows.map(row=>{
   const {downloadId,nexusModId,nexusFileId,ownerId,size}=row.selection;
   const owners=raw.mods.filter(m=>m.id===ownerId || m.archiveId===downloadId ||
@@ -136,6 +154,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
   assert(owner.id===ownerId && owner.archiveId===downloadId && owner.state==='installed' &&
     owner.attributes?.modId===nexusModId && owner.attributes.fileId===nexusFileId,
     'TRACKED_MARKER_OWNER_CHANGED');
+  assertNoCompetingMarker(list,ownerId,downloadId);
   const matched=list.filter(x=>x.id===downloadId||x.nexusModId===nexusModId &&
     x.nexusFileId===nexusFileId);
   assert.equal(matched.length,1,'TRACKED_VISIBLE_MARKER_REQUIRED');

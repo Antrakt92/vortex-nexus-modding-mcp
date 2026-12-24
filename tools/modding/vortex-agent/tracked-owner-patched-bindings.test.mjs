@@ -188,3 +188,20 @@ test('draft refuses a change to an earlier postimage while reading the next memb
   await assert.rejects(inspectCompiledPayload(window,context,{localStateRoot}),/BATCH_COMPILED_FILE/);
   assert.equal(changed,true);
 });
+
+test('a postimage changed during the final payload receipt read invalidates the batch',async t=>{
+  const {root,task,plan,receipt}=await fixture(t);
+  const localStateRoot=path.join(root,'local-state');
+  const window={patchedPayloadFile:plan.patchedPayloadFile,payloadSHA256:plan.patchedPayloadSHA256,
+    rows:receipt.packages.map(pkg=>({files:pkg.files.map(({sourceRelative,...file})=>file)}))};
+  const context={gamePath:plan.game,stagingPath:plan.stage,downloadPath:plan.downloads};
+  const {open}=fs;
+  let reads=0;
+  t.mock.method(fs,'open',async (file,...args)=>{
+    if(file===plan.patchedPayloadFile && ++reads===2)
+      await fs.writeFile(path.join(task,'payload-0','member-0000'),'fixture modified postimagE');
+    return open(file,...args);
+  });
+  await assert.rejects(inspectCompiledPayload(window,context,{localStateRoot}),/BATCH_COMPILED_FILE/);
+  assert.equal(reads,2);
+});
