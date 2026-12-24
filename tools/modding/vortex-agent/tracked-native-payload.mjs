@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 
@@ -58,6 +59,10 @@ const fileFields = new Set(['Path','Folder','Size','Packed Size','Modified','Cre
   'Alternate Stream','Symbolic Link','Hard Link','Copy Link','Checksum','NT Security']);
 
 export function parseTrackedPayloadListing(text, format, size, reviewed) {
+  return inspectListing(text,format,size,reviewed,false);
+}
+
+function inspectListing(text, format, size, reviewed, indexedRar) {
   const contract = formats.get(format);
   require(contract && typeof text === 'string' && Buffer.byteLength(text) <= limits.listing,
     'TRACKED_PAYLOAD_LISTING_INVALID');
@@ -72,7 +77,7 @@ export function parseTrackedPayloadListing(text, format, size, reviewed) {
     && (archive.get('Encrypted') ?? '-') === '-', 'TRACKED_PAYLOAD_CONTAINER_REFUSED');
   const records = sections[1].replace(/\n+$/,'').split('\n\n');
   require(records.length > 0 && records.length <= limits.entries, 'TRACKED_PAYLOAD_ENTRY_LIMIT');
-  const seen = new Map(), parents = new Map(), requiredDirectories = new Set(), files = [];
+  const seen = new Map(), parents = new Map(), requiredDirectories = new Set(), files = [], directories = [];
   let total = 0;
   for (const block of records) {
     const row = properties(block);
@@ -108,6 +113,7 @@ export function parseTrackedPayloadListing(text, format, size, reviewed) {
     const size = bytes(row.get('Size'),limits.unpacked);
     if (directory) {
       require(size === 0, 'TRACKED_PAYLOAD_ENTRY_REFUSED');
+      directories.push(name);
       continue;
     }
     total += size;
@@ -116,14 +122,15 @@ export function parseTrackedPayloadListing(text, format, size, reviewed) {
     const crc = /^[a-f0-9]{8}$/i.test(listedCrc) ? listedCrc.toLowerCase() : null;
     const expected = reviewed.get(name);
     require(total <= limits.unpacked && (crc !== null || listedCrc === '' && hasNativeChecksum)
-      && expected?.bytes === size && isHash(expected.sha256), 'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
+      && expected?.bytes === size && (indexedRar ? crc!==null && crc===expected.crc32 : isHash(expected.sha256)),
+      'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
     files.push({path:name,bytes:size,sha256:expected.sha256,crc32:crc});
   }
   for (const [key,isDirectory] of seen) {
     if (!isDirectory) require(!requiredDirectories.has(key), 'TRACKED_PAYLOAD_PATH_COLLISION');
   }
   require(files.length > 0 && files.length === reviewed.size, 'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
-  return {files,total};
+  return indexedRar ? {files,total,directories} : {files,total};
 }
 
 async function ordinary(file) {
@@ -144,7 +151,64 @@ export function admittedTrackedDecoder(format, exeSHA256, dllSHA256, archiveSHA2
       && (format === 'zip' || (format === 'rar5' && archiveSHA256 === jingujiSHA))));
 }
 
-async function prepareDecoder(cwd, format, archiveSHA256) {
+// Windows can briefly retain the decoder and payload after the child exits.
+// Remember only files we created, check identity again before a bounded retry,
+// and never let cleanup mask the original validation or custody failure.
+const identity=stat=>[stat.dev,stat.ino,stat.birthtimeNs].join(':');
+async function decoderWorkspace() {
+  const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'vortex-tracked-payload-'));
+  const directory=await fs.lstat(cwd,{bigint:true});
+  const owned=new Map();
+  async function checkDirectory(){
+    const now=await fs.lstat(cwd,{bigint:true});
+    require(now.isDirectory() && now.ino>0n && identity(now)===identity(directory)
+      && path.relative(cwd,await fs.realpath(cwd))==='','TRACKED_PAYLOAD_WORKSPACE_CHANGED');
+  }
+  async function create(file){
+    require(path.dirname(file)===cwd,'TRACKED_PAYLOAD_WORKSPACE_CHANGED');
+    await checkDirectory();
+    const handle=await fs.open(file,'wx');
+    try {
+      const info=await handle.stat({bigint:true});
+      require(info.isFile() && info.ino>0n && info.nlink===1n,'TRACKED_PAYLOAD_WORKSPACE_CHANGED');
+      owned.set(file,identity(info));
+      return handle;
+    } catch (error) {await handle.close();throw error;}
+  }
+  async function remove(file){
+    for(const wait of [0,30,100,250]){
+      if(wait)await delay(wait);
+      try {
+        await checkDirectory();
+        if(file===cwd)await fs.rmdir(cwd);
+        else {
+          require(identity(await ordinary(file))===owned.get(file),'TRACKED_PAYLOAD_WORKSPACE_CHANGED');
+          await fs.unlink(file);
+        }
+        return true;
+      } catch(error) {
+        if(error.code==='ENOENT'){
+          // A custody consumer may have moved a member. Loss of the whole
+          // workspace is never evidence that our private copy was removed.
+          if(file===cwd || !path.basename(file).startsWith('member-'))return false;
+          try {await checkDirectory();return true;} catch {return false;}
+        }
+        if(!['EBUSY','EPERM'].includes(error.code))return false;
+      }
+    }
+    return false;
+  }
+  async function dispose(handle){
+    let clean=true;
+    try{await handle?.close();}catch{clean=false;}
+    for(const file of owned.keys())if(!await remove(file))clean=false;
+    return await remove(cwd) && clean;
+  }
+  return {cwd,create,dispose};
+}
+
+async function prepareDecoder(workspace, format, archiveSHA256, indexedRar) {
+  const {cwd}=workspace;
   require(process.platform === 'win32' && process.arch === 'x64', 'TRACKED_PAYLOAD_DECODER_UNAVAILABLE');
   const files = [];
   for (const name of Object.keys(binaryPins)) {
@@ -153,10 +217,14 @@ async function prepareDecoder(cwd, format, archiveSHA256) {
     require(before.size <= 16n * 1024n ** 2n, 'TRACKED_PAYLOAD_DECODER_CHANGED');
     const data = await fs.readFile(source);
     const digest = hash(data);
-    require((name === '7z.exe' ? admittedTrackedDecoder(format,digest,binaryPins['7z.dll'],archiveSHA256)
-      : admittedTrackedDecoder(format,files[0].digest,digest,archiveSHA256)) && stamp(await ordinary(source)) === stamp(before),
+    const exe=name==='7z.exe'?digest:files[0].digest;
+    const dll=name==='7z.exe'?binaryPins['7z.dll']:digest;
+    const admitted=indexedRar ? format==='rar5' && exe===decoder212 && dll===binaryPins['7z.dll']
+      : admittedTrackedDecoder(format,exe,dll,archiveSHA256);
+    require(admitted && stamp(await ordinary(source)) === stamp(before),
       'TRACKED_PAYLOAD_DECODER_CHANGED');
-    await fs.writeFile(target,data,{flag:'wx'});
+    const handle=await workspace.create(target);
+    try {await handle.writeFile(data);} finally {await handle.close();}
     files.push({target,digest,stamp:stamp(await ordinary(target))});
   }
   const verify = async () => {
@@ -169,7 +237,7 @@ async function prepareDecoder(cwd, format, archiveSHA256) {
   return {exe:files[0].target,decoderSHA256:files[0].digest,verify};
 }
 
-async function copyOriginal(source, target, expected, format, signal) {
+async function copyOriginal(source, target, expected, format, signal, workspace) {
   signal?.throwIfAborted();
   const info = await ordinary(source);
   require(info.size === BigInt(expected.bytes), 'TRACKED_PAYLOAD_ORIGINAL_CHANGED');
@@ -180,7 +248,7 @@ async function copyOriginal(source, target, expected, format, signal) {
     const {bytesRead} = await input.read(header,0,header.length,0);
     require(bytesRead === header.length && header.equals(magic), 'TRACKED_PAYLOAD_CONTAINER_REFUSED');
     signal?.throwIfAborted();
-    const output = await fs.open(target,'wx');
+    const output = await workspace.create(target);
     const digest = createHash('sha256');
     let copied = 0;
     try {
@@ -212,7 +280,7 @@ function watchCancellation(child,signal) {
   }
 }
 
-async function verifyStream(exe, archive, cwd, files, sink, signal) {
+async function verifyStream(exe, archive, cwd, files, sink, signal, indexedRar) {
   const proc = spawn(exe,['x','-so','-bd','-bb0','-sccUTF-8','-pNexusTrackedPayloadNoPassword','--',archive],
     {cwd,windowsHide:true,stdio:['ignore','pipe','ignore']});
   const exit = new Promise(resolve => {
@@ -222,13 +290,25 @@ async function verifyStream(exe, archive, cwd, files, sink, signal) {
   });
   watchCancellation(proc,signal);
   const timer = setTimeout(() => proc.kill(),limits.milliseconds);
-  let index = 0, current, remaining = 0, checksum = 0, digest;
+  let index = 0, current, remaining = 0, checksum = 0, digest, md5;
   function advance() {
     current = files[index++];
-    if (current) { remaining = current.bytes; checksum = 0; digest = createHash('sha256'); }
+    if (current) {
+      remaining = current.bytes;
+      checksum = 0;
+      digest = createHash('sha256');
+      if(indexedRar)md5=createHash('md5');
+    }
   }
   async function finish() {
-    require(digest.digest('hex') === current.sha256
+    const sha256=digest.digest('hex');
+    if(indexedRar){
+      require(current.crc32!==null && (current.sha256===undefined || current.sha256===sha256),
+        'TRACKED_PAYLOAD_MEMBER_BYTES_MISMATCH');
+      current.sha256=sha256;
+      current.md5=md5.digest('hex');
+    }
+    require(sha256 === current.sha256
       && (current.crc32 === null || checksum.toString(16).padStart(8,'0') === current.crc32),
       'TRACKED_PAYLOAD_MEMBER_BYTES_MISMATCH');
     await sink?.finish(current);
@@ -241,6 +321,7 @@ async function verifyStream(exe, archive, cwd, files, sink, signal) {
         require(current,'TRACKED_PAYLOAD_STREAM_LENGTH_MISMATCH');
         const count=Math.min(remaining,stdout.length-offset), chunk=stdout.subarray(offset,offset+count);
         digest.update(chunk);
+        md5?.update(chunk);
         checksum=crc32(chunk,checksum);
         await sink?.write(current,chunk);
         remaining-=count;
@@ -260,7 +341,11 @@ async function verifyStream(exe, archive, cwd, files, sink, signal) {
   }
 }
 
-async function inspectPayload(source, expected, reviewedEntries, consume, inputLoader=false, requiredDecoder, signal) {
+async function inspectPayload(source, expected, reviewedEntries, options={}) {
+  const {consume,inputLoader=false,requiredDecoder,signal,indexDirs}=options;
+  const indexedRar=indexDirs!==undefined;
+  if(indexedRar)require(!consume && !inputLoader && expected.format==='rar5' && requiredDecoder===decoder212,
+    'TRACKED_PAYLOAD_INVALID_INPUT');
   signal?.throwIfAborted();
   const format=formats.get(expected?.format);
   require(format && typeof source === 'string' && path.isAbsolute(source)
@@ -273,19 +358,20 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
   for (const entry of reviewedEntries) {
     const name=relative(entry?.path);
     require(name === entry.path && !reviewed.has(name) && Number.isSafeInteger(entry.bytes)
-      && entry.bytes >= 0 && entry.bytes <= limits.unpacked && isHash(entry.sha256),'TRACKED_PAYLOAD_INVALID_INPUT');
-    reviewed.set(name,{bytes:entry.bytes,sha256:entry.sha256});
+      && entry.bytes >= 0 && entry.bytes <= limits.unpacked
+      && (indexedRar ? /^[a-f0-9]{8}$/.test(entry.crc32) : isHash(entry.sha256)),'TRACKED_PAYLOAD_INVALID_INPUT');
+    reviewed.set(name,{bytes:entry.bytes,sha256:entry.sha256,crc32:entry.crc32});
   }
   require(process.platform === 'win32' && process.arch === 'x64', 'TRACKED_PAYLOAD_DECODER_UNAVAILABLE');
-  const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'vortex-tracked-payload-'));
+  const workspace=await decoderWorkspace(),{cwd}=workspace;
   const archive=path.join(cwd,'original'+format.extension);
   const memberFiles=[];
-  let output;
+  let output,failed=false;
   try {
-    const originalStamp=await copyOriginal(source,archive,expected,format,signal);
+    const originalStamp=await copyOriginal(source,archive,expected,format,signal,workspace);
     signal?.throwIfAborted();
     const copyStamp=stamp(await ordinary(archive));
-    const {exe,verify,decoderSHA256}=await prepareDecoder(cwd,expected.format,expected.sha256);
+    const {exe,verify,decoderSHA256}=await prepareDecoder(workspace,expected.format,expected.sha256,indexedRar);
     require(requiredDecoder===undefined || decoderSHA256===requiredDecoder,'TRACKED_PAYLOAD_DECODER_CHANGED');
     await verify();
     signal?.throwIfAborted();
@@ -299,15 +385,18 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
     });
     signal?.throwIfAborted();
     require(stderr.length === 0,'TRACKED_PAYLOAD_NATIVE_DECODER_FAILED');
-    const manifest=parseTrackedPayloadListing(new TextDecoder('utf-8',{fatal:true}).decode(stdout),
-      expected.format,expected.bytes,reviewed);
+    const manifest=inspectListing(new TextDecoder('utf-8',{fatal:true}).decode(stdout),
+      expected.format,expected.bytes,reviewed,indexedRar);
+    if(indexedRar)require(manifest.files.every((row,i)=>row.path===reviewedEntries[i].path)
+      && manifest.directories.length===indexDirs.length && manifest.directories.every((name,i)=>name===indexDirs[i]),
+      'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
     if (consume) require(manifest.total <= 256 * 1024 ** 2, 'TRACKED_PAYLOAD_TRANSFER_LIMIT');
     const sink=consume && {
       async write(member,chunk) {
         if(inputLoader && cacheMembers.some(f=>f.path===member.path))return;
         if (!output) {
           const sourceRelative='member-'+String(memberFiles.length).padStart(4,'0');
-          output=await fs.open(path.join(cwd,sourceRelative),'wx');
+          output=await workspace.create(path.join(cwd,sourceRelative));
           memberFiles.push({...member,sourceRelative});
         }
         if (chunk.length > 0) {
@@ -324,7 +413,7 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
     };
     await verify();
     signal?.throwIfAborted();
-    try { await verifyStream(exe,archive,cwd,manifest.files,sink,signal); }
+    try { await verifyStream(exe,archive,cwd,manifest.files,sink,signal,indexedRar); }
     catch (error) { signal?.throwIfAborted(); throw error; }
     signal?.throwIfAborted();
     await verify();
@@ -336,14 +425,28 @@ async function inspectPayload(source, expected, reviewedEntries, consume, inputL
       memberNamesSource:'stock-decoder-projection',nativeInstallVerified:false};
     if (consume) return await consume({proof,sourceRoot:cwd,files:memberFiles});
     return proof;
+  } catch(error) {
+    failed=true;
+    throw error;
   } finally {
-    await output?.close();
-    const privateNames=[...Object.keys(binaryPins),...memberFiles.map(member=>member.sourceRelative)];
-    for (const file of [archive,...privateNames.map(name=>path.join(cwd,name))]) {
-      await fs.unlink(file).catch(error=>{ if(error.code!=='ENOENT')throw error; });
-    }
-    await fs.rmdir(cwd);
+    const clean=await workspace.dispose(output);
+    if(!failed && !clean)throw Error('TRACKED_PAYLOAD_CLEANUP_UNVERIFIED');
   }
+}
+
+// The resident install route has its own complete raw-header index and checks
+// every CRC against both that index and the stock decoder. No member custody
+// or renderer registration is authorized by this read. Legacy approvals below
+// continue to require their independent per-file SHA-256 pins.
+export async function proveIndexedRar5(source,index,signal) {
+  require(index?.bytes<=64*1024**2 && Array.isArray(index.entries) && Array.isArray(index.explicitDirs)
+    && index.entries.every(row=>row.bytes<=64*1024**2)
+    && index.entries.reduce((n,row)=>n+row.bytes,0)<=256*1024**2,'TRACKED_PAYLOAD_INVALID_INPUT');
+  const expected={format:'rar5',bytes:index.bytes,sha256:index.sha256};
+  const proof=await inspectPayload(source,expected,index.entries,{
+    requiredDecoder:decoder212,signal,indexDirs:index.explicitDirs,
+  });
+  return proof.files;
 }
 
 /** Prove reviewed archive members through the pinned decoder. */
@@ -356,7 +459,7 @@ export function proveTrackedPayload212(source,expected,files,signal) {
   expected={format:expected?.format,bytes:expected?.bytes,sha256:expected?.sha256};
   require(expected?.format==='zip' || (expected?.format==='rar5' && expected.sha256===jingujiSHA),
     'TRACKED_PAYLOAD_INVALID_INPUT');
-  return inspectPayload(source,expected,files,undefined,false,decoder212,signal).then(proof=>{
+  return inspectPayload(source,expected,files,{requiredDecoder:decoder212,signal}).then(proof=>{
     signal?.throwIfAborted();
     return proof;
   });
@@ -365,7 +468,7 @@ export function proveTrackedPayload212(source,expected,files,signal) {
 /** Internal custody handoff. The consumer must independently acquire and verify the source files. */
 export function withTrackedNativePayload(source, expected, reviewedEntries, consume) {
   require(typeof consume === 'function','TRACKED_PAYLOAD_INVALID_INPUT');
-  return inspectPayload(source,expected,reviewedEntries,consume);
+  return inspectPayload(source,expected,reviewedEntries,{consume});
 }
 
 
@@ -450,9 +553,12 @@ export function withTrackedOwnerArchive(source,appVersion,row,consume) {
   if(!projected)return withTrackedNativePayload(source,expected,row.files,consume);
   require(typeof consume==='function','TRACKED_PAYLOAD_INVALID_INPUT');
   const stageSHA256=stageDigest(row.files);
-  return inspectPayload(source,expected,[...row.files,...cacheMembers],async payload=>{
-    require(payload.proof.files.length===7 && payload.files.length===5
-      && stageDigest(payload.files)===stageSHA256,'TRACKED_INPUT_LOADER_STAGE');
-    return consume({...payload,verifiedOnly:cacheMembers.map(f=>f.path)});
-  },true);
+  return inspectPayload(source,expected,[...row.files,...cacheMembers],{
+    inputLoader:true,
+    consume:async payload=>{
+      require(payload.proof.files.length===7 && payload.files.length===5
+        && stageDigest(payload.files)===stageSHA256,'TRACKED_INPUT_LOADER_STAGE');
+      return consume({...payload,verifiedOnly:cacheMembers.map(f=>f.path)});
+    },
+  });
 }

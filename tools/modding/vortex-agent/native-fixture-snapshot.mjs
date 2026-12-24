@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { crc32 } from 'node:zlib';
 import ownZip from './own-zip.cjs';
 
 // The curated mod list has no total count or pagination token. At the limit,
@@ -9,10 +10,12 @@ import ownZip from './own-zip.cjs';
 export const ORDINARY_MOD_LIMIT = 500;
 
 // Neither the paired nor the stopped-host contract permits skipping its
-// ordinary reads. The synthetic tracked ZIP has its own, exclusive contract.
+// ordinary reads. Synthetic tracked archives have an exclusive contract.
 export function isolatedFixtureMode(args) {
-  if (!args.includes('--isolated-only') && !args.includes('--tracked-zip-probe')) return false;
-  const switches = new Set(['--run', '--isolated-only', '--tracked-zip-probe', '--mcp-local-archive', '--with-existing-mod']);
+  const probes = ['--tracked-zip-probe', '--tracked-rar5-probe'].filter(key => args.includes(key));
+  if (!args.includes('--isolated-only') && !probes.length) return false;
+  if (probes.length !== 1) throw Error('ISOLATED_FIXTURE_OPTIONS');
+  const switches = new Set(['--run', '--isolated-only', probes[0], '--mcp-local-archive', '--with-existing-mod']);
   const values = new Set(['--host-version', '--vortex-exe-sha256', '--support-extension', '--support-index-sha256']);
   const seen = new Map();
   for (let i = 0; i < args.length; i++) {
@@ -51,15 +54,8 @@ export function isolatedEnvironment(root, env) {
     HOMEDRIVE: path.parse(home).root.slice(0, -1), HOMEPATH: home.slice(2) };
 }
 
-// Check the actual FAT/Deflate archive after shutdown, independently of
-// the installer's manifest and its choice to exclude the root document.
-export function verifyTrackedFixtureDisk(input) {
-  const modId = 'Fixture Scripts-990001-1-0';
-  const archive = path.join(input.downloads, modId + '.zip');
-  const pin = pinOrdinaryFile(archive, 1024 * 1024);
-  const bytes = fs.readFileSync(archive);
+function verifyFixtureZip(bytes) {
   const zip = ownZip.inspectOwnZip(bytes);
-  assert.equal(zip.sha256, pin.sha256);
   assert.equal(zip.payloadFiles, 35);
   const end = bytes.length - 22;
   assert.equal(bytes.readUInt32LE(end), 0x06054b50);
@@ -73,6 +69,50 @@ export function verifyTrackedFixtureDisk(input) {
     cursor += 46 + bytes.readUInt16LE(cursor + 28) + bytes.readUInt16LE(cursor + 30) + bytes.readUInt16LE(cursor + 32);
   }
   assert.equal(cursor, end);
+  return zip.payload;
+}
+
+// Only this fixture: small one-byte vints, ordinary stored Windows files
+// and CRCs for every header and member. No native decoder or installer data.
+function verifyFixtureRar5(bytes) {
+  assert.equal(bytes.subarray(0, 8).toString('hex'), '526172211a070100', 'RAR5 signature');
+  let cursor = 8;
+  const header = () => {
+    const expected = bytes.readUInt32LE(cursor), size = bytes[cursor + 4];
+    assert.ok(size > 0 && size < 128 && cursor + 5 + size <= bytes.length, 'RAR5 header length');
+    const data = bytes.subarray(cursor + 4, cursor + 5 + size);
+    assert.equal(crc32(data), expected, 'RAR5 header CRC');
+    cursor += 5 + size;
+    return data.subarray(1);
+  };
+  assert.deepEqual([...header()], [1, 0, 0]);
+  const payload = Object.create(null);
+  for (let i = 0; i < 35; i++) {
+    const item = header(), size = item[2];
+    assert.ok(size > 0 && size < 128 && cursor + size <= bytes.length);
+    assert.deepEqual([...item.subarray(0, 6)], [2, 2, size, 4, size, 32]);
+    assert.deepEqual([...item.subarray(10, 13)], [0, 0, item.length - 13]);
+    const file = item.subarray(13).toString('utf8');
+    assert.ok(!Object.hasOwn(payload, file), 'RAR5 duplicate member');
+    const data = bytes.subarray(cursor, cursor + size);
+    assert.equal(crc32(data), item.readUInt32LE(6), 'RAR5 member CRC');
+    payload[file] = crypto.createHash('sha256').update(data).digest('hex');
+    cursor += size;
+  }
+  assert.deepEqual([...header()], [5, 0, 0]);
+  assert.equal(cursor, bytes.length, 'RAR5 trailing bytes');
+  return payload;
+}
+
+// Check the actual archive after shutdown, independently of the installer's
+// manifest and its choice to exclude the root document.
+export function verifyTrackedFixtureDisk(input) {
+  const modId = 'Fixture Scripts-990001-1-0';
+  const archive = path.join(input.downloads, modId + (input.trackedRar5Probe ? '.rar' : '.zip'));
+  const pin = pinOrdinaryFile(archive, 1024 * 1024);
+  const bytes = fs.readFileSync(archive);
+  assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), pin.sha256);
+  const payload = input.trackedRar5Probe ? verifyFixtureRar5(bytes) : verifyFixtureZip(bytes);
   // Stock can remove its last deployment manifest on purge. No deployed
   // scripts or document may remain in either representation of an empty game.
   const manifest = path.join(input.game, 'vortex.deployment.json');
@@ -81,7 +121,7 @@ export function verifyTrackedFixtureDisk(input) {
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')).files, []);
   }
   const digest = data => crypto.createHash('sha256').update(data).digest('hex');
-  assert.equal(zip.payload['ReadMe.txt'], digest('Synthetic archive-only document\n'));
+  assert.equal(payload['ReadMe.txt'], digest('Synthetic archive-only document\n'));
   const absent = name => assert.equal(fs.lstatSync(path.join(input.game, name), {throwIfNoEntry:false}), undefined);
   absent('ReadMe.txt');
   let folder = path.join(input.stage, modId);
@@ -95,11 +135,11 @@ export function verifyTrackedFixtureDisk(input) {
   assert.deepEqual(fs.readdirSync(folder).sort(), [...files].sort());
   for (const [i, file] of files.entries()) {
     const relative = 'r6/scripts/McpFixture/' + file;
-    assert.equal(zip.payload[relative], digest('// synthetic fixture member ' + i + '\n'));
-    assert.equal(pinOrdinaryFile(path.join(folder, file), 1024).sha256, zip.payload[relative]);
+    assert.equal(payload[relative], digest('// synthetic fixture member ' + i + '\n'));
+    assert.equal(pinOrdinaryFile(path.join(folder, file), 1024).sha256, payload[relative]);
     absent(relative);
   }
-  return { modId, sha256: zip.sha256, bytes: zip.bytes };
+  return { modId, sha256: pin.sha256, bytes: bytes.length };
 }
 
 // 2.12 InstallDriver skips finalization on an incomplete required round.

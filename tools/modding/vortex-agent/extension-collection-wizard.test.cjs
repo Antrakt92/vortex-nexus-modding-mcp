@@ -26,6 +26,13 @@ function fixture() {
     },
     respond_private_collection_dialog:async args=>{calls.push(['respondPrivate',args]);return {operation:'respond_private_collection_dialog',...args};},
     advance_collection_wizard: async args => {calls.push(['advance', args]); return {operation:'advance_collection_wizard', ...args};}};
+  for (const name of ['read_tracked_nexus_zip_plan','install_tracked_nexus_zip',
+    'read_tracked_nexus_rar5_plan','install_tracked_nexus_rar5']) {
+    operations[name] = async (args, signal) => {
+      calls.push([name, args, signal]);
+      return name.startsWith('read_') ? {modId:'fixture'} : {operation:name,enabled:false};
+    };
+  }
   const modules = {
     'node:http': {createServer() {calls.push(['createServer']); return {on(){}, listen(){calls.push(['listen']);}};}},
     '@modelcontextprotocol/server': {McpServer: class {}},
@@ -96,6 +103,32 @@ test('tracked ZIP readiness keeps the full original context and no mutation auth
   const reply = await tool.handler(args, { signal });
   assert.deepEqual(JSON.parse(reply.content[0].text), {nativeInstallSupported:false,effectsAllowed:false});
   assert.deepEqual(f.calls.at(-1), ['trackedZip', args, signal]);
+});
+
+test('tracked archive plans and writes dispatch to the matching guarded method only', async () => {
+  const f=fixture();
+  f.extension.register(f.server,f.api);
+  const signal=new AbortController().signal;
+  for (const format of ['zip','rar5']) {
+    for (const write of [false,true]) {
+      const name=write ? 'install_tracked_nexus_'+format : 'read_tracked_nexus_'+format+'_plan';
+      const {config,handler}=f.tools.get(name);
+      assert.equal(config.inputSchema.kind,'strictObject');
+      const fields=config.inputSchema.value;
+      assert.deepEqual(Object.keys(fields).sort(),['gameId','profileId','gamePath','stagingPath','downloadPath',
+        'filesystemIds','downloadId','nexusModId','nexusFileId','size','sha256',
+        ...(write ? ['modId','requestId','reviewSHA256'] : [])].sort());
+      assert.equal(fields.size.constraints.max,64*1024**2);
+      assert.equal(config.annotations.readOnlyHint,!write);
+      assert.equal(config.annotations.destructiveHint,write);
+      const args={downloadId:'fixture'};
+      const before=f.calls.length;
+      const result=await handler(args,{signal});
+      assert.deepEqual(f.calls.slice(before),[[name,args,signal]]);
+      if (write) assert.equal(result.structuredContent.operation,name);
+      else assert.equal(result.structuredContent,undefined);
+    }
+  }
 });
 
 test('release state registers an optional bounded selection of exact local download IDs', async () => {
@@ -174,7 +207,7 @@ test('completion schema retains old operations and includes exact wizard transit
   const f=fixture(); f.extension.register(f.server,f.api);
   const status=f.tools.get('advance_collection_wizard').config.outputSchema;
   assert.equal(status.kind,'strictObject');
-  assert.deepEqual(Array.from(status.value.operation.value),['install_download','install_local_archive','install_tracked_nexus_zip','set_mods_enabled','deploy_mods','download_nexus','advance_collection_wizard','respond_collection_dialog','respond_private_collection_dialog','advance_collection_update_prompt','respond_native_dialog','stage_reviewed_collection','start_reviewed_private_collection','finish_reviewed_private_collection','refresh_private_collection_conflicts','retire_reviewed_collection','pause_collection_install', 'dismiss_incomplete_private_collection','clone_active_cyberpunk_profile','set_deployment_automation','rebind_private_collection_ordering','add_reviewed_after_rule','retire_download']);
+  assert.deepEqual(Array.from(status.value.operation.value),['install_download','install_local_archive','install_tracked_nexus_zip','install_tracked_nexus_rar5','set_mods_enabled','deploy_mods','download_nexus','advance_collection_wizard','respond_collection_dialog','respond_private_collection_dialog','advance_collection_update_prompt','respond_native_dialog','stage_reviewed_collection','start_reviewed_private_collection','finish_reviewed_private_collection','refresh_private_collection_conflicts','retire_reviewed_collection','pause_collection_install', 'dismiss_incomplete_private_collection','clone_active_cyberpunk_profile','set_deployment_automation','rebind_private_collection_ordering','add_reviewed_after_rule','retire_download']);
   for(const key of ['archiveId','collectionId','revisionId','revisionNumber','action','transition','nativeTransitionVerified']) {
     assert.equal(status.value[key].constraints.optional,true,key);
   }

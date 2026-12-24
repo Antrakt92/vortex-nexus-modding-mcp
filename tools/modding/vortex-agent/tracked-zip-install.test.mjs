@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {EventEmitter} from 'node:events';
 import {createHash} from 'node:crypto';
+import {storedRar5} from './stored-rar5-test-fixture.mjs';
 import {storedZip} from './stored-zip-test-fixture.mjs';
 import {createOperations} from './guard.cjs';
 import receipts from './receipts.cjs';
@@ -15,16 +16,19 @@ const gameId='cyberpunk2077', profileId='fixture', downloadId='original-1', modI
 const script='r6/scripts/Fixture/file.reds';
 const hash=(bytes,algorithm='sha256')=>createHash(algorithm).update(bytes).digest('hex');
 const entries=[[script,Buffer.from('test')],['ReadMe.txt',Buffer.from('docs')]];
-function fixture(t, rows=entries, attr=0x01a40000) {
+function fixture(t, rows=entries, attr=0x01a40000,format='zip') {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'tracked-zip-test-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const dirs=Object.fromEntries(['gamePath','stagingPath','downloadPath'].map(key=>{
     const dir=path.join(root,key);fs.mkdirSync(dir);return [key,fs.realpathSync(dir)];
   }));
-  const bytes=storedZip(rows);
-  for(let i=bytes.readUInt32LE(bytes.length-6);i<bytes.length-22;i+=46+bytes.readUInt16LE(i+28))
-    bytes.writeUInt32LE(attr,i+38);
-  const localPath=modId+'.zip', file=path.join(dirs.downloadPath,localPath);
+  const rar=format==='rar5';
+  const bytes=rar?storedRar5(rows.map(([path,data])=>({path,data}))):storedZip(rows);
+  if(!rar){
+    for(let i=bytes.readUInt32LE(bytes.length-6);i<bytes.length-22;i+=46+bytes.readUInt16LE(i+28))
+      bytes.writeUInt32LE(attr,i+38);
+  }
+  const localPath=modId+(rar?'.rar':'.zip'), file=path.join(dirs.downloadPath,localPath);
   fs.writeFileSync(file,bytes);
   const args={gameId,profileId,downloadId,nexusModId:123,nexusFileId:456,size:bytes.length,sha256:hash(bytes),...dirs,
     filesystemIds:Object.fromEntries(Object.entries(dirs).map(([k,p])=>{
@@ -70,8 +74,8 @@ function fixture(t, rows=entries, attr=0x01a40000) {
     done(null,modId);
     events.emit('did-install-mod',gameId,id,modId);
   });
-  f.plan=()=>f.ops.read_tracked_nexus_zip_plan(args);
-  f.write=async (plan,extras={},signal)=>f.ops.install_tracked_nexus_zip({...args,modId,reviewSHA256:plan.reviewSHA256,
+  f.plan=()=>f.ops['read_tracked_nexus_'+format+'_plan'](args);
+  f.write=async (plan,extras={},signal)=>f.ops['install_tracked_nexus_'+format]({...args,modId,reviewSHA256:plan.reviewSHA256,
     requestId:'tracked_test_01',...extras},signal);
   f.status=()=>f.ops.reconcile_operation({requestId:'tracked_test_01'});
   return f;
@@ -556,4 +560,67 @@ test('different game and domain with the same numeric Nexus pair still requires 
   other.modInfo.nexus.ids.gameId=gameId;
   await assert.rejects(f.plan(),/AMBIGUOUS_DOWNLOAD_IDENTITY/);
   assert.equal(f.dispatches,0);
+});
+
+const stockRar={skip:process.platform!=='win32' || !process.env.VORTEX_TRACKED_RAR_DECODER_DIRECTORY};
+const rarFixture=t=>fixture(t,entries,undefined,'rar5');
+
+test('formats cannot cross before dispatch',async t=>{
+  const zip=fixture(t),rar=rarFixture(t);
+  await assert.rejects(zip.ops.read_tracked_nexus_rar5_plan(zip.args),/RAR5_REQUIRED/);
+  await assert.rejects(rar.ops.read_tracked_nexus_zip_plan(rar.args),/ZIP_REQUIRED/);
+  rar.record.fileMD5='0'.repeat(32);
+  await assert.rejects(rar.plan(),/MD5_MISMATCH/);
+  assert.equal(rar.dispatches+zip.dispatches,0);
+});
+
+test('direct RAR5 install is disabled, preserves the archive, verifies disk and never replays',stockRar,async t=>{
+  const f=rarFixture(t),plan=await f.plan();
+  assert.equal(plan.archiveFiles,2);
+  assert.equal(plan.archiveCRCVerified,true);
+  assert.equal(plan.payloadFilesVerified,1);
+  assert.equal(plan.documentFiles,1);
+  const result=await f.write(plan);
+  assert.equal(result.enabled,false);
+  const status=await f.status();
+  assert.equal(status.terminalOperationVerified,true);
+  assert.equal(status.interlock,null);
+  assert.ok(receipts.validTrackedRar5Acknowledgement(result,status.attempt.parameters));
+  assert.equal(receipts.validTrackedZipAcknowledgement(result,status.attempt.parameters),false);
+  assert.deepEqual(status.trackedInstall,{installed:true,disabled:true,archiveVerified:true,soleOwnerVerified:true,
+    payloadFiles:1,documentFiles:1,stagedBytesVerified:true,replayAllowed:false});
+  assert.equal(fs.existsSync(path.join(f.args.stagingPath,modId,'ReadMe.txt')),false);
+  assert.equal(hash(fs.readFileSync(f.file)),f.args.sha256);
+  await assert.rejects(f.write(plan),/TRACKED_RAR5_REQUEST_EXISTS_RECONCILE/);
+  fs.appendFileSync(path.join(f.args.stagingPath,modId,script),'drift');
+  assert.equal((await f.status()).trackedInstall.stagedBytesVerified,false);
+  assert.equal(f.dispatches,1);
+});
+
+test('RAR5 collision in another game and existing disk path block writes',stockRar,async t=>{
+  const f=rarFixture(t),plan=await f.plan();
+  f.state.persistent.mods.other.existing={archiveId:downloadId,id:'existing',state:'installed'};
+  await assert.rejects(f.plan(),/CONSUMER|IN_USE|ASSOCIATED|OWNER/);
+  delete f.state.persistent.mods.other.existing;
+  const target=path.join(f.args.gamePath,script);
+  fs.mkdirSync(path.dirname(target),{recursive:true});
+  fs.writeFileSync(target,'old');
+  await assert.rejects(f.write(plan),/CONFLICT/);
+  assert.equal(f.dispatches,0);
+  assert.equal(fs.readFileSync(target,'utf8'),'old');
+  assert.equal((await f.status()).failure.effectsMayHaveOccurred,false);
+});
+
+test('RAR5 mismatch after native registration retains interlock even if callback succeeds',stockRar,async t=>{
+  const f=rarFixture(t),plan=await f.plan();
+  f.after=dir=>fs.writeFileSync(path.join(dir,script),'bad!');
+  await assert.rejects(f.write(plan),/TRACKED_RAR5_STAGED_BYTES_UNVERIFIED/);
+  const status=await f.status();
+  assert.equal(status.failure.effectsMayHaveOccurred,true);
+  assert.ok(status.interlock);
+  assert.equal(status.trackedInstall.installed,true);
+  assert.equal(status.trackedInstall.stagedBytesVerified,false);
+  assert.equal(status.completion,null);
+  await assert.rejects(f.write(plan),/UNRESOLVED_OPERATION_INTERLOCK/);
+  assert.equal(f.dispatches,1);
 });

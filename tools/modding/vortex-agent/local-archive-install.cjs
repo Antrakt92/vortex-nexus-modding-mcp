@@ -64,6 +64,31 @@ const trackedZipProof = args => verifyPackage(args, inspectOwnZip, {allowRootRea
 const trackedInstallProof = args => verifyPackage(args, inspectTrackedZip);
 
 function verifyPackage(args, inspect, {allowRootReadme = false} = {}) {
+  const proof=openPackage(args,inspect);
+  try {
+    // CRC and hash checks cover every member. A root ReadMe.txt is evidence
+    // for a tracked download only. Never discard it or authorize deployment.
+    const extra = Object.keys(proof.payload).filter(name => !plainCyberpunkPath(name));
+    const readme = allowRootReadme && extra.length === 1 && proof.payloadFiles > 1
+      && extra[0].toLowerCase() === 'readme.txt';
+    need(extra.length === 0 || readme, 'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
+    if (readme) proof.rootReadmeVerified = true;
+    return proof;
+  } catch (error) {proof.close();throw error;}
+}
+
+async function trackedRar5Proof(args,signal) {
+  const {inspectRar5Index,rar5Layout}=require('./tracked-rar5.cjs');
+  const source=openPackage(args,inspectRar5Index);
+  try {
+    const {verify,verifyPath,close,...index}=source;
+    const layout=await rar5Layout(args.archivePath,index,signal);
+    verify();
+    return {...layout,verify,verifyPath,close};
+  } catch (error) {source.close();throw error;}
+}
+
+function openPackage(args,inspect) {
   const file = args.archivePath;
   ordinary(file);
   const fd = fs.openSync(file, 'r');
@@ -82,13 +107,6 @@ function verifyPackage(args, inspect, {allowRootReadme = false} = {}) {
     verify();
     const proof = inspect(bytes);
     need(proof.sha256 === args.sha256, 'LOCAL_ARCHIVE_HASH_MISMATCH');
-    // CRC and hash checks cover every member. A root ReadMe.txt is evidence
-    // for a tracked download only. Never discard it or authorize deployment.
-    const extra = Object.keys(proof.payload).filter(name => !plainCyberpunkPath(name));
-    const readme = allowRootReadme && extra.length === 1 && proof.payloadFiles > 1
-      && extra[0].toLowerCase() === 'readme.txt';
-    need(extra.length === 0 || readme, 'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
-    if (readme) proof.rootReadmeVerified = true;
     verify();
     const verifyPath = (afterSync = false) => {
       need(args.archivePath === file, 'LOCAL_ARCHIVE_CHANGED');
@@ -419,4 +437,4 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     }
   }
 }
-module.exports = { installLocalArchive, packageProof, trackedZipProof, trackedInstallProof, noNexus, verifyStagedPayload, verifyTrackedStagedPayload };
+module.exports = { installLocalArchive, packageProof, trackedZipProof, trackedInstallProof, trackedRar5Proof, noNexus, verifyStagedPayload, verifyTrackedStagedPayload };

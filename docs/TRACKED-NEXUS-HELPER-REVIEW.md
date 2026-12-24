@@ -1,7 +1,8 @@
 # Review a helper for tracked Nexus originals
 
 This is a task-owned preparation/review procedure, not an installer or activation approval.
-For one new ZIP on stock 2.12.0, use the [resident installer](#install-a-new-tracked-zip)
+For a new download on stock 2.12.0, use the resident [ZIP](#install-a-new-tracked-zip)
+or [RAR5](#install-a-new-tracked-rar5) installer
 when the loaded adapter provides it. Updates and replacements remain separate.
 The automated
 [single-own-package preparer](NATIVE-HELPER-PREPARATION.md) does not support a
@@ -316,6 +317,44 @@ has an MD5. Header recognition is archive identity evidence. Payload contents,
 CRC, encryption and installer behavior require separate verification.
 `archivePayloadVerified`, `installSupported` and `nativeEffects` are false.
 
+## Install a new tracked RAR5
+
+Use `read_tracked_nexus_rar5_plan` and `install_tracked_nexus_rar5` only
+when both are advertised by the running adapter. Version 0.26.0 lacks these
+operations. The [ZIP procedure](#install-a-new-tracked-zip) below lists the
+same eleven input fields, owner and conflict checks, supported payloads,
+document limits and recovery steps. Use the RAR5 pair for both calls.
+The review digest and acknowledgement are specific to the format.
+
+1. With the game closed, refresh `health` and pin the existing finished
+   download. Check stock Vortex 2.12.0 and an idle, clean deployment state.
+2. Request the RAR5 plan, verify the expected source and counts, then add
+   its `modId` and `reviewSHA256` and one fresh `requestId` to the same inputs.
+   Submit the RAR5 install once. Keep the original in Downloads.
+3. [Reconcile](#recover-without-a-second-install) that request. Confirm the
+   new owner is disabled and the archive and staging proofs still hold.
+   Activation, deployment and restoring an earlier deployment are separate
+   authorized steps. No existing owner may be replaced by this route.
+
+### RAR5 format checks
+
+The [RAR5 header format](https://www.rarlab.com/technote.htm) permits
+several optional features. This route accepts single-volume, non-solid
+Windows or Unix archives with regular files, bounded directories and a CRC
+for every file. Limits are 64 MiB per archive and per file, 256 MiB expanded
+and 2,048 file and directory records. It checks header CRCs and sizes,
+supports ordinary timestamps and verifies each cached Quick Open header
+against its original bytes. It refuses RAR4, encryption, links, split data,
+unknown fields, missing CRCs, solid encoding and unsupported dictionaries.
+A different format or a rejected layout requires its own review.
+
+The adapter compares raw names, types, sizes, order and CRCs with the
+listing from the pinned 2.12 decoder. It then verifies the decoded stream,
+builds the stock file list and checks staged SHA-256 values. Names and
+member hashes never come from the caller. A decoder error or incomplete
+cleanup stops the plan. The older `read_tracked_nexus_install_readiness`
+and separate side-by-side renderer retain their original RAR restrictions.
+
 ## Install a new tracked ZIP
 
 This operation uses a finished Cyberpunk 2077 Nexus download already tracked
@@ -394,7 +433,7 @@ Never send a second install to test whether the first one worked.
 
 A second native callback before receipt publication blocks completion, even
 during the final flush. Reconciliation can still identify an installed,
-disabled owner if the ZIP disappears. In that case `archiveVerified` is
+disabled owner if the archive disappears. In that case `archiveVerified` is
 false and the response omits file counts. `soleOwnerVerified` requires the
 verified archive and a scan of all games for other owners using that download
 ID or MD5. A competing owner, uncertain profile flags or modified staged file
@@ -407,7 +446,7 @@ The stock [download handler](https://github.com/Nexus-Mods/Vortex/blob/a1de492ab
 passes the existing download, profile, `allowAutoEnable` and file list to
 [InstallManager](https://github.com/Nexus-Mods/Vortex/blob/a1de492abd5e1a6a93c3ff53fe042023e1537167/src/renderer/src/extensions/mod_management/InstallManager.ts#L1464-L1969).
 The [list installer](https://github.com/Nexus-Mods/Vortex/blob/a1de492abd5e1a6a93c3ff53fe042023e1537167/src/renderer/src/extensions/mod_management/listInstaller.tsx)
-resolves the selected entries inside the original ZIP.
+resolves the selected entries inside the original archive.
 
 Run `node --test tools/modding/vortex-agent/tracked-zip-install.test.mjs`
 for modeled refusals, ownership, context changes and interrupted responses.
@@ -422,12 +461,21 @@ node "$v/native-fixture.mjs" --run --isolated-only --tracked-zip-probe --mcp-loc
 node "$v/native-fixture-verify.mjs" $fixtureRoot
 ```
 
-Use the newly returned root for verification. The worker seeds one test
+For RAR5 replace `--tracked-zip-probe` with `--tracked-rar5-probe`.
+Use a fresh isolated root for each format and the resulting root for
+verification. The worker seeds one test
 download with synthetic Nexus metadata before measurement. It proves one
 dispatch, zero reimports, 34 staged scripts and one archive-only document,
 separate enable/deploy, 34 hardlinks, disable/restore, original preservation
 and post-exit checks. It does not test Nexus acquisition, a particular
 third-party mod, a user's profile or gameplay.
+
+Run `tracked-rar5.test.mjs` alongside `tracked-zip-install.test.mjs`.
+On Windows x64, set `VORTEX_TRACKED_RAR_DECODER_DIRECTORY` to the stock
+decoder directory to include its opt-in checks. This test switch cannot
+redirect the decoder. `VORTEX_JINGUJI_RAR5_FIXTURE` optionally names a
+separate verified copy for compressed member checks. That evidence covers
+decoding, while the native installation probe uses a synthetic stored RAR5.
 
 ## Resident ZIP and previous-provider preflight
 
@@ -456,7 +504,7 @@ For a new ZIP, [request a separate installation plan](#install-a-new-tracked-zip
 The plan reviews the exact layout. This older inspection tool cannot issue
 its approval digest.
 
-The one RAR5 exception is the exact Jinguji 8318/139622 original on stock
+The one RAR5 exception for this older preflight is the exact Jinguji 8318/139622 original on stock
 2.12.0. Use the maintained Windows bridge. A direct adapter response with
 `clientPayloadCheckRequired: true` only confirms the original and the
 provider checks. The bridge verifies the same host observations and archive

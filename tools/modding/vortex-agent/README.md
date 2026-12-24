@@ -161,6 +161,7 @@ Supported writes are deliberately separate:
 | `download_nexus` | Exact Nexus IDs, archive size/hash and context pins; download-only, with verified existing-download reuse |
 | `install_local_archive` | New own-local Cyberpunk ZIP; reviewed host/extensions, exact pins, metadata/collision refusal, disabled installation and verified staged payload |
 | `install_tracked_nexus_zip` | [New tracked Cyberpunk ZIP](../../../docs/TRACKED-NEXUS-HELPER-REVIEW.md#install-a-new-tracked-zip) on stock 2.12.0. Requires `read_tracked_nexus_zip_plan`, exact pins and unused download. Leaves the new mod disabled. |
+| `install_tracked_nexus_rar5` | [New tracked Cyberpunk RAR5](../../../docs/TRACKED-NEXUS-HELPER-REVIEW.md#install-a-new-tracked-rar5) on stock 2.12.0. Requires `read_tracked_nexus_rar5_plan`, matching raw headers and stock decode. Leaves the new mod disabled. |
 | `install_download` | Refused before installation; not advertised by the bridge |
 
 Vortex 2.9.1 can swallow a deployment error, so the adapter also checks for a
@@ -315,7 +316,7 @@ node --test tools/modding/vortex-agent/tests.mjs tools/modding/vortex-agent/revi
 node --test tools/modding/vortex-agent/inspection-client.test.mjs
 node --test tools/modding/vortex-agent/own-local-install-plan.test.mjs tools/modding/vortex-agent/plan-journal.test.mjs tools/modding/vortex-agent/plan-status.test.mjs
 node --test tools/modding/vortex-agent/catalog-snapshot.test.mjs tools/modding/vortex-agent/collection-downloads.test.mjs
-node --test tools/modding/vortex-agent/tracked-zip-install.test.mjs
+node --test tools/modding/vortex-agent/tracked-zip-install.test.mjs tools/modding/vortex-agent/tracked-rar5.test.mjs
 python -B tools/modding/vortex-agent/install.test.py
 ```
 

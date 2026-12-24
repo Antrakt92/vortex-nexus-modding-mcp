@@ -3,12 +3,23 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const PROTOCOL = 'vortex-agent/1', VERSION = 2;
 const VERIFICATION = 'External manifest/owners/protected hashes/staging-game bytes/hardlink verification and runtime acceptance';
+// The bridge, renderer and durable receipt checks must agree on the same
+// protocol. The request names the format. No caller-supplied decoder or
+// alternative operation is accepted.
+const TRACKED_ARCHIVES=Object.freeze([
+  Object.freeze({format:'ZIP',plan:'read_tracked_nexus_zip_plan',install:'install_tracked_nexus_zip',
+    maxEntries:4096,accepts:validTrackedZipAcknowledgement}),
+  Object.freeze({format:'RAR5',plan:'read_tracked_nexus_rar5_plan',install:'install_tracked_nexus_rar5',
+    maxEntries:2048,accepts:validTrackedRar5Acknowledgement}),
+]);
+const trackedRoute=name=>TRACKED_ARCHIVES.find(route=>route.install===name);
+
 // One vocabulary for both historical and current receipts. Membership never
 // grants dispatch permission; the bridge still refuses install_download.
 const OPERATION_NAMES = Object.freeze([
   'install_download',
   'install_local_archive',
-  'install_tracked_nexus_zip',
+  ...TRACKED_ARCHIVES.map(route=>route.install),
   'set_mods_enabled',
   'deploy_mods',
   'download_nexus',
@@ -74,7 +85,7 @@ const privateDialogPins = ['modId','archiveId','startRequestId','trackedReviewSH
   'dialogId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint','action'];
 function validParameters(a, operation) {
   if (!operations.has(operation)) return false;
-  const allowed = operation === 'install_tracked_nexus_zip'
+  const allowed = trackedRoute(operation)
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds',
       'downloadId','modId','size','sha256','nexusModId','nexusFileId','reviewSHA256']
     : operation === 'respond_native_dialog'
@@ -118,7 +129,7 @@ function validParameters(a, operation) {
   if (!['gamePath', 'stagingPath', 'downloadPath'].every(k => typeof a[k] === 'string' && path.isAbsolute(a[k])
     && typeof a.filesystemIds?.[k] === 'string' && /^\d+:\d+$/.test(a.filesystemIds[k]))) return false;
   if (!keys(a.filesystemIds, ['gamePath', 'stagingPath', 'downloadPath'])) return false;
-  if (operation === 'install_tracked_nexus_zip') return a.gameId==='cyberpunk2077'
+  if (trackedRoute(operation)) return a.gameId==='cyberpunk2077'
     && typeof a.downloadId==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(a.downloadId)
     && id(a.modId) && /^[a-z0-9][a-z0-9 ._()+-]{0,179}$/i.test(a.modId) && !/[ .]$/.test(a.modId)
     && [a.nexusModId,a.nexusFileId,a.size].every(n=>Number.isSafeInteger(n)&&n>0)
@@ -221,7 +232,7 @@ function validDownloadRetirementPhase(value, attempt, heldArchivePath, phase) {
     && typeof value.sourceNodeId==='string' && /^\d{1,20}:\d{1,20}$/.test(value.sourceNodeId)
     && passed.every(key=>value[key]===true);
 }
-function trackedZipFields(value,a,fields) {
+function trackedInstallFields(value,a,fields) {
   return keys(value,[...fields,'modId','downloadId',
     'nexusModId','nexusFileId','reviewSHA256','installedRecordVerified','enabled','archiveSha256Verified',
     'payloadFilesVerified','documentFiles'])
@@ -229,14 +240,20 @@ function trackedZipFields(value,a,fields) {
     && value.installedRecordVerified===true && value.enabled===false && value.archiveSha256Verified===true
     && Number.isSafeInteger(value.documentFiles) && value.documentFiles>=0 && value.documentFiles<=8
     && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified>0
-    && value.payloadFilesVerified+value.documentFiles<=4096;
+    && value.payloadFilesVerified+value.documentFiles<=trackedRoute(value.operation).maxEntries;
+}
+function trackedAcknowledgement(value,args,operation) {
+  return object(value) && value.protocol===PROTOCOL && value.operation===operation
+    && validParameters(args,operation) && value.requestId===args.requestId
+    && value.operationCompleted===true && value.diskDeploymentVerified===false
+    && value.verificationRequired===VERIFICATION && trackedInstallFields(value,args,
+      ['protocol','requestId','operation','operationCompleted','diskDeploymentVerified','verificationRequired']);
 }
 function validTrackedZipAcknowledgement(value,args) {
-  return object(value) && value.protocol===PROTOCOL && value.operation==='install_tracked_nexus_zip'
-    && validParameters(args,value.operation) && value.requestId===args.requestId
-    && value.operationCompleted===true && value.diskDeploymentVerified===false
-    && value.verificationRequired===VERIFICATION && trackedZipFields(value,args,
-      ['protocol','requestId','operation','operationCompleted','diskDeploymentVerified','verificationRequired']);
+  return trackedAcknowledgement(value,args,'install_tracked_nexus_zip');
+}
+function validTrackedRar5Acknowledgement(value,args) {
+  return trackedAcknowledgement(value,args,'install_tracked_nexus_rar5');
 }
 function validCompletion(value, attempt) {
   if (!base(value) || !same(value, attempt) || !validAttempt(attempt) || value.operationCompleted !== true || value.diskDeploymentVerified !== false
@@ -342,11 +359,13 @@ function validCompletion(value, attempt) {
   if (value.operation === 'download_nexus') return keys(value, [...fields, 'downloadId', 'reused', 'archiveSha256Verified', 'size', 'autoInstall', 'archiveCRCVerified'])
     && validDownloadId(value.downloadId) && typeof value.reused === 'boolean' && (!a.reuseOnly || value.reused) && value.archiveSha256Verified === true
     && value.size === a.size && value.autoInstall === false && value.archiveCRCVerified === false;
-  if (value.operation === 'install_tracked_nexus_zip') return trackedZipFields(value,a,fields);
+  if (trackedRoute(value.operation)) return trackedInstallFields(value,a,fields);
   if (value.operation === 'install_local_archive') return keys(value, [...fields, 'modId', 'downloadId', 'installedRecordVerified', 'enabled', 'archiveSha256Verified', 'payloadFilesVerified'])
     && value.modId === path.basename(a.archivePath, '.zip') && validDownloadId(value.downloadId) && value.installedRecordVerified === true && value.enabled === false
     && value.archiveSha256Verified === true && Number.isSafeInteger(value.payloadFilesVerified)
     && value.payloadFilesVerified > 0 && value.payloadFilesVerified <= 4096;
   return false; // The legacy general-purpose install_download remains disabled.
 }
-module.exports = { VERSION, VERIFICATION, OPERATION_NAMES, isOperation, validTrackedZipAcknowledgement, validAttempt, validParameters, validCompletion, validFailure, validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters, validEarlyPause };
+module.exports = { VERSION, VERIFICATION, OPERATION_NAMES, TRACKED_ARCHIVES, isOperation, validTrackedZipAcknowledgement,
+  validTrackedRar5Acknowledgement, validAttempt, validParameters, validCompletion, validFailure,
+  validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters, validEarlyPause };

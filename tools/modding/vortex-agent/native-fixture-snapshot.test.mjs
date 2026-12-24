@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { storedZip } from './stored-zip-test-fixture.mjs';
 import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeFixtureTerminal,
@@ -14,10 +16,15 @@ import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, assertPauseRound, hasGra
 const isolatedSupport = 'F:/test/local-state/vortex-agent-native-fixture/native_20261201072130156/userdata/plugins/Cyberpunk 2077 Support for Vortex copy';
 const isolatedArgs = ['--run', '--isolated-only', '--tracked-zip-probe', '--mcp-local-archive', '--host-version', '2.12.0',
   '--vortex-exe-sha256', 'a'.repeat(64), '--support-extension', isolatedSupport, '--support-index-sha256', 'b'.repeat(64)];
+const rarArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--tracked-rar5-probe' : item);
 
 test('isolated tracked fixture is exclusive to reviewed 2.12 stock and test support sources', () => {
   assert.equal(isolatedFixtureMode(isolatedArgs), true);
   assert.equal(isolatedFixtureMode([...isolatedArgs, '--with-existing-mod']), true);
+  assert.equal(isolatedFixtureMode(rarArgs), true);
+  for (const extra of ['--tracked-zip-probe', '--tracked-rar5-probe', '--ordinary-workspace', '--stopped-ordinary'])
+    assert.throws(() => isolatedFixtureMode([...rarArgs, extra]), /ISOLATED_FIXTURE_OPTIONS/);
+  assert.throws(() => isolatedFixtureMode(rarArgs.filter(arg => arg !== '--isolated-only')), /ISOLATED_FIXTURE_OPTIONS/);
   assert.equal(isolatedFixtureMode(['--run', '--stopped-ordinary']), false);
   for (const key of ['--isolated-only', '--tracked-zip-probe', '--mcp-local-archive', '2.12.0', '--support-extension'])
     assert.throws(() => isolatedFixtureMode(isolatedArgs.filter(item => item !== key)), /ISOLATED_FIXTURE_OPTIONS/);
@@ -62,7 +69,10 @@ test('isolated launcher preflight uses only the test support copy, official bina
   assert.deepEqual(first.processes, [{pid:1}, {pid:3}]);
   assert.equal(first.mode, 'isolated-only');
   inventory.length = 0;
+  scope.process.argv = ['node', 'runner', ...rarArgs];
+  calls.length = 0;
   assert.deepEqual((await run()).processes, []);
+  assert.deepEqual(calls, [...expected, ...expected, [3702, '127.0.0.1'], exe, path.join(path.dirname(exe), 'resources/app.asar')]);
   calls.length = 0;
   scope.process.argv = scope.process.argv.map(item => item === isolatedSupport ? 'C:\\ordinary\\plugins\\support' : item);
   await assert.rejects(run(), /ISOLATED_FIXTURE_SUPPORT_COPY_REQUIRED/);
@@ -84,7 +94,7 @@ test('isolated host pin drift refuses the fixture and child workspace does not i
   assert.ok(!Object.values(child).includes('ordinary'));
 });
 
-test('tracked fixture post-exit proof rejects FAT metadata drift, a deployed document and a changed staged script', t => {
+function stagedScripts(t) {
   const { root } = holdFixture(t), modId = 'Fixture Scripts-990001-1-0';
   const input = { stage: path.join(root, 'staging'), game: path.join(root, 'game'), downloads: path.join(root, 'downloads') };
   for (const dir of Object.values(input)) fs.mkdirSync(dir);
@@ -97,6 +107,75 @@ test('tracked fixture post-exit proof rejects FAT metadata drift, a deployed doc
     return ['r6/scripts/McpFixture/file' + i + '.reds', data];
   });
   entries.push(['ReadMe.txt', Buffer.from('Synthetic archive-only document\n')]);
+  return {input, modId, entries, dst};
+}
+
+function trackedWorker(bindings = {}) {
+  const source = fs.readFileSync(new URL('./native-fixture-worker.cjs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('function scriptsZip('), source.indexOf('function rpc('));
+  const scope = {
+    Buffer, require: name => { assert.equal(name, 'node:zlib'); return { crc32, deflateRawSync }; },
+    must: (ok, code) => { if (!ok) throw Error(code); }, ...bindings,
+  };
+  return vm.compileFunction(body + '\nreturn {scriptsRar5, trackedArchiveProbe};', Object.keys(scope))(...Object.values(scope));
+}
+
+test('stored RAR5 fixture proves every member and rejects header, body, tail, duplicate and staged drift', t => {
+  const {input, modId, entries, dst} = stagedScripts(t);
+  input.trackedRar5Probe = true;
+  const {scriptsRar5} = trackedWorker();
+  const rar = scriptsRar5(entries);
+  const archive = path.join(input.downloads, modId + '.rar');
+  const check = bytes => { fs.writeFileSync(archive, bytes); return verifyTrackedFixtureDisk(input); };
+  assert.equal(check(rar).sha256, crypto.createHash('sha256').update(rar).digest('hex'));
+  for (const [offset, error] of [[0, /signature/], [8, /header CRC/], [rar.length - 9, /member CRC/]]) {
+    const changed = Buffer.from(rar); changed[offset] ^= 1;
+    assert.throws(() => check(changed), error);
+  }
+  assert.throws(() => check(rar.subarray(0, -1)));
+  assert.throws(() => check(Buffer.concat([rar, Buffer.from([0])])), /trailing bytes/);
+  assert.throws(() => check(scriptsRar5([...entries.slice(0, -1), entries[0]])), /duplicate member/);
+  assert.throws(() => check(scriptsRar5([...entries.slice(0, -1), ['ReadMe.txt','another document']])));
+  fs.writeFileSync(path.join(dst, 'file0.reds'), 'changed');
+  assert.throws(() => check(rar));
+});
+
+for (const format of ['zip', 'rar5']) test('tracked ' + format + ' probe refuses an acknowledgement for the other format', async () => {
+  const root = path.resolve('synthetic'), modId = 'Fixture Scripts-990001-1-0', downloadId = 'synthetic';
+  const input = {root, runId:'test', fixtureWorkerSha256:'worker', downloads:'downloads', game:'game', stage:'staging',
+    [format === 'zip' ? 'trackedZipProbe' : 'trackedRar5Probe']:true};
+  const name = modId + (format === 'zip' ? '.zip' : '.rar');
+  const state = {downloads:{files:{[downloadId]:{state:'finished',fileMD5:'known',localPath:name}}}, mods:{game:{}}};
+  const api = {events:new EventEmitter(), getState:()=>({persistent:state}), store:{dispatch(){}}};
+  const requests = [];
+  const plan = {modId, downloadId, reviewSHA256:'a'.repeat(64), archiveFiles:35, payloadFilesVerified:34, documentFiles:1,
+    archiveOnlyDocuments:true, archiveCRCVerified:true, conflictsChecked:true, unclaimedAcrossGames:true, nativeEffects:false};
+  const rpc = async (_token, tool, args) => {
+    requests.push(tool);
+    if (tool === 'read_deployment_automation') return {idle:true, pendingDeployment:false};
+    if (tool === 'read_tracked_nexus_' + format + '_plan') return args.sha256 === '0'.repeat(64) ? {refused:'PACKAGE_PIN_MISMATCH'} : plan;
+    if (tool === 'reconcile_operation') return {failure:{errorCode:'TRACKED_'+format.toUpperCase()+'_REVIEW_CHANGED', effectsMayHaveOccurred:false},
+      completion:null, interlock:null, trackedInstall:{archiveVerified:true, installed:false, replayAllowed:false}};
+    assert.equal(tool, 'install_tracked_nexus_' + format);
+    if (args.reviewSHA256 === '0'.repeat(64)) return {refused:'TRACKED_'+format.toUpperCase()+'_REVIEW_CHANGED'};
+    return {...plan, requestId:args.requestId, operationCompleted:true, enabled:false,
+      operation:format === 'zip' ? 'install_tracked_nexus_rar5' : 'install_tracked_nexus_zip'};
+  };
+  const {trackedArchiveProbe} = trackedWorker({
+    root, input, stock212:true, __filename:'worker', sha:file=>file==='worker'?'worker':'archive',
+    process:{env:{NEXUS_RUNTIME_WORKSPACE:root,NEXUS_WORKSPACE:root}}, G:'game', P:'profile', path,
+    fs:{writeFileSync(file) {assert.equal(path.basename(file),name);},existsSync:()=>false},
+    diskProof:()=>({sha256:'archive'}), contained:file=>file, native:async()=>[downloadId], wait:check=>assert.ok(check()),
+    actions:{setDownloadModInfo(){}}, rpc, isDeepStrictEqual,
+  });
+  await assert.rejects(trackedArchiveProbe(api,'test',{},()=>{},()=>{}), /FIXTURE_TRACKED_INSTALL/);
+  assert.equal(requests.filter(tool=>tool.startsWith('install_')).length, 2);
+  assert.ok(!requests.includes('set_mods_enabled'));
+  assert.deepEqual(api.events.eventNames(), []);
+});
+
+test('tracked fixture post-exit proof rejects FAT metadata drift, a deployed document and a changed staged script', t => {
+  const {input, modId, entries, dst} = stagedScripts(t);
   const zip = storedZip(entries.map(([name, data]) => [name, deflateRawSync(data)]));
   let cursor = zip.readUInt32LE(zip.length - 6), last;
   for (const [, data] of entries) {

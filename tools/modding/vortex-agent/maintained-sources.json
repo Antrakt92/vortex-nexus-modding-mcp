@@ -27,6 +27,8 @@
     "local-archive-policy.cjs",
     "local-archive-install.cjs",
     "tracked-zip-install.cjs",
+    "tracked-rar5.cjs",
+    "tracked-native-payload.mjs",
     "local-install-host.cjs",
     "local-install-binding.cjs",
     "official-vortex-hosts.cjs",
@@ -65,7 +67,6 @@
   "provenanceOnly": [
     "build.mjs",
     "bridge.mjs",
-    "tracked-native-payload.mjs",
     "collection-wizard-runner.mjs",
     "plan-tool.mjs",
     "manage-install.py"

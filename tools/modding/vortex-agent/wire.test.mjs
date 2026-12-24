@@ -1,5 +1,5 @@
 import paths from './paths.cjs';
-import { OPERATION_NAMES } from './receipts.cjs';
+import receipts, { OPERATION_NAMES } from './receipts.cjs';
 // Execute the actual built CommonJS artifact with a modeled Vortex API and an
 // ephemeral HTTP port. No live Vortex endpoint or active plugin is touched.
 import test from 'node:test';
@@ -36,6 +36,64 @@ function wireFixture(t, prefix, getListener) {
     },
   }, paths.build + '/tests', prefix);
 }
+
+test('tracked archive receipts and acknowledgements cannot cross formats', async () => {
+  const args={gameId:'cyberpunk2077',profileId:'fixture',requestId:'tracked_1234',downloadId:'tracked',
+    gamePath:path.resolve('game'),stagingPath:path.resolve('stage'),downloadPath:path.resolve('downloads'),
+    filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'1:4'},nexusModId:17,nexusFileId:18,
+    modId:'Unclaimed',size:1200,sha256:'a'.repeat(64),reviewSHA256:'b'.repeat(64)};
+  const {requestId,gameId,profileId,modId,downloadId,nexusModId,nexusFileId,reviewSHA256}=args;
+  for (const [format,other] of [['zip','rar5'],['rar5','zip']]) {
+    const operation='install_tracked_nexus_'+format, wrong='install_tracked_nexus_'+other;
+    const common={protocol:'vortex-agent/1',operation,requestId};
+    const internal={gameId,profileId,receiptVersion:receipts.VERSION,at:'2026-01-01T00:00:00.000Z'};
+    const attempt={...common,...internal,parameters:args};
+    const ack={...common,operationCompleted:true,diskDeploymentVerified:false,verificationRequired:receipts.VERIFICATION,
+      modId,downloadId,nexusModId,nexusFileId,reviewSHA256,installedRecordVerified:true,enabled:false,
+      archiveSha256Verified:true,payloadFilesVerified:34,documentFiles:1};
+    const completion={...internal,...ack};
+    assert.ok(receipts.validAttempt(attempt));
+    assert.ok(receipts.validCompletion(completion,attempt));
+    const max=format==='rar5'?2048:4096;
+    const valid=format==='rar5'?receipts.validTrackedRar5Acknowledgement:receipts.validTrackedZipAcknowledgement;
+    for(const n of [max-1,max]) {
+      assert.equal(receipts.validCompletion({...completion,payloadFilesVerified:n},attempt),n<max);
+      assert.equal(valid({...ack,payloadFilesVerified:n},args),n<max);
+    }
+    assert.equal(receipts.validAttempt({...attempt,parameters:{...args,fileList:[]}}),false);
+    for (const delta of [{operation:wrong},{reviewSHA256:args.sha256},{enabled:true},{payloadFilesVerified:0}])
+      assert.equal(receipts.validCompletion({...completion,...delta},attempt),false);
+
+    let calls=0;
+    const send=result=>remote('tools/call',{name:operation,arguments:args},async()=>{
+      calls++;
+      return result ? Response.json({jsonrpc:'2.0',id:1,result}) : new Response(null,{status:503});
+    },async()=>'synthetic');
+    const reply=value=>({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value});
+    assert.deepEqual(await send(reply(ack)),reply(ack));
+    const uncertain=new RegExp('reconcile_operation.*original requestId.*Do not retry '+operation);
+    await assert.rejects(send(reply({...ack,operation:wrong})),uncertain);
+    await assert.rejects(send(),uncertain);
+    const refusal=await send({isError:true,content:[{type:'text',text:
+      'Input validation error: Invalid arguments for tool '+operation+': invalid'}]});
+    assert.equal(JSON.parse(refusal.content[0].text).error,'INVALID_TRACKED_'+format.toUpperCase()+'_ARGUMENTS');
+    assert.equal(calls,4);
+  }
+});
+
+test('tracked archive tools refuse an older adapter before any call', async () => {
+  for (const format of ['zip','rar5']) {
+    for (const name of ['read_tracked_nexus_'+format+'_plan','install_tracked_nexus_'+format]) {
+      const calls=[];
+      const result=await clientRemote('tools/call',{name,arguments:{}},async method=>{
+        calls.push(method);
+        return {tools:[{name:'read_tracked_nexus_install_readiness'},{name:'install_download'}]};
+      });
+      assert.deepEqual(calls,['tools/list']);
+      assert.equal(JSON.parse(result.content[0].text).error,'TRACKED_'+format.toUpperCase()+'_ADAPTER_UPDATE_REQUIRED');
+    }
+  }
+});
 
 test('built native-dialog observation survives separate HTTP requests and current authentication',
   {skip:!nativeDialogFixture},async t=>{
@@ -166,6 +224,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
       'read_native_dialog', 'respond_native_dialog', 'read_native_dialog_operation',
       'read_mod_record_fingerprints', 'read_tracked_nexus_install_readiness', 'read_tracked_nexus_zip_plan', 'install_tracked_nexus_zip',
+      'read_tracked_nexus_rar5_plan', 'install_tracked_nexus_rar5',
       'read_private_collection_install_specs',
       'rebind_private_collection_ordering','read_reviewed_after_rule','add_reviewed_after_rule',
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
@@ -192,7 +251,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
         assert.equal(await result,1,name);
         assert.equal(calls,1,name);
       }
-      assert.equal(inventories,name==='install_tracked_nexus_zip'?1:0,name);
+      assert.equal(inventories,['install_tracked_nexus_zip','install_tracked_nexus_rar5'].includes(name)?1:0,name);
     }
     const reviewAfter = list.tools.find(tool => tool.name === 'read_reviewed_after_rule');
     const addAfter = list.tools.find(tool => tool.name === 'add_reviewed_after_rule');
@@ -210,37 +269,41 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(originalTool.inputSchema.properties.requireUnclaimed.const, true);
     assert.deepEqual(originalTool.inputSchema.required.sort(), ['gameId','profileId','gamePath','stagingPath','downloadPath',
       'filesystemIds','downloadId','nexusModId','nexusFileId','size','sha256'].sort());
-    for (const [name,write] of [['read_tracked_nexus_zip_plan',false],['install_tracked_nexus_zip',true]]) {
-      const tool=list.tools.find(tool=>tool.name===name);
-      assert.equal(tool.annotations.readOnlyHint,!write);
-      assert.equal(tool.annotations.destructiveHint,write);
-      const required=[...originalTool.inputSchema.required,...(write?['modId','requestId','reviewSHA256']:[])].sort();
-      assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(),required);
-      assert.deepEqual(tool.inputSchema.required.sort(),required);
-      assert.equal(tool.inputSchema.additionalProperties,false);
-    }
-    for (const change of [
-      (inventory,write)=>{inventory.nextCursor='more';},
-      (inventory,write)=>inventory.tools.push(write),
-      inventory=>{inventory.tools=inventory.tools.filter(tool=>tool.name!=='read_tracked_nexus_zip_plan');},
-      (_inventory,write)=>{write.annotations.readOnlyHint=true;},
-      (_inventory,write)=>{write.inputSchema.additionalProperties=true;},
-      (_inventory,write)=>{delete write.inputSchema.properties.modId;},
-      (_inventory,write)=>{write.inputSchema.properties.reviewSHA256.type='boolean';},
-      (_inventory,write)=>{write.inputSchema.properties.nexusFileId.type='boolean';},
-      (_inventory,write)=>{write.inputSchema.properties.filesystemIds.type='boolean';},
-      (_inventory,write)=>{delete write.inputSchema.properties.filesystemIds.properties.downloadPath;},
-      (inventory)=>{inventory.tools.find(tool=>tool.name==='read_tracked_nexus_zip_plan')
-        .inputSchema.properties.filesystemIds.properties.stagingPath.type='boolean';},
-      (_inventory,write)=>{write.inputSchema.required=write.inputSchema.required.filter(key=>key!=='reviewSHA256');},
-    ]) {
-      const inventory=structuredClone(list),name='install_tracked_nexus_zip',calls=[];
-      change(inventory,inventory.tools.find(tool=>tool.name===name));
-      const blocked=await clientRemote('tools/call',{name,arguments:{}},async method=>{
-        calls.push(method);return inventory;
-      });
-      assert.deepEqual(calls,['tools/list']);
-      assert.equal(JSON.parse(blocked.content[0].text).error,'TRACKED_ZIP_ADAPTER_UPDATE_REQUIRED');
+    for (const format of ['zip','rar5']) {
+      const plan='read_tracked_nexus_'+format+'_plan',install='install_tracked_nexus_'+format;
+      for (const [name,write] of [[plan,false],[install,true]]) {
+        const tool=list.tools.find(tool=>tool.name===name);
+        assert.equal(tool.annotations.readOnlyHint,!write);
+        assert.equal(tool.annotations.destructiveHint,write);
+        const required=[...originalTool.inputSchema.required,...(write?['modId','requestId','reviewSHA256']:[])].sort();
+        assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(),required);
+        assert.deepEqual(tool.inputSchema.required.sort(),required);
+        assert.equal(tool.inputSchema.additionalProperties,false);
+      }
+      for (const change of [
+        (inventory,write)=>{inventory.nextCursor='more';},
+        (inventory,write)=>inventory.tools.push(write),
+        inventory=>{inventory.tools=inventory.tools.filter(tool=>tool.name!==plan);},
+        inventory=>{inventory.tools=inventory.tools.filter(tool=>tool.name!==install);},
+        (_inventory,write)=>{write.annotations.readOnlyHint=true;},
+        (_inventory,write)=>{write.inputSchema.additionalProperties=true;},
+        (_inventory,write)=>{delete write.inputSchema.properties.modId;},
+        (_inventory,write)=>{write.inputSchema.properties.reviewSHA256.type='boolean';},
+        (_inventory,write)=>{write.inputSchema.properties.nexusFileId.type='boolean';},
+        (_inventory,write)=>{write.inputSchema.properties.filesystemIds.type='boolean';},
+        (_inventory,write)=>{delete write.inputSchema.properties.filesystemIds.properties.downloadPath;},
+        (inventory)=>{inventory.tools.find(tool=>tool.name===plan)
+          .inputSchema.properties.filesystemIds.properties.stagingPath.type='boolean';},
+        (_inventory,write)=>{write.inputSchema.required=write.inputSchema.required.filter(key=>key!=='reviewSHA256');},
+      ]) {
+        const inventory=structuredClone(list),name=install,calls=[];
+        change(inventory,inventory.tools.find(tool=>tool.name===name));
+        const blocked=await clientRemote('tools/call',{name,arguments:{}},async method=>{
+          calls.push(method);return inventory;
+        });
+        assert.deepEqual(calls,['tools/list']);
+        assert.equal(JSON.parse(blocked.content[0].text).error,'TRACKED_'+format.toUpperCase()+'_ADAPTER_UPDATE_REQUIRED');
+      }
     }
     const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;
     assert.equal(finishSchema.properties.reuseReviewSHA256.type, 'string');

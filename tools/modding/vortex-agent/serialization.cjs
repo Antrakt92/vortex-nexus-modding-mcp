@@ -374,7 +374,7 @@ function operational(kind, trail) {
       if (trail[0] === 'download' && trail[2] === 'id') return 'downloadId';
     }
   }
-  if (kind === 'read_tracked_nexus_zip_plan' && trail.length === 1) {
+  if ((kind === 'read_tracked_nexus_zip_plan' || kind === 'read_tracked_nexus_rar5_plan') && trail.length === 1) {
     if (['modId','downloadId'].includes(trail[0])) return trail[0];
     if (trail[0] === 'reviewSHA256') return 'sha256';
     if (['nexusModId','nexusFileId'].includes(trail[0])) return 'wizardPositive';

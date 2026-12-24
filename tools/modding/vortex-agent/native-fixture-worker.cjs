@@ -195,15 +195,44 @@ function scriptsZip(rows) {
   return Buffer.concat([...chunks,table,end]);
 }
 
-async function trackedZipProbe(api,token,health,boundary,note) {
+function scriptsRar5(rows) {
+  const {crc32}=require('node:zlib');
+  const checksum=bytes=>{
+    const field=Buffer.alloc(4);
+    field.writeUInt32LE(crc32(bytes));
+    return field;
+  };
+  // Every integer in this synthetic recipe fits a single RAR5 vint.
+  const header=body=>{
+    must(body.length<128,'FIXTURE_RAR5_HEADER_LENGTH');
+    const checked=Buffer.concat([Buffer.from([body.length]),body]);
+    return Buffer.concat([checksum(checked),checked]);
+  };
+  const chunks=[Buffer.from('526172211a070100','hex'),header(Buffer.from([1,0,0]))];
+  for (const [file,body] of rows) {
+    const name=Buffer.from(file),data=Buffer.from(body);
+    must(name.length<128 && data.length<128,'FIXTURE_RAR5_MEMBER_LENGTH');
+    chunks.push(header(Buffer.concat([
+      Buffer.from([2,2,data.length,4,data.length,32]),checksum(data),Buffer.from([0,0,name.length]),name,
+    ])),data);
+  }
+  return Buffer.concat([...chunks,header(Buffer.from([5,0,0]))]);
+}
+
+async function trackedArchiveProbe(api,token,health,boundary,note) {
   boundary();
   must(stock212 && process.env.NEXUS_RUNTIME_WORKSPACE===root && process.env.NEXUS_WORKSPACE===root
     && sha(__filename)===input.fixtureWorkerSha256,'FIXTURE_TRACKED_SOURCE');
   const state=()=>api.getState().persistent;
   const scripts=Array.from({length:34},(_,i)=>['r6/scripts/McpFixture/file'+i+'.reds','// synthetic fixture member '+i+'\n']);
-  const modId='Fixture Scripts-990001-1-0',name=modId+'.zip';
+  const rar5=input.trackedRar5Probe===true;
+  const readPlan=rar5?'read_tracked_nexus_rar5_plan':'read_tracked_nexus_zip_plan';
+  const install=rar5?'install_tracked_nexus_rar5':'install_tracked_nexus_zip';
+  const errorPrefix=rar5?'TRACKED_RAR5_':'TRACKED_ZIP_';
+  const phase=rar5?'tracked-rar5':'tracked-zip';
+  const modId='Fixture Scripts-990001-1-0',name=modId+(rar5?'.rar':'.zip');
   const file=contained(path.join(root,'inbox',name));
-  const bytes=scriptsZip([...scripts,['ReadMe.txt','Synthetic archive-only document\n']]);
+  const bytes=(rar5?scriptsRar5:scriptsZip)([...scripts,['ReadMe.txt','Synthetic archive-only document\n']]);
   fs.writeFileSync(file,bytes,{flag:'wx'});
   const [downloadId]=await native(api,'import-downloads',cb=>[[file],ids=>cb(null,ids),true]);
   const download=()=>state().downloads.files[downloadId];
@@ -243,34 +272,36 @@ async function trackedZipProbe(api,token,health,boundary,note) {
   const manifestHash=()=>fs.existsSync(manifest)?sha(manifest):null;
   const oldManifest=manifestHash();
   try {
-    const attempt=await rpc(token,'read_tracked_nexus_zip_plan',{...base,sha256:'0'.repeat(64)},['PACKAGE_PIN_MISMATCH']);
+    const attempt=await rpc(token,readPlan,{...base,sha256:'0'.repeat(64)},['PACKAGE_PIN_MISMATCH']);
     must(attempt.refused==='PACKAGE_PIN_MISMATCH' && dispatches===0,'FIXTURE_TRACKED_HASH');
-    const plan=await rpc(token,'read_tracked_nexus_zip_plan',base);
+    const plan=await rpc(token,readPlan,base);
     must(plan.modId===modId && plan.downloadId===downloadId && plan.archiveFiles===35
       && plan.documentFiles===1 && plan.payloadFilesVerified===34 && plan.nativeEffects===false
+      && plan.archiveCRCVerified===true && plan.archiveOnlyDocuments===true
       && plan.unclaimedAcrossGames===true && plan.conflictsChecked===true,'FIXTURE_TRACKED_PLAN');
-    note('tracked-zip-plan',{plan});
+    note(phase+'-plan',{plan});
     const args={...base,modId,reviewSHA256:plan.reviewSHA256,requestId};
     const stale={...args,requestId:input.runId+'_tracked_stale',reviewSHA256:'0'.repeat(64)};
-    const rejected=await rpc(token,'install_tracked_nexus_zip',stale,['TRACKED_ZIP_REVIEW_CHANGED']);
+    const rejected=await rpc(token,install,stale,[errorPrefix+'REVIEW_CHANGED']);
     const held=await rpc(token,'reconcile_operation',{requestId:stale.requestId});
     must(rejected.refused===held.failure?.errorCode && held.failure.effectsMayHaveOccurred===false
       && held.completion===null && held.interlock===null && held.trackedInstall?.archiveVerified===true
       && held.trackedInstall.installed===false && !held.trackedInstall.replayAllowed
       && dispatches===0 && imports===0 && !state().mods[G][modId]
       && !fs.existsSync(contained(path.join(input.stage,modId))),'FIXTURE_STALE_INSTALL');
-    const fresh=await rpc(token,'read_tracked_nexus_zip_plan',base);
+    const fresh=await rpc(token,readPlan,base);
     must(isDeepStrictEqual(fresh,plan),'FIXTURE_TRACKED_REVIEW_CHANGED');
-    const result=await rpc(token,'install_tracked_nexus_zip',args,[],true);
-    must(result.modId===modId && result.enabled===false && result.downloadId===downloadId
+    const result=await rpc(token,install,args,[],true);
+    must(result.operation===install && result.requestId===requestId && result.reviewSHA256===plan.reviewSHA256
+      && result.modId===modId && result.enabled===false && result.downloadId===downloadId && result.documentFiles===1
       && result.payloadFilesVerified===34 && result.operationCompleted===true,'FIXTURE_TRACKED_INSTALL');
-    const duplicate=await rpc(token,'install_tracked_nexus_zip',args,['TRACKED_ZIP_REQUEST_EXISTS_RECONCILE']);
+    const duplicate=await rpc(token,install,args,[errorPrefix+'REQUEST_EXISTS_RECONCILE']);
     const status=await rpc(token,'reconcile_operation',{requestId});
     must(status.terminalOperationVerified && status.trackedInstall?.stagedBytesVerified && status.trackedInstall.archiveVerified
       && status.trackedInstall.installed && status.trackedInstall.disabled && status.trackedInstall.soleOwnerVerified
       && status.trackedInstall.replayAllowed===false && status.interlock===null && status.failure===null
-      && duplicate.refused==='TRACKED_ZIP_REQUEST_EXISTS_RECONCILE','FIXTURE_TRACKED_RECONCILE');
-    const again=await rpc(token,'read_tracked_nexus_zip_plan',base,['TRACKED_ORIGINAL_IN_USE']);
+      && duplicate.refused===errorPrefix+'REQUEST_EXISTS_RECONCILE','FIXTURE_TRACKED_RECONCILE');
+    const again=await rpc(token,readPlan,base,['TRACKED_ORIGINAL_IN_USE']);
     must(again.refused==='TRACKED_ORIGINAL_IN_USE','FIXTURE_TRACKED_REINSTALL');
     const current=structuredClone({mods:state().mods,profiles:state().profiles,downloads:state().downloads.files});
     must(current.profiles[P].modState?.[modId]?.enabled!==true && current.mods[G][modId]?.archiveId===downloadId
@@ -308,7 +339,7 @@ async function trackedZipProbe(api,token,health,boundary,note) {
     must(scripts.every(([rel])=>!fs.existsSync(contained(path.join(input.game,rel))))
       && (!fs.existsSync(manifest) || JSON.parse(fs.readFileSync(manifest)).files.length===0)
       && isDeepStrictEqual(diskProof(original.path),original) && dispatches===1 && imports===0,'FIXTURE_TRACKED_ROLLBACK');
-    note('tracked-zip-disabled-and-rollback',{requestId,downloadId,modId,archiveFiles:35,stagedFiles:34,documentFiles:1,
+    note(phase+'-disabled-and-rollback',{requestId,downloadId,modId,archiveFiles:35,stagedFiles:34,documentFiles:1,
       hardlinks,dispatches,imports,disabled:true,staleRefused:true,reconciled:true,duplicateRefused:true,restored:true});
   } finally {
     api.events.removeListener('import-downloads',imported);
@@ -1402,6 +1433,12 @@ async function run(api) {
   try {
     must(restartSHA256 === undefined || input.wizardProbe?.privateStage?.restart === true
       && /^[a-f0-9]{64}$/.test(restartSHA256), 'FIXTURE_RESTART_NOT_ADMITTED');
+    if (input.trackedZipProbe || input.trackedRar5Probe) {
+      must((input.trackedZipProbe===true)!==(input.trackedRar5Probe===true)
+        && stock212 && process.env.NEXUS_RUNTIME_WORKSPACE===root && input.installRoute==='mcp-local-archive'
+        && !input.wizardProbe && !input.downloadRetirementProbe && !input.nativeDialogProbe
+        && !input.inputLoaderProbe && !input.ownLocalPlan && !input.candidateAssessment,'FIXTURE_TRACKED_MODE');
+    }
     must(['tracked-download', 'local-archive', 'mcp-local-archive'].includes(input.installRoute || 'tracked-download'), 'INSTALL_ROUTE_INVALID');
     must(!input.withExistingMod || input.installRoute === 'mcp-local-archive', 'EXISTING_MOD_REQUIRES_CURATED_ROUTE');
     must(!input.candidateAssessment || input.installRoute === 'mcp-local-archive' && input.withExistingMod,
@@ -1429,7 +1466,7 @@ async function run(api) {
     if (!restartSHA256) {
       must(Object.keys(api.getState().persistent.profiles || {}).length === 0, 'NONEMPTY_FIXTURE_PROFILES');
       must(Object.keys(api.getState().persistent.mods?.[G] || {}).length === 0, 'NONEMPTY_FIXTURE_MODS');
-      if (input.nativeDialogProbe || input.wizardProbe || input.downloadRetirementProbe || input.trackedZipProbe) {
+      if (input.nativeDialogProbe || input.wizardProbe || input.downloadRetirementProbe || input.trackedZipProbe || input.trackedRar5Probe) {
         // Stock Vortex checks both tags during activation, before the dialog probe.
         // Initialize markers only in fresh synthetic fixture directories.
         const instance = api.getState().app.instanceId;
@@ -2434,10 +2471,10 @@ async function run(api) {
       note('input-loader-disabled-install', { modId, requestId, downloadId: completed.downloadId, imported,
         manifestsMatch: true, otherProfilesAndModsMatch: true });
     }
-    if (input.trackedZipProbe) {
-      await trackedZipProbe(api,token,health,boundary,note);
+    if (input.trackedZipProbe || input.trackedRar5Probe) {
+      await trackedArchiveProbe(api,token,health,boundary,note);
       receipt.nexusReuse={status:'synthetic',actualNexusDownload:false,
-        reason:'Only a test ZIP with synthetic IDs was installed from its existing download record.'};
+        reason:'Only a test '+(input.trackedRar5Probe?'RAR5':'ZIP')+' with synthetic IDs was installed from its existing download record.'};
     }
     receipt.status = 'passed';
   } catch (err) {

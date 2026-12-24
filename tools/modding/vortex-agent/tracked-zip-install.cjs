@@ -7,8 +7,8 @@ const {isDeepStrictEqual} = require('node:util');
 const {setTimeout: delay} = require('node:timers/promises');
 const {positiveId,catalogSnapshot} = require('./download-identity.cjs');
 const {readDeploymentAutomation} = require('./deployment-automation.cjs');
-const {selectUnusedDownloadForZip} = require('./download-retirement-readiness.cjs');
-const {trackedInstallProof,verifyTrackedStagedPayload} = require('./local-archive-install.cjs');
+const {selectUnusedDownloadForInstall} = require('./download-retirement-readiness.cjs');
+const {trackedInstallProof,trackedRar5Proof,verifyTrackedStagedPayload} = require('./local-archive-install.cjs');
 const {readDeploymentFile} = require('./reviewed-after-files.cjs');
 
 const need = (condition,code) => {if (!condition) throw Error('TRACKED_ZIP_'+code);};
@@ -121,7 +121,7 @@ function checkReferences(owners,args,owner,util) {
   }
 }
 
-// The ZIP reader has already rejected aliases and file/directory overlaps.
+// The archive reader has already rejected aliases and file/directory overlaps.
 // Reuse only its path structure. Never cache a filesystem observation.
 function payloadTree(pkg,{stagingPath,gamePath},modId) {
   const tree=new Map();
@@ -199,7 +199,7 @@ function baseline(state) {
     automation:state.settings.automation,pending:deployment?.needToDeploy};
 }
 
-// The record and profile flags are observable even when a ZIP is no longer
+// The record and profile flags are observable even when an archive is no longer
 // available. These checks alone never establish current byte or custody proof.
 function installedOwner(state,args) {
   const {gameId,downloadId,modId}=args;
@@ -332,7 +332,15 @@ async function register(api,args,record,pkg,metadata,permit,effect) {
   }
 }
 
-async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
+async function inspectArchive(original,args,format,signal) {
+  need(original.format===format,'FORMAT_MISMATCH');
+  need(original.trackedMD5Verified,'MD5_REQUIRED');
+  const source={archivePath:original.archivePath,size:args.size,sha256:args.sha256};
+  return format==='rar5'?trackedRar5Proof(source,signal):trackedInstallProof(source);
+}
+
+async function trackedInstall(api,args,context,signal,effect,beforeCompletion) {
+  const {format}=context;
   const {selectors,util,catalog,admit,check,prove,checkArchiveConsumers}=context;
   const {gameId,downloadId}=args;
   need(typeof admit==='function' && typeof api.lookupModMeta==='function','HOST_REQUIRED');
@@ -347,15 +355,14 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
   const {original,recheck}=await prove(args,effect ? undefined : signal,async()=>{
     need((await admit())?.hostVersion==='2.12.0','HOST_VERSION');
   });
-  need(original.format==='zip' && original.trackedMD5Verified,'MD5_REQUIRED');
   const modId=ownerName(original.archivePath);
-  const pkg=trackedInstallProof({archivePath:original.archivePath,size:args.size,sha256:args.sha256});
+  const pkg=await inspectArchive(original,args,format,signal);
   try {
     recheck();
     const state=current();
     checkArchiveConsumers(state,args,pkg.md5);
     let record;
-    try {record=selectUnusedDownloadForZip(state,selectors,util,args,catalog);}
+    try {record=selectUnusedDownloadForInstall(state,selectors,util,args,catalog);}
     catch (error) {
       if (/^DOWNLOAD_RETIRE_[A-Z_]+$/.test(error.message))
         throw Error(error.message.replace('DOWNLOAD_RETIRE_','TRACKED_ZIP_'));
@@ -370,7 +377,7 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
     if (metadata.length) checkMetadata(metadata[0]?.value,args,pkg.md5,catalog);
     const match=structuredClone(metadata[0]?.value);
     checkReferences(state.persistent.mods[gameId],args,projectedOwner(record,args,modId,match),util);
-    const reviewSHA256=hash(['tracked-nexus-zip/1',gameId,args.profileId,downloadId,modId,
+    const reviewSHA256=hash(['tracked-nexus-'+format+'/1',gameId,args.profileId,downloadId,modId,
       ...['gamePath','stagingPath','downloadPath'].map(key=>[args[key],args.filesystemIds[key]]),
       args.nexusModId,args.nexusFileId,args.sha256,original.generationSHA256,
       original.filenameSHA256,before,manifest,match,pkg.fileList,pkg.documents]);
@@ -390,7 +397,7 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
       nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,archiveSha256Verified:true};
     if (!effect) {
       permit(false);
-      return {...summary,archiveFiles:pkg.archiveFiles,archiveCRCVerified:true,unclaimedAcrossGames:true,
+      return {...summary,archiveFiles:pkg.archiveFiles,archiveCRCVerified:pkg.crcVerified,unclaimedAcrossGames:true,
         archiveOnlyDocuments:true,conflictsChecked:true,nativeEffects:false};
     }
     need(args.modId===modId && args.reviewSHA256===reviewSHA256,'REVIEW_CHANGED');
@@ -434,7 +441,7 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
 }
 
 // Staging can be missing or already changed after an uncertain install.
-// It must never prevent an independent observation of the original ZIP.
+// It must never prevent an independent observation of the original archive.
 function observeStage(state,args,pkg,checkArchiveConsumers) {
   try {
     const owner=installedOwner(state,args);
@@ -464,12 +471,12 @@ function currentObservation(state,args,checkArchiveConsumers,pkg,stage) {
   return result;
 }
 
-async function observeTrackedInstall(api,args,{prove,checkArchiveConsumers}) {
+async function observeTrackedInstall(api,args,{prove,checkArchiveConsumers,format}) {
   let pkg;
   try {
     const {original,recheck}=await prove(args);
-    need(original.format==='zip' && original.trackedMD5Verified && ownerName(original.archivePath)===args.modId,'ARCHIVE_CHANGED');
-    pkg=trackedInstallProof({archivePath:original.archivePath,size:args.size,sha256:args.sha256});
+    need(ownerName(original.archivePath)===args.modId,'ARCHIVE_CHANGED');
+    pkg=await inspectArchive(original,args,format);
     recheck();
     let stage=observeStage(api.getState(),args,pkg,checkArchiveConsumers);
     pkg.verifyPath(true);
@@ -485,4 +492,4 @@ async function observeTrackedInstall(api,args,{prove,checkArchiveConsumers}) {
     return currentObservation(api.getState(),args,checkArchiveConsumers);
   } finally {pkg?.close();}
 }
-module.exports={trackedZip,observeTrackedInstall};
+module.exports={trackedInstall,observeTrackedInstall};

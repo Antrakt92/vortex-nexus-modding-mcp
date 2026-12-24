@@ -95,7 +95,7 @@ const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./inst
 const { readNativePreflight, readNativeHostActivity } = require('./native-preflight.cjs');
 const { catalogFromDisk } = require('./download-identity.cjs');
 const ingress = require('./http-ingress.cjs');
-const { VERIFICATION, OPERATION_NAMES } = require('./receipts.cjs');
+const { VERIFICATION, OPERATION_NAMES, TRACKED_ARCHIVES } = require('./receipts.cjs');
 const credential = require('./credential.cjs');
 const { publicErrorCode } = require('./serialization.cjs');
 const { localInstallAdmission } = require('./local-install-binding.cjs');
@@ -280,7 +280,7 @@ function register(server, api, options = {}) {
     const version = api.getState()?.app?.appVersion;
     return {...operations.health(), inventoryPageVersion:1, inventoryMaxPageSize:2000,
       rendererAppVersion:typeof version === 'string' && /^\d{1,4}(?:\.\d{1,6}){2,3}$/.test(version) ? version : null};
-  }, false, 'rendererAppVersion reports the running renderer state. targetVortexVersion is a legacy compatibility pin. installSupported describes the disabled install_download route. Use read_local_install_readiness for local ZIPs, read_tracked_nexus_zip_plan for new Nexus ZIPs and read_native_preflight for host evidence.');
+  }, false, 'rendererAppVersion reports the running renderer state. targetVortexVersion is a legacy compatibility pin. installSupported describes the disabled install_download route. Use read_local_install_readiness for local ZIPs, read_tracked_nexus_zip_plan or read_tracked_nexus_rar5_plan for new Nexus archives and read_native_preflight for host evidence.');
   add('read_inventory_page', {gameId:id, kind:z.enum(['list_mods','list_downloads']),
     offset:z.number().int().min(0).max(9999), generationSHA256:pins.sha256.optional(), pageSize:z.literal(2000).optional()},
     a => inventoryPage(api,selectors,util,a,catalog), false,
@@ -316,15 +316,18 @@ function register(server, api, options = {}) {
   add('read_tracked_nexus_original',{...contextPins,...retirementTarget,...pins,
     size:pins.size.max(16 * 1024 ** 3),requireUnclaimed:z.literal(true).optional()},operations.read_tracked_nexus_original,false,
     'Verify the exact finished Cyberpunk Nexus download against caller-supplied size and SHA-256. Checks ZIP, 7z or RAR header and tracked identity without extraction, payload proof or installation permission. Set requireUnclaimed to reject an archive ID or MD5 already used by any game.');
-  const trackedZipPins={...retirementTarget,...pins,size:pins.size.max(64*1024**2)};
-  add('read_tracked_nexus_zip_plan',{...contextPins,...trackedZipPins},operations.read_tracked_nexus_zip_plan,false,
-    'Review a new finished Cyberpunk Nexus ZIP on stock 2.12.0. Checks all games, previous owners, file conflicts and every member. Root documents stay in the archive. Returns modId and reviewSHA256 for a separate authorized disabled install.');
-  add('install_tracked_nexus_zip',{...write,...trackedZipPins,modId:id,reviewSHA256:pins.sha256},
-    operations.install_tracked_nexus_zip,true,
-    'Install a new original by downloadId using the exact read_tracked_nexus_zip_plan, disabled. No import, replacement, enable or deploy. On interruption call reconcile_operation with the same requestId. Never replay.');
+  const trackedPins={...retirementTarget,...pins,size:pins.size.max(64*1024**2)};
+  const trackedRead={...contextPins,...trackedPins};
+  const trackedWrite={...write,...trackedPins,modId:id,reviewSHA256:pins.sha256};
+  for(const {format,plan,install} of TRACKED_ARCHIVES){
+    add(plan,trackedRead,operations[plan],false,
+      'Review a new finished Cyberpunk Nexus '+format+' on stock 2.12.0. Checks all games, previous owners, file conflicts and every member. Root documents stay in the archive. Returns modId and reviewSHA256 for a separate authorized disabled install.');
+    add(install,trackedWrite,operations[install],true,
+      'Install a new '+format+' original by downloadId using the exact '+plan+', disabled. No import, replacement, enable or deploy. On interruption call reconcile_operation with the same requestId. Never replay.');
+  }
   add('read_tracked_nexus_install_readiness', { ...contextPins, ...retirementTarget, ...pins,
     size: pins.size.max(64 * 1024 ** 2) }, operations.read_tracked_nexus_install_readiness, false,
-    'Check one pinned tracked Cyberpunk ZIP or exact Jinguji RAR5 (8318/139622), stock host and previous providers across profiles. A ZIP with a root ReadMe.txt includes that file in the verified count. Use read_tracked_nexus_zip_plan for new ZIP installs. For RAR5 require the maintained bridge and two verified members. No installation or replacement permission.');
+    'Check one pinned tracked Cyberpunk ZIP or exact Jinguji RAR5 (8318/139622), stock host and previous providers across profiles. A ZIP with a root ReadMe.txt includes that file in the verified count. Use read_tracked_nexus_zip_plan for new ZIP installs. Use read_tracked_nexus_rar5_plan for new RAR5 installs. This older RAR5 check requires the maintained bridge and two verified members. No installation or replacement permission.');
   add('retire_download',{...write,...retirementTarget,...pins,archivePath:retirementPath,downloadPath:retirementPath,
     archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
     'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');

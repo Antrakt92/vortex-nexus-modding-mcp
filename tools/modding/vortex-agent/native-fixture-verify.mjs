@@ -38,7 +38,8 @@ assert.ok(hasGracefulFixtureClose(receipt), 'Expected a graceful fixture close r
 const event = phase => { const found = receipt.events.filter(e => e.phase === phase); assert.equal(found.length, 1, phase); return found[0]; };
 const stock212 = input.hostVersion === '2.12.0';
 const isolated = result.ordinaryMode === 'isolated-only';
-assert.equal(input.trackedZipProbe === true, isolated);
+const trackedRar5 = input.trackedRar5Probe === true;
+assert.equal(Number(input.trackedZipProbe === true) + Number(trackedRar5), Number(isolated));
 if (isolated) {
   assert.ok(stock212 && input.installRoute === 'mcp-local-archive' && input.installedReadbackRequired === true);
   assert.equal(input.root, root); assert.equal(result.root, root);
@@ -1546,8 +1547,10 @@ if (input.downloadRetirementProbe) {
 if (isolated) {
   assert.equal(receipt.nexusReuse.status,'synthetic');
   assert.equal(receipt.nexusReuse.actualNexusDownload,false);
-  const observed = event('tracked-zip-disabled-and-rollback');
-  const zip = verifyTrackedFixtureDisk(input), modId = zip.modId, prefix = input.runId + '_tracked_';
+  const phase = trackedRar5 ? 'tracked-rar5' : 'tracked-zip';
+  assert.ok(!receipt.events.some(row => row.phase.startsWith(trackedRar5 ? 'tracked-zip-' : 'tracked-rar5-')));
+  const observed = event(phase + '-disabled-and-rollback');
+  const archive = verifyTrackedFixtureDisk(input), modId = archive.modId, prefix = input.runId + '_tracked_';
   assert.ok(receipt.events.indexOf(observed) > receipt.events.indexOf(rollback));
   assert.equal(observed.requestId, prefix + 'install');
   assert.equal(observed.modId, modId);
@@ -1556,20 +1559,28 @@ if (isolated) {
     disabled: true, staleRefused: true, reconciled: true, duplicateRefused: true, restored: true,
   })) assert.equal(observed[key], expected, key);
   const receiptsDir = 'local-state/vortex-agent-build/receipts/';
-  const steps = { install: 'install_tracked_nexus_zip', enable: 'set_mods_enabled', deploy: 'deploy_mods',
+  const steps = { install: trackedRar5 ? 'install_tracked_nexus_rar5' : 'install_tracked_nexus_zip',
+    enable: 'set_mods_enabled', deploy: 'deploy_mods',
     disable: 'set_mods_enabled', restore: 'deploy_mods' };
   const expectedFiles = [prefix+'stale.attempt.json',prefix+'stale.failed.json'];
   const stale=read(receiptsDir+expectedFiles[0]), failure=read(receiptsDir+expectedFiles[1]);
   assert.ok(receipts.validAttempt(stale) && receipts.validFailure(failure,stale));
   assert.equal(stale.requestId,prefix+'stale');
-  assert.equal(stale.operation,'install_tracked_nexus_zip');
+  assert.equal(stale.operation,steps.install);
   assert.equal(stale.parameters.reviewSHA256,'0'.repeat(64));
-  assert.equal(failure.errorCode,'TRACKED_ZIP_REVIEW_CHANGED');
+  assert.equal(failure.errorCode,trackedRar5 ? 'TRACKED_RAR5_REVIEW_CHANGED' : 'TRACKED_ZIP_REVIEW_CHANGED');
   assert.equal(failure.effectsMayHaveOccurred,false);
-  const plan=event('tracked-zip-plan').plan;
+  const plan=event(phase+'-plan').plan;
+  assert.equal(plan.modId,modId);
+  assert.equal(plan.downloadId,observed.downloadId);
   assert.equal(plan.unclaimedAcrossGames,true);
   assert.equal(plan.nativeEffects,false);
+  assert.equal(plan.archiveCRCVerified,true);
+  assert.equal(plan.conflictsChecked,true);
+  assert.equal(plan.archiveOnlyDocuments,true);
   assert.equal(plan.archiveFiles,35);
+  assert.equal(plan.payloadFilesVerified,34);
+  assert.equal(plan.documentFiles,1);
   let last = Date.parse(failure.at);
   for (const [step, operation] of Object.entries(steps)) {
     const requestId = prefix + step;
@@ -1581,8 +1592,8 @@ if (isolated) {
     assert.equal(attempt.profileId, 'native-agent-fixture'); assert.equal(attempt.gameId, 'cyberpunk2077');
     assert.ok(Date.parse(attempt.at) >= last); last = Date.parse(completion.at);
     if (step === 'install') {
-      assert.equal(attempt.parameters.sha256, zip.sha256);
-      assert.equal(attempt.parameters.size, zip.bytes);
+      assert.equal(attempt.parameters.sha256, archive.sha256);
+      assert.equal(attempt.parameters.size, archive.bytes);
       assert.equal(completion.reviewSHA256, attempt.parameters.reviewSHA256);
       assert.deepEqual(attempt.parameters,{...stale.parameters,requestId,reviewSHA256:plan.reviewSHA256});
       assert.equal(completion.downloadId, observed.downloadId); assert.equal(completion.modId, modId);
@@ -1605,7 +1616,8 @@ const proof = { passed: true, root, checks: ['native import/install', 'authentic
   ...(input.candidateAssessment ? ['built native candidate assessment: compatible/conflict/choices/ignored/pending-profile, immutable state and no payload authority'] : []),
   ...(isolated
     ? ['isolated stock executable and ASAR, test support copy and process census only',
-      'synthetic FAT/Deflate ZIP with 0644 attributes, 35 hashes, 34 staged scripts, archive-only document and five verified completions',
+      trackedRar5 ? 'synthetic stored RAR5 with all header and member CRCs' : 'synthetic FAT/Deflate ZIP with 0644 attributes',
+      '35 archive hashes, 34 staged scripts, archive-only document and five verified completions',
       'stale review refused before effects, single tracked dispatch without reimport, duplicate refused, restored empty deployment']
     : before.mode === 'stopped'
     ? ['ordinary host stayed stopped at observation checkpoints', 'ordinary deployment manifest and operation-marker state preserved',

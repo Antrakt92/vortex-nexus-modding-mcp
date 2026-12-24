@@ -350,7 +350,8 @@ async function main() {
   write(path.join(root, 'ordinary-before.json'), before);
   const input = { root, runId, adapterReceipts: path.join(root, 'local-state/vortex-agent-build/receipts'), userData: path.join(root, 'userdata'), earlyData: path.join(root, 'early-userdata'), game: path.join(root, 'game'), stage: path.join(root, 'staging'), downloads: path.join(root, 'downloads/cyberpunk2077'), archive: path.join(root, 'inbox/native-agent-synthetic.zip'), payloadPath: 'archive/pc/mod/native_agent_fixture.archive' };
   if (isolated) {
-    input.trackedZipProbe = true;
+    if (process.argv.includes('--tracked-rar5-probe')) input.trackedRar5Probe = true;
+    else input.trackedZipProbe = true;
     // Electron resolves Windows known folders from the synthetic profile.
     for (const dir of ['Documents','Downloads','Desktop'])
       fs.mkdirSync(path.join(root, 'home', dir), {recursive:true});

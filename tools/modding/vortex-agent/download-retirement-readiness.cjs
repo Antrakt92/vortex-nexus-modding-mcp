@@ -39,14 +39,14 @@ function nativeIds(record, key) {
     .filter(value=>value!=null).map(positiveId);
 }
 
-// Nexus file numbers are scoped to a game. Only the ZIP install path
+// Nexus file numbers are scoped to a game. Only the reviewed install path
 // distinguishes a fully identified unrelated download with the same pair.
 // Retirement intentionally keeps its stricter historical policy.
-function selectUnusedDownloadForZip(state, selectors, util, args, catalog) {
+function selectUnusedDownloadForInstall(state, selectors, util, args, catalog) {
   return select(state, selectors, util, args, catalog, true);
 }
 
-function select(state, selectors, util, args, catalog, forZipInstall=false) {
+function select(state, selectors, util, args, catalog, forInstall=false) {
   const {gameId, profileId, downloadId, nexusModId, nexusFileId} = args;
   const {mods, profiles, downloads} = state.persistent ?? {};
   need(gameId === 'cyberpunk2077' && selectors.activeGameId(state) === gameId
@@ -70,7 +70,7 @@ function select(state, selectors, util, args, catalog, forZipInstall=false) {
     need(table(row),'IDENTITY_CHANGED');
     const page=nativeIds(row,'modId'),file=nativeIds(row,'fileId');
     if (!page.includes(nexusModId) || !file.includes(nexusFileId)) continue;
-    need(forZipInstall,'IDENTITY_CHANGED');
+    need(forInstall,'IDENTITY_CHANGED');
     const other=resolveDownload(row,state,selectors,lookupDomain);
     need(other.complete && !other.ambiguous && other.games.length===1 && other.gameId!==gameId
       && other.domain && other.domain!==identity.domain && row.modInfo?.source==='nexus'
@@ -202,4 +202,4 @@ async function readDownloadRetirementReadiness(...args) {
 }
 
 module.exports = {MAX_RETIREMENT_PATH_LENGTH,downloadRetirementPaths,assertDownloadRetirementPathLength,
-  readDownloadRetirementReadiness,prepareDownloadRetirement,assertQuiet,selectUnusedDownloadForZip};
+  readDownloadRetirementReadiness,prepareDownloadRetirement,assertQuiet,selectUnusedDownloadForInstall};

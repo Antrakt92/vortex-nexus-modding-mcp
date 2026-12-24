@@ -201,7 +201,8 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
       && /^[^ .<>:"/\\|?*\x00-\x1f][^<>:"/\\|?*\x00-\x1f]{0,192}\.(?:zip|7z|rar)$/i.test(pinned.localPath)
       && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])\s*(?:\.|$)/i.test(pinned.localPath),
     'TRACKED_ORIGINAL_ARCHIVE_NAME_UNSUPPORTED');
-    if (original.admitZip) insist(jinguji.matches(args) ? pinned.localPath === jinguji.filename
+    if (original.formatRequired==='rar5') insist(/\.rar$/i.test(pinned.localPath),'TRACKED_NEXUS_RAR5_REQUIRED');
+    else if (original.admitArchive) insist(jinguji.matches(args) ? pinned.localPath === jinguji.filename
       : /\.zip$/i.test(pinned.localPath), 'TRACKED_NEXUS_ZIP_REQUIRED');
     original.filenameSHA256 = crypto.createHash('sha256').update(pinned.localPath).digest('hex');
   }
@@ -213,10 +214,10 @@ async function archive(api, args, id, selectors = {}, catalog, privateRoot = fal
     && normalized(file) === normalized(real), 'DOWNLOAD_PATH_ESCAPE');
   verifyRecord();
   let beforeAdmission;
-  if (original?.admitZip) {
+  if (original?.admitArchive) {
     beforeAdmission = fileStamp(await fs.lstat(real, { bigint: true }));
     verifyRecord();
-    await original.admitZip();
+    await original.admitArchive();
     verifyRecord();
   }
   const handle = await fs.open(real, 'r');
@@ -444,7 +445,7 @@ function createOperations(api, actions, selectors, options = {}) {
     checkContext();
   };
   const catalog = options.catalog;
-  async function trackedProof(args, signal, admitZip) {
+  async function trackedProof(args, signal, admitArchive, formatRequired) {
     insist(!signal?.aborted, 'TRACKED_ORIGINAL_READ_CANCELLED');
     insist(args.gameId === 'cyberpunk2077'
       && /^[A-Za-z0-9_-]{1,128}$/.test(args.downloadId || '')
@@ -452,7 +453,7 @@ function createOperations(api, actions, selectors, options = {}) {
       && args.size <= 16 * 1024 ** 3 && /^[a-f0-9]{64}$/.test(args.sha256 || ''),
     'TRACKED_ORIGINAL_INVALID_TARGET');
     assertContext(api, selectors, args, () => {});
-    const original = {nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,signal,admitZip,
+    const original = {nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,signal,admitArchive,formatRequired,
       md5Hasher:crypto.createHash('md5')};
     const verify = await archive(api,args,args.downloadId,selectors,catalog,false,original);
     const recheck = () => {
@@ -462,9 +463,21 @@ function createOperations(api, actions, selectors, options = {}) {
     };
     return { original, recheck };
   }
-  const { trackedZip, observeTrackedInstall } = require('./tracked-zip-install.cjs');
-  const zipContext = {selectors,util:options.util,catalog,admit:options.admitLocalInstallHost,
-    check,prove:trackedProof,checkArchiveConsumers};
+  const { trackedInstall, observeTrackedInstall } = require('./tracked-zip-install.cjs');
+  const installContext=format=>({selectors,util:options.util,catalog,admit:options.admitLocalInstallHost,
+    check,prove:(args,signal,admit)=>trackedProof(args,signal,admit,format),checkArchiveConsumers,format});
+  const installs=new Map();
+  const diagnostic=(context,error)=>context?.format==='rar5' && /^TRACKED_ZIP_[A-Z0-9_]+$/.test(error?.message)
+    ? Error(error.message.replace('TRACKED_ZIP_','TRACKED_RAR5_')) : error;
+  const installMethods={};
+  for (const {plan,install:operation,format} of receipts.TRACKED_ARCHIVES) {
+    const context=installContext(format.toLowerCase());
+    installs.set(operation,context);
+    installMethods[plan]=(args,signal)=>trackedInstall(api,args,context,signal)
+      .catch(error=>{throw diagnostic(context,error);});
+    installMethods[operation]=(args,signal)=>mutate(operation,args,
+      (effect,beforeCompletion)=>trackedInstall(api,args,context,signal,effect,beforeCompletion));
+  }
   // The facade captures this request's guard; its controller/observations are
   // retained per native API + receipts path inside native-dialog-operations.
   let nativeDialogs;
@@ -504,7 +517,7 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(receipts.validAttempt(receipt), 'INVALID_ATTEMPT_RECEIPT');
       try { await durable(attempt, receipt); }
       catch (error) {
-        if (error.code === 'EEXIST' && name === 'install_tracked_nexus_zip') throw Error('TRACKED_ZIP_REQUEST_EXISTS_RECONCILE');
+        if (error.code === 'EEXIST' && installs.has(name)) throw diagnostic(installs.get(name),Error('TRACKED_ZIP_REQUEST_EXISTS_RECONCILE'));
         throw error;
       }
       // Clock synchronization can move wall time backwards while a native operation runs.
@@ -552,7 +565,7 @@ function createOperations(api, actions, selectors, options = {}) {
         diagnostics?.finalizing();
         const commit = async () => {
           await commitCompletion(path.join(dir, args.requestId + '.completion.json'), completion,
-            verifyCompletion || diagnostics ? () => { measuredCheck(); if (name === 'install_local_archive' || name === 'install_tracked_nexus_zip') verifyCompletion(true); else verifyCompletion?.(); } : undefined,
+            verifyCompletion || diagnostics ? () => { measuredCheck(); if (name === 'install_local_archive' || installs.has(name)) verifyCompletion(true); else verifyCompletion?.(); } : undefined,
             () => { completionPublished = true; }, settle);
           // Hold the original interlock if controller cleanup fails after a
           // valid completion. A client must reconcile that exact receipt.
@@ -576,6 +589,7 @@ function createOperations(api, actions, selectors, options = {}) {
           diagnosticFinished = true;
           throw cleanup;
         }
+        error=diagnostic(installs.get(name),error);
         // Deliberately exclude upstream exception text (may contain authenticated URLs).
         const fail = () => durable(path.join(dir, args.requestId + '.failed.json'), sanitize({
           protocol: PROTOCOL, receiptVersion: receipts.VERSION, requestId: args.requestId, operation: name, gameId: args.gameId, profileId: args.profileId,
@@ -744,9 +758,7 @@ function createOperations(api, actions, selectors, options = {}) {
       // (including an empty inventory) instead of claiming preflight guarantees.
       insist(false, 'INSTALL_DISABLED_NONREPLACEMENT_NOT_PROVABLE');
     }),
-    read_tracked_nexus_zip_plan: (args,signal) => trackedZip(api,args,zipContext,signal),
-    install_tracked_nexus_zip: (args,signal) => mutate('install_tracked_nexus_zip',args,
-      (effect,beforeCompletion) => trackedZip(api,args,zipContext,signal,effect,beforeCompletion)),
+    ...installMethods,
     install_local_archive: args => mutate('install_local_archive', args, async (effect, beforeCompletion, diagnostics, measuredCheck, measuredContextCheck) =>
       installLocalArchive(api, args, { check: measuredCheck, checkContext: measuredContextCheck, effect, beforeCompletion, admitHost: options.admitLocalInstallHost, diagnostics })),
     set_mods_enabled: args => mutate('set_mods_enabled', args, async (effect, beforeCompletion) => {
@@ -1033,11 +1045,11 @@ function createOperations(api, actions, selectors, options = {}) {
         try { download = observedDownloads(downloads.matchingDownloads(state.persistent?.downloads?.files || {}, attempt.parameters, state, selectors, catalog)); }
         catch { issues.push('DOWNLOAD_IDENTITY_UNVERIFIABLE'); }
       }
-      const trackedInstall = attempt?.operation==='install_tracked_nexus_zip'
-        ? await observeTrackedInstall(api,attempt.parameters,zipContext) : undefined;
+      const context=installs.get(attempt?.operation);
+      const trackedInstall=context ? await observeTrackedInstall(api,attempt.parameters,context) : undefined;
       if (trackedInstall?.archiveVerified && completion
         && (completion.payloadFilesVerified!==trackedInstall.payloadFiles || completion.documentFiles!==trackedInstall.documentFiles))
-        issues.push('TRACKED_ZIP_RECEIPT_COUNT_MISMATCH');
+        issues.push('TRACKED_'+context.format.toUpperCase()+'_RECEIPT_COUNT_MISMATCH');
       let downloadRetirement;
       if (attempt?.operation==='retire_download') {
         const params=attempt.parameters;

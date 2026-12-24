@@ -125,9 +125,11 @@ export function supportsUnclaimedOriginal(inventory) {
 }
 
 const PATH_PINS={gamePath:'string',stagingPath:'string',downloadPath:'string'};
-const ZIP_PINS={gameId:'string',profileId:'string',...PATH_PINS,filesystemIds:'object',
+const TRACKED_PINS={gameId:'string',profileId:'string',...PATH_PINS,filesystemIds:'object',
   downloadId:'string',nexusModId:'integer',nexusFileId:'integer',size:'integer',sha256:'string'};
-const ZIP_WRITE_PINS={...ZIP_PINS,modId:'string',requestId:'string',reviewSHA256:'string'};
+const TRACKED_WRITE_PINS={...TRACKED_PINS,modId:'string',requestId:'string',reviewSHA256:'string'};
+const {TRACKED_ARCHIVES}=receipts;
+const trackedWrite = (method,params) => method==='tools/call' && TRACKED_ARCHIVES.find(route=>route.install===params?.name);
 
 function matchesPins(schema,pins) {
   const keys=Object.keys(pins);
@@ -137,7 +139,7 @@ function matchesPins(schema,pins) {
     && keys.every(key=>schema.required.includes(key) && schema.properties[key]?.type===pins[key]);
 }
 
-function supportsTrackedZip(inventory,write) {
+function supportsTrackedArchive(inventory,route,write) {
   requireToolInventory(inventory);
   const matches=(name,mutation,pins)=>{
     const tool=trackedTool(inventory,name), schema=tool?.inputSchema;
@@ -145,8 +147,7 @@ function supportsTrackedZip(inventory,write) {
       && matchesPins(schema,pins) && matchesPins(schema.properties.filesystemIds,PATH_PINS)
       && schema.properties.gameId.const==='cyberpunk2077';
   };
-  return matches('read_tracked_nexus_zip_plan',false,ZIP_PINS)
-    && (!write || matches('install_tracked_nexus_zip',true,ZIP_WRITE_PINS));
+  return matches(route.plan,false,TRACKED_PINS) && (!write || matches(route.install,true,TRACKED_WRITE_PINS));
 }
 
 const isToolResult = value => isObject(value) && Array.isArray(value.content)
@@ -191,7 +192,7 @@ async function isInstallResult(result, args, tracked) {
   }
   if ((isError !== undefined && isError !== false) || !isObject(structuredContent)
     || !isDeepStrictEqual(structuredContent, parsed)) return false;
-  if (tracked) return receipts.validTrackedZipAcknowledgement(structuredContent,args);
+  if (tracked) return tracked.accepts(structuredContent,args);
   validateLocalInstallAcknowledgement(structuredContent, args);
   return true;
 }
@@ -251,7 +252,7 @@ export async function remote(method, params = {}, fetcher = fetch, tokenProvider
   let dispatched = false;
   const started = performance.now();
   let dispatchedAt;
-  const tracked = method==='tools/call' && params?.name==='install_tracked_nexus_zip';
+  const tracked = trackedWrite(method,params);
   if (tracked || isLocalArchiveInstall(method, params)) params = structuredClone(params);
   try { return await remoteRequest(method, params, fetcher, tokenProvider, () => {
     dispatched = true;
@@ -259,7 +260,7 @@ export async function remote(method, params = {}, fetcher = fetch, tokenProvider
   }, readSignal); }
   catch (error) {
     if (dispatched && tracked && (error?.message===UNAVAILABLE || error instanceof UnusableResponse))
-      throw new Error('Tracked ZIP result uncertain. Call reconcile_operation with the original requestId. Do not retry install_tracked_nexus_zip.');
+      throw new Error('Tracked '+tracked.format+' result uncertain. Call reconcile_operation with the original requestId. Do not retry '+tracked.install+'.');
     if (dispatched && isLocalArchiveInstall(method, params)
       && (error?.message === UNAVAILABLE || error instanceof UnusableResponse)) {
       try {
@@ -273,6 +274,7 @@ export async function remote(method, params = {}, fetcher = fetch, tokenProvider
   }
 }
 async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch, readSignal) {
+  const trackedInstall = trackedWrite(method,params);
   if (method === 'tools/call' && params.name === 'install_download') {
     throw new Error('Native installation is unsupported by this adapter. Use the inspected native workflow in vortex-mod-lifecycle; do not retry install_download.');
   }
@@ -294,7 +296,7 @@ async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch,
   if (!response.ok) {
     cancelBody(response.body);
     // An HTTP server failure does not establish whether the install handler ran.
-    if ((isLocalArchiveInstall(method, params) || params?.name==='install_tracked_nexus_zip') && response.status >= 500 && response.status <= 599)
+    if ((isLocalArchiveInstall(method, params) || trackedInstall) && response.status >= 500 && response.status <= 599)
       throw new UnusableResponse();
     throw new Error(response.status === 401 ? 'Vortex MCP authentication failed. Run credential.cjs --initialize once as the same Windows user as Vortex, then verify extension and credential ownership.' : `Vortex MCP HTTP ${response.status}; verify the adapted extension and port ownership.`);
   }
@@ -372,7 +374,6 @@ async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch,
   if (Object.hasOwn(message, 'error') && (!message.error || typeof message.error !== 'object' || Array.isArray(message.error)))
     throw new UnusableResponse();
   const localInstall = isLocalArchiveInstall(method, params);
-  const trackedInstall = method==='tools/call' && params?.name==='install_tracked_nexus_zip';
   if (message.error) {
     // Only protocol-level parsing, routing and input refusals prove the tool was never invoked.
     if ((localInstall || trackedInstall) && (![-32700, -32600, -32601, -32602].includes(message.error.code)
@@ -381,7 +382,7 @@ async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch,
   }
   if (localInstall || trackedInstall) {
     if (isInstallInputRefusal(message.result,params.name)) {
-      const error=trackedInstall?'INVALID_TRACKED_ZIP_ARGUMENTS':'INVALID_LOCAL_INSTALL_ARGUMENTS';
+      const error=trackedInstall?'INVALID_TRACKED_'+trackedInstall.format+'_ARGUMENTS':'INVALID_LOCAL_INSTALL_ARGUMENTS';
       return {isError:true,content:[{type:'text',text:JSON.stringify({error})}]};
     }
     try {
@@ -431,7 +432,7 @@ const CANCELLABLE_READS = new Set([
   'read_private_collection_patch_readiness', 'read_private_collection_start',
   'read_collection_update_prompt', 'read_collection_dialog', 'read_private_collection_dialog',
   'read_download_retirement_readiness', 'read_private_collection_install_specs',
-  'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', 'read_tracked_nexus_zip_plan', 'read_reviewed_after_rule',
+  'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', ...TRACKED_ARCHIVES.map(route=>route.plan), 'read_reviewed_after_rule',
   'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
 ]);
 async function cancellableRead(transport, method, params, signal) {
@@ -579,16 +580,17 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_ID', diskDeploymentVerified: false});
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));
   }
-  if (method==='tools/call' && (params.name==='read_tracked_nexus_original' && params.arguments?.requireUnclaimed===true
-    || ['read_tracked_nexus_zip_plan','install_tracked_nexus_zip'].includes(params.name))) {
+  const tracked=method==='tools/call' && TRACKED_ARCHIVES.find(route=>route.plan===params.name || route.install===params.name);
+  const unclaimed=method==='tools/call' && params.name==='read_tracked_nexus_original' && params.arguments?.requireUnclaimed===true;
+  if (tracked || unclaimed) {
     // Older adapters cannot prove cross-game ownership. Never strip a guard
     // or fall back to an unguarded install when the client is newer.
-    const inventory=await (params.name==='install_tracked_nexus_zip'?transport:read)('tools/list',{});
-    const original=params.name==='read_tracked_nexus_original';
-    if (!(original ? supportsUnclaimedOriginal(inventory)
-                   : supportsTrackedZip(inventory,params.name==='install_tracked_nexus_zip'))) {
-      const error=original
-        ? 'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE' : 'TRACKED_ZIP_ADAPTER_UPDATE_REQUIRED';
+    params=structuredClone(params);
+    const write=tracked && params.name===tracked.install;
+    const inventory=await (write?transport:read)('tools/list',{});
+    if (!(unclaimed ? supportsUnclaimedOriginal(inventory) : supportsTrackedArchive(inventory,tracked,write))) {
+      const error=unclaimed
+        ? 'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE' : 'TRACKED_'+tracked.format+'_ADAPTER_UPDATE_REQUIRED';
       return {isError:true,content:[{type:'text',text:JSON.stringify({error})}]};
     }
   }
