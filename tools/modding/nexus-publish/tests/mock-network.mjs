@@ -10,6 +10,16 @@ let builtinDispatcher;
 const uploadId = '11111111-1111-1111-1111-111111111111';
 const storage = process.env.MOCK_STORAGE_URL || 'https://fixture.s3.eu-west-1.amazonaws.com/object?partNumber=1&uploadId=fixture&signature=private';
 const complete = 'https://fixture.s3.eu-west-1.amazonaws.com/object?uploadId=fixture&signature=private';
+const expectedStop = {
+  'duplicate-reservation': 1, 'duplicate-finalise': 4, 'duplicate-poll': 5, 'duplicate-state': 5,
+  'foreign-finalise': 4, 'foreign-poll': 5,
+  'wrong-file-response': 6, 'invalid-version-response': 6,
+  'duplicate-file': 6, 'duplicate-version': 6, 'wrong-version-label': 6,
+  'wrong-version-file': 6, 'wrong-version-upload': 6,
+}[process.env.MOCK_CASE];
+// Use a decoded duplicate, including one spelled with a JSON escape.
+const conflictingId = (body, id, status = 200) =>
+  new Response(JSON.stringify(body).replace('"id":"' + id + '"', '"\\u0069d":"999","id":"' + id + '"'), { status });
 globalThis.fetch = async (url, init = {}) => {
   if (String(url) === 'data:text/plain,nexus-native-transport-prime') {
     const response = await nativeFetch(url);
@@ -43,8 +53,10 @@ globalThis.fetch = async (url, init = {}) => {
     const body = JSON.parse(init.body);
     assert.equal(body.filename, 'fixture.zip');
     assert.ok(Number(body.size_bytes) > 0);
-    return Response.json({ data: { id: uploadId, part_presigned_urls: [storage],
-      part_size_bytes: process.env.MOCK_CASE === 'bad-geometry' ? 1 : Number(body.size_bytes), complete_presigned_url: complete } });
+    const response = { data: { id: uploadId, part_presigned_urls: [storage],
+      part_size_bytes: process.env.MOCK_CASE === 'bad-geometry' ? 1 : Number(body.size_bytes), complete_presigned_url: complete } };
+    if (process.env.MOCK_CASE === 'duplicate-reservation') return conflictingId(response, uploadId, 201);
+    return Response.json(response, { status: 201 });
   }
   if (target === storage) {
     storageRequests++;
@@ -63,8 +75,15 @@ globalThis.fetch = async (url, init = {}) => {
     return new Response(process.env.MOCK_CASE === 'completion-error' ? '<Error><Code>InternalError</Code></Error>'
       : '<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>fixture</Bucket><Key>object</Key><ETag>modeled-etag</ETag></CompleteMultipartUploadResult>');
   }
-  if (target.endsWith(`/uploads/${uploadId}/finalise`)) return Response.json({ data: { id: uploadId, state: 'available' } });
-  if (target.endsWith(`/uploads/${uploadId}`)) return Response.json({ data: { state: 'available' } });
+  if (target.endsWith(`/uploads/${uploadId}/finalise`) || target.endsWith(`/uploads/${uploadId}`)) {
+    const stage = target.endsWith('/finalise') ? 'finalise' : 'poll';
+    const id = process.env.MOCK_CASE === `foreign-${stage}` ? '22222222-2222-2222-2222-222222222222' : uploadId;
+    const response = { data: { id, state: 'available' } };
+    if (process.env.MOCK_CASE === 'duplicate-' + stage) return conflictingId(response, id);
+    if (stage === 'poll' && process.env.MOCK_CASE === 'duplicate-state')
+      return new Response(JSON.stringify(response).replace('"state":', '"state":"created","state":'));
+    return Response.json(response);
+  }
   if (target.endsWith('/mod-files/123/versions')) {
     versionBody = JSON.parse(init.body);
     assert.equal(versionBody.version, '1.2.3');
@@ -78,7 +97,14 @@ globalThis.fetch = async (url, init = {}) => {
       for (const [field, value] of Object.entries(expected)) assert.deepEqual(versionBody[field], value);
       if (process.env.INPUT_DESCRIPTION === '') assert.equal('description' in versionBody, false);
     }
-    return Response.json({ data: { version: { id: '987' } } }, { status: 201 });
+    const file = { id: process.env.MOCK_CASE === 'wrong-file-response' ? '321' : '123' };
+    const version = { id: process.env.MOCK_CASE === 'invalid-version-response' ? ['987'] : '987' };
+    if (process.env.MOCK_CASE === 'duplicate-file') return conflictingId({data: {file, version}}, file.id, 201);
+    if (process.env.MOCK_CASE === 'duplicate-version') return conflictingId({data: {file, version}}, version.id, 201);
+    if (process.env.MOCK_CASE === 'wrong-version-label') version.version = '9.0.0';
+    if (process.env.MOCK_CASE === 'wrong-version-file') version.file = { id: '321' };
+    if (process.env.MOCK_CASE === 'wrong-version-upload') version.upload_id = '22222222-2222-2222-2222-222222222222';
+    return Response.json({ data: { file, version } }, { status: 201 });
   }
   if (target.endsWith('/mods/456/changelogs')) {
     assert.equal(JSON.parse(init.body).version, '1.2.3');
@@ -87,8 +113,9 @@ globalThis.fetch = async (url, init = {}) => {
   }
   throw new Error('Unexpected network route; test has no real fetch fallback');
 };
-process.on('beforeExit', () => {
+process.once('beforeExit', () => {
   assert.equal(globalThis[Symbol.for('undici.globalDispatcher.1')], builtinDispatcher);
+  if (expectedStop) return;
   if (!['upload-failure', 'storage-denied', 'bad-geometry', 'completion-error'].includes(process.env.MOCK_CASE) && !process.env.MOCK_CASE?.startsWith('redirect-')) {
     assert.ok(versionBody);
     assert.equal(calls.length, process.env.INPUT_CHANGELOG ? 7 : 6);
@@ -99,4 +126,7 @@ process.on('exit', () => {
   if (leaked || (process.env.MOCK_CASE === 'storage-denied' && storageRequests > 0)) process.exitCode = 73;
   if (process.env.MOCK_CASE === 'bad-geometry' && storageRequests > 0) process.exitCode = 73;
   if (process.env.MOCK_CASE === 'completion-error' && calls.some(url => url.endsWith('/finalise'))) process.exitCode = 73;
+  // An earlier unrelated failure must not satisfy a negative response test.
+  if (expectedStop && (calls.length !== expectedStop || Boolean(versionBody) !== (expectedStop === 6)
+    || calls.some(url => url.endsWith('/changelogs')))) process.exitCode = 73;
 });

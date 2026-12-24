@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import jinguji from './tracked-jinguji.cjs';
 import {proveTrackedPayload212} from './tracked-native-payload.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
+import {addAbortListener} from 'node:events';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -125,72 +126,105 @@ export function supportsUnclaimedOriginal(inventory) {
     && (!Object.hasOwn(flag,'enum') || isDeepStrictEqual(flag.enum,[true]));
 }
 
-const PATH_PINS={gamePath:'string',stagingPath:'string',downloadPath:'string'};
-const CONTEXT_PINS={gameId:'string',profileId:'string',...PATH_PINS,filesystemIds:'object'};
-const SOURCE_PINS={downloadId:'string',nexusModId:'integer',nexusFileId:'integer',size:'integer',sha256:'string'};
+// Pin the input contract before the first write. Matching only property
+// names and types can let a later writer reject a valid mixed plan.
+const ID_PIN={type:'string',minLength:1,maxLength:200};
+const DIGEST_PIN={type:'string',pattern:'^[a-f0-9]{64}$'};
+const REQUEST_PIN={type:'string',pattern:'^[a-zA-Z0-9_-]{8,80}$'};
+const INTEGER_PIN={type:'integer',exclusiveMinimum:0,maximum:Number.MAX_SAFE_INTEGER};
+const strictPins=(required,optional={})=>({type:'object',properties:{...required,...optional},
+  required:Object.keys(required),additionalProperties:false});
+const PATH_PINS={gamePath:ID_PIN,stagingPath:ID_PIN,downloadPath:ID_PIN};
+const PROFILE_PINS={gameId:ID_PIN,profileId:ID_PIN,...PATH_PINS,filesystemIds:strictPins(PATH_PINS)};
+const CONTEXT_PINS={...PROFILE_PINS,gameId:{type:'string',const:'cyberpunk2077'}};
+const SOURCE_PINS={downloadId:{type:'string',pattern:'^[A-Za-z0-9_-]{1,128}$'},nexusModId:INTEGER_PIN,
+  nexusFileId:INTEGER_PIN,size:{...INTEGER_PIN,maximum:64*1024**2},sha256:DIGEST_PIN};
 const TRACKED_PINS={...CONTEXT_PINS,...SOURCE_PINS};
-const TRACKED_WRITE_PINS={...TRACKED_PINS,modId:'string',requestId:'string',reviewSHA256:'string'};
+const TRACKED_WRITE_PINS={...TRACKED_PINS,modId:ID_PIN,requestId:REQUEST_PIN,reviewSHA256:DIGEST_PIN};
 const TRACKED_BATCH_READ='read_tracked_nexus_batch_plan';
 const {TRACKED_ARCHIVES}=receipts;
 const trackedWrite = (method,params) => method==='tools/call' && TRACKED_ARCHIVES.find(route=>route.install===params?.name);
 
+// Only schema annotations are immaterial. Required field order is immaterial
+// too, but duplicate keys or any additional constraints change the contract.
 function matchesPins(schema,pins) {
-  const keys=Object.keys(pins);
-  return schema?.type==='object' && schema.additionalProperties===false && isObject(schema.properties)
-    && Array.isArray(schema.required) && schema.required.length===keys.length
-    && Object.keys(schema.properties).length===keys.length
-    && keys.every(key=>schema.required.includes(key) && schema.properties[key]?.type===pins[key]);
+  if (!isObject(schema)) return false;
+  const {$schema,title,description,...actual}=schema;
+  if (pins.type!=='object' && pins.type!=='array') return isDeepStrictEqual(actual,pins);
+  if (pins.type==='array') {
+    const {items,...array}=actual, {items:expected,...bounds}=pins;
+    return isDeepStrictEqual(array,bounds) && matchesPins(items,expected);
+  }
+  const {properties,required,...rest}=actual;
+  return isDeepStrictEqual(rest,{type:'object',additionalProperties:false})
+    && Array.isArray(required) && isDeepStrictEqual([...required].sort(),[...pins.required].sort())
+    && isObject(properties) && Object.keys(properties).length===Object.keys(pins.properties).length
+    && Object.entries(pins.properties).every(([key,pin])=>matchesPins(properties[key],pin));
 }
 
-function supportsTrackedArchive(inventory,route,write) {
+function matchesTool(tool,pins,write=false) {
+  return tool?.annotations?.readOnlyHint===!write && tool.annotations.destructiveHint===write
+    && matchesPins(tool.inputSchema,pins);
+}
+
+const FLAG_PIN={type:'boolean'};
+const COMMON_STATUS={protocol:{type:'string',const:'vortex-agent/1'},requestId:ID_PIN,operationCompleted:{type:'boolean',const:true},
+  diskDeploymentVerified:{type:'boolean',const:false},verificationRequired:{type:'string',const:receipts.VERIFICATION}};
+const INSTALL_STATUS={modId:ID_PIN,downloadId:{type:'string',minLength:1,maxLength:512},
+  nexusModId:INTEGER_PIN,nexusFileId:INTEGER_PIN,reviewSHA256:DIGEST_PIN,installedRecordVerified:FLAG_PIN,enabled:FLAG_PIN,
+  archiveSha256Verified:FLAG_PIN,payloadFilesVerified:INTEGER_PIN,documentFiles:{type:'integer',minimum:0,maximum:8}};
+const SWITCH_STATUS={enabled:FLAG_PIN,enabledFlagsVerified:FLAG_PIN,modIds:{type:'array',items:ID_PIN},
+  previousStateSHA256:DIGEST_PIN,stateSHA256:DIGEST_PIN};
+function supportsReceipt(tool,fields) {
+  // The shared response also has optional fields for unrelated operations.
+  // Check the strict envelope and every field this writer actually returns.
+  const schema=tool?.outputSchema, props=schema?.properties;
+  if (!isObject(props)) return false;
+  const operations=props.operation?.enum;
+  if (!Array.isArray(operations) || !operations.includes(tool.name) || operations.some(x=>typeof x!=='string')) return false;
+  const common={...COMMON_STATUS,operation:{type:'string',enum:operations}};
+  const used={...common,...fields};
+  const properties=Object.fromEntries(Object.keys(used).map(key=>[key,props[key]]));
+  return matchesPins({...schema,properties},strictPins(common,fields));
+}
+
+function supportsTrackedArchive(inventory,route,write,requireChain=false) {
   requireToolInventory(inventory);
-  const matches=(name,mutation,pins)=>{
-    const tool=trackedTool(inventory,name), schema=tool?.inputSchema;
-    return tool?.annotations?.readOnlyHint===!mutation && tool.annotations.destructiveHint===mutation
-      && matchesPins(schema,pins) && matchesPins(schema.properties.filesystemIds,PATH_PINS)
-      && schema.properties.gameId.const==='cyberpunk2077';
-  };
-  return matches(route.plan,false,TRACKED_PINS) && (!write || matches(route.install,true,TRACKED_WRITE_PINS));
+  if (!matchesTool(trackedTool(inventory,route.plan),strictPins(TRACKED_PINS))) return false;
+  if (!write) return true;
+  const writer=trackedTool(inventory,route.install);
+  if (!matchesTool(writer,strictPins(TRACKED_WRITE_PINS),true)) return false;
+  const props=writer.outputSchema?.properties;
+  const chained=requireChain || isObject(props) && ('stateSHA256' in props || 'archiveGenerationSHA256' in props);
+  return supportsReceipt(writer,chained
+    ? {...INSTALL_STATUS,stateSHA256:DIGEST_PIN,archiveGenerationSHA256:DIGEST_PIN} : INSTALL_STATUS);
 }
 
 const SWITCH_READ='read_installed_switch_plan';
+const SELECTION_PINS={requestPrefix:{type:'string',pattern:'^[a-z0-9_-]{8,65}$'},
+  pairs:{type:'array',minItems:1,maxItems:10,items:strictPins({priorId:ID_PIN,nextId:ID_PIN})}};
+const GUARD_PINS=strictPins({...SELECTION_PINS,stateSHA256:DIGEST_PIN,lifecycleSHA256:DIGEST_PIN,
+  manifestSHA256:DIGEST_PIN,filesSHA256:DIGEST_PIN});
 function supportsSwitch(inventory) {
   requireToolInventory(inventory);
   const review=trackedTool(inventory,SWITCH_READ),write=trackedTool(inventory,'set_mods_enabled');
-  const input=review?.inputSchema, fields=input?.properties, guard=write?.inputSchema?.properties?.switchGuard;
-  const pins={stateSHA256:'string',lifecycleSHA256:'string',manifestSHA256:'string',filesSHA256:'string'};
-  return review?.annotations?.readOnlyHint===true && review.annotations.destructiveHint===false
-    && input.additionalProperties===false && ['context','pairs','requestPrefix'].every(k=>input.required?.includes(k))
-    && input.required.length===3 && matchesPins(fields?.context,CONTEXT_PINS)
-    && fields.context.properties.gameId.const==='cyberpunk2077' && matchesPins(fields.context.properties.filesystemIds,PATH_PINS)
-    && isDeepStrictEqual(fields.recovery?.enum,['restore','recover'])
-    && write?.annotations?.readOnlyHint===false && write.annotations.destructiveHint===true
-    && write.inputSchema.additionalProperties===false
-    && matchesPins(guard,{...pins,requestPrefix:'string',pairs:'array'})
-    && [guard.properties,fields].every(s=>s.pairs?.minItems===1 && s.pairs.maxItems===10
-      && matchesPins(s.pairs.items,{priorId:'string',nextId:'string'}) && s.requestPrefix?.pattern==='^[a-z0-9_-]{8,65}$')
-    && Object.keys(pins).every(k=>guard.properties[k].pattern==='^[a-f0-9]{64}$')
-    && ['previousStateSHA256','stateSHA256'].every(k=>write.outputSchema?.properties?.[k]?.pattern==='^[a-f0-9]{64}$');
+  return matchesTool(review,strictPins({context:strictPins(CONTEXT_PINS),...SELECTION_PINS},
+    {recovery:{type:'string',enum:['restore','recover']}}))
+    && matchesTool(write,strictPins({...PROFILE_PINS,requestId:REQUEST_PIN,enabled:{type:'boolean'},
+      modIds:{type:'array',minItems:1,maxItems:100,items:ID_PIN}},{switchGuard:GUARD_PINS}),true)
+    && supportsReceipt(write,SWITCH_STATUS);
 }
 
 function supportsTrackedBatch(inventory,withWriters) {
   requireToolInventory(inventory);
   const tool=trackedTool(inventory,TRACKED_BATCH_READ);
-  const schema=tool?.inputSchema, {context,sources}=schema?.properties??{};
-  if (tool?.annotations?.readOnlyHint!==true || tool.annotations.destructiveHint!==false
-    || !matchesPins(schema,{context:'object',sources:'array'}) || !matchesPins(context,CONTEXT_PINS)
-    || context.properties.gameId.const!=='cyberpunk2077' || !matchesPins(context.properties.filesystemIds,PATH_PINS)
-    || sources.minItems!==2 || sources.maxItems!==8
-    || !matchesPins(sources.items,{...SOURCE_PINS,operation:'string',requestId:'string'})
-    || sources.items.properties.size.maximum!==64*1024**2 || sources.items.properties.sha256.pattern!=='^[a-f0-9]{64}$'
-    || !isDeepStrictEqual(sources.items.properties.operation.enum,TRACKED_ARCHIVES.map(route=>route.install))) return false;
+  const source=strictPins({...SOURCE_PINS,requestId:REQUEST_PIN,
+    operation:{type:'string',enum:TRACKED_ARCHIVES.map(route=>route.install)}});
+  if (!matchesTool(tool,strictPins({context:strictPins(CONTEXT_PINS),
+    sources:{type:'array',minItems:2,maxItems:8,items:source}}))) return false;
   // A v2 plan may advance only from the state observed by the previous
   // writer. Older single-install acknowledgements don't attest that state.
-  return !withWriters || TRACKED_ARCHIVES.every(route=>{
-    const fields=trackedTool(inventory,route.install)?.outputSchema?.properties;
-    return supportsTrackedArchive(inventory,route,true) && ['stateSHA256','archiveGenerationSHA256'].every(key=>
-      fields?.[key]?.type==='string' && fields[key].pattern==='^[a-f0-9]{64}$');
-  });
+  return !withWriters || TRACKED_ARCHIVES.every(route=>supportsTrackedArchive(inventory,route,true,true));
 }
 
 const isToolResult = value => isObject(value) && Array.isArray(value.content)
@@ -239,15 +273,42 @@ async function isInstallResult(result, args, tracked) {
   validateLocalInstallAcknowledgement(structuredContent, args);
   return true;
 }
+const transportBudget = 300000;
+
+// A completed read must release its deadline and parent listener immediately.
+// A long-lived stdio client may finish thousands of reads inside one timeout.
+export async function withTransportDeadline(parent, run, budget = transportBudget) {
+  const controller = new AbortController();
+  let listener;
+  const timer = setTimeout(() => {
+    listener?.[Symbol.dispose]();
+    controller.abort(new DOMException('Transport deadline exceeded', 'TimeoutError'));
+  }, budget);
+  const cancel = () => {
+    clearTimeout(timer);
+    controller.abort(parent.reason);
+  };
+  try {
+    timer.unref?.();
+    if (parent?.aborted) cancel();
+    else if (parent) listener = addAbortListener(parent, cancel);
+    return await run(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    listener?.[Symbol.dispose]();
+  }
+}
+
 // A transport timeout is not a failed installation. Recover only the normal
 // acknowledgement from a fresh matching terminal receipt and current disabled
 // owner. Never retry the installation or return private receipt fields.
-const transportBudget = 300000;
 async function lateInstallResult(args, dispatchedAt, started, fetcher, tokenProvider, readSignal) {
   const remaining = Math.min(5000, Math.floor(transportBudget - (performance.now() - started)));
   if (remaining <= 0 || !receipts.validParameters(args, 'install_local_archive')) return;
-  const deadline = AbortSignal.timeout(remaining);
-  const signal = readSignal ? AbortSignal.any([deadline, readSignal]) : deadline;
+  return withTransportDeadline(readSignal,
+    signal => observeLateInstall(args, dispatchedAt, fetcher, tokenProvider, signal), remaining);
+}
+async function observeLateInstall(args, dispatchedAt, fetcher, tokenProvider, signal) {
   const transport = (method, params) => remoteRequest(method, params, fetcher, tokenProvider, () => {}, signal);
   const call = createToolCaller((method, params) => cancellableRead(transport, method, params, signal));
   const observe = () => call('reconcile_operation', {requestId: args.requestId});
@@ -291,7 +352,7 @@ async function lateInstallResult(args, dispatchedAt, started, fetcher, tokenProv
   signal.throwIfAborted();
   return localToolResult(ack);
 }
-export async function remote(method, params = {}, fetcher = fetch, tokenProvider = credential.readToken, readSignal) {
+export async function remote(method, params = {}, fetcher = fetch, tokenProvider = credential.readToken, readSignal, beforeSend) {
   let dispatched = false;
   const started = performance.now();
   let dispatchedAt;
@@ -300,7 +361,7 @@ export async function remote(method, params = {}, fetcher = fetch, tokenProvider
   try { return await remoteRequest(method, params, fetcher, tokenProvider, () => {
     dispatched = true;
     dispatchedAt = Date.now();
-  }, readSignal); }
+  }, readSignal, beforeSend); }
   catch (error) {
     if (dispatched && tracked && (error?.message===UNAVAILABLE || error instanceof UnusableResponse))
       throw new Error('Tracked '+tracked.format+' result uncertain. Call reconcile_operation with the original requestId. Do not retry '+tracked.install+'.');
@@ -316,22 +377,31 @@ export async function remote(method, params = {}, fetcher = fetch, tokenProvider
     throw error;
   }
 }
-async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch, readSignal) {
-  const trackedInstall = trackedWrite(method,params);
+async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch, readSignal, beforeSend) {
   if (method === 'tools/call' && params.name === 'install_download') {
     throw new Error('Native installation is unsupported by this adapter. Use the inspected native workflow in vortex-mod-lifecycle; do not retry install_download.');
   }
   readSignal?.throwIfAborted();
-  let response;
   let token;
   try { token = await tokenProvider(); }
-  catch { throw new Error('Vortex Agent credential unavailable. Run node "' + fileURLToPath(new URL('./credential.cjs', import.meta.url)) + '" --initialize once as the Windows user running Vortex.'); }
+  catch {
+    beforeSend?.(false);
+    throw new Error('Vortex Agent credential unavailable. Run node "' + fileURLToPath(new URL('./credential.cjs', import.meta.url)) + '" --initialize once as the Windows user running Vortex.');
+  }
   readSignal?.throwIfAborted();
+  // Credential lookup is asynchronous. Recheck a write at the last
+  // synchronous boundary, without connecting its fetch to caller abort.
+  beforeSend?.(true);
+  return withTransportDeadline(readSignal,
+    signal => fetchResult(method, params, fetcher, token, onDispatch, signal));
+}
+async function fetchResult(method, params, fetcher, token, onDispatch, signal) {
+  const trackedInstall = trackedWrite(method,params);
+  let response;
   try {
-    const deadline = AbortSignal.timeout(transportBudget);
     const request = { method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer ' + token },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: readSignal ? AbortSignal.any([deadline, readSignal]) : deadline };
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal };
     // HTTP abort ends this transport only; it never cancels or replays native work.
     onDispatch(); response = await fetcher(ENDPOINT, request);
   }
@@ -430,6 +500,11 @@ async function remoteRequest(method, params, fetcher, tokenProvider, onDispatch,
     }
     try {
       if (!await isInstallResult(message.result, params.arguments, trackedInstall)) throw new UnusableResponse();
+      const {content,structuredContent,isError}=message.result;
+      // Only the exact checked text and acknowledgement belong to the client.
+      return {content:[{type:'text',text:content[0].text}],
+        ...(structuredContent===undefined?{}:{structuredContent}),
+        ...(isError===undefined?{}:{isError})};
     } catch { throw new UnusableResponse(); }
   }
   if (method === 'tools/list') {
@@ -478,7 +553,7 @@ const CANCELLABLE_READS = new Set([
   'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', TRACKED_BATCH_READ, ...TRACKED_ARCHIVES.map(route=>route.plan), SWITCH_READ, 'read_reviewed_after_rule',
   'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
 ]);
-async function cancellableRead(transport, method, params, signal) {
+export async function cancellableRead(transport, method, params, signal) {
   signal.throwIfAborted();
   let abort;
   const cancelled = new Promise((_, reject) => {
@@ -557,10 +632,12 @@ async function jingujiReadiness(input, read, signal) {
 
 // Compose existing guarded operations; their native eligibility/receipt guards remain authoritative.
 export async function clientRemote(method, params = {}, transport = remote, {signal, readSignal, journal} = {}) {
-  if (method === 'tools/call' && ['inspect_session','find_collection_downloads'].includes(params?.name)) {
-    const deadline = AbortSignal.timeout(300000);
-    readSignal = readSignal ? AbortSignal.any([readSignal,deadline]) : deadline;
-  }
+  if (method === 'tools/call' && ['inspect_session','find_collection_downloads'].includes(params?.name))
+    return withTransportDeadline(readSignal,
+      deadline => callClientTool(method, params, transport, signal, deadline, journal));
+  return callClientTool(method, params, transport, signal, readSignal, journal);
+}
+async function callClientTool(method, params, transport, signal, readSignal, journal) {
   const read = readSignal ? (method, params) => cancellableRead(transport, method, params, readSignal) : transport;
   if (method === 'tools/list') {
     const result = await read(method, params);
@@ -643,13 +720,36 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
     // or fall back to an unguarded install when the client is newer.
     params=structuredClone(params);
     const write=tracked && params.name===tracked.install || switching && params.name==='set_mods_enabled';
-    const inventory=await (write?transport:read)('tools/list',{});
+    const cancelled=()=>localToolResult({status:'stopped',code:'TRACKED_INSTALL_CANCELLED_BEFORE_DISPATCH',nativeEffects:false,applied:false});
+    let inventory;
+    if (tracked && write && signal) {
+      // Only discovery is cancellable. Never abandon the writer's receipt.
+      try {
+        inventory=await cancellableRead(transport,'tools/list',{},signal);
+        signal.throwIfAborted();
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        return cancelled();
+      }
+    } else inventory=await (write?transport:read)('tools/list',{});
     if (!(switching ? supportsSwitch(inventory) : batch ? supportsTrackedBatch(inventory,false)
       : unclaimed ? supportsUnclaimedOriginal(inventory) : supportsTrackedArchive(inventory,tracked,write))) {
       const error=switching?'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED':unclaimed
         ? 'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE' : 'TRACKED_'+(batch?'BATCH':tracked.format)+'_ADAPTER_UPDATE_REQUIRED';
       return {isError:true,content:[{type:'text',text:JSON.stringify({error})}]};
     }
+    if (tracked && write && signal && transport===remote) {
+      try {
+        return await remote(method,params,undefined,undefined,undefined,()=>signal.throwIfAborted());
+      } catch (error) {
+        if (signal.aborted && error===signal.reason) return cancelled();
+        throw error;
+      }
+    }
+    // Guarded switches must pass the complete plan and recovery journal
+    // checks. Only the plan executor sends their individual flag writes.
+    if (switching && write)
+      return {isError:true,content:[{type:'text',text:'{"error":"OWNER_SWITCH_PLAN_REQUIRED"}'}]};
   }
   if (method === 'tools/call' && params.name === 'read_tracked_nexus_install_readiness' && jinguji.matches(params.arguments))
     return jingujiReadiness(params.arguments,read,readSignal);
@@ -676,7 +776,7 @@ export function handler(call = remote, {journal} = {}) {
     }
     const isPlan = request.method === 'tools/call' && request.params?.name === 'run_mod_plan';
     const isWizard = request.method === 'tools/call' && request.params?.name === RUN_COLLECTION_WIZARD_TOOL.name;
-    const isWorkflow = isPlan || isWizard;
+    const isWorkflow = isPlan || isWizard || !!trackedWrite(request.method,request.params);
     const existing = active.get(request.id);
     // A collision cannot be attributed to the original pending response.
     if (existing) return {jsonrpc: '2.0', id: null, error: {code: -32600,

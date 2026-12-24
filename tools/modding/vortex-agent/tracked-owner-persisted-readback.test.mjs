@@ -492,11 +492,17 @@ for(const [label,reason,change] of [
   ['legacy inventory',/PROGRESS_CONTEXT/,(tool,result)=>{if(tool==='health')delete result.inventoryPageVersion;}],
   ['page drift',/GENERATION_CHANGED/,(tool,result,args)=>{if(args.offset===500)result.generationSHA256=digest(4);}],
   ['truncated page',/INVALID_INVENTORY_RESPONSE/,(tool,result,args)=>{if(args.offset===500)result.rows.pop();}],
-  ['missing target',/PROGRESS_TARGET/,(tool,result,args)=>{
+  ['contradictory identity',/INVALID_INVENTORY_RESPONSE/,(tool,result,args)=>{
     if(args.offset===0)result.rows[0].identityAmbiguous=true;
   }],
-  ['duplicate pair',/PROGRESS_TARGET/,(tool,result,args)=>{
+  ['missing target',/PROGRESS_TARGET/,(tool,result,args)=>{
+    if(args.offset===0)Object.assign(result.rows[0],{identityVerified:false,identityAmbiguous:true,nexusModId:null,nexusFileId:null});
+  }],
+  ['unverified complete pair',/INVALID_INVENTORY_RESPONSE/,(tool,result,args)=>{
     if(args.offset===500)Object.assign(result.rows[0],{nexusModId:100,nexusFileId:200});
+  }],
+  ['duplicate pair',/PROGRESS_TARGET/,(tool,result,args)=>{
+    if(args.offset===500)Object.assign(result.rows[0],{identityVerified:true,identityAmbiguous:false,nexusModId:100,nexusFileId:200});
   }],
   ['late state drift',/PROGRESS_CHANGED/,(tool,result,args,calls)=>{
     if(tool==='read_collection_release_state' && calls.length>2)result.automation.deploy=true;

@@ -93,7 +93,7 @@ const retirementWindows = require('./download-retirement-windows.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
 const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./installed-candidate-assessment.cjs');
 const { readNativePreflight, readNativeHostActivity } = require('./native-preflight.cjs');
-const { catalogFromDisk } = require('./download-identity.cjs');
+const { catalogFromDisk, INVENTORY_STATES } = require('./download-identity.cjs');
 const ingress = require('./http-ingress.cjs');
 const { VERIFICATION, OPERATION_NAMES, TRACKED_ARCHIVES } = require('./receipts.cjs');
 const credential = require('./credential.cjs');
@@ -309,7 +309,7 @@ function register(server, api, options = {}) {
   add('reconcile_operation', { requestId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/) }, operations.reconcile_operation);
   add('list_profiles', { gameId: id.optional() }, a => control.listProfiles(api, a.gameId));
   add('list_mods', { ...read, enabledOnly: z.boolean().optional(), nameFilter: id.optional() }, a => listMods(api, selectors, util, a));
-  add('list_downloads', { ...read, states: z.array(id).max(10).default(['finished', 'started', 'paused', 'failed', 'init', 'finalizing']) }, a => listDownloads(api, selectors, a, catalog));
+  add('list_downloads', { ...read, states: z.array(id).max(10).default([...INVENTORY_STATES]) }, a => listDownloads(api, selectors, a, catalog));
   const retirementTarget={gameId:z.literal('cyberpunk2077'),downloadId:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
     nexusModId:z.number().int().positive(),nexusFileId:z.number().int().positive()};
   add('read_download_retirement_readiness',{...retirementTarget,profileId:id},

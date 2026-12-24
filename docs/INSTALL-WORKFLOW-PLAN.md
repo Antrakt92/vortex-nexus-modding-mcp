@@ -71,7 +71,7 @@ collection work remains deferred. This plan does not authorize new live effects.
   installer choices, file lists and patches that determine an installed variant.
   Source excerpts remain external context, not vendored application code.
 
-## 1. Observe bounded work and explain waits â€” implemented
+## 1. Observe bounded work and explain waits — implemented
 
 Add bounded phase durations and optional diagnostics to the own-local installer.
 Expose live observations and retained final observations through reconciliation;
@@ -103,7 +103,7 @@ diagnostics, original attempt binding, five durable completions, collision refus
 deployment/restore bytes and hardlinks, and ordinary-session preservation.
 This is isolated native acceptance, separate from ordinary-host activation.
 
-## 2. Measure before optimizing checks â€” implemented
+## 2. Measure before optimizing checks — implemented
 
 Use the phase evidence to rank costs. Initial candidates include the observed
 14 PowerShell process/check invocations, repeated source ancestor walks and
@@ -167,7 +167,7 @@ complete native process/generation checks, the full six-sample comparison was
 started separately. The failed pilot was not removed or counted as a fast install.
 Native acceptance here is separate from ordinary-host activation.
 
-## 3. Assess candidates before adding a general installer â€” installed slice implemented
+## 3. Assess candidates before adding a general installer — installed slice implemented
 
 First add a bounded read-only assessment for exact target profile, collection
 revision, old installed IDs, new provider identities and installation specs.

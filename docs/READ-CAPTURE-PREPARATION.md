@@ -122,7 +122,7 @@ A fresh independently reviewed `expectedDeploymentTargets` binding is required; 
 
 A missing review, unsupported map or changed key set first writes `TARGET-MAP-DIAGNOSTIC.json` once (`wx`) in the bound control directory, then refuses capture. It contains bounded safe IDs, value kinds and root-equality flags; invalid keys, URI strings, outside-root path strings and arbitrary values are not serialized. This marker blocks subsequent entry replay even if writing the usual failure receipt is interrupted. No current native map or runtime acceptance is implied by preparing a kit.
 
-## Installed-host acceptance â€” 31 October 2026
+## Installed-host acceptance — 31 October 2026
 
 A newly bound zero-package capture completed in Vortex 2.9.1 with adapter 1.1.0.
 The independently observed default, DInput and ENB type IDs all resolved to the

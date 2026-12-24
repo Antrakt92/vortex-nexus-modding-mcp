@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const disk = require('node:fs');
 const path = require('node:path');
 const { insist, normalized, identity } = require('./guard.cjs');
-const { resolveDownload, catalogSnapshot, gameDomainSnapshot, positiveId } = require('./download-identity.cjs');
+const { resolveDownload, catalogSnapshot, gameDomainSnapshot, positiveId, INVENTORY_STATES } = require('./download-identity.cjs');
 const { normalizeSession } = require('./collection-wizard-native.cjs');
 function externalChanges(api) {
   const scalar = value => ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined;
@@ -15,7 +15,7 @@ function listDownloads(api, selectors, args, catalog) {
   const state = api.getState(), gameId = args.gameId ?? selectors.activeGameId(state);
   const games = gameDomainSnapshot(state, selectors);
   insist(typeof gameId === 'string' && games.hasGame(gameId), 'UNKNOWN_GAME');
-  const states = new Set(args.states || ['finished', 'started', 'paused', 'failed', 'init', 'finalizing']);
+  const states = new Set(args.states || INVENTORY_STATES);
   const snapshot = catalogSnapshot(catalog);
   return Object.entries(state.persistent?.downloads?.files || {}).filter(([, item]) => states.has(item?.state))
     .map(([id, item]) => ({ id, item, identity: resolveDownload(item, state, selectors, snapshot, games) }))
@@ -482,7 +482,7 @@ function inventoryPage(api, selectors, util, {gameId, kind, offset, generationSH
   if (kind === 'list_downloads') {
     // Includes redirect, a stock 2.12 state omitted by legacy list defaults.
     args.requireGame = true;
-    args.states = ['finished','started','paused','failed','init','finalizing','redirect'];
+    args.states = INVENTORY_STATES;
     const files = state.persistent?.downloads?.files;
     insist(files && typeof files === 'object' && !Array.isArray(files)
       && Object.entries(files).every(([id,item]) => id.length > 0 && item && !Array.isArray(item)

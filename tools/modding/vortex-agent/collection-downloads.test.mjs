@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {findCollectionDownloads, validateCollectionRequest} from './collection-downloads.mjs';
 import {clientRemote, handler} from './bridge.mjs';
+import {listDownloads} from './inspection.cjs';
 
 const health = () => ({protocol: 'vortex-agent/1', gameId: 'cyberpunk2077', profileId: 'p',
   gamePath: 'F:/Game', stagingPath: 'F:/Stage', downloadPath: 'D:/Downloads',
@@ -27,7 +28,8 @@ test('100 requested pairs use exactly one download read and two context checks, 
     row('unrelated', {nexusFileId: 5000})]);
   const result = await findCollectionDownloads(input(Array.from({length: 100}, (_, i) => ref(i + 43))), f);
   assert.deepEqual(f.calls.map(c => c.name), ['health', 'list_downloads', 'health']);
-  assert.deepEqual(f.calls[1].args, {gameId: 'cyberpunk2077', limit: 500});
+  assert.deepEqual(f.calls[1].args, {gameId: 'cyberpunk2077', limit: 500,
+    states: ['finished', 'started', 'paused', 'failed', 'init', 'finalizing', 'redirect']});
   assert.equal(result.status, 'ok'); assert.equal(result.uniqueCount, 100);
   assert.equal(result.files[0].availability, 'finished'); assert.equal(result.files[1].availability, 'not_observed');
   assert.deepEqual(result.files[0].candidates, [{downloadId: 'matched', state: 'finished', size: 12, installedModId: 'associated'}]);
@@ -70,6 +72,41 @@ test('ambiguous Nexus identities are counted and never assigned to a requested f
   const result = await findCollectionDownloads(input(), fixture([row('ambiguous', {identityVerified: false, identityAmbiguous: true, nexusModId: null, nexusFileId: null})]));
   assert.equal(result.unverifiedIdentityCount, 1); assert.equal(result.files[0].availability, 'not_observed');
   assert.deepEqual(result.files[0].candidates, []);
+  const shared = await findCollectionDownloads(input(), fixture([row('shared', {gameId: undefined,
+    identityVerified: false, identityAmbiguous: true, nexusModId: null, nexusFileId: null})]));
+  assert.equal(shared.status, 'ok');
+  assert.equal(shared.unverifiedIdentityCount, 1);
+  assert.deepEqual(shared.files[0].candidates, []);
+});
+
+test('legacy lookup explicitly includes redirects even if the native default omits them', async () => {
+  const gameId = input().gameId;
+  const selectors = {knownGames: () => [{id: gameId}]};
+  const records = {redirected: {game: [gameId], state: 'redirect', modInfo: {
+    nexus: {ids: {gameId, modId: 42, fileId: 43}}}}};
+  const api = {getState: () => ({persistent: {downloads: {files: records}}})};
+  const result = await findCollectionDownloads(input(), fixture([], (name, args) =>
+    name === 'list_downloads' ? listDownloads(api, selectors, args) : undefined));
+  assert.equal(result.status, 'ok');
+  assert.equal(result.files[0].availability, 'redirect');
+  assert.equal(result.files[0].candidates[0].downloadId, 'redirected');
+});
+
+test('a later response cannot retarget the initial context or change download evidence', async () => {
+  const context = health(), candidate = row('original');
+  const call = async name => {
+    if (name === 'health') return context;
+    context.profileId = 'other';
+    return [candidate];
+  };
+  const result = await findCollectionDownloads(input(), {call});
+  assert.deepEqual(result.errors, [{tool: 'health', code: 'INSPECTION_CONTEXT_DRIFT'}]);
+  assert.equal(result.files[0].availability, 'unknown');
+  assert.equal(result.context, undefined);
+  const stable = await findCollectionDownloads(input(), fixture([candidate], (_name, _, calls) => {
+    if (calls.length === 3) candidate.id = 'later';
+  }));
+  assert.equal(stable.files[0].candidates[0].downloadId, 'original');
 });
 
 test('caps preserve positive observations but unseen files and uniqueness remain unknown', async () => {
@@ -98,6 +135,9 @@ test('wrong active game stops before inventory; later profile/path/inode drift d
 test('failed or malformed inventories cannot produce an empty successful match', async () => {
   const cases = [null, [row('d', {size: -1})], [row('d', {nexusFileId: '43'})],
     [row('d', {identityAmbiguous: true})], [row('d', {gameId: 'skyrimse'})], [row(), row()],
+    [row('d', {identityVerified: false, identityAmbiguous: false})],
+    [row('d', {identityVerified: false, identityAmbiguous: true, gameId: 'skyrimse', nexusFileId: null})],
+    [row('d', {identityVerified: false, identityAmbiguous: true})],
     Array.from({length: 501}, (_, i) => row('d' + i))];
   for (const rows of cases) {
     const result = await findCollectionDownloads(input(), fixture(rows));

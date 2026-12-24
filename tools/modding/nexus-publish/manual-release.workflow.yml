@@ -1,6 +1,7 @@
 # TEMPLATE ONLY. Copy deliberately into a future repository; never activate automatically.
 # Requires publish.py, safe-action.mjs, fetch-guard.mjs, native-transport.mjs,
 # completion-xml.py and release-assets.py in tools/modding/nexus-publish/ on the chosen ref.
+# Include tools/modding/workspace_paths.py and tools/modding/vortex-agent/strict-json.cjs on that ref.
 # Manifest must bind expected_user_id; only the source-verified target uploader is supported.
 # Uses a dedicated self-hosted Windows runner for a durable receipt ledger across jobs/cancellations.
 name: Manual Nexus existing-file release

@@ -44,7 +44,8 @@ test('one bridge call composes only existing reads with bounded concurrency and 
   assert.equal(calls[0].name, 'health'); assert.equal(calls.at(-1).name, 'health');
   assert.equal(result.structuredContent.results.read_collection_health.nativeConflicts.count, null);
   for (const call of calls.filter(c => ['list_mods', 'list_downloads'].includes(c.name)))
-    assert.deepEqual(call.arguments, {gameId: 'cyberpunk2077', limit: 500});
+    assert.deepEqual(call.arguments, {gameId: 'cyberpunk2077', limit: 500, ...(call.name === 'list_downloads'
+      ? {states: ['finished', 'started', 'paused', 'failed', 'init', 'finalizing', 'redirect']} : {})});
 });
 
 test('invalid local arguments cause no credential or transport calls', async () => {
@@ -85,7 +86,7 @@ test('MCP initialize gate applies to the local tool and preserves request IDs', 
 });
 
 test('session inventory preserves capped rows and discards an oversized adapter reply', async () => {
-  const mods = Array.from({length: 500}, (_, i) => ({id: 'mod-' + i}));
+  const mods = Array.from({length: 500}, (_, i) => ({id: 'mod-' + i, installed: true, enabled: false}));
   const downloads = Array.from({length: 501}, (_, i) => ({id: 'download-' + i}));
   const reply = await clientRemote('tools/call', {name: 'inspect_session'}, async (_method, {name}) => {
     if (name === 'health') return content(health());
@@ -101,6 +102,40 @@ test('session inventory preserves capped rows and discards an oversized adapter 
   ]);
   assert.deepEqual(reply.structuredContent.results.list_mods, mods);
   assert.equal(reply.structuredContent.results.list_downloads, undefined);
+});
+
+test('legacy inspection discards malformed and duplicate rows without losing independent reads', async () => {
+  const mod = {id: 'owner', enabled: false, installed: true};
+  const dl = {id: 'archive', state: 'finished'};
+  for (const [tool, rows] of [
+    ['list_downloads', [null]], ['list_downloads', [dl, dl]], ['list_downloads', [{...dl, gameId: 'other'}]],
+    ['list_mods', [mod, mod]], ['list_mods', [{...mod, enabled: 1}]], ['list_mods', [{...mod, id: ''}]],
+  ]) {
+    const snapshot = await inspectSession({call: async name => name === 'health' ? health() : name === tool ? rows : []});
+    assert.deepEqual(snapshot.errors, [{tool, code: 'INVALID_INVENTORY_RESPONSE'}]);
+    assert.equal(snapshot.status, 'partial');
+    assert.equal(snapshot.results[tool], undefined);
+    assert.deepEqual(snapshot.results.list_dialogs, []);
+  }
+});
+
+test('a cancelled second page discards the prefix without retries or a legacy fallback', async () => {
+  const controller = new AbortController();
+  const calls = [];
+  const result = await clientRemote('tools/call', {name: 'find_collection_downloads', arguments: {
+    gameId: health().gameId, files: [{nexusModId: 42, nexusFileId: 43}]}}, async (_method, {name, arguments: args}) => {
+    calls.push(name);
+    if (name === 'health') return content({...health(), inventoryPageVersion: 1});
+    if (args.offset === 0) return content({...args, generationSHA256: 'a'.repeat(64), total: 501,
+      rows: Array.from({length: 500}, (_, i) => ({id: 'asset-' + i, state: 'finished'}))});
+    controller.abort(new Error('READ_TIMEOUT'));
+    return new Promise(() => {});
+  }, {readSignal: controller.signal});
+  assert.deepEqual(calls, ['health', 'read_inventory_page', 'read_inventory_page']);
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.observedDownloadCount, null);
+  assert.equal(result.structuredContent.files[0].availability, 'unknown');
+  assert.deepEqual(result.structuredContent.errors.map(row => row.code), ['READ_TIMEOUT', 'READ_TIMEOUT']);
 });
 
 test('diagnostic CLI opts in, returns nonzero for partial and rejects unrelated flags', async () => {

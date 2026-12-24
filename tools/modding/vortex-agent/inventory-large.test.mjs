@@ -46,6 +46,9 @@ test('reject incomplete, duplicate, malformed and cross-generation responses as 
     p => p.rows.pop(), p => p.rows.push({id:'extra'}), p => p.total = 10001, p => p.total = 605.5,
     p => p.gameId = 'other', p => p.kind = 'list_mods', p => p.offset++, p => p.generationSHA256 = 'bad',
     p => p.rows[0] = null, p => p.rows[0].id = '', p => p.rows[0].id = 5,
+    p => { if (!p.offset) p.rows[0].id = 'bad\x7f'; }, p => { if (!p.offset) p.rows[0].id = 'x'.repeat(513); },
+    p => p.rows[0].gameId = 'other', p => { if (p.offset) p.truncated = true; },
+    p => p.rows[0].identityVerified = true,
     p => { if (p.offset) p.rows[0].id = 'item-1'; },
     p => { if (p.offset) p.total++; },
     p => { if (p.offset) p.generationSHA256 = 'f'.repeat(64); },
@@ -58,9 +61,42 @@ test('reject incomplete, duplicate, malformed and cross-generation responses as 
   }
 });
 
+test('later page reads cannot replace already validated inventory rows', async () => {
+  let first;
+  const result = await inspectDownloadSession(fixture(501, p => {
+    if (!p.offset) first = p.rows[0];
+    else first.id = p.rows[0].id;
+  }));
+  assert.equal(result.status, 'ok');
+  assert.equal(result.results.list_downloads[0].id, 'item-0');
+  assert.equal(result.results.list_downloads.at(-1).id, 'item-500');
+});
+
 test('capability disappearance fails the closing context check', async () => {
   const result = await inspectSession(fixture(605, null));
   assert.deepEqual(result.errors, [{tool:'health', code:'INSPECTION_CONTEXT_DRIFT'}]);
+});
+
+test('unsupported paging claims cannot silently fall back to a capped legacy read', async () => {
+  for (const claims of [
+    {inventoryPageVersion: 2}, {inventoryPageVersion: '1'}, {inventoryPageVersion: null},
+    {inventoryPageVersion: undefined, inventoryMaxPageSize: 2000}, {inventoryMaxPageSize: 1000},
+    {inventoryMaxPageSize: '2000'}, {inventoryMaxPageSize: 0},
+  ]) {
+    const calls = [];
+    const result = await inspectSession({call: async name => {
+      calls.push(name);
+      return name === 'health' ? {...health, ...claims} : [];
+    }});
+    assert.deepEqual(calls, ['health']);
+    assert.deepEqual(result.errors, [{tool: 'health', code: 'INVALID_INVENTORY_CAPABILITIES'}]);
+  }
+  await assert.rejects(readInventoryPages(() => assert.fail('transport called'), gameId, 'list_downloads', 1000),
+    /INVALID_INVENTORY_CAPABILITIES/);
+  const source = fixture(501);
+  const rows = await readInventoryPages(source.call, gameId, 'list_downloads', 500);
+  assert.equal(rows.length, 501);
+  assert.ok(source.calls.every(args => !Object.hasOwn(args, 'pageSize')));
 });
 
 test('download readers stop after crossing the aggregate byte limit and never expose partial rows', async () => {

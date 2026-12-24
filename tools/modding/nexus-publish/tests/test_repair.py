@@ -267,6 +267,7 @@ class RepairTests(unittest.TestCase):
         account = {"user_id": 42, "key": "never-escape", "name": "private", "email": "private"}
         response = io.BytesIO(json.dumps(account).encode())
         response.status = 200
+        response.headers = {"Content-Length": str(len(response.getvalue()))}
         response.geturl = lambda: "https://api.nexusmods.com/v1/users/validate.json"
         with patch("urllib.request.build_opener", return_value=SimpleNamespace(open=lambda *a, **kw: closing(response))):
             self.assertEqual(p.api_read("/v1/users/validate.json", "synthetic"), {"user_id": 42})

@@ -1,7 +1,7 @@
 import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { MAX_RESPONSE_BYTES, readStableInputFile, remote, clientRemote } from './bridge.mjs';
+import { MAX_RESPONSE_BYTES, readStableInputFile, remote, clientRemote, cancellableRead, withTransportDeadline } from './bridge.mjs';
 import {CONTEXT_KEYS, ROOTS, validateContext, validatePlan, hasSwitchGuard, planQueue, resolvePlanItem} from './plan-contract.mjs';
 import {canonicalPlanId, createPlanJournal} from './plan-journal.mjs';
 import {switchPhase,switchPlan} from './owner-switch.cjs';
@@ -35,8 +35,11 @@ function parseToolText(text) {
 }
 
 export function createToolCaller(transport = remote) {
-  return async (name, args = {}) => {
-    const response = await transport('tools/call', { name, arguments: args });
+  return async (name, args = {}, beforeSend) => {
+    const params={name,arguments:args};
+    const response=transport===remote && typeof beforeSend==='function'
+      ? await remote('tools/call',params,undefined,undefined,undefined,beforeSend)
+      : await transport('tools/call',params);
     insist(object(response)
       && (!Object.hasOwn(response, 'isError') || typeof response.isError === 'boolean')
       && (!Object.hasOwn(response, 'content') || Array.isArray(response.content)), 'INVALID_TOOL_RESPONSE');
@@ -119,16 +122,34 @@ export async function inspectDownloadSession({call = createToolCaller(), gameId}
 }
 
 const PAGE_SIZE = 500, MAX_INVENTORY = 10000;
+const PAGE_FIELDS = new Set(['gameId', 'kind', 'offset', 'total', 'generationSHA256', 'pageSize', 'rows']);
+function checkInventoryRows(rows, kind, gameId, ids, code) {
+  for (const row of rows) {
+    insist(object(row) && !ids.has(row.id), code);
+    if (kind === 'list_downloads') {
+      insist(downloadIdentity.validInventoryRow(row, gameId), code);
+    } else {
+      insist(typeof row.id === 'string' && row.id.length > 0 && row.id.length <= 200 && !/[\x00-\x1f]/.test(row.id)
+        && (row.gameId === undefined || row.gameId === gameId)
+        && typeof row.enabled === 'boolean' && typeof row.installed === 'boolean', code);
+    }
+    ids.add(row.id);
+  }
+}
+
 export async function readInventoryPages(call, gameId, kind, maximum) {
   let expanded=maximum===2000;
   insist(kind === 'list_mods' || kind === 'list_downloads', 'INVALID_INVENTORY_KIND');
+  insist(downloadIdentity.validInventoryCapabilities({inventoryPageVersion: 1, inventoryMaxPageSize: maximum}),
+    'INVALID_INVENTORY_CAPABILITIES');
   const rows = [], ids = new Set();
   let total, generationSHA256, bytes = 2;
   do {
     const offset = rows.length;
     const page = await call('read_inventory_page', {gameId, kind, offset,
       ...(expanded ? {pageSize:2000} : {}), ...(offset ? {generationSHA256} : {})});
-    insist(object(page) && (expanded ? [PAGE_SIZE,2000].includes(page.pageSize) : !Object.hasOwn(page,'pageSize')),
+    insist(object(page) && Object.keys(page).every(key => PAGE_FIELDS.has(key))
+      && (expanded ? [PAGE_SIZE,2000].includes(page.pageSize) : !Object.hasOwn(page,'pageSize')),
       'INVALID_INVENTORY_RESPONSE');
     expanded=page.pageSize===2000;
     insist(object(page) && page.gameId === gameId && page.kind === kind && page.offset === offset
@@ -140,14 +161,11 @@ export async function readInventoryPages(call, gameId, kind, maximum) {
     insist(total === page.total && generationSHA256 === page.generationSHA256, 'INVENTORY_GENERATION_CHANGED');
     bytes += Buffer.byteLength(JSON.stringify(page.rows)) - 2 + (offset ? 1 : 0);
     insist(bytes <= MAX_RESPONSE_BYTES, 'INSPECTION_RESPONSE_TOO_LARGE');
-    for (const row of page.rows) {
-      insist(object(row) && typeof row.id === 'string' && row.id.length > 0 && !ids.has(row.id), 'INVALID_INVENTORY_RESPONSE');
-      insist(kind === 'list_downloads'
-        ? ['finished','started','paused','failed','init','finalizing','redirect'].includes(row.state)
-        : typeof row.enabled === 'boolean' && typeof row.installed === 'boolean', 'INVALID_INVENTORY_RESPONSE');
-      ids.add(row.id);
-      rows.push(row);
-    }
+    // A caller can reuse response objects. Keep the validated rows independent
+    // of later page reads and the final context check.
+    const batch = structuredClone(page.rows);
+    checkInventoryRows(batch, kind, gameId, ids, 'INVALID_INVENTORY_RESPONSE');
+    rows.push(...batch);
   } while (rows.length < total);
   return rows;
 }
@@ -176,9 +194,10 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
   try {
     const health = await call('health', {});
     insist(health?.protocol === PROTOCOL, 'WRONG_ADAPTER_PROTOCOL');
+    insist(downloadIdentity.validInventoryCapabilities(health), 'INVALID_INVENTORY_CAPABILITIES');
     validateContext(Object.fromEntries(CONTEXT_KEYS.map(key => [key, health[key]])));
     if (expectedGameId !== undefined) insist(health.gameId === expectedGameId, 'REQUESTED_GAME_NOT_ACTIVE');
-    results.health = health;
+    results.health = structuredClone(health);
   } catch (error) { return {status: 'partial', snapshotAtomic: false, results, errors: [{tool: 'health', code: errorCode(error)}]}; }
   const paged = results.health.inventoryPageVersion === 1;
   const inventoryLimit = paged ? MAX_INVENTORY : PAGE_SIZE;
@@ -187,13 +206,20 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
   const reads = await readPool(names.map(name => async () => {
     const inventory = inventoryTools.includes(name);
     if (inventory && paged) return readInventoryPages(call, game.gameId, name, results.health.inventoryMaxPageSize);
-    const value = await call(name, inventory ? {...game, limit: inventoryLimit} : {});
+    const args = inventory ? {...game, limit: inventoryLimit} : {};
+    if (name === 'list_downloads') args.states = [...downloadIdentity.INVENTORY_STATES];
+    const value = await call(name, args);
     if (name === 'read_collection_health') {
       insist(validCollectionHealth(value), 'INVALID_COLLECTION_HEALTH_RESPONSE');
     } else {
       insist(Array.isArray(value) && (!inventory || value.length <= inventoryLimit), 'INVALID_INVENTORY_RESPONSE');
     }
-    return value;
+    if (inventory) {
+      const code = value.length === inventoryLimit ? 'INVENTORY_LIMIT_REACHED'
+        : expectedGameId ? 'INVALID_DOWNLOAD_OBSERVATION' : 'INVALID_INVENTORY_RESPONSE';
+      checkInventoryRows(value, name, game.gameId, new Set(), code);
+    }
+    return structuredClone(value);
   }), concurrency);
   for (let i = 0; i < names.length; ++i) {
     if (reads[i].error) errors.push({tool: names[i], code: reads[i].error});
@@ -219,13 +245,16 @@ function cleanUnusedReceipt(value) {
     && value.attempt === null && value.completion === null && value.failure === null && value.interlock === null,
   'REQUEST_ID_USED_OR_RECEIPT_UNCERTAIN');
 }
-const INSTALL_AUTHORITY_KEYS = ['protocol', 'requestId', 'operation', 'operationCompleted', 'diskDeploymentVerified',
-  'verificationRequired', 'modId', 'downloadId', 'installedRecordVerified', 'enabled', 'archiveSha256Verified', 'payloadFilesVerified'];
+const ACK_FIELDS = ['protocol', 'requestId', 'operation', 'operationCompleted', 'diskDeploymentVerified', 'verificationRequired'];
+const SWITCH_ACK_FIELDS = new Set([...ACK_FIELDS,'previousStateSHA256','stateSHA256','modIds','enabled','enabledFlagsVerified']);
+const INSTALL_AUTHORITY_KEYS = [...ACK_FIELDS, 'modId', 'downloadId', 'installedRecordVerified', 'enabled', 'archiveSha256Verified', 'payloadFilesVerified'];
 function installAuthority(value) {return Object.fromEntries(INSTALL_AUTHORITY_KEYS.map(key => [key, value[key]]));}
 function verifiedAcknowledgement(value, operation, args) {
   insist(object(value) && value.protocol === PROTOCOL && value.operation === operation && value.requestId === args.requestId
     && value.operationCompleted === true && value.diskDeploymentVerified === false, 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
-  if (args.switchGuard) insist(digest(value.stateSHA256) && digest(value.previousStateSHA256)
+  if (args.switchGuard) insist(value.verificationRequired===receipts.VERIFICATION
+    && Object.keys(value).length===SWITCH_ACK_FIELDS.size && Object.keys(value).every(key=>SWITCH_ACK_FIELDS.has(key))
+    && digest(value.stateSHA256) && digest(value.previousStateSHA256)
     && value.stateSHA256!==value.previousStateSHA256,'OWNER_SWITCH_ACK_UNCERTAIN');
   const tracked=receipts.TRACKED_ARCHIVES.find(route=>route.install===operation);
   if (tracked) insist(tracked.accepts(value,args) && digest(value.stateSHA256),'WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
@@ -342,10 +371,13 @@ async function checkSwitchPlan(plan,read,journal) {
   const {requestPrefix,pairs}=guard;
   const phase=switchPhase(first);
   const recovery=phase==='disable'?undefined:phase;
-  let prior;
+  let prior, verifyRecovery;
   if(recovery) {
     const store=journal??createPlanJournal();
-    prior=stoppedSwitch(store,plan);
+    // A previous cancellation authorizes this exact recovery only while
+    // its original record still exists and agrees with the reviewed stop.
+    prior=structuredClone(stoppedSwitch(store,plan));
+    verifyRecovery=()=>insist(same(prior,stoppedSwitch(store,plan)),'OWNER_SWITCH_RECOVERY_HISTORY');
     const history=await inspectPlan(prior.planId,{call:read,journal:store});
     insist(history.status==='partial' && history.journalState==='stopped' && history.journalAdvanced===false
       && history.journalObserved===true && !Object.hasOwn(history,'journalIssue')
@@ -358,9 +390,10 @@ async function checkSwitchPlan(plan,read,journal) {
     && fresh.switchFilesSHA256===guard.filesSHA256 && fresh.deploymentManifestSHA256===guard.manifestSHA256
     && (recovery || fresh.stateSHA256===guard.stateSHA256 && fresh.lifecycleSHA256===guard.lifecycleSHA256),
     'OWNER_SWITCH_PLAN_CHANGED');
-  if(prior)insist(fresh.stateSHA256===prior.events[1].stateSHA256 && digest(fresh.lifecycleSHA256)
-    && same(prior,stoppedSwitch(journal??createPlanJournal(),plan)),'OWNER_SWITCH_RECOVERY_HISTORY');
-  return fresh.stateSHA256;
+  if(prior)insist(fresh.stateSHA256===prior.events[1].stateSHA256 && digest(fresh.lifecycleSHA256),
+    'OWNER_SWITCH_RECOVERY_HISTORY');
+  verifyRecovery?.();
+  return {stateSHA256:fresh.stateSHA256,verifyRecovery};
 }
 
 export async function preflightPlan(input, {call = createToolCaller(), journal} = {}) {
@@ -382,9 +415,10 @@ export async function preflightPlan(input, {call = createToolCaller(), journal} 
     const localInstallChecked = queue.some(item => item.operation === 'install_local_archive');
     if (localInstallChecked) requireLocalInstallReadiness(await call('read_local_install_readiness', {}));
     if (plan.version===2) await checkTrackedPlan(plan,call);
-    if (plan.steps[0]?.switchGuard) await checkSwitchPlan(plan,call,store);
+    const review=plan.steps[0]?.switchGuard && await checkSwitchPlan(plan,call,store);
     freshContext(await call('health', {}), plan.context);
     insist(synchronousJournal(store.read(planId)) === null, 'PLAN_JOURNAL_EXISTS_HOLD');
+    review?.verifyRecovery?.();
     return {...base, status: 'ready', localInstallChecked,
       message: 'Preflight checks passed. Apply still checks its own guards and can refuse if state changes.'};
   } catch (error) {
@@ -441,8 +475,8 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
       await checkTrackedPlan(plan,readBeforeEffect);
     }
     const tracked=[];
-    let priorState=plan.initialStateSHA256;
-    if(plan.steps[0]?.switchGuard) priorState=await checkSwitchPlan(plan,readBeforeEffect,journal);
+    const review=plan.steps[0]?.switchGuard && await checkSwitchPlan(plan,readBeforeEffect,journal);
+    let priorState=review?.stateSHA256 ?? plan.initialStateSHA256;
     for (const [index, queued] of queue.entries()) {
       checkCancellation();
       const item=resolvePlanItem(queued,priorState);
@@ -456,10 +490,19 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
       checkCancellation();
       // Persist uncertainty before sending. A failed durable write must never
       // become permission to dispatch without an inspectable original intent.
+      review?.verifyRecovery?.();
       recorded(execution.intent(index, item.operation, item.args));
+      review?.verifyRecovery?.();
       checkCancellation();
       current.invoked = true;
-      const acknowledgement = await call(item.operation, item.args);
+      const acknowledgement = await call(item.operation, item.args, canSend => {
+        // The default transport may still have been acquiring a credential
+        // after intent. A local refusal here precedes the HTTP request.
+        current.invoked=false;
+        review?.verifyRecovery?.();
+        checkCancellation();
+        current.invoked=canSend;
+      });
       verifiedAcknowledgement(acknowledgement, item.operation, item.args);
       // An in-flight mutation is not abandoned on cancellation: establish its
       // exact receipt first, then stop before invoking any later step.
@@ -494,6 +537,9 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
       freshContext(await readBeforeEffect('health', {}),plan.context);
       checkCancellation();
     }
+    // A confirmed effect must remain recorded even if the original
+    // recovery evidence was lost while the adapter settled.
+    review?.verifyRecovery?.();
     recorded(execution.finish('completed'));
     return {status: 'completed', planId, completed, diskDeploymentVerified: false,
       verificationRequired: 'Independently verify archive CRC, preserved state, deployment manifest, owners, hashes and hardlinks. Installation receipts describe their guarded installation only; they do not prove current disk deployment, safe migration or gameplay acceptance.'};
@@ -578,7 +624,9 @@ async function readPlan(filename) {
 }
 
 function makeCancellableRead(signal) {
-  return createToolCaller((method, params) => remote(method, params, undefined, undefined, signal));
+  // A read may still be obtaining its credential or draining a response at
+  // the deadline. The CLI must stop waiting just like an MCP inspection.
+  return createToolCaller((method, params) => cancellableRead(remote, method, params, signal));
 }
 
 export async function main(argv = process.argv.slice(2), {call, read = readPlan, journal, interrupts, transport = remote,
@@ -593,9 +641,10 @@ export async function main(argv = process.argv.slice(2), {call, read = readPlan,
   if (controller) interrupts.on('SIGINT', onInterrupt);
   let result;
   try {
-    if (argv[0] === 'inspect' && (argv.length === 1 || argv.length === 2 && argv[1] === '--diagnostics'))
-      result = await inspectSession({call: makeRead ? makeRead(AbortSignal.timeout(300000)) : toolCall, diagnostics: argv[1] === '--diagnostics'});
-    else if ((argv.length === 2 || applying) && argv[0] === 'plan') {
+    if (argv[0] === 'inspect' && (argv.length === 1 || argv.length === 2 && argv[1] === '--diagnostics')) {
+      const inspect = call => inspectSession({call, diagnostics: argv[1] === '--diagnostics'});
+      result = await (makeRead ? withTransportDeadline(undefined, signal => inspect(makeRead(signal))) : inspect(toolCall));
+    } else if ((argv.length === 2 || applying) && argv[0] === 'plan') {
       const plan=await read(argv[1]);
       if(applying && (plan?.version===2 || hasSwitchGuard(plan)) && call===undefined) {
         // Use the same writer capability check as stdio before the journal

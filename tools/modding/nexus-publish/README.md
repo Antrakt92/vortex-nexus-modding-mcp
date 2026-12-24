@@ -28,6 +28,7 @@ does not create directories or install tools.
 - Runner: `tools/modding/nexus-publish/publish.py`
 - Log-isolating Node launcher: `safe-action.mjs`
 - Native-fetch boundary: `fetch-guard.mjs`
+- Shared helpers: [workspace paths](../workspace_paths.py) and [strict JSON parsing](../vortex-agent/strict-json.cjs)
 - Fresh built-in dispatcher initialization: `native-transport.mjs`
 - Bounded standard-library XML validator: `completion-xml.py`
 - Opt-in exact-target credential reader: `windows-credential.py`
@@ -156,15 +157,16 @@ same exact pin. `--state-dir` supports the future workflow's durable ledger;
 An explicit `--state-dir` must be absolute, so changing working directories cannot
 silently select another ledger.
 
-Dry-run validates the stated IDs' syntax and existing-file declaration offline;
-it reports `account_verified`, `ownership_verified` and
-`target_relationship_verified` as false. Before any upload, publish performs
-GET-only account and uploader checks, then resolves
-`GET /games/{game}/mods/{mod_page_id}`, checks its global `mod_id`, verifies
-`file_id` membership in `GET /mods/{mod_id}/files`, checks
-`GET /mod-files/{file_id}`, then requires a nonempty version list and refuses
-an already-present version. These are experimental official v3 read endpoints;
-missing/malformed responses block before any upload.
+Dry-run validates the stated IDs' syntax and existing-file declaration offline.
+It reports `account_verified`, `ownership_verified` and
+`target_relationship_verified` as false. Before uploading, the runner checks
+the account and uploader, resolves `GET /games/{game}/mods/{mod_page_id}` and
+verifies its global `mod_id`. The requested file must appear exactly once in
+`GET /mods/{mod_id}/files`. Its positive integer `versions_count` must match
+`GET /mod-files/{file_id}` and the length of `GET /mod-files/{file_id}/versions`.
+Each historical version must have a unique ID, reference this file and include
+a nonblank version label. An existing version or incomplete evidence blocks
+the upload before the attempt begins. See the [pinned response schemas](https://github.com/Nexus-Mods/upload-action/blob/98532f7670c27cbecc78fae03fa3e278147827e2/src/openapi.schema.ts).
 
 ### Intended account and target uploader
 
@@ -255,11 +257,21 @@ success fields block before Nexus finalisation. The helper accepts stdin only,
 inherits no Nexus key and emits no response text or URLs.
 
 The reservation body uses the exact archive basename and size. Finalisation
-has no body. Creating the file version requires the exact approved title,
+has no body. Finalisation and polling responses must identify the reserved
+upload. A matching poll must report `available` before version creation.
+The guard rejects duplicate JSON keys in reservation, finalisation, polling
+and version creation responses, including names with equivalent JSON escapes.
+The guard refuses partial responses and redirects, including a successful
+response from another URL. Creating the file version requires the exact approved title,
 description, file category, version and upload ID, along with the reviewed
 archive, version and mod-manager options. Optional fields follow the pinned
 action's omission rules. Changed values and unexpected fields are refused
-before transport.
+before transport. The version creation response must identify the approved
+file chain and supply a valid version ID before the action can append a
+changelog. A compact response is accepted. If the returned version object
+also includes a version label, file reference or upload ID, each must match
+the approved request. A failure at this point can leave an uploaded file. Inspect the
+receipt and reconcile the version before any further work.
 
 ### Native transport provenance
 
@@ -309,6 +321,9 @@ helper is not invoked by this action. No dependency or bundle changes were made.
   An explicit version ID may fill a missing ID. It must agree with any ID already
   recorded in the receipt or its matching lock.
   `action_complete: false` remains false after partial-action reconciliation.
+  The runner checks both records again after readback and stops if either has
+  changed. When both records show the action returned, their attempt
+  timestamps and action completion flags must agree.
 - If no version can be independently identified, or a lock exists without a valid
   matching receipt, stop for investigation. There is no force-retry/reset command.
 - A hard interruption with no durable evidence that the uploader returned remains
@@ -378,8 +393,10 @@ executes the safe runner over the exact pinned official bundle. Source is checke
 out at the immutable SHA rather than running a direct `uses: Nexus-Mods/upload-action`
 step, because direct upstream logs violate the requested safe-log contract.
 
-For deliberate future adoption: copy the runner files to the chosen repository,
-configure a trusted dedicated self-hosted Windows runner with Node 24, Python,
+For future adoption, copy the runner files listed in the template. Preserve
+`tools/modding/workspace_paths.py` and `tools/modding/vortex-agent/strict-json.cjs`
+in the same relative layout. The JSON parser is standalone and loads no Vortex runtime.
+Configure a trusted dedicated self-hosted Windows runner with Node 24, Python,
 Git and `gh`, label it `nexus-publication`, configure the named environment and
 secret, and set the repository variable `NEXUS_STATE_DIR` to a persistent absolute
 directory outside both `RUNNER_TEMP` and `GITHUB_WORKSPACE`. Preserve that ledger

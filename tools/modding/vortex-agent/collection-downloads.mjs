@@ -3,8 +3,6 @@ import downloadIdentity from './download-identity.cjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
-const id = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\x00-\x1f]/.test(value);
-const states = new Set(['finished', 'started', 'paused', 'failed', 'init', 'finalizing', 'redirect']);
 const pair = file => `${file.nexusModId}:${file.nexusFileId}`;
 function insist(ok, code) {if (!ok) throw Error(code);}
 
@@ -22,13 +20,7 @@ export function validateCollectionRequest(input) {
 }
 
 function validObservation(row, gameId) {
-  return object(row) && downloadIdentity.validDownloadId(row.id) && states.has(row.state)
-    && (row.size === null || Number.isSafeInteger(row.size) && row.size >= 0)
-    && typeof row.identityVerified === 'boolean' && typeof row.identityAmbiguous === 'boolean'
-    && (row.installedModId === undefined || id(row.installedModId))
-    && [row.nexusModId, row.nexusFileId].every(n => n === null || positive(n))
-    && (!row.identityVerified || row.identityAmbiguous === false && row.gameId === gameId
-      && positive(row.nexusModId) && positive(row.nexusFileId));
+  return downloadIdentity.validInventoryRow(row, gameId) && row.size !== undefined && row.identityVerified !== undefined;
 }
 
 // The join uses only already-curated metadata. It neither opens archives nor

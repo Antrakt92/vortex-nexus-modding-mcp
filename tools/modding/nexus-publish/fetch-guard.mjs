@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseStrictJSON } from '../vortex-agent/strict-json.cjs';
 
 const API_ORIGIN = 'https://api.nexusmods.com';
 // Official pinned schema specifies S3 multipart. The live Nexus API also issues
@@ -72,7 +73,7 @@ function storageURL(value, key) {
   return url.href;
 }
 
-async function boundedText(response, maximum) {
+async function boundedBytes(response, maximum) {
   const reader = response.body?.getReader();
   if (!reader) denied();
   const chunks = [];
@@ -85,7 +86,7 @@ async function boundedText(response, maximum) {
       if (size > maximum) denied();
       chunks.push(value);
     }
-    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+    return Buffer.concat(chunks);
   } catch { denied(); }
   finally {
     // Cancellation itself can stall on a hostile stream. Refusal must not wait
@@ -93,6 +94,27 @@ async function boundedText(response, maximum) {
     void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+// Inspect the sole stream, then return a bounded copy to the pinned action.
+// Cloning a stream leaves cancellation waiting on the other, unread branch.
+async function inspectedResponse(response, maximum) {
+  const bytes = await boundedBytes(response, maximum);
+  return {
+    // Both the action and the guard must see a single unambiguous identity.
+    data: parseStrictJSON(bytes, { maxBytes: maximum })?.data,
+    response: new Response(bytes, { status: response.status, statusText: response.statusText, headers: response.headers }),
+  };
+}
+
+function confirmsCreation(data, fileId, version, uploadId) {
+  const created = data?.version;
+  // The pinned CreatedModFileVersion is compact. If a response also
+  // echoes the submitted version or identifiers, reject contradictions.
+  return data?.file?.id === fileId && typeof created?.id === 'string' && NEXUS_ID.test(created.id)
+    && (!Object.hasOwn(created, 'version') || created.version === version)
+    && (!Object.hasOwn(created, 'file') || created.file?.id === fileId)
+    && (!Object.hasOwn(created, 'upload_id') || created.upload_id === uploadId);
 }
 
 function completionXML(request, response, parts) {
@@ -123,12 +145,15 @@ export function installFetchGuard(nativeFetch = globalThis.fetch, apiKey = proce
     const method = String(init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
     const credentials = init.credentials ?? (input instanceof Request ? input.credentials : undefined);
     if (forbiddenHeaders.some(name => headers.has(name)) || credentials === 'include' || init.dispatcher) denied();
-    let finalising = false, creatingVersion = false, part;
+    let finalising = false, polling = false, creatingVersion = false, part;
     if (url.origin === API_ORIGIN) {
       if (!apiKey || headers.get('apikey') !== apiKey || !url.pathname.startsWith('/v3/')) denied();
       headers.set('Application-Name', 'Nexus-Agent-Publication');
       headers.set('Application-Version', '1.0');
-      if (method !== 'GET') {
+      if (method === 'GET' && url.pathname.startsWith('/v3/uploads/')) {
+        if (!plan?.finalised || url.search || url.pathname !== `/v3/uploads/${plan.id}`) denied();
+        polling = true;
+      } else if (method !== 'GET') {
         if (method !== 'POST' || url.search || input instanceof Request) denied();
         if (url.pathname === '/v3/uploads/multipart') {
           if (reservationSent || !Number.isSafeInteger(archiveBytes) || archiveBytes <= 0 || !archiveName) denied();
@@ -141,7 +166,7 @@ export function installFetchGuard(nativeFetch = globalThis.fetch, apiKey = proce
           plan.finaliseSent = true;
           finalising = true;
         } else if (/^\/v3\/mod-files\/[^/]+\/versions$/.test(url.pathname)) {
-          if (!plan?.finalised || plan.versionSent || !NEXUS_ID.test(fileId) || !version
+          if (!plan?.available || plan.versionSent || !NEXUS_ID.test(fileId) || !version
             || url.pathname !== `/v3/mod-files/${fileId}/versions`) denied();
           requireBody(init.body, { ...approvedMetadata, upload_id: plan.id, version });
           plan.versionSent = true;
@@ -185,22 +210,39 @@ export function installFetchGuard(nativeFetch = globalThis.fetch, apiKey = proce
       response = await nativeFetch(input instanceof Request ? input : url.href,
         { ...init, headers, redirect: 'error', credentials: 'omit', ...(dispatcher ? { dispatcher } : {}) });
     } catch { failed = true; denied(); }
-    // Also fail closed for injected transports that return a redirect instead of honoring redirect:error.
-    if (response.status >= 300 && response.status < 400) denied();
-    if (finalising && response.ok) plan.finalised = true;
-    if (creatingVersion && response.ok) plan.versionCreated = true;
+    // A followed redirect or a partial response can also have a 2xx status.
+    if (response.redirected || (response.url && response.url !== url.href)
+      || (response.status >= 300 && response.status < 400)
+      || response.status === 206 || response.headers.has('content-range')) {
+      failed = true;
+      denied();
+    }
+    if ((finalising || polling || creatingVersion) && response.ok) {
+      let data;
+      try { ({ data, response } = await inspectedResponse(response, 256_000)); } catch { failed = true; denied(); }
+      if (creatingVersion) {
+        // The action appends changelog entries immediately after creation, before
+        // Python can perform independent readback. Require the exact chain now.
+        if (!confirmsCreation(data, fileId, version, plan.id)) {
+          failed = true;
+          denied();
+        }
+        plan.versionCreated = true;
+      } else if (data?.id !== plan.id) {
+        failed = true;
+        denied();
+      } else if (finalising) plan.finalised = true;
+      else plan.available = data.state === 'available';
+    }
     if (url.origin === API_ORIGIN && url.pathname === '/v3/uploads/multipart' && method === 'POST' && response.ok) {
-      let data, text;
-      // A cloned response tees the stream. Cancelling only the inspected branch
-      // waits forever if the official action has not read the other branch yet.
-      // Inspect the sole stream, then give the action the bounded buffered body.
-      try { text = await boundedText(response, 4_000_000); ({ data } = JSON.parse(text)); } catch { failed = true; denied(); }
+      let data;
+      try { ({ data, response } = await inspectedResponse(response, 4_000_000)); } catch { failed = true; denied(); }
       if (!Array.isArray(data?.part_presigned_urls) || !data.part_presigned_urls.length) denied();
       if (!Number.isSafeInteger(archiveBytes) || archiveBytes <= 0
         || !Number.isSafeInteger(data.part_size_bytes) || data.part_size_bytes <= 0 || data.part_size_bytes > 64 * 1024 * 1024
         || data.part_presigned_urls.length > 10000
         || data.part_presigned_urls.length !== Math.ceil(archiveBytes / data.part_size_bytes)
-        || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(data.id)) denied();
+        || typeof data.id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(data.id)) denied();
       // Validate the whole plan BEFORE allowing even the first part upload.
       const parts = data.part_presigned_urls.map(value => storageURL(value, apiKey));
       const complete = storageURL(data.complete_presigned_url, apiKey);
@@ -214,10 +256,9 @@ export function installFetchGuard(nativeFetch = globalThis.fetch, apiKey = proce
           || part.searchParams.getAll('partNumber').length !== 1 || part.searchParams.get('partNumber') !== String(index + 1)) denied();
       }
       plan = { id: data.id, complete, completing: false, completed: false,
-        finaliseSent: false, finalised: false, versionSent: false, versionCreated: false, changelogSent: false,
+        finaliseSent: false, finalised: false, available: false, versionSent: false, versionCreated: false, changelogSent: false,
         parts: parts.map((url, index) => ({ url, bytes: Math.min(data.part_size_bytes, archiveBytes - index * data.part_size_bytes), state: 'pending', etag: null })) };
       plan.partsByURL = new Map(plan.parts.map(part => [part.url, part]));
-      response = new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
     } else if (url.origin !== API_ORIGIN && plan) {
       if (!response.ok) { failed = true; denied(); }
       if (part) {
@@ -227,7 +268,8 @@ export function installFetchGuard(nativeFetch = globalThis.fetch, apiKey = proce
         part.state = 'done';
       } else {
         try {
-          completionXML(init.body, await boundedText(response, 65536), plan.parts.map((part, index) => [index + 1, part.etag]));
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(await boundedBytes(response, 65536));
+          completionXML(init.body, text, plan.parts.map((part, index) => [index + 1, part.etag]));
         } catch { failed = true; denied(); }
         plan.completed = true;
       }

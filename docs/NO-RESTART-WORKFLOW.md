@@ -121,7 +121,7 @@ node tools/modding/vortex-agent/session.mjs plan reviewed-plan.json
 The default only validates the plan locally. It makes **zero Vortex calls**.
 This proves the plan's shape, not the current profile, installed mods or files.
 No request ID is generated automatically. Choose stable IDs for this particular
-reviewed plan and retain the file. A request ID must be 8â€“80 letters, digits,
+reviewed plan and retain the file. A request ID must be 8–80 letters, digits,
 underscores or hyphens and must be unique within the plan.
 
 ## Apply the reviewed plan
@@ -272,7 +272,7 @@ route. Plans cannot refer to the future result of a download step.
 
 For an already installed update candidate, batch the explicitly reviewed old
 IDs into one disable step and the new IDs into one enable step, then request one
-final deploy. Each flag step accepts 1â€“100 exact installed IDs. Preserve the
+final deploy. Each flag step accepts 1–100 exact installed IDs. Preserve the
 requested ordering where intermediate state matters; the client never merges,
 reorders or rewrites an existing plan or its request IDs automatically.
 In the modeled ten-disable/ten-enable example, two flag batches plus deployment
@@ -319,6 +319,12 @@ between blocks. An interrupted bridge payload review stops copying at a block
 boundary or asks its private decoder to stop. It waits for the child to close
 before cleanup and can remain busy until then. A normal end of bridge
 input still drains queued read responses.
+For direct `install_tracked_nexus_zip` and `install_tracked_nexus_rar5`
+requests the bridge checks cancellation during discovery and again after
+credential lookup. `TRACKED_INSTALL_CANCELLED_BEFORE_DISPATCH` means this
+request stopped before the bridge sent the install. Once sent, the bridge
+waits for the original result. Reconcile a lost reply using that request ID.
+
 Closing the bridge input/output also cancels pending plans. If a write was
 already invoked, it is allowed to settle and its receipt is checked before the
 executor stops; cancellation neither rolls it back nor abandons its identity.
@@ -364,7 +370,11 @@ new versions are already installed. No restart is required with a compatible
 resident adapter. Check the loaded tool list for the reader and the
 `switchGuard` input on `set_mods_enabled`. Stop on
 `OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED`. Never remove the guard to make a plan
-work with an older client or adapter.
+work with an older client or adapter. The bridge checks both the inputs
+and the acknowledgement fields before starting a switch. Sending a guarded
+flag change directly returns `OWNER_SWITCH_PLAN_REQUIRED`. Submit the full
+reviewed plan through `run_mod_plan` so the original journal and receipts
+can be checked throughout the switch.
 
 Keep the game closed, automatic deployment off and other writers idle.
 Start from a settled hardlink deployment. Review 1–10 pairs of exact

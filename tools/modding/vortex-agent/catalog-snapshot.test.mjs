@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 const require = createRequire(import.meta.url);
 const {catalogFromDisk, matchingDownloads, matchingDownloadIndex} = require('./download-identity.cjs');
+const {fixtureDirectory} = require('./test-fixture-directory.cjs');
 const {listDownloads} = require('./inspection.cjs');
 
 const item = (fileId = 43) => ({game: ['cyberpunk2077'], state: 'finished', size: 4,
@@ -14,14 +15,110 @@ const selectors = {activeGameId: () => 'cyberpunk2077', knownGames: () => [{id: 
 const args = {gameId: 'cyberpunk2077', nexusModId: 42, nexusFileId: 43};
 
 test('a short filesystem read still returns the complete Nexus catalogue', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vortex-catalog-'));
-  t.after(() => fs.rmSync(dir, {recursive:true}));
+  const dir = fixtureDirectory(t, os.tmpdir(), 'vortex-catalog-');
   const expected = [{id:3333, domain_name:'cyberpunk2077'}];
   fs.writeFileSync(path.join(dir, 'nexus_gamelist.json'), JSON.stringify(expected));
   const read = fs.readSync;
   fs.readSync = (fd, buffer, offset, length, position) => read(fd, buffer, offset, Math.min(7, length), position);
   try { assert.deepEqual(catalogFromDisk({getVortexPath: () => dir})(), expected); }
   finally { fs.readSync = read; }
+});
+
+test('duplicate keys or a premature EOF cannot establish a trusted numeric game', t => {
+  const dir = fixtureDirectory(t, os.tmpdir(), 'vortex-catalog-');
+  const file = path.join(dir, 'nexus_gamelist.json');
+  const catalog = catalogFromDisk({getVortexPath: () => dir});
+  const match = () => matchingDownloads({asset: item()}, args, {}, selectors, catalog);
+  fs.writeFileSync(file, '[{"id":999,"\\u0069d":3333,"domain_name":"cyberpunk2077"}]');
+  assert.throws(match, /AMBIGUOUS_DOWNLOAD_IDENTITY/);
+  const valid = '[{"id":3333,"domain_name":"cyberpunk2077"}]';
+  fs.writeFileSync(file, valid + ' trailing invalid bytes');
+  const read = fs.readSync;
+  fs.readSync = (fd, buffer, offset, length, position) => position >= valid.length ? 0
+    : read(fd, buffer, offset, Math.min(valid.length - position, length), position);
+  try { assert.throws(match, /AMBIGUOUS_DOWNLOAD_IDENTITY/); }
+  finally { fs.readSync = read; }
+  fs.writeFileSync(file, valid);
+  assert.equal(match()[0][0], 'asset');
+});
+
+test('the batch index cannot return a different mod or file for an earlier key', () => {
+  for (const key of ['modId', 'fileId']) {
+    const record = item();
+    delete record.modInfo.meta;
+    const batch = matchingDownloadIndex({asset: record}, {}, selectors);
+    record.modInfo.nexus.ids[key] = 999;
+    assert.throws(() => batch(args), /AMBIGUOUS_DOWNLOAD_IDENTITY/);
+  }
+});
+
+test('conflicting installer metadata invalidates both claimed pairs, without promoting secondary IDs', () => {
+  for (const [field, edit] of [
+    ['nexusModId', info => {info.ids = {modId: 99};}],
+    ['nexusFileId', info => {info.meta.details = {fileId: '99'};}],
+    ['nexusModId', info => {info.nexus.modInfo = {mod_id: 99};}],
+    ['nexusFileId', info => {info.nexus.fileInfo = {file_id: 99};}],
+    ['nexusModId', info => {info.nexus.fileInfo = {mod_id: 99, file_id: args.nexusFileId};}],
+  ]) {
+    const record = item();
+    edit(record.modInfo);
+    const files = {conflict: record}, state = {persistent: {downloads: {files}}};
+    const catalog = () => [{id: 3333, domain_name: args.gameId}];
+    const [row] = listDownloads({getState: () => state}, selectors, args, catalog);
+    assert.equal(row.identityVerified, false);
+    assert.equal(row.identityAmbiguous, true);
+    assert.deepEqual([row.nexusModId, row.nexusFileId], [null, null]);
+    const batch = matchingDownloadIndex(files, state, selectors, catalog);
+    for (const query of [args, {...args, [field]: 99}]) {
+      assert.throws(() => batch(query), /AMBIGUOUS_DOWNLOAD_IDENTITY/);
+      assert.throws(() => matchingDownloads(files, query, state, selectors, catalog), /AMBIGUOUS_DOWNLOAD_IDENTITY/);
+    }
+  }
+  const cached = {ids: {modId: 42, fileId: 43}};
+  for (const primary of [{}, {modId: 42}, {fileId: 43}]) {
+    const files = {cached: {game: [args.gameId], state: 'finished', modInfo: {...cached, ...primary}}};
+    const query = Object.hasOwn(primary, 'modId') ? {...args, nexusFileId: 99}
+      : Object.hasOwn(primary, 'fileId') ? {...args, nexusModId: 99} : args;
+    assert.throws(() => matchingDownloadIndex(files, {}, selectors)(query), /AMBIGUOUS_DOWNLOAD_IDENTITY/);
+    assert.throws(() => matchingDownloads(files, query, {}, selectors), /AMBIGUOUS_DOWNLOAD_IDENTITY/);
+  }
+});
+
+test('mixed collection and Nexus file claims are never a reusable download', () => {
+  for (const introduce of [
+    info=>{info.nexus.ids.collectionId=11;},info=>{info.meta.revisionId=9;},
+    info=>{info.nexus.revisionInfo={id:9};},info=>{info.source='manual';},
+  ]) {
+    const record=item();
+    introduce(record.modInfo);
+    const files={mixed:record},state={persistent:{downloads:{files}}};
+    const catalog=()=>[{id:3333,domain_name:args.gameId}];
+    assert.equal(listDownloads({getState:()=>state},selectors,args,catalog)[0].identityVerified,false);
+    assert.throws(()=>matchingDownloadIndex(files,state,selectors,catalog)(args),/AMBIGUOUS_DOWNLOAD_IDENTITY/);
+    assert.throws(()=>matchingDownloads(files,args,state,selectors,catalog),/AMBIGUOUS_DOWNLOAD_IDENTITY/);
+  }
+});
+
+test('the default direct download list includes redirected files but respects explicit filters',()=>{
+  const files={a:item(),b:{...item(44),state:'redirect'}};
+  const api={getState:()=>({persistent:{downloads:{files}}})};
+  const read=args=>listDownloads(api,selectors,args,()=>[{id:3333,domain_name:'cyberpunk2077'}]).map(row=>row.id);
+  assert.deepEqual(read({}),['a','b']);
+  assert.deepEqual(read({states:['finished']}),['a']);
+  assert.deepEqual(read({states:[]}),[]);
+});
+
+test('a different installer game cannot qualify the primary pair or authorize a new acquisition', () => {
+  const record=item();
+  record.modInfo.game='skyrimse';
+  const files={conflict:record},state={persistent:{downloads:{files}}};
+  const catalog=()=>[{id:3333,domain_name:args.gameId}];
+  const [row]=listDownloads({getState:()=>state},selectors,args,catalog);
+  assert.equal(row.identityVerified,false);
+  assert.throws(()=>matchingDownloadIndex(files,state,selectors,catalog)(args),/AMBIGUOUS_DOWNLOAD_IDENTITY/);
+  assert.throws(()=>matchingDownloads(files,args,state,selectors,catalog),/AMBIGUOUS_DOWNLOAD_IDENTITY/);
+  record.modInfo.game=args.gameId;
+  assert.equal(matchingDownloads(files,args,state,selectors,catalog).length,1);
 });
 
 test('batch archive matching retains single-lookup ambiguity and uses one catalogue snapshot', () => {

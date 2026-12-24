@@ -13,7 +13,10 @@ import {EventEmitter} from 'node:events';
 import { createRequire, isBuiltin } from 'node:module';
 import { spawn } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { handler, remote, clientRemote } from './bridge.mjs';
+import { handler, remote, clientRemote, runStdio } from './bridge.mjs';
+import {PassThrough} from 'node:stream';
+import {registerDispatchBoundaryTests} from './dispatch-boundary-fixture.mjs';
+import credential from './credential.cjs';
 import {main as sessionCLI} from './session.mjs';
 import {waitForServerListening, closeOwnedTestServer} from './http-startup-test-support.mjs';
 import fixtureDirectories from './test-fixture-directory.cjs';
@@ -90,6 +93,14 @@ test('tracked archive receipts and acknowledgements cannot cross formats', async
       'Input validation error: Invalid arguments for tool '+operation+': invalid'}]});
     assert.equal(JSON.parse(refusal.content[0].text).error,'INVALID_TRACKED_'+format.toUpperCase()+'_ARGUMENTS');
     assert.equal(calls,6);
+    // Keep only the verified result and text. Envelope extras must never
+    // be reflected, for either a receipt or a structured refusal.
+    const refused={isError:true,content:[{type:'text',text:'{"error":"HELD"}'}]};
+    for (const safe of [reply(ack),{...reply(pinned.structuredContent),isError:false},refused]) {
+      const decorated={...safe,secretDetail:'synthetic',error:'synthetic',
+        content:[{...safe.content[0],extra:'synthetic'}]};
+      assert.deepEqual(await send(decorated),safe);
+    }
   }
 });
 
@@ -120,18 +131,134 @@ function batchFixture() {
 
 function batchInventory() {
   const strict=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
-  const text={type:'string'}, integer={type:'integer'}, digest={type:'string',pattern:'^[a-f0-9]{64}$'};
+  const text={type:'string',minLength:1,maxLength:200}, integer={type:'integer',exclusiveMinimum:0,maximum:Number.MAX_SAFE_INTEGER};
+  const digest={type:'string',pattern:'^[a-f0-9]{64}$'}, requestId={type:'string',pattern:'^[a-zA-Z0-9_-]{8,80}$'};
   const paths={gamePath:text,stagingPath:text,downloadPath:text};
-  const context={gameId:{...text,const:'cyberpunk2077'},profileId:text,...paths,filesystemIds:strict(paths)};
-  const pins={downloadId:text,nexusModId:integer,nexusFileId:integer,size:{...integer,maximum:64*1024**2},sha256:digest};
-  const source={...pins,operation:{type:'string',enum:['install_tracked_nexus_zip','install_tracked_nexus_rar5']},requestId:text};
-  const tool=(name,input,write=false)=>({name,inputSchema:strict(input),
-    annotations:{readOnlyHint:!write,destructiveHint:write},
-    ...(write?{outputSchema:{type:'object',properties:{stateSHA256:digest,archiveGenerationSHA256:digest}}}:{})});
+  const context={gameId:{type:'string',const:'cyberpunk2077'},profileId:text,...paths,filesystemIds:strict(paths)};
+  const pins={downloadId:{type:'string',pattern:'^[A-Za-z0-9_-]{1,128}$'},nexusModId:integer,nexusFileId:integer,
+    size:{...integer,maximum:64*1024**2},sha256:digest};
+  const source={...pins,operation:{type:'string',enum:['install_tracked_nexus_zip','install_tracked_nexus_rar5']},requestId};
+  const flag={type:'boolean'};
+  const tool=(name,input,write=false)=>{
+    const common={protocol:{type:'string',const:'vortex-agent/1'},requestId:text,operation:{type:'string',enum:[name]},
+      operationCompleted:{type:'boolean',const:true},diskDeploymentVerified:{type:'boolean',const:false},
+      verificationRequired:{type:'string',const:receipts.VERIFICATION}};
+    const outputSchema=strict({...common,modId:text,downloadId:{type:'string',minLength:1,maxLength:512},
+      nexusModId:integer,nexusFileId:integer,reviewSHA256:digest,installedRecordVerified:flag,enabled:flag,
+      archiveSha256Verified:flag,payloadFilesVerified:integer,documentFiles:{type:'integer',minimum:0,maximum:8},
+      stateSHA256:digest,archiveGenerationSHA256:digest});
+    outputSchema.required=Object.keys(common);
+    return {name,inputSchema:strict(input),annotations:{readOnlyHint:!write,destructiveHint:write},
+      ...(write?{outputSchema}:{})};
+  };
   return {tools:[tool(batchRead,{context:strict(context),sources:{type:'array',minItems:2,maxItems:8,items:strict(source)}}),
     ...['zip','rar5'].flatMap(format=>[tool('read_tracked_nexus_'+format+'_plan',{...context,...pins}),
-      tool('install_tracked_nexus_'+format,{...context,...pins,requestId:text,modId:text,reviewSHA256:digest},true)])]};
+      tool('install_tracked_nexus_'+format,{...context,...pins,requestId,modId:text,reviewSHA256:digest},true)])]};
 }
+
+registerDispatchBoundaryTests(batchInventory,batchFixture);
+
+test('a late writer incompatible with a mixed plan stops before any receipt or journal',async()=>{
+  for(const [key,change] of [
+    ['size',{maximum:300}],['sha256',{pattern:'^e{64}$'}],['reviewSHA256',{pattern:'^f{64}$'}],
+    ['requestId',{pattern:'^[0-9]+$'}],['nexusModId',{maximum:5}],['modId',{maxLength:1}],
+    ['downloadId',{minLength:60}],['profileId',{enum:['other']}],['gamePath',{const:'wrong'}],
+  ])for(const name of ['run_mod_plan','preflight_mod_plan']){
+    const inventory=batchInventory(),{plan}=batchFixture(),calls=[];
+    const fields=inventory.tools.at(-1).inputSchema.properties;
+    fields[key]={...fields[key],...change};
+    const result=await clientRemote('tools/call',{name,arguments:{plan,...(name==='run_mod_plan'?{apply:true}:{})}},
+      async method=>{calls.push(method);return inventory;},
+      {journal:{begin(){calls.push('begin');},read(){calls.push('read');}}});
+    assert.deepEqual(calls,['tools/list'],key);
+    assert.equal(result.structuredContent.code,'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED',key);
+  }
+});
+
+for(const format of ['zip','rar5'])for(const action of ['cancel','eof','settle']){
+  test('tracked '+format+' stops only before direct dispatch on '+action,async t=>{
+    const gate=Promise.withResolvers(),waiting=Promise.withResolvers(),calls=[];
+    const name='install_tracked_nexus_'+format;
+    const run=handler(async(method,params)=>{
+      if(method==='tools/list'){
+        calls.push('list');
+        if(action!=='settle'){waiting.resolve();await gate.promise;}
+        return batchInventory();
+      }
+      if(params.name==='health')return {content:[{type:'text',text:'{"protocol":"vortex-agent/1"}'}]};
+      calls.push(params.name);
+      if(action==='settle'){waiting.resolve();await gate.promise;}
+      return {content:[{type:'text',text:'settled'}]};
+    });
+    const input=new PassThrough(), output=new PassThrough();
+    let data='';
+    output.on('data',x=>{data+=x;});
+    t.after(()=>{gate.resolve();input.destroy();output.destroy();});
+    assert.ok((await run({jsonrpc:'2.0',id:1,method:'initialize'})).result);
+    const complete=runStdio(input,output,run);
+    const line=body=>input.write(JSON.stringify({jsonrpc:'2.0',...body})+'\n');
+    line({id:2,method:'tools/call',params:{name,arguments:{requestId:'synthetic-01'}}});
+    await waiting.promise;
+    if(action!=='eof')line({method:'notifications/cancelled',params:{requestId:2}});
+    input.end();
+    await new Promise(resolve=>setImmediate(resolve));
+    gate.resolve();
+    await complete;
+    assert.deepEqual(calls,action==='settle'?['list',name]:['list']);
+    const result=JSON.parse(data).result;
+    if(action==='settle')assert.equal(result.content[0].text,'settled');
+    else {
+      assert.equal(result.structuredContent.code,'TRACKED_INSTALL_CANCELLED_BEFORE_DISPATCH');
+      assert.equal(result.structuredContent.nativeEffects,false);
+    }
+  });
+}
+
+for (const format of ['zip','rar5']) {
+  test('tracked '+format+' checks cancellation after obtaining a transport credential',async t=>{
+    const stop=new AbortController(),name='install_tracked_nexus_'+format,requests=[];
+    let authCalls=0;
+    t.mock.method(credential,'readToken',async()=>{
+      if(++authCalls===2)stop.abort();
+      return 'synthetic';
+    });
+    t.mock.method(globalThis,'fetch',async(_,options)=>{
+      const {method}=JSON.parse(options.body);requests.push(method);
+      return Response.json({jsonrpc:'2.0',id:1,result:batchInventory()});
+    });
+    const result=await clientRemote('tools/call',{name,arguments:{}},remote,{signal:stop.signal});
+    assert.equal(authCalls,2);
+    assert.deepEqual(requests,['tools/list']);
+    assert.equal(result.structuredContent.code,'TRACKED_INSTALL_CANCELLED_BEFORE_DISPATCH');
+    assert.equal(result.structuredContent.nativeEffects,false);
+  });
+}
+
+test('direct installs require a compatible acknowledgement, accepting the legacy unchained pair only together',async()=>{
+  for(const name of ['install_tracked_nexus_zip','install_tracked_nexus_rar5']) {
+    for(const alter of [
+      schema=>{delete schema.properties.enabled;},
+      schema=>{delete schema.properties.payloadFilesVerified;},
+      schema=>{delete schema.properties.stateSHA256;},
+      schema=>{schema.type='array';},
+      schema=>{schema.required.push('other');},
+      schema=>{schema.properties.operation.enum=['another'];},
+    ]){
+      const inventory=batchInventory(),calls=[];
+      alter(inventory.tools.find(tool=>tool.name===name).outputSchema);
+      const result=await clientRemote('tools/call',{name,arguments:{}},
+        async method=>{calls.push(method);return inventory;});
+      assert.deepEqual(calls,['tools/list']);
+      assert.match(JSON.parse(result.content[0].text).error,/ADAPTER_UPDATE_REQUIRED/);
+    }
+    const inventory=batchInventory();
+    const props=inventory.tools.find(tool=>tool.name===name).outputSchema.properties;
+    delete props.archiveGenerationSHA256;
+    delete props.stateSHA256;
+    assert.deepEqual(await clientRemote('tools/call',{name,arguments:{}},
+      async method=>method==='tools/list'?inventory:{accepted:true}),{accepted:true});
+  }
+});
 
 test('CLI refuses a missing RAR5 writer before opening a journal or dispatching a ZIP', async () => {
   const {plan}=batchFixture(),inventory=batchInventory(),calls=[];
@@ -213,6 +340,10 @@ test('tracked batch checks a single complete adapter inventory before preflight 
     ({tools})=>{delete tools[2].outputSchema.properties.stateSHA256;},
     ({tools})=>{delete tools[4].outputSchema.properties.archiveGenerationSHA256;},
     ({tools})=>{tools[4].outputSchema.properties.stateSHA256.type='boolean';},
+    ({tools})=>{tools[4].outputSchema.properties.operation.enum=[];},
+    ({tools})=>{delete tools[4].outputSchema.properties.enabled;},
+    ({tools})=>{tools[4].outputSchema.required.push('unexpected');},
+    ({tools})=>{tools[4].outputSchema.type='array';},
   ]) {
     const inventory=batchInventory();
     alter(inventory,inventory.tools[0].inputSchema.properties);
@@ -364,11 +495,45 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    // Exercise every tool's closed input contract against the real HTTP
+    // endpoint. Invalid requests must stop before any API operation.
+    for (const tool of list.tools) {
+      const bad=await call('tools/call',{name:tool.name,arguments:{unexpectedFixtureKey:true}});
+      assert.equal(bad.isError,true,tool.name);
+      if (tool.inputSchema.required?.length) {
+        const empty=await call('tools/call',{name:tool.name,arguments:{}});
+        assert.equal(empty.isError,true,tool.name);
+      }
+    }
+    t.diagnostic('closed schemas: '+list.tools.length+' tools, '+list.tools.filter(t=>t.inputSchema.required?.length).length+' with required arguments');
     await checkBatchPreflight(list);
     const switchReader='read_installed_switch_plan';
     const switchReady=await clientRemote('tools/call',{name:switchReader,arguments:{}},
       async method=>method==='tools/list'?list:{recognized:true});
     assert.deepEqual(switchReady,{recognized:true});
+    for(const alter of [
+      (w)=>{delete w.inputSchema.properties.enabled;},
+      (w)=>{delete w.inputSchema.properties.filesystemIds;},
+      (w)=>{w.inputSchema.properties.modIds.maxItems=0;},
+      (w)=>{w.inputSchema.properties.modIds.items.type='boolean';},
+      (w)=>{w.inputSchema.properties.requestId.pattern='^a$';},
+      (w)=>{w.outputSchema.properties.stateSHA256.type='integer';},
+      (w)=>{delete w.outputSchema.properties.enabledFlagsVerified;},
+      (w)=>{w.outputSchema.required.push('impossible');},
+      (w)=>{w.outputSchema.properties.operation.enum=['unknown'];},
+      (w)=>{w.outputSchema.type='array';},
+      (_,r)=>{r.inputSchema.properties.pairs.type='string';},
+      (_,r)=>{r.inputSchema.properties.requestPrefix.type='integer';},
+    ]) {
+      const inventory=structuredClone(list);
+      alter(inventory.tools.find(t=>t.name==='set_mods_enabled'),inventory.tools.find(t=>t.name===switchReader));
+      const response=await clientRemote('tools/call',{name:switchReader,arguments:{}},
+        async method=>{assert.equal(method,'tools/list');return inventory;});
+      assert.equal(JSON.parse(response.content[0].text).error,'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED');
+    }
+    const direct=await clientRemote('tools/call',{name:'set_mods_enabled',arguments:{switchGuard:{}}},
+      async method=>{assert.equal(method,'tools/list');return list;});
+    assert.equal(JSON.parse(direct.content[0].text).error,'OWNER_SWITCH_PLAN_REQUIRED');
     for(const method of [switchReader,'set_mods_enabled']) {
       const inventory=structuredClone(list);
       const writer=inventory.tools.find(t=>t.name==='set_mods_enabled');
@@ -704,6 +869,10 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     delete state.app.appVersion;
     assert.equal(list.tools.find(tool => tool.name === 'read_inventory_page').annotations.readOnlyHint,true);
     const originalFiles = state.persistent.downloads.files;
+    originalFiles.redirected={...originalFiles.d,state:'redirect'};
+    assert.deepEqual((await read('list_downloads')).map(d=>d.state).sort(),['finished','redirect']);
+    assert.deepEqual((await read('list_downloads',{states:['finished']})).map(d=>d.state),['finished']);
+    delete originalFiles.redirected;
     try {
       state.persistent.downloads.files = Object.fromEntries(Array.from({length:605},(_,i)=>
         ['item'+i,{...originalFiles.d,startTime:i}]));
@@ -900,7 +1069,7 @@ async function registerSourceTools(api, {fakeOperations, selectors = {}, util = 
     if(id==='./collection-wizard-controller.cjs')return{getCollectionWizardController:inert};
     if(id==='./collection-dialog-controller.cjs')return{createCollectionDialogController:inert};
     if(id==='./collection-update-prompt.cjs')return{getCollectionUpdatePromptController:inert};
-    if(id==='./download-identity.cjs')return{catalogFromDisk:inert};
+    if(id==='./download-identity.cjs')return{...sourceRequire(id),catalogFromDisk:inert};
     if(id==='./local-install-binding.cjs')return{localInstallAdmission:()=>inert};
     if(id==='./http-ingress.cjs')return{acquire:()=>()=>{}};
     return sourceRequire(id);

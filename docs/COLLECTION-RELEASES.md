@@ -96,7 +96,13 @@ node tools/modding/vortex-agent/collection-workflow.mjs --status WORKFLOW_ID
 
 Preflight uses two concurrent reads at most. When patches are present it
 reads installed owners while reading the download inventory. Each subsequent
-inventory page depends on the first generation digest. Lifecycle requests
+inventory page depends on the first generation digest. Compare
+`observedDownloadCount` with `unverifiedIdentityCount`. The latter counts
+rows that could not be tied to a verified Nexus file, including local mods.
+A `not_observed` result only means no verified listing matched. Use the
+original archive checks before deciding whether to download again.
+
+Lifecycle requests
 cover up to 20 owners each. As one finishes the next batch can start, and
 results retain the reviewed order. Check unavailable rows and the final
 context. This read-only comparison is not an atomic snapshot. For a synthetic

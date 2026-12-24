@@ -166,6 +166,46 @@ test('recovery requires the original durable stop, a stable journal and exact te
   assert.equal(x.requests.length,2);
 });
 
+for (const stage of ['preflight','apply','intent','settle']) {
+  test('recovery cannot outlive its original journal at '+stage,async t=>{
+    const x=fixture(t), original=await interrupt(x,x.review);
+    const {plan}=await x.call('read_installed_switch_plan',{...x.review,recovery:'restore'});
+    let seenPreview=false, absent=false;
+    const store={
+      read:id=>id===original && absent?null:x.journal.read(id),
+      begin:input=>{
+        const writer=x.journal.begin(input);
+        return {...writer,intent(...args) {
+          const outcome=writer.intent(...args);
+          if(stage==='intent')absent=true;
+          return outcome;
+        }};
+      },
+    };
+    const call=async(name,args)=>{
+      const result=await x.call(name,args);
+      if(name==='read_installed_switch_plan')seenPreview=true;
+      if(name==='health' && seenPreview && ['preflight','apply'].includes(stage))absent=true;
+      if(stage==='settle' && name==='set_mods_enabled')absent=true;
+      return result;
+    };
+    const preview=stage==='preflight';
+    const result=preview?await preflightPlan(plan,{call,journal:store})
+      :await runPlan(plan,{apply:true,call,journal:store});
+    assert.equal(absent,true);
+    assert.equal(result.status,preview?'blocked':'stopped',JSON.stringify(result));
+    assert.equal(result.code,'OWNER_SWITCH_RECOVERY_HISTORY');
+    assert.equal(x.requests.length,stage==='settle'?2:1);
+    const record=x.journal.read(canonicalPlanId(plan));
+    if(preview)assert.equal(record,null);
+    else {
+      assert.equal(record.state,'stopped');
+      assert.equal(record.events.filter(e=>e.kind==='intent').length,stage==='apply'?0:1);
+      assert.equal(record.observed,stage==='settle'?1:0);
+    }
+  });
+}
+
 test('parked inverse cancelled between steps can restore only the original deployed provider',async t=>{
   const x=fixture(t),{review,call,journal}=x;
   const {plan}=await x.read();
@@ -182,6 +222,23 @@ test('parked inverse cancelled between steps can restore only the original deplo
   assert.equal(x.modState['Old 0'].enabled,true);
   assert.equal(x.modState['New 0'].enabled,false);
   assert.equal(x.requests.length,4);
+});
+
+test('a missing acknowledgement field or a foreign field cannot authorize enable',async t=>{
+  for (const alter of [ack=>{delete ack.verificationRequired;},ack=>{ack.receiptVersion=1;}]) {
+    const x=fixture(t),{plan}=await x.read();
+    const result=await runPlan(plan,{journal:x.journal,apply:true,call:async(name,args)=>{
+      const response=await x.call(name,args);
+      if(name!=='set_mods_enabled') return response;
+      const copy=structuredClone(response);
+      alter(copy);
+      return copy;
+    }});
+    assert.equal(result.status,'stopped');
+    assert.equal(result.code,'OWNER_SWITCH_ACK_UNCERTAIN');
+    assert.equal(x.requests.length,1);
+    assert.equal(result.reconciliation.terminalOperationVerified,true);
+  }
 });
 
 test('lost acknowledgement or contradictory observed flags cannot trigger another dispatch',async t=>{

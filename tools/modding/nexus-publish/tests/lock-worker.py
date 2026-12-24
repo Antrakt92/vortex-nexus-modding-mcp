@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -15,9 +16,9 @@ def read(route, key):
     if route == "/v1/games/examplegame/mods/12.json":
         return {"mod_id": 12, "domain_name": "examplegame", "user": {"member_id": 42}}
     return {"/games/examplegame/mods/12": {"id": "456", "game_scoped_id": "12"},
-            "/mods/456/files": {"mod_files": [{"id": "123"}]},
-            "/mod-files/123": {"id": "123"},
-            "/mod-files/123/versions": {"versions": [{"version": "1.0"}]},
+            "/mods/456/files": {"mod_files": [{"id": "123", "versions_count": 1}]},
+            "/mod-files/123": {"id": "123", "versions_count": 1},
+            "/mod-files/123/versions": {"versions": [{"id": "986", "file": {"id": "123"}, "version": "1.0"}]},
             "/mod-file-versions/987": {"id": "987", "file": {"id": "123"},
                                       "version": "1.2.3", "name": "fixture.zip", "category": "main"}}[route]
 
@@ -29,6 +30,8 @@ def invoke(*args):
 
 
 manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+# The crash test kills this process. Let the parent fixture own its staged action too.
+tempfile.tempdir = sys.argv[3]
 with patch.object(p, "verify_action", return_value=("modeled-node", b"synthetic action")):
     lock = contextlib.nullcontext() if os.name == "nt" else patch.object(p, "frozen_archive", lambda _: contextlib.nullcontext())
     with lock:

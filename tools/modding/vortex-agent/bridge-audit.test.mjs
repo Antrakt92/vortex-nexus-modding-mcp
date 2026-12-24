@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {createHook} from 'node:async_hooks';
+import {getEventListeners} from 'node:events';
 import assert from 'node:assert/strict';
 import {PassThrough, Readable, Writable} from 'node:stream';
 import fs from 'node:fs';
@@ -8,6 +10,7 @@ import credential from './credential.cjs';
 import receiptContract from './receipts.cjs';
 import {handler, main, remote, runStdio} from './bridge.mjs';
 import {createPlanJournal} from './plan-journal.mjs';
+import {main as sessionMain} from './session.mjs';
 
 const deferred = () => {let resolve; const promise = new Promise(r => {resolve = r;}); return {promise, resolve};};
 const reply = value => ({content: [{type: 'text', text: JSON.stringify(value)}]});
@@ -460,3 +463,100 @@ test('a client cancellation notification does not cancel bridge initialization',
   release.resolve(reply({protocol:'vortex-agent/1'}));
   assert.equal((await pending)?.result?.protocolVersion, '2025-11-25');
 });
+
+test('settled inspections and HTTP reads release their timers even while the client stays open', async () => {
+  const deadlines = new Set();
+  const hooks = createHook({
+    init(id, kind) {if (kind === 'Timeout') deadlines.add(id);},
+    destroy(id) {deadlines.delete(id);},
+  });
+  const session = handler(async (_method, {name}) => reply(name === 'health' ? {protocol: 'vortex-agent/1', ...context} : []));
+  await session({jsonrpc:'2.0', id:0, method:'initialize'});
+  const parent = new AbortController();
+  const result = () => Response.json({jsonrpc:'2.0', id:1, result:reply({protocol:'vortex-agent/1'})});
+  result(); // Load the platform's fetch primitives before observing this workload.
+  hooks.enable();
+  try {
+    for (let id=1; id<=8; id++) {
+      const row = await session({jsonrpc:'2.0', id, method:'tools/call', params:{name:'inspect_session'}});
+      assert.equal(row.result.structuredContent.status,'ok');
+      await remote('tools/call', {name:'health'}, result, async () => 'fixture', parent.signal);
+      await assert.rejects(remote('tools/list', {}, () => { throw Error('offline'); }, async () => 'fixture', parent.signal));
+    }
+    // Timer destruction is reported on the next turn. Do not depend on GC or heap size.
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(deadlines.size, 0);
+  } finally {hooks.disable(); parent.abort();}
+});
+
+test('the HTTP deadline remains active through a stalled response body', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const reading = deferred();
+  let active;
+  const response = remote('tools/call', {name:'health'}, (_url, {signal}) => {
+    active = signal;
+    return new Response(new ReadableStream({
+      pull(controller) {
+        signal.addEventListener('abort', () => controller.error(signal.reason), {once:true});
+        reading.resolve();
+      },
+    }));
+  }, async () => 'fixture');
+  await reading.promise;
+  t.mock.timers.tick(299999);
+  assert.equal(active.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(active.aborted, true);
+  assert.equal(active.reason.name, 'TimeoutError');
+  await assert.rejects(response);
+});
+
+test('a timed-out transport releases the parent listener before a slow fetch settles', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const parent = new AbortController(), entered = deferred(), late = deferred();
+  const response = remote('tools/list', {}, (_url,{signal}) => {
+    entered.resolve(signal);
+    return late.promise;
+  }, async () => 'fixture', parent.signal);
+  const signal = await entered.promise;
+  try {
+    t.mock.timers.tick(300000);
+    assert.equal(signal.reason.name, 'TimeoutError');
+    assert.equal(parent.signal.aborted, false);
+    assert.equal(getEventListeners(parent.signal,'abort').length, 0);
+  } finally {
+    late.resolve(new Response(null, {status:503}));
+    await assert.rejects(response);
+  }
+});
+
+for (const waitAt of ['credential','last health']) {
+  test('CLI inspection deadline also stops an unresponsive ' + waitAt, async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const entered = deferred(), release = deferred(), requests = [], output = [];
+    t.mock.method(credential, 'readToken', async () => {
+      if (waitAt === 'credential') {entered.resolve(); await release.promise;}
+      return 'fixture';
+    });
+    t.mock.method(globalThis, 'fetch', async (_url, {body}) => {
+      const {params:{name}} = JSON.parse(body);
+      requests.push(name);
+      if (requests.length === 6 && name === 'health') {entered.resolve(); await release.promise;}
+      return Response.json({jsonrpc:'2.0', id:1,
+        result:reply(name === 'health' ? {protocol:'vortex-agent/1', ...context} : [])});
+    });
+    const running = sessionMain(['inspect'], {output: result => output.push(result)});
+    await entered.promise;
+    t.mock.timers.tick(300000);
+    await new Promise(resolve => setImmediate(resolve));
+    const atDeadline = output[0]?.status;
+    release.resolve();
+    const status = await running;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(atDeadline, 'partial');
+    assert.equal(status, 1);
+    assert.deepEqual(output.map(x=>x.status), ['partial']);
+    assert.equal(requests.length, waitAt === 'credential' ? 0 : 6);
+  });
+}

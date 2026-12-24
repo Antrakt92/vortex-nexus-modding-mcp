@@ -105,7 +105,8 @@ test('preflight performs one bounded inventory join and labels missing data as u
       return {gameId:f.context.gameId,profileId:f.context.profileId,effectsAllowed:false,
         mods:[{id:f.approval.oldModId,incomingRequires:[{ownerId:'another-collection'}],profiles:[]}]};
     }
-    assert.deepEqual(args,{gameId:'cyberpunk2077',limit:500});
+    assert.deepEqual(args,{gameId:'cyberpunk2077',limit:500,
+      states:['finished','started','paused','failed','init','finalizing','redirect']});
     return [{id:'archive',state:'finished',identityVerified:true,identityAmbiguous:false,
       gameId:'cyberpunk2077',nexusModId:12,nexusFileId:34}];
   }});
@@ -113,6 +114,28 @@ test('preflight performs one bounded inventory join and labels missing data as u
   assert.deepEqual(result.files.map(file => file.observation),['finished','not_observed']);
   assert.equal(result.archiveIntegrityVerified,false);
   assert.deepEqual(result.lifecycle[0].incomingRequires,[{ownerId:'another-collection'}]);
+});
+
+test('legacy preflight explicitly observes redirects and never treats broken lists as a missing download',async t=>{
+  const f=fixture(t);
+  const {workflowId}=await f.registration({...f.plan,dialogApprovals:[]});
+  const match={id:'redirected',state:'redirect',identityVerified:true,identityAmbiguous:false,
+    gameId:'cyberpunk2077',nexusModId:12,nexusFileId:34};
+  const check=(health,rows)=>preflightCollectionWorkflow({workflowId,workspace:f.workspace,call:async(name,args)=>{
+    if(name==='health')return {...f.health,...health};
+    assert.equal(name,'list_downloads');
+    return rows.filter(r=>r!==match || args.states?.includes('redirect'));
+  }});
+  const result=await check({},[match,{id:'local',state:'finished'}]);
+  assert.equal(result.observedDownloadCount,2);
+  assert.equal(result.unverifiedIdentityCount,1);
+  assert.equal(result.files[0].observation,'redirect');
+  assert.equal((await check({},[match,{...match,id:'ready',state:'finished'}])).files[0].observation,'ambiguous');
+  for(const row of [null,{...match,state:'unknown'},{...match,identityAmbiguous:true},
+    {...match,gameId:'foreign'},{...match,id:'\u0000'},{...match,nexusFileId:0}])
+    await assert.rejects(check({},[row]),/COLLECTION_WORKFLOW_DOWNLOADS_INVALID/);
+  for(const caps of [{inventoryPageVersion:2},{inventoryMaxPageSize:2000}])
+    await assert.rejects(check(caps,[]),/INVENTORY_CAPABILITIES/);
 });
 
 const empty = {protocol:'vortex-agent/1',attempt:null,completion:null,failure:null,interlock:null,

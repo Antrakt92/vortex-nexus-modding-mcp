@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createHash} from 'node:crypto';
+import downloadIdentity from './download-identity.cjs';
 import {validateContext,groupedReviewReads} from './plan-contract.mjs';
 
 const digest=value=>createHash('sha256').update(value).digest('hex');
@@ -103,6 +104,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
   const h=await read('health',{});
   assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
     'TRACKED_MARKER_CONTEXT_CHANGED');
+  assert(downloadIdentity.validInventoryCapabilities(h),'TRACKED_MARKER_INVENTORY_CAPABILITIES');
   return {version:h.inventoryPageVersion,maximum:h.inventoryMaxPageSize};
  };
  const pageVersion=await health();
@@ -119,8 +121,10 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  // Once paging is advertised, a failed page must never trigger a prefix read.
  const list=pageVersion.version===1
    ? await (await import('./session.mjs')).readInventoryPages(read,gameId,'list_downloads',pageVersion.maximum)
-   : await read('list_downloads',{gameId,limit:500});
- assert(Array.isArray(list) && list.length<=(pageVersion.version===1 ? 10000 : 500) && new Set(list.map(x=>x.id)).size===list.length);
+   : await read('list_downloads',{gameId,limit:500,states:[...downloadIdentity.INVENTORY_STATES]});
+ assert(Array.isArray(list) && list.length<=(pageVersion.version===1 ? 10000 : 500)
+   && list.every(x=>downloadIdentity.validInventoryRow(x,gameId)) && new Set(list.map(x=>x.id)).size===list.length,
+   'TRACKED_MARKER_INVENTORY_INVALID');
  const states=new Map(raw.downloads.map(d=>[d.id,d.state]));
  assert(list.every(x=>states.has(x.id) && states.get(x.id)===x.state));
  const files=rows.map(row=>{
@@ -169,7 +173,7 @@ export async function readTrackedOwnerProgress(read,{plan,before,after}) {
     'TRACKED_READBACK_PROGRESS_CONTEXT');
   const health=async()=>{
     const h=await read('health',{});
-    assert(h.inventoryPageVersion===1 && Object.keys(context).every(k=>same(h[k],context[k])),
+    assert(h.inventoryPageVersion===1 && downloadIdentity.validInventoryCapabilities(h) && Object.keys(context).every(k=>same(h[k],context[k])),
       'TRACKED_READBACK_PROGRESS_CONTEXT');
     return h.inventoryMaxPageSize;
   };

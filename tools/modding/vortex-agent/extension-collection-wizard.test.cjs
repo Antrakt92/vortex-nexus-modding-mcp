@@ -67,7 +67,7 @@ function fixture() {
       (isPrivate?privateDialogs:dialogs).set(owner,d);return d;
     }},
     './collection-update-prompt.cjs': {getCollectionUpdatePromptController(owner){calls.push(['updateController',owner]);if(!prompts.has(owner))prompts.set(owner,{readiness:async()=>({status:'idle',nativePromptDismissalVerified:false})});return prompts.get(owner);}},
-    './download-identity.cjs': {catalogFromDisk:()=>({})},
+    './download-identity.cjs': {...require('./download-identity.cjs'),catalogFromDisk:()=>({})},
     './download-retirement-readiness.cjs': require('./download-retirement-readiness.cjs'),
     './installed-candidate-assessment.cjs': {LIMITS:{comparisons:20}},
     './local-install-binding.cjs': {localInstallAdmission:()=>async()=>({})},

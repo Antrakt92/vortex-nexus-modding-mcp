@@ -559,8 +559,9 @@ node --test --test-name-pattern 'tracked proposal catalog benchmark' tools/moddi
 
 Run `tracked-rar5.test.mjs` alongside `tracked-zip-install.test.mjs`.
 On Windows x64, set `VORTEX_TRACKED_RAR_DECODER_DIRECTORY` to the stock
-decoder directory to include its opt-in checks. This test switch cannot
-redirect the decoder. `VORTEX_JINGUJI_RAR5_FIXTURE` optionally names a
+2.12 decoder directory for just these two test files. Unset the variable
+before running `native-tracked-rar-fixture.test.mjs`, which requires a
+different historical executable. This test switch cannot redirect the decoder. `VORTEX_JINGUJI_RAR5_FIXTURE` optionally names a
 separate verified copy for compressed member checks. That evidence covers
 decoding, while the native installation probe uses a synthetic stored RAR5.
 

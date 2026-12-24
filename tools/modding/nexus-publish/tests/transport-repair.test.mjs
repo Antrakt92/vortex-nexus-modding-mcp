@@ -10,8 +10,11 @@ const headers = { apikey: key };
 const archive = { archiveName: 'fixture.zip', archiveBytes: 4 };
 const create = { method: 'POST', headers, body: JSON.stringify({ filename: 'fixture.zip', size_bytes: '4' }) };
 const uploadId = '11111111-1111-1111-1111-111111111111';
-const finalise = `https://api.nexusmods.com/v3/uploads/${uploadId}/finalise`;
+const poll = `https://api.nexusmods.com/v3/uploads/${uploadId}`;
+const finalise = `${poll}/finalise`;
+const available = () => Response.json({ data: { id: uploadId, state: 'available' } });
 const versions = 'https://api.nexusmods.com/v3/mod-files/123/versions';
+const created = () => Response.json({ data: { file: { id: '123' }, version: { id: '987' } } }, { status: 201 });
 const plan = (size = 4, urls = [part]) => ({ data: { id: uploadId,
   part_size_bytes: size, part_presigned_urls: urls, complete_presigned_url: complete } });
 const post = { method: 'POST', headers };
@@ -66,6 +69,22 @@ test('a sent reservation cannot be repeated after an unusable response', async (
   }
 });
 
+test('partial responses, redirected successes and ambiguous reservation IDs never admit storage', async () => {
+  for (const response of [
+    Response.json(plan(), { status: 206 }),
+    Response.json(plan(), { headers: { 'Content-Range': 'bytes 0-499/600' } }),
+    Object.defineProperty(Response.json(plan()), 'redirected', { value: true }),
+    Object.defineProperty(Response.json(plan()), 'url', { value: 'https://other.invalid/' }),
+    Response.json({ data: { ...plan().data, id: [uploadId] } }),
+  ]) {
+    let calls = 0;
+    const guard = installFetchGuard(async () => { calls++; return response; }, key, archive);
+    await assert.rejects(guard(api, create), /Network boundary/);
+    await assert.rejects(guard(part, { method: 'PUT', headers: { 'content-length': '4' }, body: Buffer.alloc(4) }));
+    assert.equal(calls, 1);
+  }
+});
+
 test('finalise is admitted once while a matching request is in flight', async () => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -74,7 +93,7 @@ test('finalise is admitted once while a matching request is in flight', async ()
     if (url !== finalise) return storageFixture(url);
     finaliseCalls++;
     await gate;
-    return Response.json({ data: { id: uploadId } });
+    return available();
   }, key, { ...archive, fileId: '123', version: '1.2.3' });
 
   await completeFixtureStorage(guard);
@@ -89,10 +108,12 @@ test('finalise is admitted once while a matching request is in flight', async ()
 
 test('version creation is single-use and tied to the finalised upload and approved file', async () => {
   const writes = [];
+  let ready = false;
   const guard = installFetchGuard(async url => {
+    if (url === poll) return ready ? available() : Response.json({ data: { id: uploadId, state: 'created' } });
     if (url === finalise || url.includes('/versions')) {
       writes.push(url);
-      return Response.json({ data: {} });
+      return url === versions ? created() : available();
     }
     return storageFixture(url);
   }, key, { ...archive, fileId: '123', version: '1.2.3' });
@@ -100,6 +121,12 @@ test('version creation is single-use and tied to the finalised upload and approv
   await completeFixtureStorage(guard);
   await assert.rejects(guard(versions, versionRequest()), /Network boundary/);
   await guard(finalise, post);
+  await assert.rejects(guard(versions, versionRequest()), /Network boundary/);
+  await assert.rejects(guard(poll + '?other=true', { headers }), /Network boundary/);
+  await guard(poll, { headers });
+  await assert.rejects(guard(versions, versionRequest()), /Network boundary/);
+  ready = true;
+  await guard(poll, { headers });
   await assert.rejects(guard(versions, versionRequest('22222222-2222-2222-2222-222222222222')), /Network boundary/);
   await assert.rejects(guard(versions.replace('/123/', '/321/'), versionRequest()), /Network boundary/);
   await assert.rejects(guard(versions + '?force=true', versionRequest()), /Network boundary/);
@@ -115,9 +142,11 @@ test('changelog stays bound to the created version, approved mod and exact text'
   const calls = [];
   const accepted = {...post, body: JSON.stringify({version: '1.2.3', changelog: 'Reviewed changes'})};
   const guard = installFetchGuard(async url => {
+    if (url === poll) return available();
     if (url === finalise || url === versions || url.endsWith('/changelogs')) {
       calls.push(url);
-      return Response.json({data: {}});
+      if (url === finalise) return available();
+      return url === versions ? created() : Response.json({data: {}});
     }
     return storageFixture(url);
   }, key, {...archive, fileId: '123', modId: '456', version: '1.2.3', changelog: 'Reviewed changes'});
@@ -125,6 +154,7 @@ test('changelog stays bound to the created version, approved mod and exact text'
   await assert.rejects(guard(changelogUrl, accepted), /Network boundary/);
   await completeFixtureStorage(guard);
   await guard(finalise, post);
+  await guard(poll, { headers });
   await assert.rejects(guard(versions, versionRequest(uploadId, '2.0')), /Network boundary/);
   await guard(versions, versionRequest());
   await assert.rejects(guard(changelogUrl.replace('/456/', '/654/'), accepted), /Network boundary/);
@@ -132,6 +162,20 @@ test('changelog stays bound to the created version, approved mod and exact text'
   await guard(changelogUrl, accepted);
   await assert.rejects(guard(changelogUrl, accepted), /Network boundary/);
   assert.deepEqual(calls, [finalise, versions, changelogUrl]);
+});
+
+test('a matching expanded response retains the original JSON for the action', async () => {
+  const file = { id: '123' };
+  const response = JSON.stringify({ data: { file,
+    version: { id: '987', position: '2', version: '1.2.3', file, upload_id: uploadId } } }, null, 2);
+  const guard = installFetchGuard(async url => {
+    if (url === versions) return new Response(response, { status: 201 });
+    return url === finalise || url === poll ? available() : storageFixture(url);
+  }, key, { ...archive, fileId: file.id, version: '1.2.3' });
+  await completeFixtureStorage(guard);
+  await guard(finalise, post);
+  await guard(poll, { headers });
+  assert.equal(await (await guard(versions, versionRequest())).text(), response);
 });
 
 test('write payloads permit only the exact reviewed reservation, finalise and version fields', async () => {
@@ -143,7 +187,8 @@ test('write payloads permit only the exact reviewed reservation, finalise and ve
   };
   const guard = installFetchGuard(async (url, init) => {
     if (url === api || url === finalise || url === versions) writes.push([url, init.body]);
-    return url === finalise || url === versions ? Response.json({ data: {} }) : storageFixture(url);
+    if (url === versions) return created();
+    return url === finalise || url === poll ? available() : storageFixture(url);
   }, key, { ...archive, fileId: '123', version: '1.2.3', versionMetadata: metadata });
 
   await assert.rejects(guard(api, { ...post, body: JSON.stringify({ filename: 'other.zip', size_bytes: '4' }) }), /Network boundary/);
@@ -151,6 +196,7 @@ test('write payloads permit only the exact reviewed reservation, finalise and ve
   await assert.rejects(guard(finalise, { ...post, body: '{}' }), /Network boundary/);
   await assert.rejects(guard(new Request(finalise, { ...post, body: '{}' })), /Network boundary/);
   await guard(finalise, post);
+  await guard(poll, { headers });
 
   const accepted = { upload_id: uploadId, version: '1.2.3', ...metadata };
   for (const [name, expected] of Object.entries(metadata)) {

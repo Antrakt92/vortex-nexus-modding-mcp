@@ -277,13 +277,44 @@ def invoke_action(manifest, key, action, node):
         # Child stdout is a fixed-schema projection; never relay stdout/stderr or error text.
         if len(result.stdout) > 4096:
             return {"ok": False, "version_id": None}
-        report = json.loads(result.stdout)
+        report = json.loads(result.stdout, object_pairs_hook=unique_json_object,
+                            parse_constant=reject_json_constant)
         version_id = report.get("version_id")
-        return {"ok": result.returncode == 0 and report.get("ok") is True,
+        return {"ok": result.returncode == 0 and report.get("ok") is True and valid_id(version_id),
                 "version_id": version_id if valid_id(version_id) else None,
                 **action_diagnostics(report)}
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RecursionError):
         return {"ok": False, "version_id": None}
+
+
+def readback_length(headers):
+    # This runner also ships without nexus-cli. Match HTTPResponse's single
+    # chunked coding and require every length declaration to agree.
+    # HTTPMessage can omit malformed fields and report only a parser defect.
+    if getattr(headers, "defects", ()):
+        raise Blocked("Malformed API readback headers.")
+    expected = None
+    chunked = False
+    for name, value in headers.items():
+        name = name.lower()
+        if name == "content-range":
+            raise Blocked("Partial API readback refused.")
+        if name == "transfer-encoding":
+            if chunked or value.lower() != "chunked":
+                raise Blocked("Unsupported readback transfer encoding.")
+            chunked = True
+        elif name == "content-length":
+            for item in value.split(","):
+                length = item.strip(" \t")
+                if not length.isascii() or not length.isdigit():
+                    raise Blocked("Invalid readback length.")
+                length = length.lstrip("0") or "0"
+                if expected is not None and length != expected:
+                    raise Blocked("Conflicting readback lengths.")
+                expected = length
+    if chunked and expected is not None:
+        raise Blocked("Ambiguous readback framing.")
+    return expected
 
 
 def api_read(route, key):
@@ -308,7 +339,11 @@ def api_read(route, key):
         with build_opener(NoRedirect()).open(request, timeout=30) as response:
             if response.status != 200 or response.geturl() != url:
                 raise Blocked("Expected a complete readback from the official API endpoint.")
+            expected = readback_length(response.headers)
+            # A bounded read can return a valid JSON prefix on an early EOF.
             raw = response.read(2_000_001)
+            if expected is not None and expected != str(len(raw)):
+                raise Blocked("Expected a complete readback from the official API endpoint.")
         if len(raw) > 2_000_000:
             raise Blocked("Readback response exceeded limit.")
         parsed = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
@@ -336,11 +371,20 @@ def validate_relationship(manifest, key, read=api_read):
         mod = read("/games/" + manifest["game"] + "/mods/" + manifest["mod_page_id"], key)
         files = read("/mods/" + manifest["mod_id"] + "/files", key)["mod_files"]
         target = read("/mod-files/" + manifest["file_id"], key)
-        matches = (mod["id"] == manifest["mod_id"] and mod["game_scoped_id"] == manifest["mod_page_id"]
-                   and target["id"] == manifest["file_id"] and isinstance(files, list)
-                   and any(f["id"] == manifest["file_id"] for f in files))
-        if not matches:
+        if (mod["id"] != manifest["mod_id"] or mod["game_scoped_id"] != manifest["mod_page_id"]
+                or target["id"] != manifest["file_id"] or not isinstance(files, list)):
             raise Blocked("Existing file / mod / game relationship could not be verified.")
+        file_ids = [entry["id"] for entry in files]
+        if (not all(valid_id(value) for value in file_ids) or len(set(file_ids)) != len(file_ids)
+                or manifest["file_id"] not in file_ids):
+            raise Blocked("Existing file / mod / game relationship could not be verified.")
+        # Both endpoints return ModFileWithAggregates. A changing count means
+        # the two reads cannot establish a single, complete upload chain.
+        count = target["versions_count"]
+        listed = files[file_ids.index(manifest["file_id"])]["versions_count"]
+        if type(count) is not int or count < 1 or type(listed) is not int or count != listed:
+            raise Blocked("Existing file version counts unavailable or inconsistent.")
+        return count
     except (KeyError, TypeError):
         raise Blocked("Invalid target relationship schema.") from None
 
@@ -365,16 +409,20 @@ def validate_account(manifest, key, read=api_read):
 
 def validate_target(manifest, key, read=api_read):
     validate_account(manifest, key, read)
-    validate_relationship(manifest, key, read)
+    count = validate_relationship(manifest, key, read)
     try:
         versions = read("/mod-files/" + manifest["file_id"] + "/versions", key)["versions"]
-        if not isinstance(versions, list) or not versions:
-            raise Blocked("Existing file / mod / game relationship could not be verified.")
-        labels = [entry["version"] for entry in versions]
-        if not all(isinstance(label, str) for label in labels):
-            raise Blocked("Invalid target or version-list schema.")
-        if manifest["version"] in labels:
-            raise Blocked("This version already exists; reconcile instead of uploading again.")
+        if not isinstance(versions, list) or len(versions) != count:
+            raise Blocked("Incomplete target version list.")
+        seen = set()
+        for entry in versions:
+            identifier, label = entry["id"], entry["version"]
+            if (not valid_id(identifier) or identifier in seen or entry["file"]["id"] != manifest["file_id"]
+                    or not isinstance(label, str) or not label.strip()):
+                raise Blocked("Invalid target or version-list schema.")
+            if label == manifest["version"]:
+                raise Blocked("This version already exists; reconcile instead of uploading again.")
+            seen.add(identifier)
     except (KeyError, TypeError):
         raise Blocked("Invalid target or version-list schema.") from None
 
@@ -459,7 +507,7 @@ def load_receipt(path, manifest):
             raw = stream.read(65537)
         if len(raw) > 65536:
             raise Blocked("Receipt exceeded its schema limit.")
-        data = json.loads(raw, object_pairs_hook=unique_json_object)
+        data = json.loads(raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
         if not isinstance(data, dict):
             raise Blocked("Receipt schema unavailable; blind retry remains forbidden.")
         if data.get("schema") == 1:
@@ -487,6 +535,8 @@ def load_receipt(path, manifest):
             raise Blocked("Receipt verification evidence malformed.")
         done = data["outcome"] == "done"
         if (data["uploaded"] is not (True if done else None) or data["metadata_verified"] is not done
+                or data["outcome"] == "attempt" and not data["action_running"]
+                or data["action_running"] and (data["action_complete"] or data["version_id"] is not None)
                 or done and (data["action_running"] or not valid_id(data["version_id"]))):
             raise Blocked("Receipt outcome/verification flags inconsistent.")
         return data
@@ -500,9 +550,17 @@ def update_owned(path, data, manifest):
     write_receipt(path, data)
 
 
+def check_attempt_snapshots(manifest, path, lock, receipt, marker):
+    # A slow action, prompt or GET can outlast an external change to either
+    # record, including conflicting evidence with the same attempt ID.
+    if (load_receipt(path, manifest) != receipt or lock.exists() != (marker is not None)
+            or marker is not None and load_receipt(lock, manifest) != marker):
+        raise Blocked("Publication evidence changed during verification.")
+
+
 def unlink_owned(path, data, manifest):
-    if load_receipt(path, manifest)["attempt_id"] != data["attempt_id"]:
-        raise Blocked("Attempt ownership changed; lock clearing refused.")
+    if load_receipt(path, manifest) != data:
+        raise Blocked("Attempt evidence changed; lock clearing refused.")
     path.unlink()
 
 
@@ -604,21 +662,25 @@ def execute_locked(manifest, path, state, action, credential, invoke, read):
             except FileNotFoundError:
                 unlink_owned(lock, data, manifest)
             raise
+        primary = marker = data.copy()
         try:
             report = invoke(manifest, key, staged, node)
             data["action_running"] = False
-            data["action_complete"] = report.get("ok") is True
             data["version_id"] = report.get("version_id") if valid_id(report.get("version_id")) else None
+            data["action_complete"] = report.get("ok") is True and data["version_id"] is not None
             data["outcome"] = "unknown"
             # Keep a discovered ID durable BEFORE readback can fail or the process can be interrupted.
+            check_attempt_snapshots(manifest, path, lock, primary, marker)
             update_owned(path, data, manifest)
+            primary = data.copy()
             update_owned(lock, data, manifest)
+            marker = primary
             if not data["action_complete"]:
                 diagnostic = action_diagnostics(report)
                 if diagnostic:
                     print("Nexus action stopped. " + " ".join(f"{k}={v}" for k, v in diagnostic.items()),
                           file=sys.stderr)
-            if report.get("ok") and data["version_id"] and readback(manifest, data["version_id"], key, read):
+            if data["action_complete"] and readback(manifest, data["version_id"], key, read):
                 data.update(outcome="done", uploaded=True, metadata_verified=True)
         except (Exception, KeyboardInterrupt):
             data.update(outcome="unknown", uploaded=None, metadata_verified=False)
@@ -626,8 +688,11 @@ def execute_locked(manifest, path, state, action, credential, invoke, read):
             key = None
             # Only a returned invocation establishes termination. An interrupted
             # invocation can leave its child alive after the parent releases the OS lock.
-            update_owned(path, data, manifest)
-            update_owned(lock, data, manifest)
+            check_attempt_snapshots(manifest, path, lock, primary, marker)
+            if primary != data:
+                update_owned(path, data, manifest)
+            if marker != data:
+                update_owned(lock, data, manifest)
             if data["outcome"] == "done":
                 unlink_owned(lock, data, manifest)
     return data
@@ -648,6 +713,7 @@ def reconcile_locked(manifest, key, state, version_id, read, credential):
         data = load_receipt(path, manifest)
         lock = target_lock_path(manifest, state)
         recorded_id = data["version_id"]
+        locked = None
         if data["action_running"]:
             raise Blocked("Interrupted running attempt: independently establish uploader termination before deliberate ledger recovery; automatic lock clearing refused.")
         if lock.exists():
@@ -661,6 +727,11 @@ def reconcile_locked(manifest, key, state, version_id, read, credential):
                            "metadata_verified": False, "action_complete": False, "action_running": True}
                 if data["outcome"] not in {"unknown", "done"} or not valid_id(recorded_id) or locked != initial:
                     raise Blocked("Interrupted running attempt: automatic lock clearing refused.")
+            elif (locked["time_utc"] != data["time_utc"] or locked["action_complete"] != data["action_complete"]
+                  or locked["outcome"] == "done" and data["outcome"] != "done"):
+                # The primary receipt is always written first. Only the marker
+                # can lag behind, and reconciliation never changes action success.
+                raise Blocked("Receipt and lock disagree about the returned action.")
             locked_id = locked["version_id"]
             if recorded_id is not None and locked_id is not None and recorded_id != locked_id:
                 raise Blocked("The version ID conflicts between the durable receipt and lock.")
@@ -683,11 +754,12 @@ def reconcile_locked(manifest, key, state, version_id, read, credential):
         validate_relationship(manifest, key, read)
         if not readback(manifest, identifier, key, read):
             raise Blocked("Reconciliation metadata mismatch.")
+        check_attempt_snapshots(manifest, path, lock, data, locked)
         data.update(version_id=identifier, outcome="done", uploaded=True, metadata_verified=True,
                     effective_display_name=effective_display_name(manifest), effective_category=manifest.get("category") or "main")
         # Reconciliation proves publication metadata, not a failed optional changelog or remote bytes.
         update_owned(path, data, manifest)
-        if lock.exists():
+        if locked is not None:
             update_owned(lock, data, manifest)
             unlink_owned(lock, data, manifest)
         return data

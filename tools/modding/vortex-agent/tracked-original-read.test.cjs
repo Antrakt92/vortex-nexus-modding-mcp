@@ -83,7 +83,9 @@ test('manual records cannot qualify with matching loose metadata',async t=>{
 test('mixed collection metadata and contradictory stock installer IDs cannot qualify',async t=>{
   const {record,ops,args}=await fixture(t,'Stock.rar',contents('526172211a0700'));
   const info=record.modInfo;
-  for (const target of [info,info.nexus.ids]) {
+  info.ids={};
+  info.meta={};
+  for (const target of [info,info.nexus.ids,info.ids,info.meta]) {
     for (const field of ['collectionId','collectionSlug','revisionId','revisionNumber']) {
       target[field]='unexpected';
       await assert.rejects(ops.read_tracked_nexus_original(args),/TRACKED_ORIGINAL_IDENTITY_MISMATCH/);
@@ -96,6 +98,9 @@ test('mixed collection metadata and contradictory stock installer IDs cannot qua
   info.nexus.fileInfo={file_id:901};
   await assert.rejects(ops.read_tracked_nexus_original(args),/TRACKED_ORIGINAL_IDENTITY_MISMATCH/);
   info.nexus.fileInfo.file_id=900;
+  info.nexus.fileInfo.mod_id=args.nexusModId+1;
+  await assert.rejects(ops.read_tracked_nexus_original(args),/TRACKED_ORIGINAL_IDENTITY_MISMATCH/);
+  info.nexus.fileInfo.mod_id=String(args.nexusModId);
   assert.equal((await ops.read_tracked_nexus_original(args)).nexusFileId,900);
 });
 

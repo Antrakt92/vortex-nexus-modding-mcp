@@ -57,8 +57,11 @@ python -B tools/modding/nexus-cli/check_updates.py REQUEST.json --apply-read
 The reader groups distinct projects into serial batches of eight. Each call
 sends public mod IDs and the game number to Nexus GraphQL v2 without account
 credentials. Current file IDs stay local. It does not follow redirects, retry
-failed requests or download files. Each response is capped at 4 MiB. The
-results array has a separate serialized budget below 8 MiB.
+failed requests or download files. Each response is capped at 4 MiB.
+The reader rejects ranged responses, conflicting length declarations and
+any declared length that differs from the received byte count. The only
+supported transfer encoding is a single `chunked` header without `Content-Length`. The results array
+has a separate serialized budget below 8 MiB.
 
 - `planned` performs no network access. `complete` means every requested pair
   was found in a validated listing for a project with published status.
@@ -71,19 +74,27 @@ results array has a separate serialized budget below 8 MiB.
   the missing pairs before deciding on an update. HTTP 401, 403 and 429 stop
   later batches. A GraphQL error tied to a specific project excludes all its
   pairs while keeping validated results for other projects in the same response.
-  An ambiguous error excludes the entire batch. Never interpret a missing result as up to date.
-- `newerUploads` compares upload timestamps strictly. Equal timestamps are
-  excluded. Later uploads can be optional files, other branches or older
+  An ambiguous error excludes the entire batch. The query expects a plain
+  `modFiles` list. A response with `hasNext: true` or any entries in
+  `pending`, `incremental` or `completed` also excludes its batch, even when
+  the last fragment reports `hasNext: false`. If two published listings assign one Cyberpunk
+  file ID to different projects, `conflicting_file_ids` identifies the affected
+  projects even across batches. Never interpret a missing result as up to date.
+- `newerUploads` compares positive integer Unix seconds. Equal timestamps are
+  excluded. Values past year 9999 UTC (such as modern millisecond timestamps)
+  and blank names, versions or categories invalidate that project's listing.
+  Later uploads can be optional files, other branches or older
   versions. Check group, category and version, then inspect candidate
   requirements and file dependencies through the wrapper. A null size is
   unknown. Verify original bytes through Vortex before installation.
 
-## Read the result, not just the exit code
+## Read the nexusmods CLI result
 
 Basic public research works without authentication. Inspect JSON `status`, `data`,
-source-attributed `errors` and `meta`: both `complete` and `partial` exit 0;
-`failed` exits 1. A partial response is not a complete audit. Preserve decimal IDs
-and sizes as strings, and distinguish game-scoped IDs from global v3 IDs.
+source-attributed `errors` and `meta`. For the `nexusmods.ps1` wrapper, both
+`complete` and `partial` exit 0 and `failed` exits 1. The separate
+`check_updates.py` scanner exits 2 for a partial result. Preserve the wrapper's
+decimal IDs and sizes as strings, and distinguish game-scoped IDs from global v3 IDs.
 
 Use `--help` or `inspect --help` for the current command contract. Search uses
 `--offset`/`--limit`; uploaded-file lists use `--file-offset`/`--file-limit`;

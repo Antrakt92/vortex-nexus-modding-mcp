@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import downloadIdentity from './download-identity.cjs';
 import {isDeepStrictEqual as same} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {readStableInputFile} from './bridge.mjs';
@@ -28,7 +29,6 @@ const idsFor = workflowId => Object.fromEntries(['stage','start','finish','deplo
   .map(step => [step, `cw_${workflowId}_${step}`]));
 const dialogOperation = 'respond_private_collection_dialog';
 const choices = ['memberKey','downloadId','nexusModId','nexusFileId','oldModId'];
-const downloadStates = new Set(['finished','started','paused','failed','init','finalizing','redirect']);
 const waitingStates = new Set(['waiting_for_members','waiting_for_start_query','waiting_for_done_control','waiting_for_postprocess']);
 const io = createImmutableRecordIO({maxBytes: 8 * 1024 * 1024, prefix:'COLLECTION_WORKFLOW_RECORD_',
   maxTokens:1_000_000,maxDepth:64});
@@ -209,25 +209,28 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
   const workflow = openWorkflow(workflowId,workspace), {plan,verify} = workflow;
   const {context,pageVersion,maximum} = await readContextWithCapabilities(workflow,call);
   const review = workflowReview(workspace,plan);
+  need(downloadIdentity.validInventoryCapabilities({inventoryPageVersion:pageVersion,inventoryMaxPageSize:maximum}),
+    'COLLECTION_WORKFLOW_INVENTORY_CAPABILITIES');
   const paged=pageVersion===1;
   const inventoryLimit = paged ? 10000 : 500;
   // A read of installed patch owners is independent of the download pages.
   // Drain both on rejection before returning control to the caller.
   const downloads = async () => paged ? readInventoryPages(call,context.gameId,'list_downloads',maximum)
-    : call('list_downloads',{gameId:context.gameId,limit:500});
+    : call('list_downloads',{gameId:context.gameId,limit:500,states:[...downloadIdentity.INVENTORY_STATES]});
   const patchState = async () => review.patches.length
     ? call('read_collection_release_state',{gameId:context.gameId,profileId:context.profileId}) : null;
   const [inventoryRead,patchRead] = await Promise.allSettled([downloads(),patchState()]);
   if (inventoryRead.status==='rejected') throw inventoryRead.reason;
   const inventory=inventoryRead.value;
   need(paged || inventory?.length !== 500,'INVENTORY_LIMIT_REACHED');
-  need(Array.isArray(inventory) && inventory.length <= inventoryLimit && new Set(inventory.map(row => row?.id)).size === inventory.length,
-    'COLLECTION_WORKFLOW_DOWNLOADS_INVALID');
-  const index = new Map();
+  need(Array.isArray(inventory) && inventory.length <= inventoryLimit,'COLLECTION_WORKFLOW_DOWNLOADS_INVALID');
+  const index = new Map(), seen = new Set();
+  let unverifiedIdentityCount=0;
   for (const row of inventory) {
-    if (row?.identityVerified !== true || row.identityAmbiguous !== false || row.gameId !== context.gameId
-      || !positive(row.nexusModId) || !positive(row.nexusFileId) || !id(row.id)
-      || !downloadStates.has(row.state)) continue;
+    need(downloadIdentity.validInventoryRow(row,context.gameId) && !seen.has(row.id),
+      'COLLECTION_WORKFLOW_DOWNLOADS_INVALID');
+    seen.add(row.id);
+    if (row.identityVerified !== true) {unverifiedIdentityCount++; continue;}
     const pair = `${row.nexusModId}:${row.nexusFileId}`;
     if (!index.has(pair)) index.set(pair,[]);
     index.get(pair).push({downloadId:row.id,state:row.state});
@@ -269,7 +272,8 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
     && same(canonical(scopeFrom(latest)),canonical(context)),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
   verify();
   return {workflowId,status:'preflight',gameId:context.gameId,profileId:context.profileId,files,
-    inventoryLimit,archiveIntegrityVerified:false,approvedDialogCount:plan.dialogApprovals.length,
+    inventoryLimit,observedDownloadCount:inventory.length,unverifiedIdentityCount,
+    archiveIntegrityVerified:false,approvedDialogCount:plan.dialogApprovals.length,
     lifecycle,patchedOwners,patchPostimagesVerified:false,nativeEffects:false};
 }
 

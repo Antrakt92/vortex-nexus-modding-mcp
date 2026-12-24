@@ -1,4 +1,5 @@
 import contextlib
+from http.client import HTTPResponse
 import importlib.util
 import io
 import json
@@ -26,6 +27,51 @@ credential = importlib.util.module_from_spec(credential_spec)
 credential_spec.loader.exec_module(credential)
 
 
+class ReadbackFramingTests(unittest.TestCase):
+    def account(self, *headers, body=b'{"user_id":42}'):
+        # Exercise the real HTTP parser with an in-memory stream, including
+        # repeated fields, chunk decoding and a valid JSON prefix at early EOF.
+        fields = "".join(f"{name}: {value}\r\n" for name, value in headers)
+        wire = f"HTTP/1.1 200 OK\r\n{fields}\r\n".encode() + body
+        response = HTTPResponse(SimpleNamespace(makefile=lambda mode: io.BytesIO(wire)), method="GET")
+        response.url = "https://api.nexusmods.com/v1/users/validate.json"
+        response.begin()
+        with patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.return_value = response
+            return p.api_read("/v1/users/validate.json", "synthetic")
+
+    def test_complete_readback_accepts_consistent_http_lengths(self):
+        for headers in [(), (("Content-Length", "14"),),
+                        (("content-length", "00014"),), (("CONTENT-LENGTH", "014, \t14"),),
+                        (("Content-Length", "14"), ("content-length", "0014"))]:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.account(*headers), {"user_id": 42})
+
+    def test_partial_or_ambiguous_readback_cannot_approve_account(self):
+        length = ("Content-Length", "14")
+        conflict = ("content-length", "19")
+        for headers in [(("Content-Range", "bytes 0-13/19"),), (length, conflict), (conflict, length),
+                        (("Content-Length ", "19"),), (("Transfer-Encoding ", "chunked"),)]:
+            with self.subTest(headers=headers), self.assertRaises(p.Blocked):
+                self.account(*headers)
+        for value in ("19", "13", "14, 19", "14,", "", "+14", "1 4", "\u0661\u0664", "\n14"):
+            with self.subTest(length=value), self.assertRaises(p.Blocked):
+                self.account(("Content-Length", value))
+
+    def test_only_one_chunked_coding_without_a_length_is_accepted(self):
+        body = b'e\r\n{"user_id":42}\r\n0\r\n\r\n'
+        coding = ("Transfer-Encoding", "ChUnKeD")
+        length = ("Content-Length", "14")
+        self.assertEqual(self.account(coding, body=body), {"user_id": 42})
+        for headers in [(coding, coding), (coding, ("transfer-encoding", "gzip")),
+                        (length, coding), (coding, length)]:
+            with self.subTest(headers=headers), self.assertRaises(p.Blocked):
+                self.account(*headers, body=body)
+        for value in ("", "identity", "gzip", "chunked ", "chunked, chunked", "gzip, chunked"):
+            with self.subTest(coding=value), self.assertRaises(p.Blocked):
+                self.account(("Transfer-Encoding", value))
+
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         test_cache = Path(os.environ["NEXUS_TEST_STATE"]) if os.environ.get("NEXUS_TEST_STATE") else None
@@ -40,7 +86,8 @@ class RunnerTests(unittest.TestCase):
                       archive=str(self.archive), version="1.2.3", sha256=p.sha256(self.archive), expected_user_id="42")
         self.target = {"id": "123", "versions_count": 1}
         self.mod = {"id": "456", "game_scoped_id": "12", "game_id": "1"}
-        self.files = {"mod_files": [{"id": "123"}]}
+        self.files = {"mod_files": [self.target.copy()]}
+        self.history = [{"id": "986", "file": {"id": "123"}, "version": "1.0.0"}]
         self.version = dict(id="987", file={"id": "123"}, version="1.2.3", name="fixture.zip", category="main")
 
     def tearDown(self):
@@ -52,7 +99,7 @@ class RunnerTests(unittest.TestCase):
         if route == "/v1/games/examplegame/mods/12.json":
             return {"mod_id": 12, "domain_name": "examplegame", "user": {"member_id": 42}}
         return {"/games/examplegame/mods/12": self.mod, "/mods/456/files": self.files,
-                "/mod-files/123": self.target, "/mod-files/123/versions": {"versions": [{"version": "1.0.0"}]},
+                "/mod-files/123": self.target, "/mod-files/123/versions": {"versions": self.history},
                 "/mod-file-versions/987": self.version}[route]
 
     def execute(self, report):
@@ -256,6 +303,16 @@ if 'urllib.request' in sys.modules:
         self.assertNotIn("mock-secret", text)
         self.assertNotIn("https://", text)
 
+    def test_action_success_requires_boolean_true_and_unambiguous_child_output(self):
+        child = SimpleNamespace(returncode=0, stdout=b'{"ok":false,"ok":true,"version_id":"987"}')
+        with patch.object(p.subprocess, "run", return_value=child):
+            report = p.invoke_action(self.m, "synthetic", self.root, "node")
+        self.assertEqual(report, {"ok": False, "version_id": None})
+        result = self.execute({"ok": "false", "version_id": "987"})
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertFalse(result["action_complete"])
+        self.assertTrue(p.target_lock_path(self.m, self.root).exists())
+
     def test_readback_mismatch_is_unknown(self):
         self.version["version"] = "wrong"
         result = self.execute({"ok": True, "version_id": "987"})
@@ -361,6 +418,58 @@ if 'urllib.request' in sys.modules:
                         credential=lambda: self.fail("credential read with conflicting ledger evidence"))
         self.assertEqual(lock.read_bytes(), previous)
 
+    def test_reconcile_requires_consistent_return_evidence_before_a_read(self):
+        unknown = self.execute({"ok": False, "version_id": "987"})
+        primary = p.receipt_path(self.m, self.root)
+        marker = p.target_lock_path(self.m, self.root)
+        for changes, other in (
+                ({"outcome": "attempt", "version_id": None}, {}),
+                ({}, {"outcome": "attempt", "version_id": None}),
+                ({}, {"time_utc": "2021-01-01T00:00:00+00:00"}),
+                ({"action_complete": True}, {}),
+                ({}, {"outcome": "done", "uploaded": True, "metadata_verified": True})):
+            with self.subTest(primary=changes, marker=other):
+                p.write_receipt(primary, {**unknown, **changes})
+                p.write_receipt(marker, {**unknown, **other})
+                before = primary.read_bytes(), marker.read_bytes()
+                with self.assertRaises(p.Blocked):
+                    p.reconcile(self.m, state=self.root, version_id="987",
+                                credential=lambda: self.fail("credential requested on conflicting return evidence"),
+                                read=lambda *_: self.fail("network read"))
+                self.assertEqual((primary.read_bytes(), marker.read_bytes()), before)
+
+    def test_reconcile_preserves_evidence_if_version_id_changes_during_readback(self):
+        unknown = self.execute({"ok": False, "version_id": "987"})
+        marker = p.target_lock_path(self.m, self.root)
+        primary = p.receipt_path(self.m, self.root)
+        conflicting = {**unknown, "version_id": "988"}
+
+        def changed(route, key):
+            if route == "/mod-file-versions/987":
+                p.write_receipt(marker, conflicting)
+            return self.read(route, key)
+
+        with self.assertRaises(p.Blocked):
+            p.reconcile(self.m, "mock-secret-never-log", state=self.root, read=changed)
+        self.assertEqual(p.load_receipt(primary, self.m), unknown)
+        self.assertEqual(p.load_receipt(marker, self.m), conflicting)
+
+    def test_publish_preserves_evidence_if_version_id_changes_during_readback(self):
+        marker = p.target_lock_path(self.m, self.root)
+        primary = p.receipt_path(self.m, self.root)
+
+        def changed(route, key):
+            if route == "/mod-file-versions/987":
+                p.write_receipt(marker, {**p.load_receipt(marker, self.m), "version_id": "988"})
+            return self.read(route, key)
+
+        with patch.object(p, "verify_action", return_value=("node", b"synthetic")), self.assertRaises(p.Blocked):
+            p.execute(self.m, state=self.root, publish=True, read=changed, credential=lambda: "mock-secret-never-log",
+                      invoke=lambda *_: {"ok": True, "version_id": "987"})
+        self.assertEqual(p.load_receipt(primary, self.m)["outcome"], "unknown")
+        self.assertEqual(p.load_receipt(primary, self.m)["version_id"], "987")
+        self.assertEqual(p.load_receipt(marker, self.m)["version_id"], "988")
+
     def test_attempt_survives_crash_and_hash_change_cannot_bypass(self):
         path = p.receipt_path(self.m, self.root)
         p.write_receipt(path, p.record(self.m, "attempt"), exclusive=True)
@@ -393,6 +502,7 @@ if 'urllib.request' in sys.modules:
             with self.subTest(status=status, body=body), patch("urllib.request.build_opener") as opener:
                 response = opener.return_value.open.return_value.__enter__.return_value
                 response.status = status
+                response.headers = {}
                 response.geturl.return_value = "https://api.nexusmods.com/v1/users/validate.json"
                 response.read.return_value = body
                 with self.assertRaises(p.Blocked):
@@ -412,15 +522,51 @@ if 'urllib.request' in sys.modules:
         self.assertFalse(p.receipt_path(self.m, self.root).exists())
         self.mod["id"] = "456"
         def duplicate(route, key):
-            return {"versions": [{"version": "1.2.3"}]} if route.endswith("/versions") else self.read(route, key)
-        with self.assertRaises(p.Blocked):
+            return {"versions": [{**self.history[0], "version": "1.2.3"}]} if route.endswith("/versions") else self.read(route, key)
+        with self.assertRaisesRegex(p.Blocked, "version already exists"):
             p.validate_target(self.m, "mock-secret-never-log", duplicate)
 
+    def test_partial_or_ambiguous_chain_blocks_before_attempt(self):
+        old = self.history[0]
+        for name, count, listed, versions in (
+                ("duplicate chain", 1, [self.target, self.target], [old]),
+                ("malformed entry after match", 1, [self.target, {}], [old]),
+                ("different counts", 2, [self.target], [old, {**old, "id": "985"}]),
+                ("incomplete", 2, [{"id": "123", "versions_count": 2}], [old]),
+                ("boolean count", True, [self.target], [old]),
+                ("foreign version", 1, [self.target], [{**old, "file": {"id": "321"}}]),
+                ("missing id", 1, [self.target], [{"file": {"id": "123"}, "version": "1.0"}]),
+                ("duplicate id", 2, [{"id": "123", "versions_count": 2}], [old, old]),
+                ("empty label", 1, [self.target], [{**old, "version": " "}])):
+            def read(route, key):
+                if route == "/mods/456/files":
+                    return {"mod_files": listed}
+                if route == "/mod-files/123":
+                    return {**self.target, "versions_count": count}
+                if route.endswith("/versions"):
+                    return {"versions": versions}
+                return self.read(route, key)
+
+            with (self.subTest(reason=name), patch.object(p, "verify_action", return_value=("node", b"synthetic")),
+                  patch.object(p, "stage_action", side_effect=AssertionError("upload stage reached"))):
+                with self.assertRaises(p.Blocked):
+                    p.execute(self.m, state=self.root, publish=True, read=read,
+                              credential=lambda: "mock-secret-never-log", invoke=lambda *_: self.fail("action run"))
+                self.assertFalse(p.receipt_path(self.m, self.root).exists())
+                self.assertFalse(p.target_lock_path(self.m, self.root).exists())
+
+    def test_multiple_chains_and_archived_versions_are_not_ambiguous(self):
+        self.target["versions_count"] = 2
+        self.files["mod_files"] = [{"id": "222", "versions_count": 5}, self.target.copy()]
+        self.history.append({"id": "985", "file": {"id": "123"}, "category": "archived", "version": "0.9"})
+        self.assertEqual(self.execute({"ok": True, "version_id": "987"})["outcome"], "done")
+
     def test_malformed_remote_version_listing_cannot_admit_upload(self):
+        self.target["versions_count"] = self.files["mod_files"][0]["versions_count"] = 2
         for legacy_version in (None, False, 123, {}):
             def read(route, key):
                 if route.endswith("/versions"):
-                    return {"versions": [{"version": "1.0.0"}, {"version": legacy_version}]}
+                    return {"versions": [*self.history, {**self.history[0], "id": "985", "version": legacy_version}]}
                 return self.read(route, key)
 
             with self.subTest(version=legacy_version), self.assertRaisesRegex(p.Blocked, "version-list schema"):
@@ -661,13 +807,32 @@ if 'urllib.request' in sys.modules:
                 self.assertEqual(report["version_id"], None if case == "upload-failure" else "987")
                 self.assertEqual(result.returncode, 0 if expected else 1)
 
+    def test_manual_workflow_layout_runs_with_only_the_documented_files(self):
+        root = self.root / "copy" / "tools" / "modding"
+        runner = root / "nexus-publish"
+        for name in ("workspace_paths.py", "vortex-agent/strict-json.cjs", "nexus-publish/publish.py",
+                     "nexus-publish/release-assets.py", "nexus-publish/safe-action.mjs", "nexus-publish/fetch-guard.mjs",
+                     "nexus-publish/native-transport.mjs", "nexus-publish/completion-xml.py"):
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((HERE.parent / name).read_bytes())
+        # Load the copied Python entry point and run the copied JS guard with the real action and mock transport.
+        loaded = subprocess.run([sys.executable, "-B", "-I", str(runner / "publish.py"), "--help"],
+                                env=p.runtime_environment(), capture_output=True, timeout=15)
+        self.assertEqual(loaded.returncode, 0)
+        with patch.object(p, "HERE", runner):
+            result, report = self.mocked_bundle({**self.m, "changelog": "Example update"})
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["version_id"], "987")
+
     def mocked_bundle(self, manifest, case="success", **options):
         env = p.child_environment(manifest, "mock-secret-never-log")
         env.update(MOCK_CASE=case, **options)
         node, bundle = p.verify_action(p.DEFAULT_ACTION)
         with p.stage_action(bundle) as staged:
             result = subprocess.run([node, "--import", (HERE / "tests/mock-network.mjs").as_uri(),
-                                     str(HERE / "safe-action.mjs"), str(staged / "dist/index.js")],
+                                     str(p.HERE / "safe-action.mjs"), str(staged / "dist/index.js")],
                                     env=env, capture_output=True, timeout=30)
         self.assertEqual(result.stderr, b"")
         for forbidden in [b"mock-secret", b"signature", b"https://"]:
@@ -679,6 +844,24 @@ if 'urllib.request' in sys.modules:
             with self.subTest(code=code):
                 result, report = self.mocked_bundle(self.m, f"redirect-{code}")
                 self.assertEqual(result.returncode, 1)  # 73 means fake native fetch forwarded the key.
+                self.assertFalse(report["ok"])
+                self.assertIsNone(report["version_id"])
+
+    def test_bundle_never_appends_changelog_for_unconfirmed_version_creation(self):
+        for case in ("wrong-file-response", "invalid-version-response", "duplicate-file", "duplicate-version",
+                     "wrong-version-label", "wrong-version-file", "wrong-version-upload"):
+            with self.subTest(case=case):
+                result, report = self.mocked_bundle({**self.m, "changelog": "Example update"}, case)
+                self.assertEqual(result.returncode, 1)  # 73 means the additive write reached transport.
+                self.assertFalse(report["ok"])
+                self.assertIsNone(report["version_id"])
+
+    def test_bundle_never_creates_version_for_unconfirmed_upload(self):
+        for case in ("foreign-finalise", "foreign-poll", "duplicate-reservation", "duplicate-finalise",
+                     "duplicate-poll", "duplicate-state"):
+            with self.subTest(case=case):
+                result, report = self.mocked_bundle(self.m, case)
+                self.assertEqual(result.returncode, 1)  # 73 means version creation reached transport.
                 self.assertFalse(report["ok"])
                 self.assertIsNone(report["version_id"])
 

@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
-const {catalogSnapshot, matchingDownloads, resolveDownload, positiveId, TERMINAL} = require('./download-identity.cjs');
+const {catalogSnapshot, downloadIdClaims, hasCollectionIdentity, matchingDownloads, resolveDownload, positiveId, TERMINAL} = require('./download-identity.cjs');
 const {readNativeHostActivity} = require('./native-preflight.cjs');
 
 const MAX_ARCHIVE_BYTES = 16 * 1024 ** 3;
@@ -34,9 +34,7 @@ function entries(value, limit) {
 }
 
 function nativeIds(record, key) {
-  const info=record.modInfo;
-  return [info?.meta?.details?.[key],info?.nexus?.ids?.[key],info?.ids?.[key],info?.[key]]
-    .filter(value=>value!=null).map(positiveId);
+  return downloadIdClaims(record.modInfo,key).filter(value=>value!=null).map(positiveId);
 }
 
 // Nexus file numbers are scoped to a game. Only the reviewed install path
@@ -57,30 +55,39 @@ function select(state, selectors, util, args, catalog, forInstall=false) {
   const rows = entries(downloads?.files, 20000);
   const record = Object.hasOwn(downloads.files, downloadId) ? downloads.files[downloadId] : undefined;
   need(record?.state === 'finished', 'TARGET_NOT_FINISHED');
+  need(!hasCollectionIdentity(record.modInfo),'TARGET_IN_USE');
   const identity = resolveDownload(record,state,selectors,catalogSnapshot(catalog));
   need(identity.complete && !identity.ambiguous && identity.gameId === gameId && identity.domain === gameId
     && identity.games.length === 1 && identity.modId === nexusModId && identity.fileId === nexusFileId, 'IDENTITY_CHANGED');
   need(nativeIds(record,'modId').every(id=>id===nexusModId)
     && nativeIds(record,'fileId').every(id=>id===nexusFileId), 'IDENTITY_CHANGED');
-  const matches = matchingDownloads(downloads.files,args,state,selectors,catalog);
-  const lookupDomain=catalogSnapshot(catalog);
-  need(matches.length === 1 && matches[0][0] === downloadId, 'IDENTITY_CHANGED');
+  // Preserve the retirement-specific hold for conflicting cached metadata
+  // before the general acquisition matcher rejects the same ambiguous pair.
+  const overlaps = [];
   for (const [id,row] of rows) {
     if (id===downloadId) continue;
     need(table(row),'IDENTITY_CHANGED');
     const page=nativeIds(row,'modId'),file=nativeIds(row,'fileId');
     if (!page.includes(nexusModId) || !file.includes(nexusFileId)) continue;
+    const info = row.modInfo;
+    need(page.every(n=>n===nexusModId) && file.every(n=>n===nexusFileId)
+      && positiveId(info.nexus?.ids?.modId ?? info.modId) === nexusModId
+      && positiveId(info.nexus?.ids?.fileId ?? info.fileId) === nexusFileId, 'IDENTITY_CHANGED');
+    overlaps.push(row);
+  }
+  const matches = matchingDownloads(downloads.files,args,state,selectors,catalog);
+  const lookupDomain=catalogSnapshot(catalog);
+  need(matches.length === 1 && matches[0][0] === downloadId, 'IDENTITY_CHANGED');
+  for (const row of overlaps) {
     need(forInstall,'IDENTITY_CHANGED');
     const other=resolveDownload(row,state,selectors,lookupDomain);
     need(other.complete && !other.ambiguous && other.games.length===1 && other.gameId!==gameId
       && other.domain && other.domain!==identity.domain && row.modInfo?.source==='nexus'
       && row.modInfo.nexus?.ids?.gameId===other.domain
-      && other.modId===nexusModId && other.fileId===nexusFileId
-      && page.every(n=>n===other.modId) && file.every(n=>n===other.fileId), 'IDENTITY_CHANGED');
+      && other.modId===nexusModId && other.fileId===nexusFileId, 'IDENTITY_CHANGED');
   }
   need(table(downloads.checkpoints) && !Object.hasOwn(downloads.checkpoints,downloadId), 'CHECKPOINT_PRESENT_OR_UNAVAILABLE');
   need(record.installed == null, 'INSTALLED_LINK_PRESENT');
-  need(!record.modInfo?.collectionSlug && record.modInfo?.collectionId == null, 'TARGET_IN_USE');
   need(filenameOK(record.localPath) && Number.isSafeInteger(record.size) && record.size > 0
     && record.size <= MAX_ARCHIVE_BYTES, 'ARCHIVE_UNSUPPORTED');
   // The stock watcher finds a download by basename across all games.
