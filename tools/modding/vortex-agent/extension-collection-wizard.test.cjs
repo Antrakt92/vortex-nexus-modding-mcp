@@ -59,7 +59,7 @@ function fixture() {
     './local-install-binding.cjs': {localInstallAdmission:()=>async()=>({})},
     './http-ingress.cjs': {acquire:()=>()=>{}},
     './serialization.cjs': {publicErrorCode:e=>e.message},
-    './receipts.cjs': {VERIFICATION:'external'},
+    './receipts.cjs': require('./receipts.cjs'),
     './install-diagnostics.cjs': {PHASES:[], STATES:[], REASONS:[], WAITS:[], METRICS:[]},
   };
   const module = {exports:{}};

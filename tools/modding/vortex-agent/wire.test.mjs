@@ -1,4 +1,5 @@
 import paths from './paths.cjs';
+import { OPERATION_NAMES } from './receipts.cjs';
 // Execute the actual built CommonJS artifact with a modeled Vortex API and an
 // ephemeral HTTP port. No live Vortex endpoint or active plugin is touched.
 import test from 'node:test';
@@ -170,6 +171,10 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    assert.ok(Object.isFrozen(OPERATION_NAMES));
+    const writers=list.tools.filter(tool=>tool.annotations.readOnlyHint===false).map(tool=>tool.name);
+    // The disabled legacy tool is still a valid historical receipt kind.
+    assert.deepEqual([...OPERATION_NAMES].sort(),[...writers,'install_download'].sort());
     // Exercise routing with a stub only. A read cancellation must never
     // short-circuit a write, even if a future tool has a read-like name.
     for(const {name,annotations} of list.tools){
@@ -213,6 +218,29 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(),required);
       assert.deepEqual(tool.inputSchema.required.sort(),required);
       assert.equal(tool.inputSchema.additionalProperties,false);
+    }
+    for (const change of [
+      (inventory,write)=>{inventory.nextCursor='more';},
+      (inventory,write)=>inventory.tools.push(write),
+      inventory=>{inventory.tools=inventory.tools.filter(tool=>tool.name!=='read_tracked_nexus_zip_plan');},
+      (_inventory,write)=>{write.annotations.readOnlyHint=true;},
+      (_inventory,write)=>{write.inputSchema.additionalProperties=true;},
+      (_inventory,write)=>{delete write.inputSchema.properties.modId;},
+      (_inventory,write)=>{write.inputSchema.properties.reviewSHA256.type='boolean';},
+      (_inventory,write)=>{write.inputSchema.properties.nexusFileId.type='boolean';},
+      (_inventory,write)=>{write.inputSchema.properties.filesystemIds.type='boolean';},
+      (_inventory,write)=>{delete write.inputSchema.properties.filesystemIds.properties.downloadPath;},
+      (inventory)=>{inventory.tools.find(tool=>tool.name==='read_tracked_nexus_zip_plan')
+        .inputSchema.properties.filesystemIds.properties.stagingPath.type='boolean';},
+      (_inventory,write)=>{write.inputSchema.required=write.inputSchema.required.filter(key=>key!=='reviewSHA256');},
+    ]) {
+      const inventory=structuredClone(list),name='install_tracked_nexus_zip',calls=[];
+      change(inventory,inventory.tools.find(tool=>tool.name===name));
+      const blocked=await clientRemote('tools/call',{name,arguments:{}},async method=>{
+        calls.push(method);return inventory;
+      });
+      assert.deepEqual(calls,['tools/list']);
+      assert.equal(JSON.parse(blocked.content[0].text).error,'TRACKED_ZIP_ADAPTER_UPDATE_REQUIRED');
     }
     const finishSchema = list.tools.find(tool => tool.name === 'finish_reviewed_private_collection').inputSchema;
     assert.equal(finishSchema.properties.reuseReviewSHA256.type, 'string');

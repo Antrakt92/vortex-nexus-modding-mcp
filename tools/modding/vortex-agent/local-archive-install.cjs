@@ -36,13 +36,13 @@ function readExact(fd, buffer, length, code) {
 
 // Each read is capped by the already admitted ZIP or member size, even if a
 // concurrent writer grows the file. Reopening must preserve the original inode.
-function verifyFileBytes(file, size, sha256, code, block, assertWork, expectedGeneration) {
+function verifyFileBytes(file, size, sha256, code, block, {assertWork, expectedGeneration, singleLink} = {}) {
   ordinary(file, code);
   const fd = fs.openSync(file, 'r');
   try {
     const before = fs.fstatSync(fd, {bigint:true});
     const generation = stamp(before);
-    need(before.isFile() && before.size === BigInt(size)
+    need(before.isFile() && before.size === BigInt(size) && (!singleLink || before.nlink === 1n)
       && (expectedGeneration === undefined || generation === expectedGeneration), code);
     const hash = crypto.createHash('sha256');
     for (let left = size; left > 0;) {
@@ -59,12 +59,11 @@ function verifyFileBytes(file, size, sha256, code, block, assertWork, expectedGe
 }
 
 // The install entry point never accepts read-only layout exceptions from callers.
-const packageProof = args => verifyPackage(args, false);
-const trackedZipProof = args => verifyPackage(args, true);
+const packageProof = args => verifyPackage(args, inspectOwnZip);
+const trackedZipProof = args => verifyPackage(args, inspectOwnZip, {allowRootReadme:true});
+const trackedInstallProof = args => verifyPackage(args, inspectTrackedZip);
 
-const trackedInstallProof = args => verifyPackage(args, false, inspectTrackedZip);
-
-function verifyPackage(args, trackedRead, inspect = inspectOwnZip) {
+function verifyPackage(args, inspect, {allowRootReadme = false} = {}) {
   const file = args.archivePath;
   ordinary(file);
   const fd = fs.openSync(file, 'r');
@@ -86,7 +85,7 @@ function verifyPackage(args, trackedRead, inspect = inspectOwnZip) {
     // CRC and hash checks cover every member. A root ReadMe.txt is evidence
     // for a tracked download only. Never discard it or authorize deployment.
     const extra = Object.keys(proof.payload).filter(name => !plainCyberpunkPath(name));
-    const readme = trackedRead && extra.length === 1 && proof.payloadFiles > 1
+    const readme = allowRootReadme && extra.length === 1 && proof.payloadFiles > 1
       && extra[0].toLowerCase() === 'readme.txt';
     need(extra.length === 0 || readme, 'LOCAL_ARCHIVE_PAYLOAD_SCOPE_UNSUPPORTED');
     if (readme) proof.rootReadmeVerified = true;
@@ -95,13 +94,20 @@ function verifyPackage(args, trackedRead, inspect = inspectOwnZip) {
       need(args.archivePath === file, 'LOCAL_ARCHIVE_CHANGED');
       verifyPathGeneration(file, generation, 'LOCAL_ARCHIVE_CHANGED');
       if (afterSync) verifyFileBytes(file, proof.bytes, proof.sha256, 'LOCAL_ARCHIVE_CHANGED',
-        Buffer.allocUnsafe(64 * 1024), undefined, generation);
+        Buffer.allocUnsafe(64 * 1024), {expectedGeneration:generation});
     };
     return { ...proof, verify, verifyPath, close: () => fs.closeSync(fd) };
   } catch (error) { fs.closeSync(fd); throw error; }
 }
 function verifyStagedPayload(root, pkg, assertWork) {
-  const code = pkg.fileList ? 'TRACKED_ZIP_STAGED_BYTES_UNVERIFIED' : 'LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED';
+  return verifyTree(root, pkg, {assertWork, code:'LOCAL_ARCHIVE_STAGED_BYTES_UNVERIFIED'});
+}
+
+function verifyTrackedStagedPayload(root, pkg) {
+  return verifyTree(root, pkg, {singleLink:true, code:'TRACKED_ZIP_STAGED_BYTES_UNVERIFIED'});
+}
+
+function verifyTree(root, pkg, {assertWork, code, singleLink}) {
   const block = Buffer.allocUnsafe(64 * 1024);
   const remaining = new Map(Object.keys(pkg.payload).map(name => [name.toLowerCase(), name]));
   const dirs = new Set(pkg.payloadDirectories.map(name => name.toLowerCase()));
@@ -116,7 +122,7 @@ function verifyStagedPayload(root, pkg, assertWork) {
     const entries = fs.opendirSync(dir);
     try {
       for (let entry; (entry = entries.readSync()) !== null;) {
-        assertWork();
+        assertWork?.();
         const file = path.join(dir, entry.name), relative = prefix + entry.name;
         const key = relative.toLowerCase();
         names.add(entry.name);
@@ -126,10 +132,9 @@ function verifyStagedPayload(root, pkg, assertWork) {
         } else {
           const expected = remaining.get(key);
           need(entry.isFile() && expected !== undefined, code);
-          if (pkg.fileList) need(fs.lstatSync(file).nlink===1, code);
           remaining.delete(key);
           const size = pkg.payloadSizes[expected], sha256 = pkg.payload[expected];
-          const generation = verifyFileBytes(file, size, sha256, code, block, assertWork);
+          const generation = verifyFileBytes(file, size, sha256, code, block, {assertWork, singleLink});
           files.set(file, {generation, size, sha256});
         }
       }
@@ -146,7 +151,7 @@ function verifyStagedPayload(root, pkg, assertWork) {
   return (afterSync = false) => {
     ordinary(root, code);
     if (afterSync) for (const [file, {generation, size, sha256}] of files)
-      verifyFileBytes(file, size, sha256, code, block, undefined, generation);
+      verifyFileBytes(file, size, sha256, code, block, {expectedGeneration:generation, singleLink});
     for (const [dir, {generation, names}] of directories) {
       const stat = fs.lstatSync(dir, {bigint:true, throwIfNoEntry:false});
       need(stat?.isDirectory() && !stat.isSymbolicLink() && stamp(stat) === generation, code);
@@ -414,4 +419,4 @@ async function installLocalArchive(api, args, { check, checkContext = check, eff
     }
   }
 }
-module.exports = { installLocalArchive, packageProof, trackedZipProof, trackedInstallProof, noNexus, verifyStagedPayload };
+module.exports = { installLocalArchive, packageProof, trackedZipProof, trackedInstallProof, noNexus, verifyStagedPayload, verifyTrackedStagedPayload };

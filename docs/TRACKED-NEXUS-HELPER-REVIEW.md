@@ -327,8 +327,10 @@ supply paths to extract, a custom installer, patches, or replacement options.
 1. Check the loaded adapter with `tools/list`. Require both
    `read_tracked_nexus_zip_plan` and `install_tracked_nexus_zip`. The shipped
    0.26.0 adapter lacks both commands. Updating a client alone cannot add
-   them to the host. A missing capability must stop the write. The legacy
-   `health.installSupported` field applies to `install_download` only.
+   them to the host. The bridge checks both tools before writing. It stops
+   on a partial listing, duplicate name, changed read/write role or missing
+   or incompatible required input. The legacy `health.installSupported`
+   field applies to `install_download` only.
 2. Close the game and coordinate exclusive use of Vortex. Require an idle
    host with no pending deployment or prompts. Capture `gameId`, `profileId`,
    `gamePath`, `stagingPath`, `downloadPath` and the complete `filesystemIds`
@@ -343,9 +345,10 @@ supply paths to extract, a custom installer, patches, or replacement options.
    `reconcile_operation` with the original `requestId` before activation and
    whenever a response is missing. Require `terminalOperationVerified`, a
    matching completion, no failure or interlock, and `trackedInstall` flags
-   `installed`, `disabled`, `archiveVerified` and `stagedBytesVerified`.
-   They describe current evidence while the receipt records the original
-   outcome. Activation or a later deployment can change the current evidence.
+   `installed`, `disabled`, `archiveVerified`, `soleOwnerVerified` and
+   `stagedBytesVerified`. These describe the current installation. The
+   receipt records the original outcome. Activation or a later deployment
+   can change the current evidence.
 5. For separately authorized activation, refresh context and conflict checks,
    require auto-deploy off, then use `set_mods_enabled` and `deploy_mods`
    with distinct request IDs. Verify the manifest, deployed bytes, owners and
@@ -388,6 +391,15 @@ a new ID. On a timeout, lost response, uncertain effect, or partial result,
 read the original operation only. A matching folder alone cannot prove
 completion. Keep the original receipts and any interlock for investigation.
 Never send a second install to test whether the first one worked.
+
+A second native callback before receipt publication blocks completion, even
+during the final flush. Reconciliation can still identify an installed,
+disabled owner if the ZIP disappears. In that case `archiveVerified` is
+false and the response omits file counts. `soleOwnerVerified` requires the
+verified archive and a scan of all games for other owners using that download
+ID or MD5. A competing owner, uncertain profile flags or modified staged file
+prevents `stagedBytesVerified` from becoming true. Stop before activation if
+any required flag is missing or false. No observation authorizes a replay.
 
 ### Isolated verification
 

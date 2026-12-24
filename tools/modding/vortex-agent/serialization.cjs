@@ -3,8 +3,7 @@ const path = require('node:path');
 const { validDownloadId } = require('./download-identity.cjs');
 const { PHASES, STATES, REASONS, WAITS } = require('./install-diagnostics.cjs');
 const { SCHEMA: ASSESSMENT_SCHEMA, STATUSES: ASSESSMENT_STATUSES, REASONS: ASSESSMENT_REASONS } = require('./installed-candidate-assessment.cjs');
-const { VERIFICATION } = require('./receipts.cjs');
-const OPERATIONS = new Set(['install_download', 'install_local_archive', 'install_tracked_nexus_zip', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'add_reviewed_after_rule', 'retire_download']);
+const { VERIFICATION, isOperation } = require('./receipts.cjs');
 const URI = /\b(?:[a-z][a-z0-9+.-]*:\/\/|[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/]))[^\s"'<>]+/gi;
 const PATH_FIELD = /^(?:game|staging|download)Path$/;
 const COLLECTION_MEMBER_STATES = ['installed', 'failed', 'ignored', 'pending', 'downloading', 'downloaded', 'installing', 'optional'];
@@ -340,7 +339,7 @@ function operational(kind, trail) {
     if (trail.length === 2 && ['modIds','oldModIds'].includes(trail[0]) && /^\d+$/.test(trail[1])) return 'modId';
     if (trail.length === 2 && trail[0] === 'filesystemIds' && PATH_FIELD.test(trail[1])) return 'filesystemId';
   }
-  if (kind === 'receipt' || kind === 'operation_status' || OPERATIONS.has(kind)) {
+  if (kind === 'receipt' || kind === 'operation_status' || isOperation(kind)) {
     if (trail.length===1 && trail[0]==='ruleOwnerId') return 'collectionDiagnosisId';
     if (trail.length===1 && ['previousRulesSHA256','rulesSHA256','recycleProofSHA256','reviewSHA256'].includes(trail[0])) return 'sha256';
     if (trail.length === 1 && trail[0] === 'cloneName') return 'cloneName';
@@ -516,7 +515,7 @@ function validOperational(type, value) {
   if (type === 'protocol') return value === 'vortex-agent/1';
   if (type === 'verificationRequired') return value === VERIFICATION;
   if (type === 'cloneName') return typeof value === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9])?$/.test(value);
-  if (type === 'operation') return OPERATIONS.has(value);
+  if (type === 'operation') return isOperation(value);
   if (type === 'extensionVersion') return value === '1.1.0';
   if (type === 'targetVortexVersion') return value === '2.7.2.0';
   // Vortex preserves an empty version when native metadata is unknown. Do not

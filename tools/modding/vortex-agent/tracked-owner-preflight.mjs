@@ -7,7 +7,7 @@ import {parseStrictJSON} from './strict-json.cjs';
 import {ownerKey,persistentSegment,reviewContext,safeComponent} from './owner-context.mjs';
 import {verifyDownloadReceipt} from './tracked-owner-markers.mjs';
 import { createToolCaller } from './session.mjs';
-import { remote } from './bridge.mjs';
+import { remote, supportsUnclaimedOriginal } from './bridge.mjs';
 import { groupedReviewReads } from './plan-contract.mjs';
 import { assertTrackedArchiveGeneration, assertTrackedOwnerRoots } from './tracked-owner-host.mjs';
 
@@ -111,11 +111,7 @@ export function createTrackedWindowReader(transport) {
   let capability;
   async function checkClaims(){
     const inventory=await transport('tools/list',{});
-    const tools=Array.isArray(inventory?.tools)
-      ? inventory.tools.filter(t=>t?.name==='read_tracked_nexus_original') : [];
-    const key=tools[0]?.inputSchema?.properties?.requireUnclaimed;
-    require(tools.length===1 && (key?.const===true || isDeepStrictEqual(key?.enum,[true])),
-      'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE');
+    require(supportsUnclaimedOriginal(inventory),'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE');
   }
   return async (name,args)=>{
     if(name==='read_tracked_nexus_original' && args?.requireUnclaimed===true){

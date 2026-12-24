@@ -95,7 +95,7 @@ const { assessInstalledCandidates, LIMITS: ASSESSMENT_LIMITS } = require('./inst
 const { readNativePreflight, readNativeHostActivity } = require('./native-preflight.cjs');
 const { catalogFromDisk } = require('./download-identity.cjs');
 const ingress = require('./http-ingress.cjs');
-const { VERIFICATION } = require('./receipts.cjs');
+const { VERIFICATION, OPERATION_NAMES } = require('./receipts.cjs');
 const credential = require('./credential.cjs');
 const { publicErrorCode } = require('./serialization.cjs');
 const { localInstallAdmission } = require('./local-install-binding.cjs');
@@ -187,7 +187,7 @@ function register(server, api, options = {}) {
     phaseTimes:z.record(z.enum(PHASES),milliseconds),
     metrics:z.record(z.enum(METRICS),z.strictObject({calls:milliseconds,totalMs:milliseconds})) });
   const statusFields = { protocol: z.literal('vortex-agent/1'), requestId: id,
-    operation: z.enum(['install_download', 'install_local_archive', 'install_tracked_nexus_zip', 'set_mods_enabled', 'deploy_mods', 'download_nexus', 'advance_collection_wizard', 'respond_collection_dialog', 'respond_private_collection_dialog', 'advance_collection_update_prompt', 'respond_native_dialog', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'set_deployment_automation', 'rebind_private_collection_ordering', 'add_reviewed_after_rule', 'retire_download']),
+    operation: z.enum(OPERATION_NAMES),
     operationCompleted: z.literal(true), diskDeploymentVerified: z.literal(false), verificationRequired: z.literal(VERIFICATION),
     modId: id.optional(), installedRecordVerified: z.boolean().optional(), enabled: z.boolean().optional(),
     modIds: z.array(id).optional(), enabledFlagsVerified: z.boolean().optional(), deploymentPromiseResolved: z.boolean().optional(),

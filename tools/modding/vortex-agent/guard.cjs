@@ -325,14 +325,17 @@ async function commitCompletion(file, value, verify, published = () => {}, settl
 }
 // The native registration reducer rejects consumers in any game, including
 // aliases by MD5. Other game inventories are digest-only in release snapshots.
-function checkUnclaimedOriginal(state, args, md5) {
+// Reconciliation may exclude only the already verified owner at its exact
+// game and key. Pre-install callers always check the whole inventory.
+function checkArchiveConsumers(state, args, md5, verifiedOwner) {
   const groups = state.persistent?.mods;
   insist(isRecord(groups) && Object.keys(groups).length <= 2000, 'TRACKED_ORIGINAL_INVENTORY');
   let count = 0;
   for (const [game, mods] of Object.entries(groups)) {
     insist(isRecord(mods) && (game === args.gameId || game.toLowerCase() !== args.gameId)
       && (count += Object.keys(mods).length) <= 10000, 'TRACKED_ORIGINAL_INVENTORY');
-    for (const mod of Object.values(mods)) {
+    for (const [id,mod] of Object.entries(mods)) {
+      if (verifiedOwner && mod === verifiedOwner && game === args.gameId && id === args.modId) continue;
       const digest = mod?.attributes?.fileMD5;
       insist(isRecord(mod) && mod.state !== 'installing' && mod.archiveId !== args.downloadId
         && (digest === undefined || (typeof digest === 'string' && digest.toLowerCase() !== md5)),
@@ -461,7 +464,7 @@ function createOperations(api, actions, selectors, options = {}) {
   }
   const { trackedZip, observeTrackedInstall } = require('./tracked-zip-install.cjs');
   const zipContext = {selectors,util:options.util,catalog,admit:options.admitLocalInstallHost,
-    check,prove:trackedProof,unclaimed:checkUnclaimedOriginal};
+    check,prove:trackedProof,checkArchiveConsumers};
   // The facade captures this request's guard; its controller/observations are
   // retained per native API + receipts path inside native-dialog-operations.
   let nativeDialogs;
@@ -807,7 +810,7 @@ function createOperations(api, actions, selectors, options = {}) {
     read_tracked_nexus_original: async (args, signal) => {
       const { original, recheck } = await trackedProof(args, signal);
       recheck();
-      if (args.requireUnclaimed === true) checkUnclaimedOriginal(api.getState(),args,original.md5);
+      if (args.requireUnclaimed === true) checkArchiveConsumers(api.getState(),args,original.md5);
       return {...(args.requireUnclaimed === true ? {unclaimedAcrossGames:true} : {}),gameId:args.gameId,profileId:args.profileId,downloadId:args.downloadId,
         nexusModId:args.nexusModId,nexusFileId:args.nexusFileId,size:args.size,sha256:args.sha256,
         format:original.format,md5:original.md5,trackedMD5Verified:original.trackedMD5Verified,
@@ -1031,7 +1034,7 @@ function createOperations(api, actions, selectors, options = {}) {
         catch { issues.push('DOWNLOAD_IDENTITY_UNVERIFIABLE'); }
       }
       const trackedInstall = attempt?.operation==='install_tracked_nexus_zip'
-        ? await observeTrackedInstall(api,attempt.parameters,trackedProof) : undefined;
+        ? await observeTrackedInstall(api,attempt.parameters,zipContext) : undefined;
       if (trackedInstall?.archiveVerified && completion
         && (completion.payloadFilesVerified!==trackedInstall.payloadFiles || completion.documentFiles!==trackedInstall.documentFiles))
         issues.push('TRACKED_ZIP_RECEIPT_COUNT_MISMATCH');

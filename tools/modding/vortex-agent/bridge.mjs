@@ -105,6 +105,50 @@ function requireToolInventory(result) {
     || (result.nextCursor !== undefined && typeof result.nextCursor !== 'string'))
     throw new Error('Invalid Vortex tool inventory');
 }
+// The stock adapter advertises a complete inventory in one response. A
+// continuation cannot establish that the matching tool is unique.
+function trackedTool(inventory,name) {
+  if (inventory.nextCursor!==undefined) return;
+  const matches=inventory.tools.filter(tool=>tool.name===name);
+  if (matches.length===1) return matches[0];
+}
+
+export function supportsUnclaimedOriginal(inventory) {
+  requireToolInventory(inventory);
+  const tool=trackedTool(inventory,'read_tracked_nexus_original');
+  const flag=tool?.inputSchema?.properties?.requireUnclaimed;
+  return isObject(flag) && Object.keys(flag).every(key=>['type','const','enum','description','title'].includes(key))
+    && (flag.type===undefined || flag.type==='boolean')
+    && (Object.hasOwn(flag,'const') || Object.hasOwn(flag,'enum'))
+    && (!Object.hasOwn(flag,'const') || flag.const===true)
+    && (!Object.hasOwn(flag,'enum') || isDeepStrictEqual(flag.enum,[true]));
+}
+
+const PATH_PINS={gamePath:'string',stagingPath:'string',downloadPath:'string'};
+const ZIP_PINS={gameId:'string',profileId:'string',...PATH_PINS,filesystemIds:'object',
+  downloadId:'string',nexusModId:'integer',nexusFileId:'integer',size:'integer',sha256:'string'};
+const ZIP_WRITE_PINS={...ZIP_PINS,modId:'string',requestId:'string',reviewSHA256:'string'};
+
+function matchesPins(schema,pins) {
+  const keys=Object.keys(pins);
+  return schema?.type==='object' && schema.additionalProperties===false && isObject(schema.properties)
+    && Array.isArray(schema.required) && schema.required.length===keys.length
+    && Object.keys(schema.properties).length===keys.length
+    && keys.every(key=>schema.required.includes(key) && schema.properties[key]?.type===pins[key]);
+}
+
+function supportsTrackedZip(inventory,write) {
+  requireToolInventory(inventory);
+  const matches=(name,mutation,pins)=>{
+    const tool=trackedTool(inventory,name), schema=tool?.inputSchema;
+    return tool?.annotations?.readOnlyHint===!mutation && tool.annotations.destructiveHint===mutation
+      && matchesPins(schema,pins) && matchesPins(schema.properties.filesystemIds,PATH_PINS)
+      && schema.properties.gameId.const==='cyberpunk2077';
+  };
+  return matches('read_tracked_nexus_zip_plan',false,ZIP_PINS)
+    && (!write || matches('install_tracked_nexus_zip',true,ZIP_WRITE_PINS));
+}
+
 const isToolResult = value => isObject(value) && Array.isArray(value.content)
   && (!Object.hasOwn(value, 'isError') || typeof value.isError === 'boolean');
 function requireHealth(result) {
@@ -540,12 +584,10 @@ export async function clientRemote(method, params = {}, transport = remote, {sig
     // Older adapters cannot prove cross-game ownership. Never strip a guard
     // or fall back to an unguarded install when the client is newer.
     const inventory=await (params.name==='install_tracked_nexus_zip'?transport:read)('tools/list',{});
-    requireToolInventory(inventory);
-    const tools=inventory.tools.filter(tool=>tool.name===params.name);
-    const claims=tools[0]?.inputSchema?.properties?.requireUnclaimed;
-    if (tools.length!==1 || params.name==='read_tracked_nexus_original'
-      && !(claims?.const===true || isDeepStrictEqual(claims?.enum,[true]))) {
-      const error=params.name==='read_tracked_nexus_original'
+    const original=params.name==='read_tracked_nexus_original';
+    if (!(original ? supportsUnclaimedOriginal(inventory)
+                   : supportsTrackedZip(inventory,params.name==='install_tracked_nexus_zip'))) {
+      const error=original
         ? 'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE' : 'TRACKED_ZIP_ADAPTER_UPDATE_REQUIRED';
       return {isError:true,content:[{type:'text',text:JSON.stringify({error})}]};
     }

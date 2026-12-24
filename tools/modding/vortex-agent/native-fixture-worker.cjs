@@ -267,6 +267,7 @@ async function trackedZipProbe(api,token,health,boundary,note) {
     const duplicate=await rpc(token,'install_tracked_nexus_zip',args,['TRACKED_ZIP_REQUEST_EXISTS_RECONCILE']);
     const status=await rpc(token,'reconcile_operation',{requestId});
     must(status.terminalOperationVerified && status.trackedInstall?.stagedBytesVerified && status.trackedInstall.archiveVerified
+      && status.trackedInstall.installed && status.trackedInstall.disabled && status.trackedInstall.soleOwnerVerified
       && status.trackedInstall.replayAllowed===false && status.interlock===null && status.failure===null
       && duplicate.refused==='TRACKED_ZIP_REQUEST_EXISTS_RECONCILE','FIXTURE_TRACKED_RECONCILE');
     const again=await rpc(token,'read_tracked_nexus_zip_plan',base,['TRACKED_ORIGINAL_IN_USE']);

@@ -8,7 +8,7 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {positiveId,catalogSnapshot} = require('./download-identity.cjs');
 const {readDeploymentAutomation} = require('./deployment-automation.cjs');
 const {selectUnusedDownloadForZip} = require('./download-retirement-readiness.cjs');
-const {trackedInstallProof,verifyStagedPayload} = require('./local-archive-install.cjs');
+const {trackedInstallProof,verifyTrackedStagedPayload} = require('./local-archive-install.cjs');
 const {readDeploymentFile} = require('./reviewed-after-files.cjs');
 
 const need = (condition,code) => {if (!condition) throw Error('TRACKED_ZIP_'+code);};
@@ -38,6 +38,30 @@ function checkMetadata(meta,args,md5,catalog) {
     && !meta.collectionId && !meta.revisionId,'METADATA_CONFLICT');
 }
 
+const table = value => value !== null && typeof value==='object' && !Array.isArray(value);
+
+// Before dispatch even a disabled reference is a collision. After dispatch
+// only the exact owner key may appear and it must be explicitly disabled.
+function profileOwnerState(profiles,args,modId) {
+  if (!table(profiles) || profiles[args.profileId]?.gameId!==args.gameId || Object.keys(profiles).length>2000)
+    return 'unknown';
+  const key=directoryKey(modId);
+  let status='absent';
+  for (const profile of Object.values(profiles)) {
+    if (!table(profile) || typeof profile.gameId!=='string') return 'unknown';
+    if (profile.gameId!==args.gameId || profile.modState===undefined) continue;
+    if (!table(profile.modState)) return 'unknown';
+    for (const id of Object.keys(profile.modState)) {
+      if (directoryKey(id)!==key) continue;
+      const flag=profile.modState[id];
+      if (id!==modId || !table(flag) || typeof flag.enabled!=='boolean') return 'unknown';
+      if (flag.enabled) return 'enabled';
+      status='disabled';
+    }
+  }
+  return status;
+}
+
 function checkOwners(state,args,modId,record,catalog) {
   const {mods,profiles,downloads} = state.persistent, info = record.modInfo;
   need(record.installed===undefined,'INSTALLED_LINK_PRESENT');
@@ -52,10 +76,9 @@ function checkOwners(state,args,modId,record,catalog) {
       need(typeof d.fileMD5==='string' && d.fileMD5.toLowerCase()!==record.fileMD5.toLowerCase(),'DUPLICATE_ARCHIVE');
   }
   const key = directoryKey(modId);
-  for (const profile of Object.values(profiles)) {
-    if (profile.gameId === args.gameId)
-      need(!Object.keys(profile.modState ?? {}).some(id=>directoryKey(id)===key),'PROFILE_OWNER_PRESENT');
-  }
+  const flags=profileOwnerState(profiles,args,modId);
+  need(flags!=='unknown','PROFILE_STATE_UNVERIFIED');
+  need(flags==='absent','PROFILE_OWNER_PRESENT');
   for (const [id,mod] of Object.entries(mods[args.gameId])) {
     const attrs = mod.attributes;
     need(![id,mod.id,mod.installationPath].some(value=>typeof value==='string' && directoryKey(value)===key),
@@ -98,48 +121,53 @@ function checkReferences(owners,args,owner,util) {
   }
 }
 
-function inspectPaths(args,pkg,modId,owners,installed=false) {
+// The ZIP reader has already rejected aliases and file/directory overlaps.
+// Reuse only its path structure. Never cache a filesystem observation.
+function payloadTree(pkg,{stagingPath,gamePath},modId) {
+  const tree=new Map();
+  for (const file of Object.keys(pkg.payload)) {
+    need(path.join(stagingPath,modId+'.installing',file).length<=248 && path.join(gamePath,file).length<=248,'PATH_LIMIT');
+    let level=tree;
+    for (const name of file.split('/')) {
+      const key=name.toLowerCase();
+      if (!level.has(key)) level.set(key,{name,children:new Map()});
+      level=level.get(key).children;
+    }
+  }
+  return tree;
+}
+
+function checkManifestPath(rel,tree) {
+  need(typeof rel==='string' && rel.length<=4096,'MANIFEST_PATH');
+  const parts=rel.replaceAll('\\','/').toLowerCase().split('/');
+  need(parts.every(part=>part && !/[. ]$/.test(part) && !part.includes(':')),'MANIFEST_PATH');
+  let level=tree;
+  for (const [i,part] of parts.entries()) {
+    const node=level.get(part);
+    if (!node) return;
+    // Neither file may be the other file's containing directory.
+    need(node.children.size>0 && i<parts.length-1,'DEPLOYED_PATH_CONFLICT');
+    level=node.children;
+  }
+}
+
+function inspectPaths(args,tree,modId,owners,installed=false) {
   const stage = args.stagingPath, game = args.gamePath;
   const roots = [game,stage,args.downloadPath].map(p=>path.resolve(p).toLowerCase()+path.sep);
   need(!roots.some((p,i)=>roots.some((q,j)=>i!==j && p.startsWith(q))),'ROOT_OVERLAP');
-  const targets = new Set(Object.keys(pkg.payload).map(p=>p.toLowerCase()));
-  const manifest = readDeploymentFile(args);
-  const prefixes=new Set();
-  for (const file of targets) {
-    for(let i=file.indexOf('/');i>=0;i=file.indexOf('/',i+1)) prefixes.add(file.slice(0,i));
-  }
-  if (manifest) for (const entry of manifest.files) {
-    const rel=entry?.relPath;
-    need(typeof rel==='string' && rel.length<=4096,'MANIFEST_PATH');
-    const name=rel.replaceAll('\\','/').toLowerCase();
-    need(name.split('/').every(part=>part && !/[. ]$/.test(part) && !part.includes(':')),'MANIFEST_PATH');
-    need(!targets.has(name) && !prefixes.has(name),'DEPLOYED_PATH_CONFLICT');
-    for(let i=name.indexOf('/');i>=0;i=name.indexOf('/',i+1))
-      need(!targets.has(name.slice(0,i)),'DEPLOYED_PATH_CONFLICT');
-  }
-  for (const file of Object.keys(pkg.payload)) {
-    need(path.join(stage,modId+'.installing',file).length<=248 && path.join(game,file).length<=248,'PATH_LIMIT');
-  }
-  // Walk only the prefixes we intend to write. A deployed file, disabled
-  // provider, orphan folder or prefix alias must never become an overwrite.
+  const manifest=readDeploymentFile(args);
+  if (manifest) for (const entry of manifest.files) checkManifestPath(entry?.relPath,tree);
   const key=directoryKey(modId);
   let work=0;
-  const probe = (root,code) => {
-    const absent=new Set(), checked=new Set();
-    for (const file of Object.keys(pkg.payload)) {
-      let current=root;
-      const parts=file.split('/');
-      for (const [i,part] of parts.entries()) {
-        current=path.join(current,part);
-        if (absent.has(current)) break;
-        if (checked.has(current)) continue;
-        need(++work<=100000,'CONFLICT_SCAN_LIMIT');
-        const s=fs.lstatSync(current,{throwIfNoEntry:false});
-        if (!s) { absent.add(current);break; }
-        need(!s.isSymbolicLink(),'REPARSE_PATH');
-        need(i<parts.length-1 && s.isDirectory(),code);
-        checked.add(current);
-      }
+  const probe = (root,code,level=tree) => {
+    for (const {name,children} of level.values()) {
+      need(++work<=100000,'CONFLICT_SCAN_LIMIT');
+      const current=path.join(root,name);
+      const s=fs.lstatSync(current,{throwIfNoEntry:false});
+      if (!s) continue;
+      need(!s.isSymbolicLink(),'REPARSE_PATH');
+      need(children.size>0 && s.isDirectory(),code);
+      probe(current,code,children);
     }
   };
   probe(game,'GAME_PATH_CONFLICT');
@@ -171,19 +199,28 @@ function baseline(state) {
     automation:state.settings.automation,pending:deployment?.needToDeploy};
 }
 
-function verifyOwner(state,args,pkg) {
-  const {gameId,downloadId,modId} = args;
-  const record=state.persistent.downloads.files[downloadId], mod=state.persistent.mods[gameId]?.[modId];
+// The record and profile flags are observable even when a ZIP is no longer
+// available. These checks alone never establish current byte or custody proof.
+function installedOwner(state,args) {
+  const {gameId,downloadId,modId}=args;
+  const record=state.persistent?.downloads?.files?.[downloadId];
+  const mod=state.persistent?.mods?.[gameId]?.[modId];
   const attrs=mod?.attributes;
-  need(mod && mod.state==='installed' && mod.id===modId && mod.installationPath===modId
-    && mod.archiveId===downloadId && !mod.type && empty(mod.rules) && empty(mod.fileOverrides)
+  if (mod?.state==='installed' && mod.id===modId && mod.installationPath===modId && mod.archiveId===downloadId
     && attrs?.source==='nexus' && positiveId(attrs.modId)===args.nexusModId && positiveId(attrs.fileId)===args.nexusFileId
-    && attrs.fileMD5?.toLowerCase()===pkg.md5 && attrs.modSize===pkg.stagedBytes
-    && isDeepStrictEqual(record?.installed,{gameId,modId}),'OWNER_MISMATCH');
-  for(const profile of Object.values(state.persistent.profiles)) {
-    if(profile.gameId!==gameId || !Object.hasOwn(profile.modState??{},modId)) continue;
-    need(profile.modState[modId]?.enabled===false,'UNEXPECTED_ENABLE');
-  }
+    && typeof attrs.fileMD5==='string' && /^[a-f0-9]{32}$/i.test(attrs.fileMD5)
+    && typeof record?.fileMD5==='string' && attrs.fileMD5.toLowerCase()===record.fileMD5.toLowerCase()
+    && isDeepStrictEqual(record.installed,{gameId,modId})) return mod;
+}
+
+function disabledInProfiles(state,args) {
+  return ['absent','disabled'].includes(profileOwnerState(state.persistent?.profiles,args,args.modId));
+}
+
+function verifyOwner(state,args,pkg,mod=installedOwner(state,args)) {
+  need(mod && !mod.type && empty(mod.rules) && empty(mod.fileOverrides)
+    && mod.attributes.fileMD5.toLowerCase()===pkg.md5 && mod.attributes.modSize===pkg.stagedBytes,'OWNER_MISMATCH');
+  need(disabledInProfiles(state,args),'UNEXPECTED_ENABLE');
 }
 
 function unchangedAfter(state,args,pkg,before) {
@@ -270,16 +307,24 @@ async function register(api,args,record,pkg,metadata,permit,effect) {
       const done=(error,id)=>{
         clearTimeout(timer);
         if (expired) events.removeListener('will-install-mod',refuseLate);
-        if (returned) {violation='DUPLICATE_CALLBACK';return;}
+        if (returned) {violation ??= 'DUPLICATE_CALLBACK';return;}
         returned=true;
         if (error || id!==modId) reject(Error('TRACKED_ZIP_NATIVE_FAILED_RECONCILE'));
         else resolve();
       };
       try {need(events.emit('start-install-download',downloadId,options,done),'NATIVE_HANDLER');}
-      catch (error) {clearTimeout(timer);reject(error);}
+      catch (error) {
+        clearTimeout(timer);
+        // Rejecting an already resolved Promise cannot withdraw that result.
+        if (returned) violation ??= 'NATIVE_RESULT';
+        reject(error);
+      }
     }),()=>permit(false));
     guard(will && did && !dispatching,'NATIVE_RESULT');
     guard(metadataSeen===(metadata!==undefined),'NATIVE_METADATA_CHANGED');
+    // Keep only the callback verdict through settlement and receipt fsync.
+    // Event listeners must be released as soon as the dispatch finishes.
+    return () => need(!violation,violation);
   } finally {
     for (const [event,listener] of listeners) events.removeListener(event,listener);
     if (expired && !returned && !will) events.prependListener('will-install-mod',refuseLate);
@@ -288,7 +333,7 @@ async function register(api,args,record,pkg,metadata,permit,effect) {
 }
 
 async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
-  const {selectors,util,catalog,admit,check,prove,unclaimed}=context;
+  const {selectors,util,catalog,admit,check,prove,checkArchiveConsumers}=context;
   const {gameId,downloadId}=args;
   need(typeof admit==='function' && typeof api.lookupModMeta==='function','HOST_REQUIRED');
   check(args);
@@ -308,7 +353,7 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
   try {
     recheck();
     const state=current();
-    unclaimed(state,args,pkg.md5);
+    checkArchiveConsumers(state,args,pkg.md5);
     let record;
     try {record=selectUnusedDownloadForZip(state,selectors,util,args,catalog);}
     catch (error) {
@@ -318,7 +363,8 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
     }
     checkOwners(state,args,modId,record,catalog);
     const before=hash(baseline(state));
-    const manifest=inspectPaths(args,pkg,modId,state.persistent.mods[gameId]);
+    const tree=payloadTree(pkg,args,modId);
+    const manifest=inspectPaths(args,tree,modId,state.persistent.mods[gameId]);
     const metadata=await api.lookupModMeta({gameId,fileMD5:pkg.md5,fileSize:pkg.bytes});
     need(Array.isArray(metadata) && metadata.length<=1,'METADATA_AMBIGUOUS');
     if (metadata.length) checkMetadata(metadata[0]?.value,args,pkg.md5,catalog);
@@ -337,7 +383,7 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
       }
       need(current().persistent.downloads.files[downloadId]===record && hash(baseline(current()))===before,
         'STALE_STATE');
-      need(inspectPaths(args,pkg,modId,state.persistent.mods[gameId])===manifest,'MANIFEST_CHANGED');
+      need(inspectPaths(args,tree,modId,state.persistent.mods[gameId])===manifest,'MANIFEST_CHANGED');
       pkg.verifyPath(true);
     };
     const summary={modId,downloadId,reviewSHA256,payloadFilesVerified:pkg.payloadFiles,documentFiles:pkg.documents.length,
@@ -349,11 +395,12 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
     }
     need(args.modId===modId && args.reviewSHA256===reviewSHA256,'REVIEW_CHANGED');
     need((await admit())?.hostVersion==='2.12.0','HOST_VERSION');
-    await register(api,args,record,pkg,match,permit,effect);
+    const verifyCallback=await register(api,args,record,pkg,match,permit,effect);
     // Stock calls back before modSize and its activities settle. Poll reads only.
     const until=performance.now()+15000;
     let readySince;
     while (true) {
+      verifyCallback();
       const after=current();
       const status=readDeploymentAutomation(api,selectors,util,args);
       need(!status.pendingDeployment && !after.session?.collections?.activeSession
@@ -369,15 +416,16 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
     check(args);
     const mods=current().persistent.mods[gameId];
     checkReferences(mods,args,mods[modId],util);
-    const stage=verifyStagedPayload(path.join(args.stagingPath,modId),pkg,()=>{});
+    const stage=verifyTrackedStagedPayload(path.join(args.stagingPath,modId),pkg);
     const verify=(afterSync=false)=>{
       quiet();
       unchangedAfter(current(),args,pkg,before);
-      need(inspectPaths(args,pkg,modId,current().persistent.mods[gameId],true)===manifest,'MANIFEST_CHANGED');
+      need(inspectPaths(args,tree,modId,current().persistent.mods[gameId],true)===manifest,'MANIFEST_CHANGED');
       recheck();
       pkg.verifyPath(afterSync);
       stage(afterSync);
       pkg.verifyPath();
+      verifyCallback();
     };
     verify();
     beforeCompletion(verify);
@@ -385,31 +433,56 @@ async function trackedZip(api,args,context,signal,effect,beforeCompletion) {
   } finally {pkg.close();}
 }
 
-async function observeTrackedInstall(api,args,prove) {
-  const result={installed:false,disabled:false,archiveVerified:false,stagedBytesVerified:false,replayAllowed:false};
+// Staging can be missing or already changed after an uncertain install.
+// It must never prevent an independent observation of the original ZIP.
+function observeStage(state,args,pkg,checkArchiveConsumers) {
+  try {
+    const owner=installedOwner(state,args);
+    verifyOwner(state,args,pkg,owner);
+    checkArchiveConsumers(state,args,pkg.md5,owner);
+    return verifyTrackedStagedPayload(path.join(args.stagingPath,args.modId),pkg);
+  } catch { return undefined; }
+}
+
+function currentObservation(state,args,checkArchiveConsumers,pkg,stage) {
+  const owner=installedOwner(state,args);
+  const result={installed:!!owner,disabled:!!owner && disabledInProfiles(state,args),
+    archiveVerified:!!pkg,soleOwnerVerified:false,stagedBytesVerified:false,replayAllowed:false};
+  if (!pkg) return result;
+  result.payloadFiles=pkg.payloadFiles;
+  result.documentFiles=pkg.documents.length;
+  if (!owner) return result;
+  try {
+    checkArchiveConsumers(state,args,pkg.md5,owner);
+    result.soleOwnerVerified=true;
+    verifyOwner(state,args,pkg,owner);
+    if (stage) {
+      stage();
+      result.stagedBytesVerified=true;
+    }
+  } catch { /* Leave unproven facts false. No observation authorizes replay. */ }
+  return result;
+}
+
+async function observeTrackedInstall(api,args,{prove,checkArchiveConsumers}) {
   let pkg;
   try {
     const {original,recheck}=await prove(args);
     need(original.format==='zip' && original.trackedMD5Verified && ownerName(original.archivePath)===args.modId,'ARCHIVE_CHANGED');
     pkg=trackedInstallProof({archivePath:original.archivePath,size:args.size,sha256:args.sha256});
     recheck();
-    result.archiveVerified=true;
-    result.payloadFiles=pkg.payloadFiles;
-    result.documentFiles=pkg.documents.length;
-    const state=api.getState(),mod=state.persistent.mods[args.gameId]?.[args.modId];
-    const marker=state.persistent.downloads.files[args.downloadId]?.installed;
-    result.installed=mod?.state==='installed' && mod.id===args.modId && mod.archiveId===args.downloadId
-      && mod.installationPath===args.modId && mod.attributes?.source==='nexus'
-      && positiveId(mod.attributes.modId)===args.nexusModId && positiveId(mod.attributes.fileId)===args.nexusFileId
-      && marker?.gameId===args.gameId && marker.modId===args.modId;
-    verifyOwner(state,args,pkg);
-    result.disabled=true;
-    verifyStagedPayload(path.join(args.stagingPath,args.modId),pkg,()=>{})(true);
-    recheck();
+    let stage=observeStage(api.getState(),args,pkg,checkArchiveConsumers);
     pkg.verifyPath(true);
-    result.stagedBytesVerified=true;
-  } catch { /* Missing or changed evidence cannot authorize a replay. */ }
-  finally {pkg?.close();}
-  return result;
+    if (stage) {
+      try {stage(true);} catch {stage=undefined;}
+    }
+    recheck();
+    pkg.verifyPath();
+    // Read every current owner/flag from the same last snapshot. A failed
+    // archive recheck invalidates the dependent counts and staging proof.
+    return currentObservation(api.getState(),args,checkArchiveConsumers,pkg,stage);
+  } catch {
+    return currentObservation(api.getState(),args,checkArchiveConsumers);
+  } finally {pkg?.close();}
 }
 module.exports={trackedZip,observeTrackedInstall};

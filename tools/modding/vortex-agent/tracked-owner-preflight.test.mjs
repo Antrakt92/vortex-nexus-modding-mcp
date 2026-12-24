@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createTrackedWindowReader, inspectTrackedOwnerWindow } from './tracked-owner-preflight.mjs';
+import { clientRemote } from './bridge.mjs';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 
@@ -18,6 +19,40 @@ test('an older adapter never receives an unknown cross-game flag or a weaker ret
     });
     await assert.rejects(read(name,{requireUnclaimed:true}), /TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE/);
     assert.deepEqual(calls, ['tools/list']);
+  }
+});
+
+test('window and client require the same unambiguous cross-game guard before the first call',async ()=>{
+  const name='read_tracked_nexus_original',args={requireUnclaimed:true};
+  const tool=claims=>({name,inputSchema:{properties:{requireUnclaimed:claims}}});
+  const valid=tool({type:'boolean',enum:[true]});
+  for (const [inventory,allowed] of [
+    [{tools:[valid]},true],
+    [{tools:[valid,valid]},false],
+    [{tools:[valid],nextCursor:'more'},false],
+    [{tools:[tool({const:true,enum:[false]})]},false],
+    [{tools:[tool({const:false,enum:[true]})]},false],
+    [{tools:[tool({const:true,type:'string'})]},false],
+    [{tools:[tool({const:true,not:{const:true}})]},false],
+  ]) {
+    const calls=[];
+    const send=async method=>{
+      calls.push(method);
+      if (method==='tools/list') return inventory;
+      return {structuredContent:{unclaimedAcrossGames:true}};
+    };
+    const window=createTrackedWindowReader(send);
+    const client=await clientRemote('tools/call',{name,arguments:args},send);
+    if (allowed) {
+      assert.equal(client.structuredContent.unclaimedAcrossGames,true);
+      assert.equal((await window(name,args)).unclaimedAcrossGames,true);
+      assert.deepEqual(calls,['tools/list','tools/call','tools/list','tools/call']);
+    } else {
+      assert.deepEqual(calls,['tools/list']);
+      assert.equal(JSON.parse(client.content[0].text).error,'TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE');
+      await assert.rejects(window(name,args),/TRACKED_WINDOW_CROSS_GAME_PROOF_UNAVAILABLE/);
+      assert.deepEqual(calls,['tools/list','tools/list']);
+    }
   }
 });
 

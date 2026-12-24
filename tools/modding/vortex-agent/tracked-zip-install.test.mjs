@@ -66,7 +66,7 @@ function fixture(t, rows=entries, attr=0x01a40000) {
     f.mods[modId]={id:modId,state:'installed',installationPath:modId,archiveId:id,
       attributes:{modSize:rows.reduce((n,[p,data])=>n+(p.includes('/')?data.length:0),0),modId:123,fileId:456,fileMD5:record.fileMD5,source:'nexus'}};
     state.persistent.downloads.files[id]={...record,installed:{gameId,modId}};
-    f.after?.(dest);
+    f.after?.(dest,done);
     done(null,modId);
     events.emit('did-install-mod',gameId,id,modId);
   });
@@ -87,7 +87,7 @@ test('existing download, archive-only document, no UI, no replay even when an ac
   await assert.rejects(f.write(plan));
   const status=await f.status();
   assert.equal(status.terminalOperationVerified,true);assert.equal(status.interlock,null);
-  assert.deepEqual(status.trackedInstall,{installed:true,disabled:true,archiveVerified:true,payloadFiles:1,documentFiles:1,
+  assert.deepEqual(status.trackedInstall,{installed:true,disabled:true,archiveVerified:true,soleOwnerVerified:true,payloadFiles:1,documentFiles:1,
     stagedBytesVerified:true,replayAllowed:false});
   assert.ok(receipts.validTrackedZipAcknowledgement(result,status.attempt.parameters));
   assert.equal(receipts.validTrackedZipAcknowledgement({...result,modId:'different'},status.attempt.parameters),false);
@@ -100,6 +100,150 @@ test('existing download, archive-only document, no UI, no replay even when an ac
   assert.equal((await f.status()).trackedInstall.stagedBytesVerified,false);
   f.mods[modId].archiveId='someone-else';
   assert.equal((await f.status()).trackedInstall.installed,false);
+});
+
+test('a synchronous error after a positive callback cannot commit a completion',async t=>{
+  const f=fixture(t);
+  f.api.events.on('did-install-mod',()=>{throw Error('late stock error');});
+  await assert.rejects(f.write(await f.plan()),/TRACKED_ZIP_NATIVE_RESULT/);
+  const status=await f.status();
+  assert.ok(status.interlock);assert.equal(status.completion,null);assert.equal(f.dispatches,1);
+});
+
+for (const phase of ['settling','flushing']) test('second callback while '+phase+' prevents completion',async t=>{
+  const f=fixture(t),plan=await f.plan();
+  let callback;
+  f.after=(_dir,done)=>{
+    callback=()=>done(Error('duplicate'));
+    if (phase==='settling') setImmediate(callback);
+  };
+  if (phase==='flushing') {
+    const open=fs.promises.open;
+    t.mock.method(fs.promises,'open',async (file,...rest)=>{
+      const handle=await open(file,...rest);
+      if (String(file).includes('.completion.json.pending-')) {
+        const sync=handle.sync.bind(handle);
+        handle.sync=async()=>{await sync();callback();};
+      }
+      return handle;
+    });
+  }
+  await assert.rejects(f.write(plan),/TRACKED_ZIP_DUPLICATE_CALLBACK/);
+  const status=await f.status();
+  assert.equal(status.terminalOperationVerified,false);assert.equal(status.completion,null);
+  assert.equal(status.interlock.requestId,'tracked_test_01');assert.equal(status.failure.effectsMayHaveOccurred,true);
+  assert.equal(status.trackedInstall.replayAllowed,false);assert.equal(f.dispatches,1);
+  assert.deepEqual(f.api.events.eventNames().sort(),['import-downloads','start-install-download']);
+});
+
+test('loss of archive proof during or before reconciliation leaves only the current owner facts',async t=>{
+  const f=fixture(t);
+  await f.write(await f.plan());
+  const open=fs.opendirSync;
+  const hook=t.mock.method(fs,'opendirSync',(...args)=>{
+    if (hook.mock.callCount()===1) fs.appendFileSync(f.file,'changed');
+    return open(...args);
+  });
+  const drift=await f.status();
+  assert.ok(hook.mock.callCount()>0);
+  hook.mock.restore();
+  fs.unlinkSync(f.file);
+  const missing=await f.status();
+  for (const status of [drift,missing]) {
+    assert.equal(status.terminalOperationVerified,true);
+    const facts=status.trackedInstall;
+    assert.equal(facts.installed,true);assert.equal(facts.disabled,true);
+    assert.equal(facts.archiveVerified,false);assert.equal(facts.stagedBytesVerified,false);
+    assert.equal(Object.hasOwn(facts,'payloadFiles'),false);assert.equal(Object.hasOwn(facts,'documentFiles'),false);
+    assert.equal(facts.replayAllowed,false);
+  }
+  assert.equal(f.dispatches,1);
+});
+
+test('partial profile or download inventories cannot turn into a verified disabled owner',async t=>{
+  const f=fixture(t);
+  await f.write(await f.plan());
+  const {profiles,downloads}=f.state.persistent;
+  for (const flags of [null,[],{[modId.toUpperCase()]:{enabled:true}}]) {
+    profiles.other.modState=flags;
+    const {trackedInstall}=await f.status();
+    assert.equal(trackedInstall.disabled,false);
+    assert.equal(trackedInstall.stagedBytesVerified,false);
+  }
+  profiles.other.modState={};
+  delete downloads.files;
+  const status=await f.status();
+  assert.equal(status.terminalOperationVerified,true);
+  assert.equal(status.trackedInstall.installed,false);
+  assert.equal(status.trackedInstall.archiveVerified,false);
+  assert.equal(f.dispatches,1);
+});
+
+test('staged files are rechecked if they change while the ZIP is being rehashed',async t=>{
+  const f=fixture(t);
+  await f.write(await f.plan());
+  const file=path.join(f.args.stagingPath,modId,script);
+  let seen=false,modified=false;
+  const open=fs.openSync;
+  t.mock.method(fs,'openSync',(name,mode,...rest)=>{
+    if (name===file && mode==='r') seen=true;
+    if (seen && !modified && name===f.file && mode==='r') {
+      modified=true;
+      fs.writeFileSync(file,'edit');
+    }
+    return open(name,mode,...rest);
+  });
+  const result=await f.status();
+  assert.ok(modified);
+  assert.equal(result.terminalOperationVerified,true);
+  assert.equal(result.trackedInstall.archiveVerified,true);
+  assert.equal(result.trackedInstall.soleOwnerVerified,true);
+  assert.equal(result.trackedInstall.stagedBytesVerified,false);
+  assert.equal(f.dispatches,1);
+});
+
+test('the last archive check cannot mix an old ownership proof with new owner data',async t=>{
+  const f=fixture(t);
+  await f.write(await f.plan());
+  const open=fs.opendirSync;
+  let observed=false;
+  t.mock.method(fs,'opendirSync',(...args)=>{
+    observed=true;
+    f.state.persistent.mods.other.alias={...previous,attributes:{fileMD5:f.record.fileMD5}};
+    return open(...args);
+  });
+  const result=await f.status();
+  assert.ok(observed);
+  assert.equal(result.terminalOperationVerified,true);
+  assert.equal(result.trackedInstall.archiveVerified,true);
+  assert.equal(result.trackedInstall.soleOwnerVerified,false);
+  assert.equal(result.trackedInstall.stagedBytesVerified,false);
+  assert.equal(f.dispatches,1);
+});
+
+test('reconciliation distinguishes the installed record from exclusive ownership across games',async t=>{
+  const f=fixture(t);
+  await f.write(await f.plan());
+  const owners=f.state.persistent.mods.other;
+  for (const claim of [{...previous,archiveId:downloadId},
+    {...previous,attributes:{fileMD5:f.record.fileMD5.toUpperCase()}},f.mods[modId]]) {
+    owners[modId]=claim;
+    const status=await f.status(),facts=status.trackedInstall;
+    assert.equal(status.terminalOperationVerified,true);
+    assert.equal(facts.installed,true);assert.equal(facts.disabled,true);assert.equal(facts.archiveVerified,true);
+    assert.equal(facts.soleOwnerVerified,false);assert.equal(facts.stagedBytesVerified,false);
+    assert.equal(facts.replayAllowed,false);
+  }
+  delete owners[modId];
+  f.mods.alias=f.mods[modId];
+  assert.equal((await f.status()).trackedInstall.soleOwnerVerified,false);
+  delete f.mods.alias;
+  assert.equal((await f.status()).trackedInstall.soleOwnerVerified,true);
+  f.state.persistent.profiles.other.modState[modId]={enabled:true};
+  assert.equal((await f.status()).trackedInstall.disabled,false);
+  f.mods[modId].attributes.fileMD5='a'.repeat(32);
+  assert.equal((await f.status()).trackedInstall.installed,false);
+  assert.equal(f.dispatches,1);
 });
 
 function withAttributes(host,attr) {
@@ -186,6 +330,7 @@ for(const [index,[reason,change]] of [
   ['DUPLICATE_ARCHIVE',f=>{f.state.persistent.downloads.files.other={state:'finished',fileMD5:f.record.fileMD5};}],
   ['CHECKPOINT_PRESENT_OR_UNAVAILABLE',f=>{f.state.persistent.downloads.checkpoints[downloadId]={};}],
   ['PROFILE_OWNER_PRESENT',f=>{f.state.persistent.profiles.other.modState[modId]={enabled:false};}],
+  ['PROFILE_STATE_UNVERIFIED',f=>{f.state.persistent.profiles.other.modState=null;}],
   ['PREVIOUS_PROVIDER',f=>addOld(f,{attributes:{modId:'123'}})],
   ['PREVIOUS_PROVIDER',f=>addOld(f,{attributes:{newestFileId:456}})],
   ['OWNER_NAME_COLLISION',f=>addOld(f,{id:modId.toLowerCase()})],
@@ -200,6 +345,8 @@ for(const [index,[reason,change]] of [
   ['STAGED_PATH_CONFLICT',f=>put(f.args.stagingPath,'orphan/r6/scripts')],
   ['DEPLOYED_PATH_CONFLICT',f=>manifest(f,script.toUpperCase().replaceAll('/','\\'))],
   ['DEPLOYED_PATH_CONFLICT',f=>manifest(f,'r6/scripts')],
+  ['DEPLOYED_PATH_CONFLICT',f=>manifest(f,script+'/below')],
+  ['MANIFEST_PATH',f=>manifest(f,'unrelated/../other')],
   ['DIRECTORY_COLLISION',f=>fs.mkdirSync(path.join(f.args.stagingPath,modId+'.installing'))],
   ['HOST_BUSY',f=>{f.state.persistent.deployment.needToDeploy[gameId]=true;}],
   ['HOST_BUSY',f=>{f.state.session.notifications.dialogs.push({id:'busy'});}],
@@ -228,6 +375,20 @@ test('unrelated games are allowed, matching claims are not, numeric game ID need
   assert.equal(plan.unclaimedAcrossGames,true);
   f.state.persistent.mods.other.existing.archiveId=downloadId;
   await assert.rejects(f.write(plan),/TRACKED_ORIGINAL_IN_USE/);
+  assert.equal(f.dispatches,0);
+});
+
+test('a shared payload prefix never hides conflicting siblings or a change after review',async t=>{
+  const rows=Array.from({length:34},(_,n)=>['r6/scripts/Fixture/group'+(n%3)+'/item'+n+'.reds',Buffer.from('data'+n)]);
+  const f=fixture(t,[...rows,entries[1]]);
+  addOld(f);
+  put(f.args.stagingPath,'old/r6/scripts/Fixture/group1/other.reds');
+  manifest(f,'r6/scripts/Fixture/group0/unrelated.reds');
+  const plan=await f.plan();
+  assert.equal(plan.payloadFilesVerified,34);
+  assert.equal(plan.documentFiles,1);
+  put(f.args.stagingPath,'old/'+rows.at(-1)[0]);
+  await assert.rejects(f.write(plan),/STAGED_PATH_CONFLICT/);
   assert.equal(f.dispatches,0);
 });
 
