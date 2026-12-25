@@ -256,6 +256,74 @@ test('audit: deploy cannot publish success after becoming dirty during receipt s
   await assert.rejects(f.ops.deploy_mods(f.args), /DEPLOYMENT_UNVERIFIED/);
   await fs.access(path.join(f.dir, 'receipts/unresolved.json'));
 });
+test('audit: flags changed while saving deploy intent stop before native invocation', async t => {
+  const f = await fixture(t, async (file, state) => {
+    if (file.endsWith('unresolved.json')) state.persistent.profiles.p.modState.m = { enabled: true };
+  });
+  const invocation = deploymentFixture(f);
+  await assert.rejects(f.ops.deploy_mods(f.args), /OTHER_ENABLED_FLAGS_CHANGED/);
+  assert.equal(invocation(), undefined);
+  const receipts = path.join(f.dir, 'receipts');
+  const failure = JSON.parse(await fs.readFile(path.join(receipts, f.args.requestId + '.failed.json')));
+  assert.equal(failure.effectsMayHaveOccurred, false);
+  await assert.rejects(fs.access(path.join(receipts, 'unresolved.json')), { code: 'ENOENT' });
+  assert.equal(f.api.events.listenerCount('mods-did-deploy'), 0);
+});
+
+for (const stage of ['progress', 'event']) test('audit: transient wrong profile at deployment ' + stage, async t => {
+  const f = await fixture(t);
+  deploymentFixture(f, { initial: true });
+  const native = f.api.ext.awaitModsDeployment;
+  f.state.persistent.profiles.dev = { gameId: f.args.gameId, modState: {} };
+  let drifted = false;
+  f.selectors.activeProfileId = () => drifted ? 'dev' : f.args.profileId;
+  f.api.ext.awaitModsDeployment = async (id, progress, options) => {
+    drifted = stage === 'event';
+    await native(id, (...args) => {
+      drifted = stage === 'progress';
+      progress(...args);
+      drifted = stage === 'event';
+    }, options);
+    drifted = false;
+  };
+  await assert.rejects(f.ops.deploy_mods(f.args), /DEPLOYMENT_UNVERIFIED/);
+  assert.equal(drifted, false);
+  await fs.access(path.join(f.dir, 'receipts/unresolved.json'));
+  assert.equal(f.api.events.listenerCount('mods-did-deploy'), 0);
+});
+
+test('audit: subscribing for deployment must not leave the active profile unchecked at dispatch', async t => {
+  const f = await fixture(t);
+  const invocation = deploymentFixture(f);
+  f.state.persistent.profiles.dev = { gameId: f.args.gameId, modState: {} };
+  f.api.events.once('newListener', name => {
+    if (name === 'mods-did-deploy') f.selectors.activeProfileId = () => 'dev';
+  });
+  await assert.rejects(f.ops.deploy_mods(f.args), /STALE_ACTIVE_CONTEXT/);
+  assert.equal(invocation(), undefined);
+  const receipts = path.join(f.dir, 'receipts');
+  const failure = JSON.parse(await fs.readFile(path.join(receipts, f.args.requestId + '.failed.json')));
+  assert.equal(failure.effectsMayHaveOccurred, false);
+  await assert.rejects(fs.access(path.join(receipts, 'unresolved.json')), { code: 'ENOENT' });
+  assert.equal(f.api.events.listenerCount('mods-did-deploy'), 0);
+});
+
+for (const otherGame of [true, false]) test('audit: a second profile deployment during receipt sync, other game = ' + otherGame, async t => {
+  const f = await fixture(t, async file => {
+    if (file.includes('.completion.json.pending-')) f.api.events.emit('mods-did-deploy', 'dev', {});
+  });
+  f.state.persistent.profiles.dev = { gameId: otherGame ? 'skyrimse' : f.args.gameId, modState: {} };
+  deploymentFixture(f);
+  if (otherGame) assert.equal((await f.ops.deploy_mods(f.args)).operationCompleted, true);
+  else {
+    await assert.rejects(f.ops.deploy_mods(f.args), /DEPLOYMENT_UNVERIFIED/);
+    const receipts = path.join(f.dir, 'receipts');
+    await fs.access(path.join(receipts, 'unresolved.json'));
+    await assert.rejects(fs.access(path.join(receipts, f.args.requestId + '.completion.json')), { code: 'ENOENT' });
+  }
+  assert.equal(f.api.events.listenerCount('mods-did-deploy'), 0);
+});
+
 test('audit: deploy cannot publish success after a second deployment during receipt sync', async t => {
   const f = await fixture(t, async file => {
     if (file.includes('.completion.json.pending-')) f.api.events.emit('mods-did-deploy', f.args.profileId, {});

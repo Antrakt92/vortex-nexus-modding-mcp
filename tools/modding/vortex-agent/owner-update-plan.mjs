@@ -4,7 +4,7 @@ import {reviewContext} from './owner-context.mjs';
 import {validatePlan} from './plan-contract.mjs';
 import {canonicalPlanId} from './plan-journal.mjs';
 
-import {inspect as inspectSelection,guardedPreview,switchStep} from './owner-switch.cjs';
+import {inspect as inspectSelection,guardedPreview,switchStep,switchLifecycleSHA256} from './owner-switch.cjs';
 export {protectedSwitchMods,prepareSwitchScope} from './owner-switch.cjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -191,7 +191,8 @@ function restorePriorFlags(before,after,pairs,stepToEnable,requestId) {
   need(step.requestId===requestId,'RESTORE_ID');
   const plan = validatePlan({version:1,context:after.context,steps:[step],deploy:null});
   return {status:'review_required',nativeEffects:false,plan,planId:canonicalPlanId(plan),
-    stateSHA256:after.stateSHA256,lifecycleSHA256:digest(after.lifecycle),
+    stateSHA256:after.stateSHA256,
+    lifecycleSHA256:step.switchGuard?switchLifecycleSHA256(after,pairs):digest(after.lifecycle),
     deploymentManifestSHA256:after.deploymentManifestSHA256,
     ...(step.switchGuard?{switchFilesSHA256:step.switchGuard.filesSHA256}:{})};
 }

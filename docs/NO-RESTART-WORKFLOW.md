@@ -338,7 +338,13 @@ A `ready` result is a point-in-time observation. It reserves nothing.
 Version 1 leaves archive contents and individual eligibility to each writer.
 Version 2 repeats the full archive and conflict review and compares it to the
 saved plan before any install. Neither preflight verifies deployed files.
-The executor repeats its checks at apply time.
+The executor repeats its checks at apply time. After recording the final
+verified receipt it reads `health` once more, regardless of batch size.
+A change of active profile, game or root identity stops the plan with
+`PLAN_CONTEXT_DRIFT`. Earlier verified steps remain in the journal. Keep
+the original IDs, inspect the receipts and verify the actual deployment
+before deciding how to recover. A stopped journal can contain a complete
+set of historical receipts. Profile drift does not qualify as cancellation.
 
 `run_mod_plan` uses the same executor and receipt checks as `session.mjs plan`.
 Existing MCP sessions must reload their bridge to discover new tools. For
@@ -421,7 +427,16 @@ downloads, one active prior version and one inactive replacement. The
 checks include dormant variants, references across games, other profiles
 and every enabled provider. Active requirements on a selected owner,
 custom installation types, ambiguous ordering, competing files and unsafe
-links can all block the switch. Resolve the cause before continuing.
+links can all block the switch. The offline conflict review checks ordering
+in both the current and proposed selections. For example, an enabled mod
+with an `after` rule pointing to the inactive replacement can block the
+return path. A mismatched native ID on another enabled provider also blocks
+review. Resolve the cause before continuing.
+
+Deploy checks the enabled flags again after saving its intent. A conflicting
+deployment from a second profile of the same game during this operation
+leaves the result unverified, even if the original profile is active again.
+Reconcile the existing request before taking any further action.
 
 For versions staged by a completed tracked update, use the
 [registration check](TRACKED-UPDATE-PLAN.md#match-completed-registrations-to-a-version-switch)

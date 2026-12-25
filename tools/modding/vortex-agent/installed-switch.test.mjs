@@ -224,6 +224,31 @@ test('parked inverse cancelled between steps can restore only the original deplo
   assert.equal(x.requests.length,4);
 });
 
+test('a late profile switch stops the client without forgetting or resending either flag change',async t=>{
+  const x=fixture(t),{plan}=await x.read(),{journal,requests}=x;
+  let changed=false;
+  const call=async(name,args)=>{
+    const value=await x.call(name,args);
+    if(name==='reconcile_operation' && args.requestId===plan.steps.at(-1).requestId && value.completion)changed=true;
+    return changed && name==='health'?{...value,profileId:'dev'}:value;
+  };
+  const result=await runPlan(plan,{call,journal,apply:true});
+  assert.equal(changed,true);
+  assert.equal(result.status,'stopped');
+  assert.equal(result.code,'PLAN_CONTEXT_DRIFT');
+  assert.equal(result.completed.length,2);
+  assert.ok(result.completed.every(step=>step.adapterReceiptVerified));
+  assert.equal(result.invocationAttempted,undefined);
+  assert.equal(journal.read(result.planId).state,'stopped');
+  assert.equal(journal.read(result.planId).observed,2);
+  const history=await inspectPlan(result.planId,{call,journal});
+  assert.equal(history.journalState,'stopped');
+  assert.equal(history.currentStateVerified,false);
+  assert.equal(history.retryAllowed,false);
+  assert.equal((await runPlan(plan,{call:x.call,journal,apply:true})).status,'stopped');
+  assert.equal(requests.length,2);
+});
+
 test('a missing acknowledgement field or a foreign field cannot authorize enable',async t=>{
   for (const alter of [ack=>{delete ack.verificationRequired;},ack=>{ack.receiptVersion=1;}]) {
     const x=fixture(t),{plan}=await x.read();

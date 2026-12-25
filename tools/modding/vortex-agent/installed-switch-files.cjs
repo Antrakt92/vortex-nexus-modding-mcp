@@ -6,7 +6,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
-const {ownerKey,safeComponent,switchOwners,checkOwnerPaths,orderReview}=require('./owner-switch.cjs');
+const {ownerKey,safeComponent,switchOwners,checkOwnerPaths,switchOrderReview}=require('./owner-switch.cjs');
 const {readDeploymentFile}=require('./reviewed-after-files.cjs');
 
 const need=(ok,code)=>{if(!ok) throw Error('OWNER_SWITCH_'+code);};
@@ -36,13 +36,8 @@ function observe(snapshot,pairs,manifest) {
 
   const primary=new Map(pairs.flatMap(({priorId,nextId},i)=>[[priorId,i],[nextId,i]]));
   const live=new Map(), directories=new Set(), nodes=new Set(Object.values(context.filesystemIds));
-  // Check both directions, including dependencies on a now-disabled ID.
-  for(const field of ['priorId','nextId']) {
-    const ids=new Set(pairs.map(pair=>pair[field]));
-    const owners=mods.filter(m=>primary.has(m.id)?ids.has(m.id):m.enabled);
-    const {reasons}=orderReview(new Map(owners.map(m=>[m.id,m])));
-    if(reasons.length)throw Error('OWNER_SWITCH_'+reasons[0]);
-  }
+  const {reasons}=switchOrderReview(mods,pairs);
+  if(reasons.length)throw Error('OWNER_SWITCH_'+reasons[0]);
   const deployedOwners=new Map(), matched=new Set(), rows=[];
   const selected=new Set(mods.slice(0,primary.size).map(m=>m.installationPath));
   const providers=new Set(mods.filter(m=>m.enabled||primary.has(m.id)).map(m=>m.installationPath));

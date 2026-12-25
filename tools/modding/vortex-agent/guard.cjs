@@ -777,23 +777,46 @@ function createOperations(api, actions, selectors, options = {}) {
         'DEPLOY_NATIVE_LISTENER_UNAVAILABLE');
       ensureNativeListener();
       const pending = () => api.getState().persistent?.deployment?.needToDeploy;
-      let started = false, observed = 0, beforeSettlement;
+      let started = false, observed = 0, beforeSettlement, ambiguous = false;
+      // Remember transient changes even if the original profile is active again
+      // by the time the native promise settles. Keep exceptions out of the emitter.
+      const observeProfile = () => {
+        try {
+          const state = api.getState();
+          if (selectors.activeProfileId(state) !== args.profileId || selectors.activeGameId(state) !== args.gameId
+            || state.persistent?.profiles?.[args.profileId]?.gameId !== args.gameId
+            || (state.settings?.profiles && state.settings.profiles.nextProfileId !== args.profileId)) ambiguous = true;
+          return state;
+        } catch { ambiguous = true; }
+      };
       const deployed = profileId => {
-        if (started && profileId === args.profileId) {
+        const state = observeProfile();
+        if (profileId !== args.profileId) {
+          const game = state?.persistent?.profiles?.[profileId]?.gameId;
+          if (!game || game === args.gameId) ambiguous = true;
+        } else if (!started) ambiguous = true;
+        else {
           observed++;
-          beforeSettlement = pending();
+          beforeSettlement = state?.persistent?.deployment?.needToDeploy;
         }
       };
-      await effect(() => {
-        onRelease(() => events.removeListener('mods-did-deploy', deployed));
-        events.on('mods-did-deploy', deployed);
-        return api.ext.awaitModsDeployment(args.profileId, () => { started = true; }, { failOnError: true });
-      }, ensureNativeListener);
+      // EventEmitter can run synchronous newListener hooks. Subscribe before
+      // the last context, process and native-listener checks.
+      onRelease(() => events.removeListener('mods-did-deploy', deployed));
+      events.on('mods-did-deploy', deployed);
+      await effect(() => api.ext.awaitModsDeployment(args.profileId, () => {
+        started = true;
+        observeProfile();
+      }, { failOnError: true }), () => {
+        ensureNativeListener();
+        unchangedFlags(args, before);
+        insist(!ambiguous, 'DEPLOYMENT_UNVERIFIED');
+      });
       // Stock Vortex publishes mods-did-deploy before baking settings, then replaces
       // needToDeploy even when it was already false. 2.9.1 may resolve after errors
       // during that interval, and all reviewed versions resolve some skipped runs.
       const settled = pending();
-      insist(observed === 1 && settled !== beforeSettlement && settled?.[args.gameId] === false, 'DEPLOYMENT_UNVERIFIED');
+      insist(!ambiguous && observed === 1 && settled !== beforeSettlement && settled?.[args.gameId] === false, 'DEPLOYMENT_UNVERIFIED');
       if (beforeSettlement?.[args.gameId] === false) {
         // An unrelated state change alone is not evidence that this game settled.
         const keys = new Set([...Object.keys(beforeSettlement), ...Object.keys(settled)]);
@@ -801,7 +824,7 @@ function createOperations(api, actions, selectors, options = {}) {
       }
       beforeCompletion(() => {
         unchangedFlags(args, before);
-        insist(observed === 1 && pending()?.[args.gameId] === false, 'DEPLOYMENT_UNVERIFIED');
+        insist(!ambiguous && observed === 1 && pending()?.[args.gameId] === false, 'DEPLOYMENT_UNVERIFIED');
       });
       return { deploymentPromiseResolved: true };
     }),

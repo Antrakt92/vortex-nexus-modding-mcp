@@ -88,12 +88,14 @@ test('direct session CLI validates a local-install reply and finishes its plan j
     ['health', {protocol: 'vortex-agent/1', ...context()}],
     ['install_local_archive', acknowledgement],
     ['reconcile_operation', completed],
+    ['health', {protocol: 'vortex-agent/1', ...context()}],
   ];
   fs.writeFileSync(preload, `
     import assert from 'node:assert/strict';
     import credential from ${JSON.stringify(new URL('./credential.cjs', import.meta.url).href)};
     credential.readToken = async () => 'synthetic-test-token';
     const replies = ${JSON.stringify(replies)};
+    process.on('exit', () => assert.equal(replies.length, 0));
     globalThis.fetch = async (url, options) => {
       assert.equal(url, 'http://127.0.0.1:3701/mcp');
       assert.equal(options.headers.Authorization, 'Bearer synthetic-test-token');

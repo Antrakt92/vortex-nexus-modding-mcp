@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {orderReview} from './owner-switch.cjs';
+import {orderReview,switchOrderReview} from './owner-switch.cjs';
 import {ownerKey, safeComponent} from './owner-context.mjs';
 import {win32} from 'node:path';
 import {reviewDestinations} from './owner-destinations.mjs';
@@ -93,6 +93,7 @@ export function previewSwitchConflicts({before,pairs,requestPrefix,proof}) {
   for(const [index,{mod,tree}] of rows.entries()) {
     if(old.has(mod.id) || (!mod.enabled && !next.has(mod.id))) continue;
     enabled.set(mod.id,mod);
+    if(mod.nativeIdMismatch!==undefined) blockers.add('NATIVE_ID_MISMATCH');
     if(mod.type!=='') blockers.add('CUSTOM_DEPLOYMENT_TYPE');
     if(!Array.isArray(mod.fileOverrides) || mod.fileOverrides.length) blockers.add('FILE_OVERRIDES');
     for(const file of tree.files) {
@@ -117,7 +118,7 @@ export function previewSwitchConflicts({before,pairs,requestPrefix,proof}) {
       else changed++;
     }
   }
-  const {order,reasons}=orderReview(enabled);
+  const {order,reasons}=switchOrderReview(rows.map(({mod})=>mod),pairs);
   const overlaps=[];
   let removed=0;
   for(const key of prior.keys()) {

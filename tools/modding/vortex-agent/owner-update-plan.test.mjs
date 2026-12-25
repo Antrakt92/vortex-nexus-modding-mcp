@@ -471,6 +471,23 @@ test('deployed recovery joins two real ledgers, archived manifest bytes, staged 
   stale.deploymentManifestSHA256=pin;
   await assert.rejects(select({...base,before:stale}),/OWNER_DEPLOY_TREE/);
   assert.throws(()=>previewSwitchConflicts({...packet,before:stale}),/OWNER_DEPLOY_TREE/);
+  for(const [delta,reason] of [
+    [{rules:[{type:'after',reference:{id:'New 0'}}]},'UNRESOLVED_ORDER'],
+    [{rules:[{type:'after',reference:{id:'Old 0'}}]},'UNRESOLVED_ORDER'],
+    [{rules:[{type:'after',reference:{id:'missing'}}]},'UNRESOLVED_ORDER'],
+    [{id:'different'},'NATIVE_ID_MISMATCH'],
+  ]) {
+    const before=fixture(1,input=>{
+      addExternal(input);
+      Object.assign(input.mods.Shared,delta);
+    }).before;
+    before.context=c;
+    before.deploymentManifestSHA256=pin;
+    const review=previewSwitchConflicts({...packet,before});
+    assert.equal(review.status,'held',JSON.stringify(delta));
+    assert.deepEqual(review.reasons,[reason]);
+    assert.equal(review.nativeEffects,false);
+  }
   assert.equal(scan.projectedPaths,2);
   assert.equal(scan.rollbackProofSHA256,digest({...proof,trees:{...proof.trees,owners:proof.trees.owners.slice(0,2)}}));
   assert.deepEqual(await reviewOwnerInput(['pre-switch',digest(packet)],[Buffer.from(JSON.stringify(packet))]),scan);

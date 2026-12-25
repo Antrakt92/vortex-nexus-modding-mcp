@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {clientRemote as rawClientRemote, handler as rawHandler, runStdio} from './bridge.mjs';
-import { createToolCaller, inspectSession, main as rawMain, runPlan as rawRunPlan, validatePlan } from './session.mjs';
+import { createToolCaller, inspectSession, inspectPlan, main as rawMain, runPlan as rawRunPlan, validatePlan } from './session.mjs';
 import {createPlanJournal} from './plan-journal.mjs';
 import lifecycle from './lifecycle-inspection.cjs';
 import serialization from './serialization.cjs';
@@ -92,10 +92,31 @@ test('applied writes are serial, use stable IDs/full pins, and deploy once at th
   const s = server(); const result = await runPlan(plan(), {apply: true, call: s.call});
   assert.equal(result.status, 'completed'); assert.equal(result.diskDeploymentVerified, false);
   assert.deepEqual(s.writes.map(item => item.name), ['set_mods_enabled', 'set_mods_enabled', 'deploy_mods']);
-  assert.equal(s.maxWrites, 1); assert.equal(s.calls.filter(item => item.name === 'health').length, 3);
+  assert.equal(s.maxWrites, 1); assert.equal(s.calls.filter(item => item.name === 'health').length, 4);
+  assert.deepEqual(s.calls.slice(-2).map(item => item.name), ['reconcile_operation', 'health']);
   assert.deepEqual(s.writes.map(item => item.args.requestId), ['session_enable_0001', 'session_disable_0002', 'session_deploy_0003']);
   for (const {args} of s.writes) for (const [key, value] of Object.entries(context())) assert.deepEqual(args[key], value);
   assert.ok(s.calls.slice(0, 3).every(item => item.name === 'reconcile_operation'));
+});
+
+test('the client distinguishes completed deploy receipts from active context at the end of a plan', async () => {
+  const p = plan();
+  const s = server({beforeCall(name, _args, {receipts}) {
+    if (name === 'health' && receipts.has(p.deploy.requestId)) return {...health(), profileId: 'dev'};
+  }});
+  const journal = privateJournal();
+  const result = await rawRunPlan(p, {apply: true, call: s.call, journal});
+  assert.equal(result.status, 'stopped');
+  assert.equal(result.code, 'PLAN_CONTEXT_DRIFT');
+  assert.equal(result.completed.at(-1).operation, 'deploy_mods');
+  assert.equal(result.completed.at(-1).adapterReceiptVerified, true);
+  assert.equal(result.diskDeploymentVerified, false);
+  assert.equal(s.writes.length, 3);
+  assert.equal(s.calls.at(-1).name, 'health');
+  const history = await inspectPlan(result.planId, {call: s.call, journal});
+  assert.equal(history.journalState, 'stopped');
+  assert.equal(history.retryAllowed, false);
+  assert.equal(history.currentStateVerified, false);
 });
 
 test('deployment is optional and is not inferred from enabling a mod', async () => {
@@ -573,7 +594,9 @@ test('batching ten disables and ten enables preserves requested IDs while reduci
   assert.equal((await runPlan(grouped, {apply: true, call: b.call})).status, 'completed');
   assert.equal(a.writes.length, 21); assert.equal(b.writes.length, 3);
   assert.deepEqual(b.writes[0].args.modIds, disables); assert.deepEqual(b.writes[1].args.modIds, enables);
-  assert.equal(a.calls.length, 105); assert.equal(b.calls.length, 15);
+  // Both plans add exactly one final read, independent of the number of steps.
+  assert.equal(a.calls.length, 106); assert.equal(b.calls.length, 16);
+  assert.equal(a.calls.at(-1).name, 'health'); assert.equal(b.calls.at(-1).name, 'health');
 });
 
 test('lost download acknowledgement is reconciled once and never followed by enable or deploy', async () => {

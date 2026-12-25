@@ -162,6 +162,10 @@ test('parked switch, undo and interrupted undo keep every state link, including 
     receipts:capture(stopped,queue,states,34)};
   const recovery=reviewStoppedUndo(stop);
   assert.equal(recovery.switchFilesSHA256,before.switchFilesSHA256);
+  const reverseLifecycle={...stopped.lifecycle,mods:[...stopped.lifecycle.mods].reverse()};
+  assert.deepEqual(reverseLifecycle.mods.map(m=>m.id),['New','Old']);
+  assert.equal(recovery.lifecycleSHA256,digest(reverseLifecycle));
+  assert.equal(stop.receipts.lifecycleSHA256,digest(stopped.lifecycle));
   queue[6]=flags(recovery.plan)[0];
   states[6]=[stopped,restored];
   const final={stop,recovery,...result(recovery),restored,restoredProof:proof('Old',time(65)),

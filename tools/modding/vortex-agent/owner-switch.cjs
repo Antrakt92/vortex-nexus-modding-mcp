@@ -327,15 +327,33 @@ function validSwitchPlan(plan) {
     && same(plan,switchPlan(plan.context,plan.steps[0].switchGuard,phase==='disable'?undefined:phase));
 }
 
-function guardedPreview(snapshot,pairs,requestPrefix) {
-  need(validSelection(pairs,requestPrefix),'INPUT');
-  inspect(snapshot,pairs);
-  const {context,stateSHA256,deploymentManifestSHA256:manifestSHA256,lifecycle}=snapshot;
+// Check order on both sides. A reference can resolve only after switching
+// and still prevent the original selection from being reconstructed.
+function switchOrderReview(mods,pairs) {
+  function review(active,inactive) {
+    const ids=new Set(pairs.map(pair=>pair[active]));
+    const excluded=new Set(pairs.map(pair=>pair[inactive]));
+    const owners=mods.filter(m=>ids.has(m.id) || m.enabled && !excluded.has(m.id));
+    return orderReview(new Map(owners.map(m=>[m.id,m])));
+  }
+  const current=review('priorId','nextId'), projected=review('nextId','priorId');
+  return {order:projected.order,reasons:[...new Set([...current.reasons,...projected.reasons])]};
+}
+
+function switchLifecycleSHA256(snapshot,pairs) {
+  const {lifecycle}=snapshot;
   // Historical receipts keep the original observation order. Hash the
   // selected rows in the order that the native matcher reads this direction.
   const byId=new Map(lifecycle.mods.map(row=>[row.id,row]));
   const {modIds}=switchScope(new Map(snapshot.state.raw.mods.map(row=>[row.id,row])),pairs);
-  const lifecycleSHA256=digest({...lifecycle,mods:modIds.map(id=>byId.get(id))});
+  return digest({...lifecycle,mods:modIds.map(id=>byId.get(id))});
+}
+
+function guardedPreview(snapshot,pairs,requestPrefix) {
+  need(validSelection(pairs,requestPrefix),'INPUT');
+  inspect(snapshot,pairs);
+  const {context,stateSHA256,deploymentManifestSHA256:manifestSHA256}=snapshot;
+  const lifecycleSHA256=switchLifecycleSHA256(snapshot,pairs);
   const filesSHA256=snapshot.switchFilesSHA256;
   need(sha(filesSHA256),'FILES');
   const guard={requestPrefix,pairs,stateSHA256,lifecycleSHA256,manifestSHA256,filesSHA256};
@@ -344,5 +362,5 @@ function guardedPreview(snapshot,pairs,requestPrefix) {
     deploymentManifestSHA256:manifestSHA256,switchFilesSHA256:filesSHA256};
 }
 
-module.exports={orderReview,switchOwners,ownerKey,persistentSegment,safeComponent,checkOwnerPaths,protectedSwitchMods,prepareSwitchScope,
+module.exports={orderReview,switchOrderReview,switchLifecycleSHA256,switchOwners,ownerKey,persistentSegment,safeComponent,checkOwnerPaths,protectedSwitchMods,prepareSwitchScope,
   inspect,guardedPreview,switchStep,switchPlan,switchPhase,validSwitchPlan,validSelection};

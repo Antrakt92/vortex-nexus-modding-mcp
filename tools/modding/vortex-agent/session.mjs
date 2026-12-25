@@ -695,9 +695,11 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
       // The final receipt describes the whole protected state. Earlier
       // receipts must still match their own exact owners and payloads.
       await recheckOwners(tracked,readBeforeEffect);
-      freshContext(await readBeforeEffect('health', {}),plan.context);
-      checkCancellation();
     }
+    // Reconciliation reads the recorded profile. A verified receipt can
+    // survive a switch to another active profile during the final call.
+    freshContext(await readBeforeEffect('health', {}),plan.context);
+    checkCancellation();
     // A confirmed effect must remain recorded even if the original
     // recovery evidence was lost while the adapter settled.
     checkHistory();
