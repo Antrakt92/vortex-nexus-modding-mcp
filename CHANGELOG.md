@@ -4,7 +4,10 @@ This changelog covers the source releases of [Vortex Nexus Modding MCP](https://
 Select a **version** to open its GitHub release or a **summary** to jump to
 its full notes. Dates are the original publication dates in UTC.
 
-Each entry describes what that version supported. The suite version and
+Search for an MCP tool name to find its earliest release below. The
+[first release](#010--2026-10-29) lists the original tools. Each entry
+describes what the matching bridge and adapter supported at that time.
+Use `tools/list` to check a running installation. The suite version and
 the embedded Vortex adapter's compatibility label are separate. See
 [Downloads and upgrades](#downloads-and-upgrades) for checksums and setup.
 See [Unreleased](#unreleased) for changes since the last published version.
@@ -46,6 +49,10 @@ See [Unreleased](#unreleased) for changes since the last published version.
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | [Pinned upstream Git bundles for source recovery](#recovery-sources--2026-10-25) |
 
 ## Unreleased
+
+[Compare the current source with 0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.27.0...main).
+The changes below require a build from source. The published 0.27.0
+archive still uses the original catalog limits.
 
 ### Large collections and downloads
 
@@ -124,6 +131,10 @@ Each workflow keeps deployment separate.
   and a fresh `requestId`. The MCP adapter uses the existing download
   without importing it again, verifies the staged files and leaves the
   new mod disabled.
+- For an ownership check before installation, call
+  `read_tracked_nexus_original` with `requireUnclaimed: true`. It refuses
+  an archive ID or MD5 already in use by a mod in any game.
+  `list_downloads` now includes `redirect` in its default states.
 - Confirm the original request with `reconcile_operation` before activation.
   Check the archive, installed owner and staged bytes. With automatic
   deployment off, use separate requests for `set_mods_enabled` and
@@ -159,6 +170,11 @@ Each workflow keeps deployment separate.
   [Review the recovered batch](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.27.0/docs/TRACKED-UPDATE-PLAN.md#review-a-recovered-batch)
   together with the remaining registrations before switching. An unresolved
   write blocks a retry.
+- The two installation routes have different archive requirements. The
+  stock installer for **new mods** can leave supported root documents
+  in the archive. The reviewed renderer for **side-by-side updates**
+  requires complete, non-overlapping runtime files. It refuses root
+  documents, generated caches and installer instructions.
 - To investigate changed local ZIP records, select `localDownloadIds`
   before the update. The offline metadata review compares field hashes,
   lookup events, archive proofs and original installation receipts. It can
@@ -203,9 +219,16 @@ still reports compatibility label 1.1.0. Older adapters may lack
 `health.installSupported` flag describes the generic `install_download`
 route, which remains disabled.
 
-Isolated Vortex checks used synthetic downloads to exercise installation,
-interruption, version switching and rollback. They do not establish
-compatibility with every third-party archive or verify gameplay.
+In an isolated eight-mod update, Vortex registered four versions before
+the controller lost the fourth reply. Recovery verified those registrations
+and submitted only the remaining four. Stock Vortex then showed eight
+new disabled versions. All three profiles, eight original dependency
+rules and eight deployed links were preserved.
+
+A separate four-mod test switched versions, deployed eight links and
+restored the four original links on rollback. These tests used synthetic
+downloads. They did not exercise a switch immediately after interruption
+or verify gameplay.
 
 [Changes since 0.26.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.26.0...v0.27.0).
 
@@ -327,6 +350,8 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
   supported ZIPs disabled while preserving existing versions. Separate
   checks cover Input Loader 0.2.7 and the reviewed patches for Draw
   Distance Reimagined 1.0.2 and New Game Plus 1.5.0.
+  The release includes the [2.12.0 source patches](https://github.com/Antrakt92/vortex-nexus-modding-mcp/tree/v0.23.0/tools/modding/vortex-agent/native-patches/vortex-2.12.0).
+  Vortex itself is a separate installation.
 
 ### Fixed
 
@@ -532,12 +557,22 @@ release checksum to identify this build.
 - Register a reviewed private collection workflow once and resume it by ID. The
   workflow keeps the original operation receipts, reconciles lost replies, and
   can use the same-renderer Install Now control when the stock binding is verified.
+- Check the completed Stage request with `read_private_collection_start`.
+  A `restart_required` result means the running renderer cannot verify the
+  Install Now control. The check leaves the collection untouched.
+- Inspect a previous-version question with `read_private_collection_dialog`.
+  Only a question tied to the exact Start, member, download, old mod and
+  target profile can use `respond_private_collection_dialog`. It selects
+  Update current profile once, with Remember off. The receipt confirms
+  dismissal. Installation still needs a separate check.
 - Use `read_private_collection_patch_readiness` to check the SHA-256 of
   reused members' patched files before Start or a proposed restart.
   The report identifies the blocking owner, file and original archive.
-- Use `pause_collection_install` to pause a settled private install on stock
-  Vortex 2.11.0. Use `retire_reviewed_collection` to remove an obsolete
-  private collection root while preserving member mods and their downloads.
+- In this version, `pause_collection_install` on stock Vortex 2.11.0
+  requires every member to be installed and enabled, with Done available.
+- Use `retire_reviewed_collection` to remove an obsolete private root and
+  its linked archive, if present. First disable the root across profiles
+  and verify a separate backup. Member mods and their downloads stay in place.
 - Create and replay collection binary deltas offline with the stock 2.11.0 codec.
   Verify the original CRC, expected output SHA-256, and patch size limit.
 
@@ -1068,9 +1103,14 @@ Changes since [0.5.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/comp
 
 ### Local installation
 
+- Use `read_native_preflight` to inspect the Vortex version, updater state,
+  deployment targets and staging tag before installation. A staging tag
+  alone cannot establish readiness.
 - Add `read_local_install_readiness` to check the actual official application
   package and loaded extensions against reviewed source pins before installation.
 - Add `install_local_archive` for new own-local, noninteractive Cyberpunk ZIPs.
+  The ZIP filename without its extension becomes the expected mod ID.
+  The limits are 64 MiB compressed, 256 MiB unpacked and 4,096 entries.
   Check ZIP CRCs, bounded paths/sizes and exact archive hashes; import once,
   install disabled, verify staged payload hashes and preserve existing mods
   and profile flags. Refuse existing owners/downloads, metadata matches and
@@ -1513,14 +1553,31 @@ the immutable host for upstream recovery bundles. The full change range since
 that snapshot includes new capabilities and fixes, so this starts the suite's
 SemVer series at 0.1.0. The embedded adapter label remains independently 1.0.4.
 
+### Tools in the first release
+
+The matching bridge exposed 19 tools, including the three combined
+operations described below. It kept the generic `install_download` hidden.
+
+| Task | MCP tools |
+| --- | --- |
+| Inspect the session and profile | `health`, `inspect_session`, `list_profiles`, `list_mods` |
+| Inspect downloads and collections | `list_downloads`, `find_collection_downloads`, `read_collection_health` |
+| Check rules and dependencies | `list_mod_rules`, `find_mod_dependents` |
+| Check conflicts | `list_file_conflicts`, `list_known_mod_conflicts`, `list_unsolved_conflicts` |
+| Inspect prompts and external changes | `list_dialogs`, `list_external_changes` |
+| Download, change flags or deploy | `download_nexus`, `set_mods_enabled`, `deploy_mods` |
+| Run a plan or check an earlier request | `run_mod_plan`, `reconcile_operation` |
+
 ### Added
 
 - Combined `inspect_session` MCP/CLI inspection, with optional conflicts and
   collection diagnostics, bounded concurrent reads and explicit partial coverage.
+  Reaching 500 mods or 500 downloads yields `partial`.
 - `find_collection_downloads` for up to 100 exact Nexus mod/file pairs and compact
   tracked candidates, including duplicates and unknown identity counts.
 - `run_mod_plan` through MCP and the session CLI: offline validation, pinned
   download-only steps, batched enable/disable changes and one optional final deploy.
+  A plan accepts up to 100 steps and each flag change accepts up to 100 mod IDs.
 - Reusable local-import and install-settlement observers for reviewed native helpers,
   with exact record/flag expectations and specific waiting diagnostics.
 - Updated onboarding, workflow guides, audit records and links to maintained Nexus mods.
@@ -1588,8 +1645,17 @@ referenced by `source-lock.json`, with exact sizes, hashes and source revisions.
 It predates the suite's SemVer releases and is retained for restoring those
 pinned sources. It is not a newer runtime or an alternative installation package.
 
-The bundles contain committed source, without credentials, Vortex databases,
-game files or mod downloads. See [source recovery](docs/RESTORE.md#2-recover-the-pinned-upstream-repositories).
+The three Git bundles contain committed upstream code. They exclude
+credentials, Vortex databases, game files and mod downloads.
+
+| Component | Upstream revision | License |
+| --- | --- | --- |
+| Vortex MCP | [`d10277b8858a`](https://github.com/alandtse/vortex-mcp/commit/d10277b8858ad6d411765aa93131219f4a24533e) | GPL-3.0-only |
+| Nexus upload action | [`98532f7670c2`](https://github.com/Nexus-Mods/upload-action/commit/98532f7670c27cbecc78fae03fa3e278147827e2) | MIT |
+| Nexus Mods CLI | [`494f061e9f27`](https://github.com/vadimtrifonov/nexusmods-cli/commit/494f061e9f277414c4df306826b4d92cd1e6b90c) | MIT |
+
+Use the [bundle names, sizes and checksums](source-lock.json) with the
+[source recovery procedure](docs/RESTORE.md#2-recover-the-pinned-upstream-repositories).
 
 ## Downloads and upgrades
 
