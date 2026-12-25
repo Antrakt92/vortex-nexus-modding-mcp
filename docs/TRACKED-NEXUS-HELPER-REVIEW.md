@@ -956,9 +956,8 @@ while the original locks are still held, before the candidate closes.
 
 ```js
 import {captureSealedUpdatePrefix} from './tools/modding/vortex-agent/tracked-remaining-review.mjs';
-import {
-  captureInterruptedCheckpoint, prepareInterruptedReturn, reviewInterruptedSession
-} from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
+import {captureInterruptedCheckpoint} from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
+import {recoverInterruptedSession} from './tools/modding/vortex-agent/tracked-interrupted-archive.mjs';
 
 const original = {file, approvedPlan, launchSHA256, requestIds};
 const prior = {snapshot: candidateSnapshot, capture: await captureSealedUpdatePrefix(candidateRead, original)};
@@ -967,9 +966,13 @@ const checkpoint = await captureInterruptedCheckpoint(original, prior);
 // stock startup, both binaries, deployment and the original physical files.
 const current = {snapshot: stockSnapshot, capture: await captureSealedUpdatePrefix(
   stockRead, original, prior.capture.observation.prefixSHA256)};
-const draft = await prepareInterruptedReturn(original, checkpoint, {
-  prior, current, exit, stockExeSHA256, stockAppAsarSHA256, baseline, deployment
-});
+const facts = {prior, current, exit, stockExeSHA256, stockAppAsarSHA256, baseline, deployment};
+const workflow = {...original, returnReview: {checkpointSHA256: checkpoint, facts}};
+const draft = await recoverInterruptedSession(workflow, records, {signal});
+if (draft.status !== 'return_review_required') throw Error('Review the original attempt');
+const {returnSHA256, returnApprovalSHA256} = draft.summary;
+// Independently check draft.returnBytes against both captures and the exit evidence.
+// Retain the digests outside the worker before granting the exact write.
 ```
 
 Both snapshots include `main`, `bundle`, `manifest`, `stateSHA`, `context`
@@ -979,11 +982,26 @@ worker exit, immutable ledger, baseline and both lock generations. A missing
 startup sample, changed generation, existing return or started archive stops
 preparation. Reconcile any existing evidence before proceeding.
 
-`return_review_required` provides private `draft.bytes` and
-`draft.returnSHA256`. The two helpers only read. They cannot close a process,
-move a lock or approve recovery. Independently check the draft, keep the full
-observations and exclusively write and flush those exact bytes once. Verify
-the retained file against the digest before the authenticated read.
+Use the independent pre-update disk `records` described below. Keep the
+original captures and approval pins private. The first call rechecks the
+current host, ledger and disk without writing. `returnApprovalSHA256`
+binds the publication to those readings and the original checkpoint.
+The launcher remains responsible for confirming the normal exit and
+verifying the new host. The SDK cannot close or start Vortex.
+
+```js
+// Only after checking the exact draft. This approval cannot move a lock.
+const review = await recoverInterruptedSession(workflow, records, {
+  signal, returnApproval: returnApprovalSHA256
+});
+```
+
+The worker flushes the file in a new sibling directory and publishes the
+directory without replacement. It reopens the exact bytes for an independent
+archive review. A failed operation may leave a private `pending-*` sibling.
+Retain it for reconciliation. Never use a temporary name as proof of
+publication. A previous launcher using `prepareInterruptedReturn` can still
+review and retain its exact bytes separately.
 
 Keep a private, independently checked `RETURN.json` under the runtime
 `local-state/vortex-agent-build/tracked-owners-interrupted-<sessionId>/`.
@@ -1016,16 +1034,20 @@ same file. It checks the original downloads, staged owners, ledger, source
 admission, profile, deployment state, native activity and dialogs again.
 
 ```js
-import {recoverInterruptedSession} from './tools/modding/vortex-agent/tracked-interrupted-archive.mjs';
-
-const request = {...original, returnSHA256: draft.returnSHA256};
-const review = await recoverInterruptedSession(request, records, {signal});
+const request = {...original, returnSHA256};
+// After loss of the RETURN response only, recover the original review with
+// const review = await recoverInterruptedSession(request, records, {signal});
 if (review.status !== 'archive_review_required') throw Error('Review the existing evidence');
 const {archiveSHA256, bindingSHA256} = review.summary;
 // Stop here. Independently review and retain both digests before approving.
 ```
 
-The first call only reads. Retain the original `bindingSHA256` separately
+If publication was interrupted, first verify the canonical file against the
+previously retained `returnSHA256`. Use the read above when the file matches.
+Never reissue a write to discover its outcome. An absent, partial or
+conflicting result needs independent reconciliation.
+
+Retain the original `bindingSHA256` separately
 from the archive. It binds the host and adapter generation, control receipts,
 physical deployment and original evidence. The position-specific
 `archiveSHA256` changes after each step. Only a separate, authorized call

@@ -237,8 +237,10 @@ Do not rerun an install to reconstruct evidence.
   [verified worker exit, stock return and archived interruption](TRACKED-NEXUS-HELPER-REVIEW.md#review-an-interrupted-update-after-a-verified-worker-exit)
   can supply a fresh review for the untouched suffix after a sealed registration.
   The trusted launcher calls `captureInterruptedCheckpoint` before normal
-  close and `prepareInterruptedReturn` after independently verified stock
-  startup. Keep the original locks in place. Save the verified return once.
+  close. After independently verified stock startup, pass both captures,
+  the checkpoint and the exit proof as `returnReview` to the recovery SDK.
+  Review the return hash before approving publication. Keep the original
+  locks in place. On loss of the reply, check the exact retained hash.
   On that stock host use [`recoverInterruptedSession`](TRACKED-NEXUS-HELPER-REVIEW.md#recover-both-locks-with-the-trusted-launcher)
   with the original physical capture. Retain the first binding digest and
   review each interrupted position before approving archival. Keep private

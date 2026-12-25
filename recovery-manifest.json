@@ -504,11 +504,11 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "3579c3f22cad540d53b261ba8c73db597c31ec5a1d74ca46fe26b5abdd8a7185"
+      "sha256_lf": "dd01691f08065626b1d215aa7239edb1fdb971b3f1bf5b629540cad28dc85baa"
     },
     {
       "path": "docs/TRACKED-UPDATE-PLAN.md",
-      "sha256_lf": "8a5b852e18da1528fe061cd166d40f6849a2233a76b161f753554c4776ce978c"
+      "sha256_lf": "73684121680c412cfe68b5b8c9df41973f220e85c07c0c587c7cb515e05c2aef"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -3804,7 +3804,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-batch-ledger.test.mjs",
-      "sha256_lf": "063d50063717aef164c8d904ae76d922864e829f2100e24313f9a3bb43a5803a"
+      "sha256_lf": "89c539de0ba5a09c987eca45e6d3834fcba67ec6e1d97305623158dcaea7df5a"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-batch.cjs",
@@ -3852,11 +3852,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-interrupted-archive.mjs",
-      "sha256_lf": "52d6e736a4423e1305a251fc88d69cd8f83f8fcb5284f92ef09e5a284a0209b1"
+      "sha256_lf": "25bf23e1d27e602a5e65cf47d0163715744f448b5a1d180183c9a4461cc695ca"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-interrupted-update.mjs",
-      "sha256_lf": "572011913747b36e8a900682d1208d06bff049d9a26082e881c0fd44a1ca24a1"
+      "sha256_lf": "1a3dcdd03c2b7e40558e313245e2cdb316a66f4ee120b76be2fa1001030fdc91"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-jinguji.cjs",

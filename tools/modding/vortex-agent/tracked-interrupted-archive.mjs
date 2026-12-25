@@ -44,8 +44,9 @@ def query(handle, kind, size):
 def observe(file, folder, moving=False, metadata=False):
     # Metadata-only access skips share checks. Also request LIST_DIRECTORY
     # or READ_DATA to exclude renames and concurrent receipt writers.
-    h = open_file(str(file),0x81 if folder or metadata else (0x80000000 | (0x10000 if moving else 0)),
-                  3 if folder else 1,None,3,0x02200000,None)
+    access = 0x81 if folder or metadata else 0x80000000
+    if moving: access |= 0x10000
+    h = open_file(str(file),access,3 if folder else 1,None,3,0x02200000,None)
     need(h != w.HANDLE(-1).value)
     handles.append(h)
     created,_,_modified,changed,attr = struct.unpack_from('<qqqqI',query(h,0,40))
@@ -73,11 +74,47 @@ def pin(directory):
         if name not in directories: directories[name] = observe(name,True)
     return directories[directory][0]
 
-def save(name, value):
-    with (out / name).open('xb') as f:
-        f.write((json.dumps(value,separators=(',',':'))+'\n').encode())
+def rename(h, destination):
+    # FILE_RENAME_INFO on x64, no replacement of an existing destination.
+    dest = str(destination).encode('utf-16-le')
+    buf = struct.pack('<I4xQI',0,0,len(dest)) + dest + bytes(2)
+    need(k.SetFileInformationByHandle(h,3,buf,len(buf)))
+
+def encode(value):
+    return (json.dumps(value,separators=(',',':'))+'\n').encode()
+
+def stage(file, body, moving):
+    with file.open('xb') as f:
+        need(f.write(body) == len(body))
         f.flush()
         os.fsync(f.fileno())
+    h,stamp,digest = observe(file,False,moving)
+    need(digest == hashlib.sha256(body).hexdigest())
+    return h,stamp,digest
+
+def pending():
+    return base / ('pending-' + p['sessionId'] + '-' + os.urandom(12).hex())
+
+def save(name, value):
+    h,stamp,_ = stage(pending(),encode(value),True)
+    rename(h,out / name)
+    need((out / name).lstat().st_ino == int(stamp.split(':')[1]))
+
+def publish(directory, name, body):
+    # An interrupted write must never occupy the canonical directory.
+    # Windows requires the child handle closed for a directory rename.
+    temp = pending()
+    temp.mkdir()
+    identity,folder = observe(temp,True,True)
+    h,stamp,digest = stage(temp / name,body,False)
+    need(os.listdir(temp) == [name])
+    no_other_activity()
+    need(handles.pop() == h and k.CloseHandle(h))
+    rename(folder,directory)
+    directories[directory] = (identity,folder)
+    _,current,actual = observe(directory / name,False)
+    need(stamp == current and digest == actual and os.listdir(directory) == [name])
+    no_other_activity()
 
 def exists(file):
     try:
@@ -135,10 +172,17 @@ def archive():
         need(stamp == entry['generation'] and digest == info['sha256'])
         if target is None and not entry['confirmed']: target = (h, entry)
     no_other_activity()
+    if 'returnText' in p:
+        # A separate approval publishes RETURN only. Keep both locks held.
+        need(p['directoryId'] is None and not exists(out))
+        need(all(not row['moved'] and not row['confirmed'] for row in p['lanes']))
+        body = p['returnText'].encode('utf-8')
+        need(hashlib.sha256(body).hexdigest() == p['terminal']['returnSHA256'])
+        directory = base / ('tracked-owners-interrupted-' + p['sessionId'])
+        publish(directory,'RETURN.json',body)
+        return
     if p['directoryId'] is None:
-        out.mkdir()
-        pin(out)
-        save('BINDING.json',p['binding'])
+        publish(out,'BINDING.json',encode(p['binding']))
     if target is None:
         save('INTERRUPTED.json',p['terminal'])
         return
@@ -148,10 +192,7 @@ def archive():
     if not entry['moved']:
         save(name + '.intent.json',dict(info,atUTC=p['atUTC']))
         no_other_activity()
-        # FILE_RENAME_INFO on x64, no replacement of an existing destination.
-        dest = info['destination'].encode('utf-16-le')
-        buf = struct.pack('<I4xQI',0,0,len(dest)) + dest + bytes(2)
-        need(k.SetFileInformationByHandle(h,3,buf,len(buf)))
+        rename(h,info['destination'])
         entry['moved'] = True
         no_other_activity(False)
         need(Path(info['destination']).lstat().st_ino == int(entry['generation'].split(':')[1]))
@@ -163,11 +204,14 @@ finally:
     for handle in reversed(handles): k.CloseHandle(handle)
 `;
 
-function perform(plan,progress,binding){
+async function perform(plan,progress,binding,signal,returnBytes){
+  const interpreter=await observeOrdinary(plan.python,64*1024**2);
+  check(interpreter.sha256===plan.pythonSHA256,'INTERPRETER');
+  signal?.throwIfAborted();
   const {runtimeWorkspace,sessionId,python}=plan;
   const {settled,directoryId,lanes,terminal,controls,pins,journal}=progress;
   const data={runtimeWorkspace,sessionId,settled,directoryId,lanes,terminal,controls,pins,journal,binding,
-    atUTC:new Date().toISOString()};
+    atUTC:new Date().toISOString(),returnText:returnBytes?.toString('utf8')};
   try{
     execFileSync(python,['-I','-S','-B','-c',step],{input:JSON.stringify(data),timeout:10000,
       windowsHide:true,env:{SystemRoot:process.env.SystemRoot},stdio:['pipe','ignore','pipe']});
@@ -187,15 +231,31 @@ function position({lanes,settledSHA256}){
 // and original bindingSHA256 in a separate authorized invocation. Reentry needs a
 // new review of the reached position, never a repeated registration.
 export async function recoverInterruptedSession(input,records,services={}){
-  const source=structuredClone(input);
-  const {approval,bindingSHA256,signal,...reads}=services;
+  const source=structuredClone(input),physical=structuredClone(records);
+  const {approval,bindingSHA256,returnApproval,signal,...reads}=services;
+  const preparing=Object.hasOwn(source,'returnReview');
+  check(preparing?source.returnReview && !Object.hasOwn(source,'returnSHA256')
+    && approval===undefined && bindingSHA256===undefined:returnApproval===undefined,'INPUT');
   const {approvedPlan:plan}=source;
   check(process.platform==='win32' && typeof plan?.runtimeWorkspace==='string'
     && path.isAbsolute(plan.runtimeWorkspace) && path.resolve(plan.runtimeWorkspace)===plan.runtimeWorkspace
     && Object.keys(reads).every(k=>k==='transport'||k==='observeHost'),'INPUT');
   if(approval!==undefined)check(typeof bindingSHA256==='string','BINDING');
   signal?.throwIfAborted();
-  const inspect=await openInterruptedArchive(source,records,{...reads,signal,bindingSHA256});
+  const inspect=await openInterruptedArchive(source,physical,{...reads,signal,bindingSHA256});
+  if(preparing){
+    const {summary,progress,binding,stamp,returnBytes}=await inspect();
+    const {returnReview,...original}=source;
+    const {returnSHA256}=summary;
+    const returnApprovalSHA256=hash({binding,stamp,checkpointSHA256:returnReview.checkpointSHA256});
+    if(returnApproval===undefined)return {status:'return_review_required',returnBytes,summary:{...summary,
+      status:'return_review_required',returnApprovalSHA256,launchSHA256:source.launchSHA256,archiveSteps:0}};
+    check(returnApproval===returnApprovalSHA256,'RETURN_APPROVAL');
+    await perform(plan,progress,binding,signal,returnBytes);
+    // Reopen the persisted bytes from their fixed path before proposing any
+    // moves. After an interrupted publication, reconcile with this same pin.
+    return recoverInterruptedSession({...original,returnSHA256},physical,{...reads,signal});
+  }
   let previous=-1,steps=0;
   for(;;){
     signal?.throwIfAborted();
@@ -216,10 +276,7 @@ export async function recoverInterruptedSession(input,records,services={}){
       confirmedLanes:lanes.filter(l=>l.confirmed).length,movedLanes:lanes.filter(l=>l.moved).length,
       installedDisabled:terminal.installedDisabled,archiveSteps:0}};
     if(!steps)check(approval===archiveSHA256,'APPROVAL');
-    const python=await observeOrdinary(plan.python,64*1024**2);
-    check(python.sha256===plan.pythonSHA256,'INTERPRETER');
-    signal?.throwIfAborted();
-    perform(plan,progress,binding);
+    await perform(plan,progress,binding,signal);
     previous=current;
     steps++;
   }

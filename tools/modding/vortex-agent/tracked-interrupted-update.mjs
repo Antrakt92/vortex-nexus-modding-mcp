@@ -175,7 +175,7 @@ export async function prepareInterruptedReturn(input,checkpointSHA256,facts){
   return {status:'return_review_required',bytes,returnSHA256:createHash('sha256').update(bytes).digest('hex'),...limits};
 }
 
-async function evidence(input,transition){
+async function evidence(input,transition,draft){
   const {launchSHA256,approvedPlan:plan,returnSHA256,settledSHA256}=input;
   let archived=settledSHA256!==undefined;
   check(sha(returnSHA256) && (!archived||sha(settledSHA256)),'SCOPE');
@@ -183,7 +183,15 @@ async function evidence(input,transition){
   check(!transition || !archived,'INPUT');
   const data=await windowInputs(input,archived,transition);
   const {root,first,count,original,load,seen,start,intent,window,settled,header}=data;
-  const {row:proof}=await load(data.returnFile,returnSHA256,48*1024**2);
+  let proof;
+  if(draft){
+    check(transition && !archived && returnSHA256===draft.returnSHA256,'SCOPE');
+    await absent(path.dirname(data.returnFile),'RETURN_EXISTS');
+    await absent(settled,'ARCHIVE_STARTED');
+    proof=parse(draft.bytes,48*1024**2);
+  }else{
+    proof=(await load(data.returnFile,returnSHA256,48*1024**2)).row;
+  }
   check(proof.schema==='tracked-interrupted-return/1'
     && Object.keys(header).every(key=>header[key]===proof[key]),'RETURN');
   checkReturn(plan,start,intent,proof,first);
@@ -267,7 +275,15 @@ function presentReview(source,{input:remaining,draft,observation,patchDownloadId
 // The private controller can observe an in-progress archive, but cannot
 // substitute a callback for verification of the deployed hardlinks.
 export async function openInterruptedArchive(input,records,services={}){
-  const source=structuredClone(input),physical=structuredClone(records);
+  const {returnReview,...source}=structuredClone(input);
+  const physical=structuredClone(records);
+  let draft;
+  if(returnReview!==undefined){
+    check(returnReview && Object.keys(returnReview).every(k=>k==='checkpointSHA256'||k==='facts')
+      && !Object.hasOwn(source,'returnSHA256') && !Object.hasOwn(source,'recompiled'),'SESSION_INPUT');
+    draft=await prepareInterruptedReturn(source,returnReview.checkpointSHA256,returnReview.facts);
+    source.returnSHA256=draft.returnSHA256;
+  }
   const {bindingSHA256,signal,transport,observeHost}=services;
   check(Object.keys(source).every(k=>['approvedPlan','file','launchSHA256','requestIds','returnSHA256',
     'recompiled'].includes(k)),'SESSION_INPUT');
@@ -276,19 +292,24 @@ export async function openInterruptedArchive(input,records,services={}){
   const session=stockSession({signal,transport,observeHost});
   const guard=createArchiveGuard(physical,bindingSHA256);
   return async()=>{
-    const result=await review(session.read,source,session,guard.verifyPhysical);
+    const result=await review(session.read,source,session,guard.verifyPhysical,draft);
+    if(draft){
+      const {returnSHA256,...original}=source;
+      const again=await prepareInterruptedReturn(original,returnReview.checkpointSHA256,returnReview.facts);
+      check(again.returnSHA256===returnSHA256,'CHANGED');
+    }
     const binding=await guard.verify(result.progress,result.host);
     signal?.throwIfAborted();
-    return {...result,binding};
+    return {...result,binding,returnBytes:draft && Buffer.from(draft.bytes)};
   };
 }
 
-async function review(read,input,session,verifyPhysical){
+async function review(read,input,session,verifyPhysical,draftReturn){
   const transition=verifyPhysical!==undefined;
   const source=structuredClone(input);
   session?.signal?.throwIfAborted();
   const {approvedPlan:plan,file,returnSHA256,recompiled}=source;
-  const prior=await evidence(source,transition);
+  const prior=await evidence(source,transition,draftReturn);
   const {original,after,count,archived,readbackSHA256,deploymentSHA256}=prior;
   check(typeof read==='function' && (recompiled===undefined || archived && count<plan.rows.length),'INPUT');
   const before=await session?.checkSession(plan,after.snapshot);
@@ -335,7 +356,7 @@ async function review(read,input,session,verifyPhysical){
       check(same(current,final.observation),'CHANGED');
     }
   }
-  check(same(prior,await evidence(source,transition)),'CHANGED');
+  check(same(prior,await evidence(source,transition,draftReturn)),'CHANGED');
   for(const review of compiled)await review.finish();
   session?.signal?.throwIfAborted();
   if(transition){

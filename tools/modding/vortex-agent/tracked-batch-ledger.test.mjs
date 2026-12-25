@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {spawn} from 'node:child_process';
 import fs from 'node:fs/promises';
 import {win32,join} from 'node:path';
 import test from 'node:test';
@@ -505,12 +506,57 @@ async function settledDisk(t,{overlap=false,update=false,second=false}={}){
   return {patches,context,prepare,quarantine,read,update:updateProof};
 }
 
+// End a standalone controller without returning through its promise. Only
+// the parent has access to the fixture reader. Neither process uses live MCP.
+async function interruptController({input,records,services,until,approvals}){
+  const script=`
+    import fs from 'node:fs';
+    import {recoverInterruptedSession} from './tracked-interrupted-archive.mjs';
+    const pending=new Map();
+    let serial=0;
+    function ask(args){
+      const id=++serial;
+      return new Promise(resolve=>{pending.set(id,resolve);process.send({id,args});});
+    }
+    process.once('message',async({input,records,until,approvals})=>{
+      process.on('message',({id,result})=>{pending.get(id)(result);pending.delete(id);});
+      try{
+        await recoverInterruptedSession(input,records,{...approvals,
+          transport:(method,params)=>ask([method,params]),
+          observeHost:()=>{
+            if(fs.existsSync(until))process.exit(79);
+            return ask([]);
+          }});
+        process.exit(1);
+      }catch(error){console.error(error.message);process.exit(2);}
+    });
+  `;
+  const child=spawn(process.execPath,['--input-type=module','-e',script],{
+    cwd:import.meta.dirname,windowsHide:true,stdio:['ignore','ignore','pipe','ipc'],
+    serialization:'advanced',timeout:60000,
+  });
+  let message='';
+  child.stderr.setEncoding('utf8').on('data',chunk=>{message=(message+chunk).slice(-200);});
+  const exit=new Promise((resolve,reject)=>{
+    child.once('error',reject);
+    child.once('close',(code,signal)=>resolve({code,signal}));
+    child.on('message',async({id,args})=>{
+      try{
+        const result=await (args.length?services.transport(...args):services.observeHost());
+        child.send({id,result});
+      }catch(e){reject(e);}
+    });
+  });
+  child.send({input,records,until,approvals});
+  assert.deepEqual(await exit,{code:79,signal:null},message);
+}
+
 const interruptionOptions={skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR};
 test('only a stopped, persisted, separately archived update can propose the untouched suffix',
   interruptionOptions,t=>stoppedWindow(t));
 
 test('archive a verified interruption without replay after the first lane moved',interruptionOptions,
-  t=>stoppedWindow(t,async({input,records,services,settled,intent,pin,reviewInterruptedSession})=>{
+  t=>stoppedWindow(t,{archive:async({input,records,services,settled,intent,pin,reviewInterruptedSession})=>{
     const {recoverInterruptedSession}=await import('./tracked-interrupted-archive.mjs');
     let bindingSHA256;
     const run=(approval,extra={})=>recoverInterruptedSession(input,records,{...services,approval,bindingSHA256,...extra});
@@ -546,12 +592,8 @@ test('archive a verified interruption without replay after the first lane moved'
     await assert.rejects(run(first,{signal:AbortSignal.abort()}),{name:'AbortError'});
     const original=await fs.lstat(intent.dialogLock,{bigint:true});
     const dialog=join(settled,'native-dialog.mutation.lock');
-    const stop=async()=>{
-      if(await fs.stat(dialog).then(()=>true,e=>{if(e.code!=='ENOENT')throw e;return false;}))
-        throw Error('lost controller');
-      return services.observeHost();
-    };
-    await assert.rejects(run(first,{observeHost:stop}),/lost controller/);
+    await interruptController({input,records,services,until:join(settled,'native-dialog.result.json'),
+      approvals:{approval:first,bindingSHA256}});
     assert.equal((await fs.lstat(dialog,{bigint:true})).ino,original.ino);
     const dialogPin=await pin(dialog);
     await fs.stat(intent.ordinaryLock);
@@ -613,9 +655,82 @@ test('archive a verified interruption without replay after the first lane moved'
     }}),/INTERRUPTED_CHANGED/);
     await fs.writeFile(binding,'null');
     await assert.rejects(run(),/ARCHIVE_BINDING/);
-  }));
+  }}));
 
-async function stoppedWindow(t,action){
+test('review the stock return and publish it once before approving either lock',interruptionOptions,
+  t=>stoppedWindow(t,{onReturn:async({original,records,services,settled,dir,packet,intent,pin,checkpointSHA256,facts,rebound})=>{
+    const {recoverInterruptedSession}=await import('./tracked-interrupted-archive.mjs');
+    const input={...original,returnReview:{checkpointSHA256,facts}};
+    const run=(returnApproval,extras={})=>recoverInterruptedSession(input,records,{...services,returnApproval,...extras});
+    const dry=await run();
+    const {returnSHA256,returnApprovalSHA256}=dry.summary;
+    assert.equal(dry.status,'return_review_required');
+    assert.equal(returnSHA256,rebound.returnSHA256);
+    assert.deepEqual(dry.returnBytes,rebound.bytes);
+    assert.equal(dry.summary.settlementAllowed,false);
+    assert.equal(dry.summary.archiveSteps,0);
+    assert.equal(dry.summary.approved,false);
+    assert.equal(dry.nextWindow,undefined);
+    assert(!JSON.stringify(dry.summary).includes(original.approvedPlan.runtimeWorkspace));
+    await assert.rejects(fs.stat(dir),{code:'ENOENT'});
+    await assert.rejects(run(hash('stale')),/ARCHIVE_RETURN_APPROVAL/);
+    await assert.rejects(run(returnApprovalSHA256,{approval:hash('wrong')}),/ARCHIVE_INPUT/);
+    await assert.rejects(recoverInterruptedSession({...input,returnSHA256},records,services),/ARCHIVE_INPUT/);
+    await assert.rejects(run(returnApprovalSHA256,{signal:AbortSignal.abort()}),{name:'AbortError'});
+    const drift=structuredClone(input);
+    drift.returnReview.facts.exit.forceUsed=true;
+    await assert.rejects(recoverInterruptedSession(drift,records,services),/INTERRUPTED_EXIT/);
+    drift.returnReview.facts.exit.forceUsed=false;
+    drift.returnReview.checkpointSHA256=hash('replaced');
+    await assert.rejects(recoverInterruptedSession(drift,records,services),/INTERRUPTED_CHECKPOINT/);
+    const foreign=join(original.approvedPlan.runtimeWorkspace,'local-state','vortex-agent-build',
+      'receipts','native-dialog-control','fresh.completion.json');
+    await fs.writeFile(foreign,'{}',{flag:'wx'});
+    await assert.rejects(run(returnApprovalSHA256),/ARCHIVE_RETURN_APPROVAL/);
+    await fs.rename(foreign,join(original.approvedPlan.runtimeWorkspace,'retained-control.json'));
+    await assert.rejects(fs.stat(dir),{code:'ENOENT'});
+    await fs.mkdir(dir);
+    await assert.rejects(run(returnApprovalSHA256),/INTERRUPTED_RETURN_EXISTS/);
+    await fs.rmdir(dir);
+    dry.returnBytes.fill(0);
+    const archive=await run(returnApprovalSHA256);
+    assert.equal(archive.status,'archive_review_required');
+    assert.equal(archive.summary.returnSHA256,returnSHA256);
+    assert.equal(archive.summary.archiveSteps,0);
+    assert.deepEqual(await fs.readFile(packet),rebound.bytes);
+    const generation=await fs.lstat(packet,{bigint:true});
+    await assert.rejects(run(returnApprovalSHA256),/INTERRUPTED_RETURN_EXISTS/);
+    const observed=await recoverInterruptedSession({...original,returnSHA256},records,services);
+    assert.deepEqual(observed,archive);
+    assert.equal((await fs.lstat(packet,{bigint:true})).ctimeNs,generation.ctimeNs);
+    assert.equal(await pin(packet),returnSHA256);
+    await fs.stat(intent.dialogLock);
+    await fs.stat(intent.ordinaryLock);
+    await assert.rejects(fs.stat(settled),{code:'ENOENT'});
+  }}));
+
+test('recover a durable return after controller exit without republishing it',interruptionOptions,
+  t=>stoppedWindow(t,{onReturn:async({original,records,services,settled,packet,intent,pin,checkpointSHA256,facts})=>{
+    const {recoverInterruptedSession}=await import('./tracked-interrupted-archive.mjs');
+    const input={...original,returnReview:{checkpointSHA256,facts}};
+    const {summary}=await recoverInterruptedSession(input,records,services);
+    const {returnSHA256,returnApprovalSHA256:returnApproval}=summary;
+    const locks=[intent.dialogLock,intent.ordinaryLock];
+    const stamps=()=>Promise.all(locks.map(file=>fs.lstat(file,{bigint:true}).then(s=>[s.dev,s.ino,s.ctimeNs])));
+    const before=await stamps();
+    await interruptController({input,records,services,until:packet,approvals:{returnApproval}});
+    assert.equal(await pin(packet),returnSHA256);
+    const published=await fs.lstat(packet,{bigint:true});
+    await assert.rejects(recoverInterruptedSession(input,records,{...services,returnApproval}),/RETURN_EXISTS/);
+    const review=await recoverInterruptedSession({...original,returnSHA256},records,services);
+    assert.equal(review.status,'archive_review_required');
+    assert.equal(review.summary.movedLanes,0);
+    assert.equal((await fs.lstat(packet,{bigint:true})).ctimeNs,published.ctimeNs);
+    await assert.rejects(fs.stat(settled),{code:'ENOENT'});
+    assert.deepEqual(await stamps(),before);
+  }}));
+
+async function stoppedWindow(t,{archive,onReturn}={}){
     const {captureSealedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
     const {reviewInterruptedUpdate,captureInterruptedCheckpoint,prepareInterruptedReturn}=
       await import('./tracked-interrupted-update.mjs');
@@ -753,6 +868,32 @@ async function stoppedWindow(t,action){
     dialog.generation=proof.review.trackedOwnerDialogLockGeneration;
     const rebound=await prepareInterruptedReturn(input,await captureInterruptedCheckpoint(input,prior),facts);
     assert.deepEqual(JSON.parse(rebound.bytes),proof);
+    const {reviewInterruptedSession}=await import('./tracked-interrupted-update.mjs');
+    // Simulate only the outer host and authenticated transport. This test still
+    // executes the ordinary file, inventory, archive, custody and NTFS checks.
+    const host={runtimeWorkspace:runtime,userData:plan.userData,stockExecutable:stock.stockExecutable,
+      adapterSHA256:start.retainedBundleSHA256,generation:'10:23:456:678',listenerPid:522,processes:[after.snapshot.main,
+        {...after.snapshot.main,role:'renderer',pid:522,parent:stock.mainPid,generation:generation(6),creationCim:creation(generation(6))}]};
+    const observed=[],tools=[];
+    const quiet={
+      read_local_install_readiness:{hostVersion:'2.12.0',sourceAdmissionVerified:true,nativeEffects:false,localArchiveInstallSupported:true},
+      read_native_dialog:{schema:'native-dialog-readiness/1',status:'empty',queueSize:0,eligibleActions:[]},
+    };
+    const services={
+      async observeHost(){observed.push('host');return structuredClone(host);},
+      async transport(method,{name,arguments:args}){
+        assert.equal(method,'tools/call');
+        tools.push(name);
+        const value=name==='health'?{...await disk.read(name,args),protocol:'vortex-agent/1',rendererAppVersion:'2.12.0'}
+          :Object.hasOwn(quiet,name)?structuredClone(quiet[name]):await disk.read(name,args);
+        return {content:[{type:'text',text:JSON.stringify(value)}]};
+      },
+    };
+    if(onReturn){
+      await fs.rmdir(dir);
+      return onReturn({original:input,records,services,settled,dir,packet,intent,pin,
+        checkpointSHA256:await captureInterruptedCheckpoint(input,prior),facts,rebound});
+    }
     await fs.writeFile(packet,rebound.bytes,{flag:'wx'});
     await assert.rejects(prepareInterruptedReturn(input,checkpoint,facts),/INTERRUPTED_RETURN_EXISTS/);
     const withoutReplay=await reviewInterruptedUpdate(disk.read,{...input,returnSHA256:rebound.returnSHA256});
@@ -796,28 +937,7 @@ async function stoppedWindow(t,action){
     assert.equal(pending.status,'lock_review_required');
     assert.equal(pending.input,undefined);
     assert.equal(pending.settlementAllowed,false);
-    const {reviewInterruptedSession}=await import('./tracked-interrupted-update.mjs');
-    // Simulate only the outer host and authenticated transport. This test still
-    // executes the ordinary file, inventory, archive, custody and NTFS checks.
-    const host={runtimeWorkspace:runtime,userData:plan.userData,stockExecutable:stock.stockExecutable,
-      adapterSHA256:start.retainedBundleSHA256,generation:'10:23:456:678',listenerPid:522,processes:[after.snapshot.main,
-        {...after.snapshot.main,role:'renderer',pid:522,parent:stock.mainPid,generation:generation(6),creationCim:creation(generation(6))}]};
-    const observed=[],tools=[];
-    const quiet={
-      read_local_install_readiness:{hostVersion:'2.12.0',sourceAdmissionVerified:true,nativeEffects:false,localArchiveInstallSupported:true},
-      read_native_dialog:{schema:'native-dialog-readiness/1',status:'empty',queueSize:0,eligibleActions:[]},
-    };
-    const services={
-      async observeHost(){observed.push('host');return structuredClone(host);},
-      async transport(method,{name,arguments:args}){
-        assert.equal(method,'tools/call');
-        tools.push(name);
-        const value=name==='health'?{...await disk.read(name,args),protocol:'vortex-agent/1',rendererAppVersion:'2.12.0'}
-          :Object.hasOwn(quiet,name)?structuredClone(quiet[name]):await disk.read(name,args);
-        return {content:[{type:'text',text:JSON.stringify(value)}]};
-      },
-    };
-    if(action)return action({input,records,services,settled,intent,pin,reviewInterruptedSession});
+    if(archive)return archive({input,records,services,settled,intent,pin,reviewInterruptedSession});
     const active=await reviewInterruptedSession(input,services);
     assert.equal(active.status,'lock_review_required');
     assert.equal(active.nextWindow,undefined);
