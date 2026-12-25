@@ -40,7 +40,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "8548a244f7fe7280cbb90ac82f1ee54fbc0216a3ccc2cd22050405844538b7a4"
+      "sha256_lf": "ef53e0be5257bae18dae39f307988bb9af28d7d8ad99863ac530e0d6d435fba6"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -272,7 +272,7 @@
     },
     {
       "path": "docs/LICENSES.md",
-      "sha256_lf": "70b0d72c58598759c200a4deac2bc87d37d505ff02eca2bb14eee0ed694d71c6"
+      "sha256_lf": "5df923077b05c5d025ffa9094e44a2a4c4867b777b5a4615fd193e99f3b23d19"
     },
     {
       "path": "docs/LIFECYCLE-IMPLEMENTATION.md",
