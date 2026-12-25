@@ -1,0 +1,226 @@
+// Trusted in-process controller only. Never expose a caller-supplied plan,
+// interpreter, filesystem path or archive authorization as an MCP argument.
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
+import {openInterruptedArchive} from './tracked-interrupted-update.mjs';
+
+const check=(ok,code)=>{if(!ok)throw Error('TRACKED_ARCHIVE_'+code);};
+const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+// One bounded step. The worker cannot install a mod, clear an interlock,
+// overwrite an existing record, rename an arbitrary path or remove a file.
+const step=String.raw`import ctypes as c
+from ctypes import wintypes as w
+from pathlib import Path
+import hashlib, json, os, struct, sys
+
+def need(ok):
+    if not ok: raise ValueError('archive evidence changed')
+
+need(os.name == 'nt' and c.sizeof(c.c_void_p) == 8 and sys.version_info >= (3, 12))
+p = json.load(sys.stdin.buffer)
+base = Path(p['runtimeWorkspace']) / 'local-state' / 'vortex-agent-build'
+out = base / ('tracked-owners-settled-' + p['sessionId'])
+receipts = base / 'receipts'
+parents = [receipts, receipts / 'native-dialog-control']
+need(out == Path(p['settled']) and len(p['lanes']) == 2)
+k = c.WinDLL('kernel32', use_last_error=True)
+open_file = k.CreateFileW
+open_file.argtypes = [w.LPCWSTR,w.DWORD,w.DWORD,c.c_void_p,w.DWORD,w.DWORD,w.HANDLE]
+open_file.restype = w.HANDLE
+k.GetFileInformationByHandleEx.argtypes = [w.HANDLE,c.c_int,c.c_void_p,w.DWORD]
+k.SetFileInformationByHandle.argtypes = [w.HANDLE,c.c_int,c.c_void_p,w.DWORD]
+k.ReadFile.argtypes = [w.HANDLE,c.c_void_p,w.DWORD,c.POINTER(w.DWORD),c.c_void_p]
+k.CloseHandle.argtypes = [w.HANDLE]
+handles = []
+directories = {}
+
+def query(handle, kind, size):
+    data = c.create_string_buffer(size)
+    need(k.GetFileInformationByHandleEx(handle,kind,data,size))
+    return data.raw
+
+def observe(file, folder, moving=False, metadata=False):
+    # Metadata-only access skips share checks. Also request LIST_DIRECTORY
+    # or READ_DATA to exclude renames and concurrent receipt writers.
+    h = open_file(str(file),0x81 if folder or metadata else (0x80000000 | (0x10000 if moving else 0)),
+                  3 if folder else 1,None,3,0x02200000,None)
+    need(h != w.HANDLE(-1).value)
+    handles.append(h)
+    created,_,_modified,changed,attr = struct.unpack_from('<qqqqI',query(h,0,40))
+    need(not attr & 0x400 and bool(attr & 0x10) == folder)
+    volume,node,high = struct.unpack('<QQQ',query(h,18,24))
+    need(not high and node)
+    ns = lambda ticks: (ticks-116444736000000000)*100
+    identity = f'{volume & 0xffffffff}:{node}:{ns(created)}'
+    if folder: return identity,h
+    _,size,links,pending,_ = struct.unpack_from('<qqIBB',query(h,1,24))
+    need(not pending)
+    if metadata:
+        return identity, ':'.join(map(str,(ns(changed),ns(_modified),size,links)))
+    need(links == 1 and 0 <= size <= 64 * 1024**2)
+    if size == 0:
+        need(not moving and str(file).endswith('.json.ready'))
+        return h, identity + ':' + str(ns(changed)), hashlib.sha256(b'').hexdigest()
+    body = c.create_string_buffer(size)
+    count = w.DWORD()
+    need(k.ReadFile(h,body,size,c.byref(count),None) and count.value == size)
+    return h, identity + ':' + str(ns(changed)), hashlib.sha256(body.raw).hexdigest()
+
+def pin(directory):
+    for name in reversed((directory,*directory.parents)):
+        if name not in directories: directories[name] = observe(name,True)
+    return directories[directory][0]
+
+def save(name, value):
+    with (out / name).open('xb') as f:
+        f.write((json.dumps(value,separators=(',',':'))+'\n').encode())
+        f.flush()
+        os.fsync(f.fileno())
+
+def exists(file):
+    try:
+        os.lstat(file)
+        return True
+    except FileNotFoundError:
+        return False
+
+# Pin prior evidence, including the first intent/result. A finished Cancel
+# can leave a new receipt behind even after its control mutex is gone.
+def hold_evidence():
+    for parent,expected in zip(parents,p['controls']):
+        need(pin(parent) == expected['root'])
+        for name,identity,meta in expected['rows']:
+            if meta is None: need(pin(parent / name) == identity)
+            else: need(observe(parent / name,False,metadata=True) == (identity,meta))
+    locks = {str(Path(e['intent'][n])) for e in p['lanes'] for n in ('source','destination')}
+    for name,digest,stamp in p['pins']:
+        if str(Path(name)) in locks: continue
+        pin(Path(name).parent)
+        _,generation,sha = observe(name,False)
+        need(generation == stamp and sha == digest)
+
+def no_other_activity(before_move=True):
+    root = Path(p['journal']['root'])
+    identity = pin(root)
+    changed = struct.unpack_from('<q',query(directories[root][1],0,40),24)[0]
+    need(f'{identity}:{(changed-116444736000000000)*100}' == p['journal']['rootGeneration'])
+    for parent,expected in zip(parents,p['controls']):
+        need(not exists(parent / 'unresolved.json'))
+        if before_move:
+            changed = struct.unpack_from('<q',query(directories[parent][1],0,40),24)[0]
+            need(str((changed-116444736000000000)*100) == expected['changed'])
+        names = {name for name,_,_ in expected['rows']}
+        need(set(os.listdir(parent)) - {'mutation.lock'} == names)
+    for entry in p['lanes']:
+        intent = entry['intent']
+        need(exists(intent['source']) != entry['moved'])
+        need(exists(intent['destination']) == entry['moved'])
+
+def archive():
+    hold_evidence()
+    if p['directoryId'] is not None:
+        need(pin(out) == p['directoryId'])
+        need(set(os.listdir(out)) == {Path(f).name for f,_,_ in p['pins'] if Path(f).parent == out})
+    target = None
+    for i,entry in enumerate(p['lanes']):
+        info = entry['intent']
+        name = info['lane']
+        src,dst = Path(info['source']),Path(info['destination'])
+        need(name == ('native-dialog','ordinary')[i] and src == parents[1-i] / 'mutation.lock')
+        need(dst == out / (name + '.mutation.lock'))
+        moving = not entry['moved'] and target is None
+        h,stamp,digest = observe(dst if entry['moved'] else src,False,moving)
+        need(stamp == entry['generation'] and digest == info['sha256'])
+        if target is None and not entry['confirmed']: target = (h, entry)
+    no_other_activity()
+    if p['directoryId'] is None:
+        out.mkdir()
+        pin(out)
+        save('BINDING.json',p['binding'])
+    if target is None:
+        save('INTERRUPTED.json',p['terminal'])
+        return
+    h,entry = target
+    info = entry['intent']
+    name = info['lane']
+    if not entry['moved']:
+        save(name + '.intent.json',dict(info,atUTC=p['atUTC']))
+        no_other_activity()
+        # FILE_RENAME_INFO on x64, no replacement of an existing destination.
+        dest = info['destination'].encode('utf-16-le')
+        buf = struct.pack('<I4xQI',0,0,len(dest)) + dest + bytes(2)
+        need(k.SetFileInformationByHandle(h,3,buf,len(buf)))
+        entry['moved'] = True
+        no_other_activity(False)
+        need(Path(info['destination']).lstat().st_ino == int(entry['generation'].split(':')[1]))
+    save(name + '.result.json',entry['result'])
+
+try:
+    archive()
+finally:
+    for handle in reversed(handles): k.CloseHandle(handle)
+`;
+
+function perform(plan,progress,binding){
+  const {runtimeWorkspace,sessionId,python}=plan;
+  const {settled,directoryId,lanes,terminal,controls,pins,journal}=progress;
+  const data={runtimeWorkspace,sessionId,settled,directoryId,lanes,terminal,controls,pins,journal,binding,
+    atUTC:new Date().toISOString()};
+  try{
+    execFileSync(python,['-I','-S','-B','-c',step],{input:JSON.stringify(data),timeout:10000,
+      windowsHide:true,env:{SystemRoot:process.env.SystemRoot},stdio:['pipe','ignore','pipe']});
+  }catch{
+    // Do not assume failure before rename. Another review must inspect
+    // the original journal and both names before allowing any continuation.
+    throw Error('TRACKED_ARCHIVE_RECONCILE_ORIGINAL');
+  }
+}
+
+function position({lanes,settledSHA256}){
+  if(settledSHA256)return 5;
+  return lanes.reduce((total,x)=>total+Number(x.moved)+Number(x.confirmed),0);
+}
+
+// A dry review returns only counts and hashes. Supply its exact archiveSHA256
+// and original bindingSHA256 in a separate authorized invocation. Reentry needs a
+// new review of the reached position, never a repeated registration.
+export async function recoverInterruptedSession(input,records,services={}){
+  const source=structuredClone(input);
+  const {approval,bindingSHA256,signal,...reads}=services;
+  const {approvedPlan:plan}=source;
+  check(process.platform==='win32' && typeof plan?.runtimeWorkspace==='string'
+    && path.isAbsolute(plan.runtimeWorkspace) && path.resolve(plan.runtimeWorkspace)===plan.runtimeWorkspace
+    && Object.keys(reads).every(k=>k==='transport'||k==='observeHost'),'INPUT');
+  if(approval!==undefined)check(typeof bindingSHA256==='string','BINDING');
+  signal?.throwIfAborted();
+  const inspect=await openInterruptedArchive(source,records,{...reads,signal,bindingSHA256});
+  let previous=-1,steps=0;
+  for(;;){
+    signal?.throwIfAborted();
+    const {summary,progress,binding,stamp:receiptSHA256,complete}=await inspect();
+    const {terminal,lanes,settledSHA256}=progress;
+    const retained=hash(binding);
+    const current=position(progress);
+    check(previous===-1 || current===(previous===4?5:previous%2?previous+1:previous+2),'PROGRESS');
+    const archiveSHA256=hash({binding,receiptSHA256,position:current,directoryId:progress.directoryId});
+    signal?.throwIfAborted();
+    if(settledSHA256){
+      complete.summary.archiveSteps=steps;
+      complete.summary.bindingSHA256=retained;
+      return complete;
+    }
+    if(approval===undefined)return {status:'archive_review_required',summary:{...summary,
+      status:'archive_review_required',archiveSHA256,bindingSHA256:retained,launchSHA256:source.launchSHA256,
+      confirmedLanes:lanes.filter(l=>l.confirmed).length,movedLanes:lanes.filter(l=>l.moved).length,
+      installedDisabled:terminal.installedDisabled,archiveSteps:0}};
+    if(!steps)check(approval===archiveSHA256,'APPROVAL');
+    const python=await observeOrdinary(plan.python,64*1024**2);
+    check(python.sha256===plan.pythonSHA256,'INTERPRETER');
+    signal?.throwIfAborted();
+    perform(plan,progress,binding);
+    previous=current;
+    steps++;
+  }
+}

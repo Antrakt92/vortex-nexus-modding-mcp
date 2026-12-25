@@ -43,7 +43,7 @@ async function capture(root,update) {
   }
   const stamp=hash([String(stat.dev),String(stat.ino),String(stat.ctimeNs),
     [...records].map(([key,value])=>[key,value.generation,value.sha256])]);
-  return {records,stamp};
+  return {records,stamp,rootGeneration:[stat.dev,stat.ino,stat.birthtimeNs,stat.ctimeNs].join(':')};
 }
 
 function inspect(plan,launchSHA256,records,paths){
@@ -218,7 +218,14 @@ export async function inspectTrackedBatchLedger(file,launchSHA256,packet) {
   return {heldReceipts,report};
 }
 
-async function verifyChain(root,plan,launchSHA256,closeReview){
+// Retain the exact read set for the private archive worker. Never include
+// paths or raw journal generations in the ordinary CLI report.
+export async function inspectTrackedArchiveLedger(file,launchSHA256){
+  const {heldReceipts,report,journal}=await readLedger(file,launchSHA256,undefined,true);
+  return {heldReceipts,report,journal};
+}
+
+async function verifyChain(root,plan,launchSHA256,closeReview,retainPins){
   checkOwnerEvidencePlan(plan,'TRACKED_BATCH_PLAN');
   const update=plan.schema===updateSchema;
   const {records,stamp}=await capture(root,update);
@@ -228,8 +235,11 @@ async function verifyChain(root,plan,launchSHA256,closeReview){
       && records.get('window-dispatched.json')?.sha256===closeReview.trackedOwnerWindowDispatchedSHA256,'REVIEW');
   }
   const chain=inspect(plan,launchSHA256,records,closeReview?path:path.win32);
-  check((await capture(root,update)).stamp===stamp,'CHANGED');
-  return {...chain,stamp};
+  const last=await capture(root,update);
+  check(last.stamp===stamp,'CHANGED');
+  const journal=retainPins?{root,rootGeneration:last.rootGeneration,
+    pins:[...last.records].map(([name,value])=>[path.join(root,name),value.sha256,value.generation])}:undefined;
+  return {...chain,stamp,journal};
 }
 
 // Called only after the close controller has pinned the launch, review and both locks.
@@ -238,14 +248,15 @@ export async function verifyDispatchedChain(root,plan,review){
   check(chain.windowPhase==='dispatched','DISPATCHED');
 }
 
-async function readLedger(file,launchSHA256,packet) {
+async function readLedger(file,launchSHA256,packet,retainPins=false) {
   check(sha(launchSHA256) && path.isAbsolute(file) && path.resolve(file)===file
     && /^launch\.json$/i.test(path.basename(file)),'INPUT');
   const launch=await observeOrdinary(file,16*1024*1024);
   check(launch.sha256===launchSHA256,'PIN');
   const plan=parseStrictJSON(launch.buffer,{maxBytes:16*1024*1024,maxTokens:1000000});
   const root=path.dirname(file);
-  const {heldReceipts,parentPins,items,windowPhase,stamp,custodyStopSHA256}=await verifyChain(root,plan,launchSHA256);
+  const {heldReceipts,parentPins,items,windowPhase,stamp,custodyStopSHA256,journal}=
+    await verifyChain(root,plan,launchSHA256,undefined,retainPins);
   const end=await observeOrdinary(file,16*1024*1024);
   check(end.generation===launch.generation && end.sha256===launchSHA256,'CHANGED');
   let progress;
@@ -254,7 +265,7 @@ async function readLedger(file,launchSHA256,packet) {
     progress=diagnoseTrackedOwnerProgress(packet);
     for(const item of items)item.projection=progress.items[item.index].projection;
   }
-  return {heldReceipts,parentPins,report:{status:'held',code:'TRACKED_BATCH_EVIDENCE_ONLY',launchSHA256,
+  return {heldReceipts,parentPins,journal,report:{status:'held',code:'TRACKED_BATCH_EVIDENCE_ONLY',launchSHA256,
     ledgerSHA256:stamp,windowPhase,items,...(custodyStopSHA256?{custodyStopSHA256}:{}),
     projectionSHA256:progress?.projectionSHA256??null,
     filesVerified:false,persistenceVerified:false,retryAllowed:false,settlementAllowed:false,nativeEffects:false}};

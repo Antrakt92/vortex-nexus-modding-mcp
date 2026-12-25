@@ -382,7 +382,7 @@ function sampleOwners(health,directories,manifestSHA256,detached,expected,runtim
   return trees;
 }
 
-function parseDeployment(bytes,health) {
+export function parseDeployment(bytes,health) {
   const deployment = strictJSON.parseStrictJSON(bytes, {maxBytes: LIMITS.manifestBytes, maxTokens: 2000000});
   need(deployment.gameId === health.gameId && deployment.deploymentMethod === 'hardlink_activator' && typeof deployment.targetPath === 'string'
     && typeof deployment.stagingPath === 'string' && norm(absolute(deployment.targetPath)) === norm(health.gamePath)

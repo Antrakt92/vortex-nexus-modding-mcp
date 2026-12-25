@@ -8,7 +8,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {isTrackedOwnerRuntime} from './tracked-owner-start.mjs';
-import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
+import {inspectTrackedArchiveLedger,inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
 import {checkArchivedLanes,checkIntentStartup} from './tracked-switch-review.mjs';
 import {checkCandidateSnapshot,checkTrackedSnapshots,checkTrackedDeployment} from './tracked-window-counts.mjs';
 import {retainedUtcNs,updateReviewLimit} from './tracked-prestart-review.mjs';
@@ -62,10 +62,11 @@ function checkReturn(plan,start,intent,proof,first){
 
 // Read only the original controller's fixed paths, including when a second
 // read sees a different intent. Never follow a lock path from that record.
-async function windowInputs(input,archived=false){
+async function windowInputs(input,archived=false,transition=false){
   const {file,launchSHA256,approvedPlan:plan}=input;
   check(plan.schema===updateSchema,'SCOPE');
-  const first=await inspectTrackedBatchLedger(file,launchSHA256);
+  const inspect=transition?inspectTrackedArchiveLedger:inspectTrackedBatchLedger;
+  const first=await inspect(file,launchSHA256);
   const {report,heldReceipts}=first;
   const count=heldReceipts.length;
   check(report.windowPhase==='intent' && sha(report.custodyStopSHA256) && count>0
@@ -98,10 +99,11 @@ async function windowInputs(input,archived=false){
   const {row:original}=await load(path.join(root,'UPDATE-REVIEW.json'),undefined,updateReviewLimit);
   check(same(original.sources.flatMap(s=>s.packages.map(p=>p.requestId)),input.requestIds),'REQUESTS');
   const lockPins={},review={};
-  if(!archived)await absent(settled,'ARCHIVE_STARTED');
+  if(!archived && !transition)await absent(settled,'ARCHIVE_STARTED');
   for(const ordinary of [true,false]){
     const target=ordinary?window.retainedMutationLock:window.retainedDialogLock;
     await absent(path.join(path.dirname(target),'unresolved.json'));
+    if(transition)continue; // Both source and destination are inspected together below.
     if(archived)await absent(target);
     else{
       const lock=await load(target);
@@ -173,12 +175,13 @@ export async function prepareInterruptedReturn(input,checkpointSHA256,facts){
   return {status:'return_review_required',bytes,returnSHA256:createHash('sha256').update(bytes).digest('hex'),...limits};
 }
 
-async function evidence(input){
+async function evidence(input,transition){
   const {launchSHA256,approvedPlan:plan,returnSHA256,settledSHA256}=input;
-  const archived=settledSHA256!==undefined;
+  let archived=settledSHA256!==undefined;
   check(sha(returnSHA256) && (!archived||sha(settledSHA256)),'SCOPE');
   const {sessionId}=plan;
-  const data=await windowInputs(input,archived);
+  check(!transition || !archived,'INPUT');
+  const data=await windowInputs(input,archived,transition);
   const {root,first,count,original,load,seen,start,intent,window,settled,header}=data;
   const {row:proof}=await load(data.returnFile,returnSHA256,48*1024**2);
   check(proof.schema==='tracked-interrupted-return/1'
@@ -191,19 +194,42 @@ async function evidence(input){
     const pin=ordinary?stock.heldLockSHA256:stock.heldDialogLockSHA256;
     check(sha(pin) && typeof generation==='string' && /^\d+:[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(generation),'LOCK_PIN');
   }
-  if(!archived){
+  const terminal={schema:'tracked-interrupted-settlement/1',sessionId,launchSHA256,returnSHA256,
+    readbackSHA256,deploymentSHA256,ordinaryLockArchived:true,dialogLockArchived:true,
+    installedDisabled:count,released:count-1,windowCompleted:false};
+  const context={root,settled,sessionId,stock,review,window,launchSHA256,readbackSHA256,deploymentSHA256};
+  let progress;
+  if(transition){
+    const {inspectArchiveProgress}=await import('./tracked-archive-observation.mjs');
+    const {journal}=first;
+    const known=new Map(seen.map(pin=>[pin[0],pin]));
+    for(const entry of journal.pins){
+      if(known.has(entry[0]))check(same(known.get(entry[0]),entry),'CHANGED');
+      else seen.push(entry);
+    }
+    const baseline=path.join(root,'baseline.json');
+    const captured=await observeOrdinary(baseline,64*1024**2);
+    check(captured.sha256===plan.preflightSHA256,'PIN');
+    seen.push([baseline,captured.sha256,captured.generation]);
+    const originalSHA256=digest([journal.rootGeneration,seen]);
+    progress=await inspectArchiveProgress(context,proof,load,terminal);
+    progress.journal={root,rootGeneration:journal.rootGeneration};
+    progress.originalSHA256=originalSHA256;
+    progress.pins=seen;
+    archived=progress.settledSHA256!==undefined;
+  }
+  if(!archived && !transition){
     check(same(data.review,review) && stock.heldLockSHA256===data.lockPins.heldLockSHA256
       && stock.heldDialogLockSHA256===data.lockPins.heldDialogLockSHA256,'LOCK');
-  }else{
+  }else if(archived){
     const read=(name,pin)=>load(path.join(settled,name),pin);
-    const {row:done}=await read('INTERRUPTED.json',settledSHA256);
-    check(same(done,{schema:'tracked-interrupted-settlement/1',sessionId,launchSHA256,returnSHA256,
-      readbackSHA256,deploymentSHA256,ordinaryLockArchived:true,dialogLockArchived:true,
-      installedDisabled:count,released:count-1,windowCompleted:false}),'SETTLEMENT');
+    const {row:done}=await read('INTERRUPTED.json',settledSHA256??progress.settledSHA256);
+    check(same(done,progress?.terminal??terminal),'SETTLEMENT');
+    if(!transition)await absent(path.join(settled,'BINDING.json'),'ARCHIVE_STARTED');
     await absent(path.join(settled,'COMPLETE.json'));
-    await checkArchivedLanes({root,settled,read,sessionId,stock,review,window,launchSHA256,readbackSHA256,deploymentSHA256});
+    await checkArchivedLanes({...context,read});
   }
-  return {original,after,count,archived,readbackSHA256,deploymentSHA256,stamp:digest(seen),first};
+  return {original,after,count,archived,readbackSHA256,deploymentSHA256,stamp:digest(seen),first,progress};
 }
 
 // A matching worker exit by itself grants nothing. Re-open the full original
@@ -222,7 +248,10 @@ export async function reviewInterruptedSession(input,services){
   const source=structuredClone(input);
   const {stockSession}=await import('./tracked-stock-session.mjs');
   const session=stockSession(services);
-  const {input:remaining,draft,observation,patchDownloadIds,...result}=await review(session.read,source,session);
+  return presentReview(source,await review(session.read,source,session));
+}
+
+function presentReview(source,{input:remaining,draft,observation,patchDownloadIds,...result}){
   const {status}=result;
   const summary={...result,launchSHA256:source.launchSHA256,requestCount:source.requestIds.length,
     ...(source.settledSHA256?{settledSHA256:source.settledSHA256}:{})};
@@ -235,14 +264,36 @@ export async function reviewInterruptedSession(input,services){
   return {status,summary,...(patchDownloadIds?{patchDownloadIds}:{})};
 }
 
-async function review(read,input,session){
+// The private controller can observe an in-progress archive, but cannot
+// substitute a callback for verification of the deployed hardlinks.
+export async function openInterruptedArchive(input,records,services={}){
+  const source=structuredClone(input),physical=structuredClone(records);
+  const {bindingSHA256,signal,transport,observeHost}=services;
+  check(Object.keys(source).every(k=>['approvedPlan','file','launchSHA256','requestIds','returnSHA256',
+    'recompiled'].includes(k)),'SESSION_INPUT');
+  const {stockSession}=await import('./tracked-stock-session.mjs');
+  const {createArchiveGuard}=await import('./tracked-archive-observation.mjs');
+  const session=stockSession({signal,transport,observeHost});
+  const guard=createArchiveGuard(physical,bindingSHA256);
+  return async()=>{
+    const result=await review(session.read,source,session,guard.verifyPhysical);
+    const binding=await guard.verify(result.progress,result.host);
+    signal?.throwIfAborted();
+    return {...result,binding};
+  };
+}
+
+async function review(read,input,session,verifyPhysical){
+  const transition=verifyPhysical!==undefined;
   const source=structuredClone(input);
   session?.signal?.throwIfAborted();
   const {approvedPlan:plan,file,returnSHA256,recompiled}=source;
-  const prior=await evidence(source);
+  const prior=await evidence(source,transition);
   const {original,after,count,archived,readbackSHA256,deploymentSHA256}=prior;
   check(typeof read==='function' && (recompiled===undefined || archived && count<plan.rows.length),'INPUT');
   const before=await session?.checkSession(plan,after.snapshot);
+  // Long disk reads belong between the two independent session samples.
+  if(transition)await verifyPhysical(prior.progress);
   await verifyReviewedUpdateWindow(plan,path.dirname(file),session?.signal);
   const proposal=archived && count<plan.rows.length
     ?prepareConfirmedRemainder(original,plan.rows.slice(0,count).map(r=>r.selection.downloadId),recompiled):undefined;
@@ -284,8 +335,13 @@ async function review(read,input,session){
       check(same(current,final.observation),'CHANGED');
     }
   }
-  check(same(prior,await evidence(source)),'CHANGED');
+  check(same(prior,await evidence(source,transition)),'CHANGED');
   for(const review of compiled)await review.finish();
   session?.signal?.throwIfAborted();
+  if(transition){
+    const {progress,stamp}=prior;
+    const complete=archived?presentReview({...source,settledSHA256:progress.settledSHA256},result):undefined;
+    return {summary:complete?.summary??result,progress,host:before.host,stamp,complete};
+  }
   return result;
 }

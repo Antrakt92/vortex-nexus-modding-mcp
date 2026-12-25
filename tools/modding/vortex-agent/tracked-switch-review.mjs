@@ -95,23 +95,33 @@ async function checkArchive(runtime,root,pins,evidence,observe){
 
 // Shared evidence check only. Each caller must verify its own terminal
 // outcome before interpreting archived locks as an interruption or success.
-export async function checkArchivedLanes({root,settled,read,sessionId,stock,review,window,
-  launchSHA256,readbackSHA256,deploymentSHA256}){
+export function trackedArchiveLane({root,settled,sessionId,stock,review,window,
+  launchSHA256,readbackSHA256,deploymentSHA256},lane){
+  const ordinary=lane==='ordinary';
+  check(ordinary || lane==='native-dialog','LOCK_ARCHIVE');
+  const sha256=ordinary?stock.heldLockSHA256:stock.heldDialogLockSHA256;
+  const generation=ordinary?review.trackedOwnerOrdinaryLockGeneration:review.trackedOwnerDialogLockGeneration;
+  const source=ordinary?window.retainedMutationLock:window.retainedDialogLock;
+  const destination=path.join(settled,lane+'.mutation.lock');
+  return {
+    lock:{schema:'tracked-owner-window-lock/1',launchSHA256,sessionId,ledger:root,lane},
+    intent:{schema:'tracked-owner-lock-archive-intent/1',sessionId,lane,source,destination,
+      sha256,generation,readbackSHA256,deploymentSHA256},
+    result:{sessionId,lane,path:destination,sha256,confirmed:true},
+  };
+}
+
+export async function checkArchivedLanes(context){
+  const {read,stock}=context;
   let at=fileTime(stock.mainGeneration);
   for(const lane of ['native-dialog','ordinary']){
-    const ordinary=lane==='ordinary';
-    const sha256=ordinary?stock.heldLockSHA256:stock.heldDialogLockSHA256;
-    const generation=ordinary?review.trackedOwnerOrdinaryLockGeneration:review.trackedOwnerDialogLockGeneration;
-    const source=ordinary?window.retainedMutationLock:window.retainedDialogLock;
-    const name=lane+'.mutation.lock',destination=path.join(settled,name);
-    const lock=await read(name,sha256);
+    const expected=trackedArchiveLane(context,lane);
+    const {sha256,generation}=expected.intent;
+    const lock=await read(lane+'.mutation.lock',sha256);
     const {row:move}=await read(lane+'.intent.json');
     const {row:result}=await read(lane+'.result.json');
-    check(same(lock.row,{schema:'tracked-owner-window-lock/1',launchSHA256,sessionId,ledger:root,lane})
-      && same(lock.generation.split(':',3),generation.split(':',3))
-      && same(move,{schema:'tracked-owner-lock-archive-intent/1',sessionId,lane,source,destination,
-        sha256,generation,readbackSHA256,deploymentSHA256,atUTC:move.atUTC})
-      && same(result,{sessionId,lane,path:destination,sha256,confirmed:true}),'LOCK_ARCHIVE');
+    check(same(lock.row,expected.lock) && same(lock.generation.split(':',3),generation.split(':',3))
+      && same(move,{...expected.intent,atUTC:move.atUTC}) && same(result,expected.result),'LOCK_ARCHIVE');
     const next=utcNs(move.atUTC);
     check(next>=at && next<=BigInt(Date.now())*1000000n,'ARCHIVE_TIME');
     at=next;

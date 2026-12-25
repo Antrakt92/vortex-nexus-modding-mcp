@@ -505,14 +505,134 @@ async function settledDisk(t,{overlap=false,update=false,second=false}={}){
   return {patches,context,prepare,quarantine,read,update:updateProof};
 }
 
+const interruptionOptions={skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR};
 test('only a stopped, persisted, separately archived update can propose the untouched suffix',
-  {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
+  interruptionOptions,t=>stoppedWindow(t));
+
+test('archive a verified interruption without replay after the first lane moved',interruptionOptions,
+  t=>stoppedWindow(t,async({input,records,services,settled,intent,pin,reviewInterruptedSession})=>{
+    const {recoverInterruptedSession}=await import('./tracked-interrupted-archive.mjs');
+    let bindingSHA256;
+    const run=(approval,extra={})=>recoverInterruptedSession(input,records,{...services,approval,bindingSHA256,...extra});
+    const control=join(input.approvedPlan.runtimeWorkspace,'local-state','vortex-agent-build',
+      'receipts','native-dialog-control','observed.completion.json');
+    await fs.writeFile(control,'{}',{flag:'wx'});
+    const dry=await run();
+    bindingSHA256=dry.summary.bindingSHA256;
+    assert.equal(dry.status,'archive_review_required');
+    assert.equal(dry.summary.confirmedLanes,0);
+    assert.equal(dry.summary.nativeEffects,false);
+    assert.equal(dry.summary.approved,false);
+    assert.equal(dry.nextWindow,undefined);
+    assert(!JSON.stringify(dry).includes(input.approvedPlan.runtimeWorkspace));
+    const first=dry.summary.archiveSHA256;
+    // The old record hash alone is not evidence that the hardlink is intact.
+    await fs.writeFile(records[0].stage,'new');
+    await assert.rejects(run(first),/DISK_BASELINE_FILE_CHANGED/);
+    await fs.writeFile(records[0].stage,'old');
+    await assert.rejects(recoverInterruptedSession(input,[{...records[0],links:3}],services),/NOT_EXPECTED_HARDLINK/);
+    await assert.rejects(recoverInterruptedSession(input,[{...records[0],nodeId:'1:1'}],services),/ARCHIVE_DEPLOYMENT/);
+    await assert.rejects(run(hash('wrong')),/ARCHIVE_APPROVAL/);
+    await assert.rejects(fs.stat(settled),{code:'ENOENT'});
+    // Mere FILE_READ_ATTRIBUTES access does not make Windows enforce the
+    // requested share mode against an already open writer.
+    for(const held of [control,join(input.file,'..','command-1.json')]){
+      const writer=await fs.open(held,'r+');
+      try{await assert.rejects(run(first),/ARCHIVE_RECONCILE_ORIGINAL/);}
+      finally{await writer.close();}
+    }
+    await assert.rejects(fs.stat(settled),{code:'ENOENT'});
+    await assert.rejects(run(first,{bindingSHA256:undefined}),/ARCHIVE_BINDING/);
+    await assert.rejects(run(first,{signal:AbortSignal.abort()}),{name:'AbortError'});
+    const original=await fs.lstat(intent.dialogLock,{bigint:true});
+    const dialog=join(settled,'native-dialog.mutation.lock');
+    const stop=async()=>{
+      if(await fs.stat(dialog).then(()=>true,e=>{if(e.code!=='ENOENT')throw e;return false;}))
+        throw Error('lost controller');
+      return services.observeHost();
+    };
+    await assert.rejects(run(first,{observeHost:stop}),/lost controller/);
+    assert.equal((await fs.lstat(dialog,{bigint:true})).ino,original.ino);
+    const dialogPin=await pin(dialog);
+    await fs.stat(intent.ordinaryLock);
+    await assert.rejects(fs.stat(intent.dialogLock),{code:'ENOENT'});
+    await assert.rejects(fs.stat(join(settled,'INTERRUPTED.json')),{code:'ENOENT'});
+    await assert.rejects(reviewInterruptedSession(input,services),/ARCHIVE_STARTED/);
+    await assert.rejects(run(undefined,{bindingSHA256:undefined}),/ARCHIVE_BINDING/);
+    const binding=join(settled,'BINDING.json');
+    const originalBinding=await fs.readFile(binding);
+    await fs.writeFile(binding,'null');
+    await assert.rejects(run(),/ARCHIVE_BINDING/);
+    const reordered=Object.fromEntries(Object.entries(JSON.parse(originalBinding)).reverse());
+    await fs.writeFile(binding,JSON.stringify(reordered)+'\n');
+    await assert.rejects(run(),/ARCHIVE_BINDING/);
+    await fs.writeFile(binding,originalBinding);
+    await assert.rejects(run(first),/ARCHIVE_APPROVAL/);
+    const next=await run();
+    assert.equal(next.status,'archive_review_required');
+    assert.equal(next.summary.confirmedLanes,1);
+    const foreign=join(input.approvedPlan.runtimeWorkspace,'local-state','vortex-agent-build',
+      'receipts','native-dialog-control','cancel.completion.json');
+    await fs.writeFile(foreign,'{}',{flag:'wx'});
+    await assert.rejects(run(next.summary.archiveSHA256),/ARCHIVE_BINDING/);
+    await fs.stat(intent.ordinaryLock);
+    await fs.rename(foreign,join(input.approvedPlan.runtimeWorkspace,'preserved-cancel.json'));
+    // Simulate process loss after the rename, before fsync of the result.
+    await fs.rename(join(settled,'native-dialog.result.json'),join(input.approvedPlan.runtimeWorkspace,'preserved-result.json'));
+    const unconfirmed=await run();
+    assert.equal(unconfirmed.summary.movedLanes,1);
+    assert.equal(unconfirmed.summary.confirmedLanes,0);
+    const done=await run(unconfirmed.summary.archiveSHA256);
+    assert.equal(done.status,'review_required');
+    assert.equal(done.summary.registeredDisabled,2);
+    assert.equal(done.summary.released,1);
+    assert.equal(done.summary.remaining,1);
+    assert.equal(done.summary.retryAllowed,false);
+    assert.equal(done.summary.approved,false);
+    assert.equal(done.summary.settledSHA256,await pin(join(settled,'INTERRUPTED.json')));
+    assert.equal(await pin(dialog),dialogPin);
+    await assert.rejects(fs.stat(intent.ordinaryLock),{code:'ENOENT'});
+    await assert.rejects(fs.stat(join(settled,'COMPLETE.json')),{code:'ENOENT'});
+    assert.deepEqual(done.nextWindow.input.sources.flatMap(s=>s.packages.map(p=>p.requestId)),['previous-2']);
+    const again=await run();
+    assert.equal(again.summary.settledSHA256,done.summary.settledSHA256);
+    assert.equal(again.summary.archiveSteps,0);
+    const terminal=JSON.parse(await fs.readFile(join(settled,'INTERRUPTED.json'),'utf8'));
+    assert.equal(terminal.schema,'tracked-interrupted-settlement/2');
+    assert.equal(terminal.bindingSHA256,bindingSHA256);
+    await assert.rejects(reviewInterruptedSession({...input,settledSHA256:done.summary.settledSHA256},services),
+      /INTERRUPTED_SETTLEMENT/);
+    await assert.rejects(run(undefined,{bindingSHA256:hash('wrong')}),/ARCHIVE_BINDING/);
+    // A replacement renderer or Cancel completing at the last host read
+    // must not provide a usable draft to the controller.
+    let samples=0;
+    await assert.rejects(run(undefined,{observeHost:async()=>{
+      const next=await services.observeHost();
+      if(++samples===2)await fs.writeFile(foreign,'{}',{flag:'wx'});
+      return next;
+    }}),/INTERRUPTED_CHANGED/);
+    await fs.writeFile(binding,'null');
+    await assert.rejects(run(),/ARCHIVE_BINDING/);
+  }));
+
+async function stoppedWindow(t,action){
     const {captureSealedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
     const {reviewInterruptedUpdate,captureInterruptedCheckpoint,prepareInterruptedReturn}=
       await import('./tracked-interrupted-update.mjs');
     const {observeOrdinary}=await import('./tracked-owner-close-readiness.mjs');
     const requestIds=['previous-0','previous-1','previous-2'];
     const disk=await settledDisk(t,{update:true,second:true});
+    const {gamePath,stagingPath}=disk.context;
+    const game=join(gamePath,'r6','old.reds'),stage=join(stagingPath,'existing','r6','old.reds');
+    await fs.mkdir(join(gamePath,'r6'));
+    await fs.mkdir(join(stagingPath,'existing','r6'),{recursive:true});
+    await fs.writeFile(stage,'old',{flag:'wx'});
+    await fs.link(stage,game);
+    const {dev,ino}=await fs.stat(game,{bigint:true});
+    const records=[{game,stage,nodeId:dev+':'+ino,bytes:3,links:2,sha256:hash('old')}];
+    await fs.writeFile(join(gamePath,'vortex.deployment.json'),JSON.stringify({
+      gameId:disk.context.gameId,stagingPath,targetPath:gamePath,deploymentMethod:'hardlink_activator',
+      files:[{source:'existing',relPath:'r6/old.reds'}]}));
     const runtime=fixtures.fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'interrupted-');
     const build=join(runtime,'local-state','vortex-agent-build');
     const dir=join(build,'tracked-owners-interrupted-'+sessionId);
@@ -577,7 +697,7 @@ test('only a stopped, persisted, separately archived update can propose the unto
       stockAppAsarSHA256:start.stockAppAsarSHA256,previousMainPid:start.mainPid,previousMainGeneration:start.mainGeneration,
       mainPid:521,mainGeneration:generation(5),mainCreationCim:creation(generation(5)),
       heldLockSHA256:ordinary.sha256,heldDialogLockSHA256:dialog.sha256};
-    const baseline={manifestSHA256,files:{'r6/old.reds':{device:1,fileIndex:7,owner:'existing',sha256:hash('old'),bytes:3}}};
+    const baseline={manifestSHA256,files:{'r6/old.reds':{device:Number(dev),fileIndex:Number(ino),owner:'existing',sha256:hash('old'),bytes:3}}};
     const deployment={schema:'tracked-owner-protected-deployment/1',manifestSHA256,profileId,hardlinkIdentityAndBytesMatch:true,
       newOwnersDeployed:false,nativeEffects:false,bytes:3,files:1,baselineSHA256:hash(JSON.stringify(baseline))};
     const after={snapshot:snapshot(stock,stock.stockExecutable,b),comparison:b.observation};
@@ -680,7 +800,7 @@ test('only a stopped, persisted, separately archived update can propose the unto
     // Simulate only the outer host and authenticated transport. This test still
     // executes the ordinary file, inventory, archive, custody and NTFS checks.
     const host={runtimeWorkspace:runtime,userData:plan.userData,stockExecutable:stock.stockExecutable,
-      adapterSHA256:start.retainedBundleSHA256,listenerPid:522,processes:[after.snapshot.main,
+      adapterSHA256:start.retainedBundleSHA256,generation:'10:23:456:678',listenerPid:522,processes:[after.snapshot.main,
         {...after.snapshot.main,role:'renderer',pid:522,parent:stock.mainPid,generation:generation(6),creationCim:creation(generation(6))}]};
     const observed=[],tools=[];
     const quiet={
@@ -697,6 +817,7 @@ test('only a stopped, persisted, separately archived update can propose the unto
         return {content:[{type:'text',text:JSON.stringify(value)}]};
       },
     };
+    if(action)return action({input,records,services,settled,intent,pin,reviewInterruptedSession});
     const active=await reviewInterruptedSession(input,services);
     assert.equal(active.status,'lock_review_required');
     assert.equal(active.nextWindow,undefined);
@@ -776,6 +897,10 @@ test('only a stopped, persisted, separately archived update can propose the unto
       await fs.rename(source,destination);
       await send(join(settled,lane+'.result.json'),{sessionId,lane,path:destination,sha256,confirmed:true});
     }
+    const strayBinding=join(settled,'BINDING.json');
+    await fs.writeFile(strayBinding,'null',{flag:'wx'});
+    await assert.rejects(reviewInterruptedSession(input,services),/INTERRUPTED_ARCHIVE_STARTED/);
+    await fs.rename(strayBinding,join(runtime,'retained-stray-strayBinding.json'));
     const reviewed=await reviewInterruptedUpdate(disk.read,input);
     assert.equal(reviewed.status,'review_required');
     assert.equal(reviewed.approved,false);
@@ -844,7 +969,7 @@ test('only a stopped, persisted, separately archived update can propose the unto
     assert.equal(dialogs,2);
     await fs.writeFile(receipt,JSON.stringify({...result,installedDisabled:1}));
     await assert.rejects(reviewInterruptedUpdate(()=>assert.fail(),{...input,settledSHA256:await pin(receipt)}),/SETTLEMENT/);
-  });
+}
 
 test('worker closure is independently pinned and never upgrades a sealed update to released',
   {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{

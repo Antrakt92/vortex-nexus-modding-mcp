@@ -239,9 +239,10 @@ Do not rerun an install to reconstruct evidence.
   The trusted launcher calls `captureInterruptedCheckpoint` before normal
   close and `prepareInterruptedReturn` after independently verified stock
   startup. Keep the original locks in place. Save the verified return once.
-  On that stock host use `reviewInterruptedSession` before and after a
-  separately verified archive of both locks. Keep private data separate from the
-  summary. A fresh draft still requires independent approval.
+  On that stock host use [`recoverInterruptedSession`](TRACKED-NEXUS-HELPER-REVIEW.md#recover-both-locks-with-the-trusted-launcher)
+  with the original physical capture. Retain the first binding digest and
+  review each interrupted position before approving archival. Keep private
+  data separate from the summary. A new draft needs separate approval.
 * For a pre-dispatch interruption, after the [partial settlement checks](TRACKED-NEXUS-HELPER-REVIEW.md#prepare-a-new-review-after-partial-settlement),
   `reviewRemainingBatch` can prepare a fresh proposal for a legacy plain ZIP
   batch or a single reviewed ZIP and RAR5 window. It excludes released owners

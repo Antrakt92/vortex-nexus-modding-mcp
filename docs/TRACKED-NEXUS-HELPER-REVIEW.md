@@ -1004,30 +1004,65 @@ Pin its exact bytes. The `tracked-interrupted-return/1` record includes
   UTF-8 bytes of `JSON.stringify(baseline)`. Preserve the underlying
   physical observations with full file identities separately.
 
+#### Recover both locks with the trusted launcher
+
+Use the private Windows SDK on the authenticated stock host. Keep the
+original independent disk capture in manifest order. Each record supplies
+`game`, `stage`, the full string `nodeId`, `links`, `bytes` and `sha256`.
+Use the protected game and staging pairs from the disk capture, never
+rounded file IDs reconstructed from JSON numbers. The SDK rehashes each
+distinct deployed file and verifies that the two paths still refer to the
+same file. It checks the original downloads, staged owners, ledger, source
+admission, profile, deployment state, native activity and dialogs again.
+
 ```js
+import {recoverInterruptedSession} from './tools/modding/vortex-agent/tracked-interrupted-archive.mjs';
+
 const request = {...original, returnSHA256: draft.returnSHA256};
-const held = await reviewInterruptedSession(request, {signal});
-// Stop here for separate archival and verification of both original locks.
-// Only after that verification, in the same stock session, run the second read.
-const next = await reviewInterruptedSession({...request, settledSHA256}, {signal});
+const review = await recoverInterruptedSession(request, records, {signal});
+if (review.status !== 'archive_review_required') throw Error('Review the existing evidence');
+const {archiveSHA256, bindingSHA256} = review.summary;
+// Stop here. Independently review and retain both digests before approving.
 ```
 
-The reader uses the authenticated bridge and checks that the loopback listener belongs
-to the expected stock renderer. It rechecks adapter identity, source
-admission, profile, deployment state, native activity and dialogs. Both calls
-must match the stock main process and adapter hash in the return proof.
-Each call checks that the renderer and installed adapter file generation
-remain stable from its first to its last read. A renderer replacement
-between the calls requires a fresh check against that same main process.
-The lower-level `reviewInterruptedUpdate(stockRead, request)` expects the
-caller to supply its own current host proofs.
+The first call only reads. Retain the original `bindingSHA256` separately
+from the archive. It binds the host and adapter generation, control receipts,
+physical deployment and original evidence. The position-specific
+`archiveSHA256` changes after each step. Only a separate, authorized call
+may use that exact approval. Keep the same stock renderer and exclusive
+window. Never pass an interpreter, plan, callback or approval via MCP.
 
-`lock_review_required` returns counts and evidence digests only. An
-independent controller must retain both lock files with their exact
-identities, intents and results in `tracked-owners-settled-<sessionId>`.
-The pinned `INTERRUPTED.json` binds the session, launch, return, readback
-and deployment hashes, archived lanes, actual disabled and released counts
-and `windowCompleted: false`. A `COMPLETE.json` there is inconsistent.
+```js
+const next = await recoverInterruptedSession(request, records, {
+  signal, bindingSHA256, approval: archiveSHA256
+});
+```
+
+The worker uses the pinned Python interpreter to archive the native dialog
+lock first and the ordinary lock second. It holds Windows handles for the
+original evidence, creates and flushes an exclusive intent before each
+move, preserves file identity and never replaces an existing destination.
+It writes a separate result after confirming each move. The final
+`tracked-interrupted-settlement/2` record in
+`tracked-owners-settled-<sessionId>/INTERRUPTED.json` binds the original
+scope, launch, return, readback and deployment. It records actual disabled
+and released counts with `windowCompleted: false`. There is no `COMPLETE.json`.
+
+On interruption, preserve every file. Call the reader again with
+`{signal, bindingSHA256}` from the first review and no approval. If the
+destination alone holds the expected original, the next authorized step
+can record its result without moving it again. An intent with the source
+still present, a conflicting control receipt, a changed host or an unknown
+archive prefix stops recovery. Never retry a registration or supply the
+old approval for a different position. An already verified settlement
+needs no writes. `archiveSteps` counts worker steps in the current invocation.
+
+For historical manually archived `tracked-interrupted-settlement/1`
+records only, use `reviewInterruptedSession({...request, settledSHA256},
+{signal})`. The reader rejects partial archives and journals with
+`BINDING.json`. Its pre-archive read returns `lock_review_required` without
+authorizing a move. The lower-level `reviewInterruptedUpdate(stockRead,
+request)` expects the caller to supply current host proofs.
 
 After settlement, the reader checks the whole original batch and verifies
 a fresh preflight of only the unobserved suffix. Use `next.summary` for
@@ -1039,8 +1074,7 @@ Use the original download receipt IDs and new registration hashes. Omit
 both patched payload fields when the suffix contains only unmodified
 archives. `recompile_required` needs a new compilation for a split patch
 group. `no_remaining_rows` means every owner was already observed. None
-of these results opens a host, moves a lock, retries an effect or enables
-a mod.
+of the draft statuses authorizes startup, installation, activation or deployment.
 
 ### Replay a patched package offline
 
