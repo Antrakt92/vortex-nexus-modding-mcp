@@ -30,7 +30,7 @@ export const ORDINARY_MOD_LIMIT = 500;
 // ordinary reads. Synthetic tracked archives have an exclusive contract.
 export function isolatedFixtureMode(args) {
   const probes = ['--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe',
-    '--tracked-remainder-probe', '--owner-switch-probe']
+    '--tracked-remainder-probe', '--owner-switch-probe', '--tracked-switch-probe']
     .filter(key => args.includes(key));
   if (!args.includes('--isolated-only') && !probes.length) return false;
   if (probes.length !== 1) throw Error('ISOLATED_FIXTURE_OPTIONS');
@@ -130,8 +130,8 @@ export function verifyTrackedFixtureDisk(input) {
     return [verifyTrackedTree(input, false), verifyTrackedTree(input, true)];
   return verifyTrackedTree(input, !!input.trackedRar5Probe);
 }
-function verifyTrackedTree(input, rar5) {
-  const tweaks = (input.trackedBatchProbe || input.trackedRemainderProbe) && rar5;
+function verifyTrackedTree(input, rar5, restore = false) {
+  const tweaks = (restore || input.trackedBatchProbe || input.trackedRemainderProbe) && rar5;
   const modId = tweaks ? 'Fixture Tweaks-990003-1-0' : 'Fixture Scripts-990001-1-0';
   const archive = path.join(input.downloads, modId + (rar5 ? '.rar' : '.zip'));
   const pin = pinOrdinaryFile(archive, 1024 * 1024);
@@ -141,7 +141,7 @@ function verifyTrackedTree(input, rar5) {
   // Stock can remove its last deployment manifest on purge. No deployed
   // scripts or document may remain in either representation of an empty game.
   const manifest = path.join(input.game, 'vortex.deployment.json');
-  if (fs.lstatSync(manifest, {throwIfNoEntry:false})) {
+  if (!restore && fs.lstatSync(manifest, {throwIfNoEntry:false})) {
     pinOrdinaryFile(manifest, 1024 * 1024);
     assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')).files, []);
   }
@@ -164,7 +164,9 @@ function verifyTrackedTree(input, rar5) {
     const relative = [...parts, file].join('/');
     assert.equal(payload[relative], digest((tweaks ? '# synthetic batch member ' : '// synthetic fixture member ') + i + '\n'));
     assert.equal(pinOrdinaryFile(path.join(folder, file), 1024).sha256, payload[relative]);
-    absent(relative);
+    // A combined switch restores exactly file0 of each previous version.
+    // Its bytes and hardlink to the prior owner are checked independently below.
+    if (!restore || i !== 0) absent(relative);
   }
   return { modId, sha256: pin.sha256, bytes: bytes.length };
 }
@@ -214,7 +216,7 @@ function readPinnedRecord(file,limit) {
 
 // Read each immutable journal from disk and bind the actual request arguments
 // to the preceding completion, whether the two steps share a journal or not.
-function verifyTrackedPair(input,health,intent,result,observed,split) {
+function verifyTrackedPair(input,health,intent,result,observed,split,restoredPair) {
   const {root,runId,adapterReceipts}=input, {plan,planId}=intent;
   assert.equal(plan.version,2); assert.equal(plan.deploy,null); assert.equal(plan.steps.length,2);
   assert.ok(!Object.hasOwn(plan,'remainingOf'));
@@ -273,7 +275,7 @@ function verifyTrackedPair(input,health,intent,result,observed,split) {
     return readPinnedRecord(path.join(adapterReceipts,name),1024*1024);
   };
   let state=plan.initialStateSHA256, last=0;
-  for (const [i,archive] of verifyTrackedFixtureDisk(input).entries()) {
+  for (const [i,archive] of (restoredPair?.archives??verifyTrackedFixtureDisk(input)).entries()) {
     const stored=i===0?parent:final,index=split?0:i;
     const outcome=split && i===0?split.stopped.result:result;
     const suffix=i?'rar5':'zip', operation='install_tracked_nexus_'+suffix, requestId=runId+'_batch_'+suffix;
@@ -293,6 +295,10 @@ function verifyTrackedPair(input,health,intent,result,observed,split) {
     assert.equal(attempt.operation,operation);
     assert.deepEqual(attempt.parameters,args); assert.deepEqual(stored.events[2*index].args,args);
     assert.ok(Date.parse(attempt.at)>=last); last=Date.parse(completion.at);
+    if(restoredPair) {
+      assert.ok(fixtureMs(intent.at)<=Date.parse(attempt.at));
+      assert.ok(last<=fixtureMs(restoredPair.finished));
+    }
     assert.equal(completion.payloadFilesVerified,34); assert.equal(completion.documentFiles,1);
     assert.equal(completion.enabled,false); assert.equal(completion.reviewSHA256,reviewSHA256);
     const stamp=[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
@@ -306,15 +312,88 @@ function verifyTrackedPair(input,health,intent,result,observed,split) {
       stateSHA256:state});
   }
   assert.deepEqual(fs.readdirSync(adapterReceipts).filter(name=>name.startsWith(runId+'_batch_')).sort(),files.sort());
+  return {state,last};
 }
 
-// 2.12 InstallDriver skips finalization on an incomplete required round.
-// Prove the round actually ended, not merely that the deploy event was absent.
+function fixtureMs(at) {
+  const ms=Date.parse(at);
+  assert.ok(Number.isFinite(ms) && new Date(ms).toISOString()===at,'fixture UTC');
+  return ms;
+}
+
+// Bind the two installs to both switch targets without comparing different
+// state projections. Reconstruct the expected staging rows from fixed fixture
+// paths and the two actual archives, never from a path in a receipt.
+function trackedSwitchTargets(input,health,event,readFile) {
+  const intent=event('tracked-batch-intent'),installed=event('tracked-switch-installed');
+  const controls=event('tracked-switch-controls'), {root,stage,game,downloads}=input;
+  const pair=[false,true].map(rar=>verifyTrackedTree(input,rar,true));
+  const {state,last}=verifyTrackedPair(input,health,intent,event('tracked-batch-result').result,
+    event('tracked-batch-disabled'),undefined,{archives:pair,finished:event('tracked-batch-result').at});
+  assert.equal(installed.stateSHA256,state);
+  assert.deepEqual(controls.owners,installed.owners);
+  const rollback=event('independent-rollback-proof');
+  const empty=rollback.emptyManifest;
+  if(empty===null)assert.deepEqual(rollback.manifest,{files:[],manifestAbsent:true});
+  else {
+    assert.equal(empty.path,path.join(game,'vortex.deployment.json'));
+    assert.deepEqual(parseStrictJSON(Buffer.from(empty.text)),rollback.manifest);
+  }
+  assert.deepEqual(event('tracked-switch-start').manifest,empty);
+  assert.deepEqual(controls.manifest,empty);
+  assert.deepEqual(installed.manifest,empty);
+  assert.equal(controls.stateSHA256,state);
+  assert.equal(installed.owners.length,2);
+  assert.deepEqual(controls.priorIds,['fixture-script-previous','fixture-tweak-previous']);
+  assert.equal(controls.devId,'fixture-preserved-dev');
+  const targets=pair.map(({modId},i)=>{
+    const step=intent.plan.steps[i],{downloadId,nexusModId,nexusFileId,size,sha256}=step;
+    const name=modId+(i?'.rar':'.zip');
+    const archive=readFile(path.join(downloads,name));
+    assert.equal(archive.pin.sha256,sha256);
+    assert.equal(readFile(path.join(root,'inbox',name)).pin.sha256,sha256);
+    const payload=i?verifyFixtureRar5(archive.data):verifyFixtureZip(archive.data);
+    const files=Array.from({length:34},(_,n)=>{
+      const rel=i?'r6/tweaks/McpBatch/file'+n+'.yaml':'r6/scripts/McpFixture/file'+n+'.reds';
+      const staged=readFile(path.join(stage,modId,rel)).pin;
+      assert.equal(staged.sha256,payload[rel]);
+      return {modId,downloadId,target:path.join(game,rel),archive:archive.pin,staged};
+    });
+    assert.deepEqual(installed.owners[i],{modId,downloadId,nexusModId,nexusFileId,size,sha256,
+      archive:archive.pin,files:files.map(row=>row.staged)});
+    return files;
+  });
+  return {targets,last,empty};
+}
+
+const shaText=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+function verifySwitchManifest(frame,context) {
+  const identity=frame.manifest.filesystemId;
+  assert.ok(typeof identity==='string' && /^(?:0|[1-9]\d*):[1-9]\d*$/.test(identity));
+  assert.ok(!Object.values(context.filesystemIds).includes(identity)
+    && !frame.rows.some(row=>[row.staged,row.archive,row.game].some(pin=>pin?.filesystemId===identity)));
+  assert.equal(typeof frame.manifestText,'string');
+  assert.equal(shaText(frame.manifestText),frame.manifest.sha256);
+  assert.equal(Buffer.byteLength(frame.manifestText),frame.manifest.size);
+  assert.equal(frame.manifest.links,1);
+  const model=parseStrictJSON(Buffer.from(frame.manifestText));
+  assert.equal(model.gameId,context.gameId);
+  assert.equal(model.deploymentMethod,'hardlink_activator');
+  assert.equal(path.relative(context.gamePath,model.targetPath),'');
+  assert.equal(path.relative(context.stagingPath,model.stagingPath),'');
+  assert.ok(model.files.every(row=>row.target===undefined || row.target===''));
+  const entries=model.files.map(row=>[row.source,row.relPath.replaceAll('\\','/')]);
+  const expected=frame.rows.filter(row=>row.game)
+    .map(row=>[row.modId,path.relative(context.gamePath,row.game.path).replaceAll('\\','/')]);
+  assert.deepEqual(entries.sort(),expected.sort());
+}
+
 // Read the actual closed fixture files and plan journals. The transient
 // forward deployment evidence must reference the very same staged identities
 // as the final reverse deployment, including the unchanged DEV hardlink.
 export function verifyOwnerSwitch(input,health,event) {
-  assert.equal(input.ownerSwitchProbe,true);
+  const combined=input.trackedSwitchProbe===true;
+  assert.equal(Number(combined)+Number(input.ownerSwitchProbe===true),1);
   const {root,runId,adapterReceipts,stage,game,downloads}=input;
   const context=Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds']
     .map(key=>[key,health[key]]));
@@ -333,15 +412,18 @@ export function verifyOwnerSwitch(input,health,event) {
   };
   const manifest=readFile(path.join(game,'vortex.deployment.json')), model=JSON.parse(manifest.data);
   assert.equal(model.gameId,context.gameId);
-  assert.equal(model.deploymentMethod,'hardlink_activator'); assert.equal(model.files.length,2);
+  assert.equal(model.deploymentMethod,'hardlink_activator'); assert.equal(model.files.length,combined?3:2);
   assert.equal(path.relative(stage,model.stagingPath),''); assert.equal(path.relative(game,model.targetPath),'');
-  const old='fixture-legacy-alpha',next='fixture-candidate-beta',dev='fixture-preserved-dev';
+  const joined=combined?trackedSwitchTargets(input,health,event,readFile):null;
+  const dev='fixture-preserved-dev';
   const base=event('owner-switch-baseline');
   assert.match(base.protectedSHA256,/^[a-f0-9]{64}$/);
-  const owners=[old,next,dev].map((modId,i)=>{
-    const rel=i===2?'r6/scripts/FixtureDev/keep.reds':'r6/scripts/FixtureSwitch/owner.reds';
-    const body=['// synthetic owner one\n','// synthetic owner two\n','// synthetic local DEV\n'][i];
-    const {downloadId}=base.rows[i];
+  const priors=combined?['fixture-script-previous','fixture-tweak-previous']:['fixture-legacy-alpha'];
+  const candidates=combined?joined.targets.map(group=>group[0].modId):['fixture-candidate-beta'];
+  const active=new Set([...priors,dev]);
+  const inactive=Object.fromEntries([...active,...candidates].map(id=>[id,{enabled:priors.includes(id)}]));
+  const control=(modId,rel,body,index)=>{
+    const {downloadId}=base.rows[index];
     assert.match(downloadId,/^[A-Za-z0-9_-]{1,128}$/);
     const file=modId+'.zip', archive=readFile(path.join(downloads,file));
     assert.equal(readFile(path.join(root,'inbox',file)).pin.sha256,archive.pin.sha256);
@@ -353,32 +435,47 @@ export function verifyOwnerSwitch(input,health,event) {
       assert.deepEqual(fs.readdirSync(folder),[part]);
       folder=path.join(folder,part);
     }
-    const staged=readFile(folder,modId===next?1:2).pin;
+    const staged=readFile(folder,active.has(modId)?2:1).pin;
     assert.equal(staged.sha256,digest(body));
     const target=path.join(game,rel);
-    if(modId!==next) {
+    if(active.has(modId)) {
       assert.deepEqual(readFile(target,2).pin,{...staged,path:target});
       assert.ok(model.files.some(row=>row.source===modId && row.relPath.replaceAll('\\','/')===rel));
     }
     return {modId,downloadId,target,archive:archive.pin,staged};
-  });
-  assert.equal(new Set(owners.map(row=>row.downloadId)).size,3);
-  assert.equal(new Set(owners.flatMap(row=>[row.archive.filesystemId,row.staged.filesystemId])).size,6);
-  const checkFrame=(frame,active,deployed)=>{
+  };
+  const shared='r6/scripts/FixtureSwitch/owner.reds';
+  const owners=combined?[
+    control(priors[0],'r6/scripts/McpFixture/file0.reds','// previous script\n',0),...joined.targets[0],
+    control(priors[1],'r6/tweaks/McpBatch/file0.yaml','# previous tweak\n',35),...joined.targets[1],
+  ]:[control(priors[0],shared,'// synthetic owner one\n',0),control(candidates[0],shared,'// synthetic owner two\n',1)];
+  owners.push(control(dev,'r6/scripts/FixtureDev/keep.reds','// synthetic local DEV\n',owners.length));
+  const uniqueOwners=combined?5:3;
+  assert.equal(new Set(owners.map(row=>row.downloadId)).size,uniqueOwners);
+  assert.equal(new Set(owners.map(row=>row.archive.filesystemId)).size,uniqueOwners);
+  assert.equal(new Set(owners.flatMap(row=>[row.archive.filesystemId,row.staged.filesystemId])).size,uniqueOwners+owners.length);
+  // At the controls checkpoint every archive and staged file already exists,
+  // but no owner is deployed. An empty manifest cannot share any of their IDs.
+  if(joined?.empty)verifySwitchManifest({rows:owners,manifest:joined.empty,manifestText:joined.empty.text},context);
+  const checkFrame=(frame,enabled,deployed)=>{
     assert.ok(frame.toolTimestamp===null || Number.isSafeInteger(frame.toolTimestamp));
     assert.equal(frame.protectedSHA256,base.protectedSHA256);
     assert.equal(frame.manifest.path,manifest.pin.path); assert.match(frame.manifest.sha256,/^[a-f0-9]{64}$/);
     assert.deepEqual(frame.rows,owners.map(({modId,downloadId,target,archive,staged})=>{
-      const linked=modId===deployed || modId===dev;
-      return {modId,downloadId,enabled:modId===active || modId===dev,archive,
+      const linked=deployed.includes(modId) || modId===dev;
+      return {modId,downloadId,enabled:enabled.includes(modId) || modId===dev,archive,
         staged:{...staged,links:linked?2:1},game:linked?{...staged,path:target,links:2}:null};
     }));
+    if(combined) {
+      assert.deepEqual(frame.inactive,inactive);
+      verifySwitchManifest(frame,context);
+    }
   };
-  checkFrame(base,old,old);
+  checkFrame(base,priors,priors);
   const journalRoot=path.join(root,'switch-journals'),journal=createPlanJournal({root:journalRoot});
   const journalIds=[], receiptFiles=[], prefix=runId+'_switch_';
-  let last=0;
-  const operation=(name,args)=>{
+  let last=joined?.last??0;
+  const operation=(name,args,start,end)=>{
     const get=kind=>{
       const file=args.requestId+'.'+kind+'.json';
       receiptFiles.push(file);
@@ -388,26 +485,29 @@ export function verifyOwnerSwitch(input,health,event) {
     assert.ok(receipts.validAttempt(attempt) && receipts.validCompletion(completion,attempt),args.requestId);
     assert.equal(attempt.operation,name); assert.deepEqual(attempt.parameters,{...context,...args});
     assert.ok(Date.parse(attempt.at)>=last); last=Date.parse(completion.at);
+    if(combined)assert.ok(fixtureMs(start.at)<=Date.parse(attempt.at) && last<=fixtureMs(end.at),args.requestId);
     return completion;
   };
-  operation('set_mods_enabled',{requestId:prefix+'setup',modIds:[old,dev],enabled:true});
-  operation('deploy_mods',{requestId:prefix+'baseline'});
+  const setup=combined?event('tracked-switch-controls'):null;
+  operation('set_mods_enabled',{requestId:prefix+'setup',modIds:[...priors,dev],enabled:true},setup,base);
+  operation('deploy_mods',{requestId:prefix+'baseline'},setup,base);
   let previous=base,switchedState;
-  for(const [direction,priorId,nextId] of [['forward',old,next],['reverse',next,old]]) {
+  for(const [direction,prior,next] of [['forward',priors,candidates],['reverse',candidates,priors]]) {
     const get=phase=>event('owner-switch-'+direction+'-'+phase);
     const {proposed,planId,start}=get('intent'),{result}=get('result');
     const {inspection,events,writes,flags,deployEvents}=get('flags'),after=get('deployed');
     const {plan,stateSHA256,lifecycleSHA256,deploymentManifestSHA256:manifestSHA256,switchFilesSHA256:filesSHA256}=proposed;
-    const requestPrefix=prefix+(direction==='forward'?'forward':'forward-undo'),pairs=[{priorId,nextId}];
+    const requestPrefix=prefix+(direction==='forward'?'forward':'forward-undo');
+    const pairs=prior.map((priorId,i)=>({priorId,nextId:next[i]}));
     if(direction==='reverse')assert.equal(stateSHA256,switchedState);
     assert.equal(proposed.nativeEffects,false); assert.equal(proposed.status,'review_required');
-    checkFrame(start,priorId,priorId); checkFrame(flags,nextId,priorId); checkFrame(after,nextId,nextId);
+    checkFrame(start,prior,prior); checkFrame(flags,next,prior); checkFrame(after,next,next);
     assert.equal(deployEvents,0); assert.deepEqual(start.manifest,previous.manifest);
     assert.deepEqual(flags.manifest,start.manifest); assert.equal(manifestSHA256,start.manifest.sha256);
     assert.notEqual(after.manifest.sha256,manifestSHA256);
     const switchGuard={requestPrefix,pairs,stateSHA256,lifecycleSHA256,manifestSHA256,filesSHA256};
     const steps=[false,true].map(enabled=>({operation:'set_mods_enabled',enabled,switchGuard,
-      requestId:requestPrefix+(enabled?'-enable':'-disable'),modIds:[enabled?nextId:priorId]}));
+      requestId:requestPrefix+(enabled?'-enable':'-disable'),modIds:enabled?next:prior}));
     assert.deepEqual(plan,{version:1,context,steps,deploy:null}); assert.equal(canonicalPlanId(plan),planId);
     const stored=journal.read(planId);
     journalIds.push(planId);
@@ -420,7 +520,7 @@ export function verifyOwnerSwitch(input,health,event) {
     assert.equal(inspection.steps.length,2); assert.equal(inspection.retryAllowed,false);
     assert.equal(writes.length,2);
     for(const [index,{operation:name,...args}] of steps.entries()) {
-      const completed=operation(name,args);
+      const completed=operation(name,args,get('intent'),get('result'));
       assert.equal(completed.enabledFlagsVerified,true); assert.match(completed.stateSHA256,/^[a-f0-9]{64}$/);
       const previousStateSHA256=index?writes[index-1].stateSHA256:stateSHA256;
       assert.equal(completed.previousStateSHA256,previousStateSHA256);
@@ -437,7 +537,7 @@ export function verifyOwnerSwitch(input,health,event) {
     assert.equal(start.toolTimestamp,previous.toolTimestamp);
     assert.equal(flags.toolTimestamp,start.toolTimestamp);
     const deployId=requestPrefix+'-deploy';
-    const deploy=operation('deploy_mods',{requestId:deployId});
+    const deploy=operation('deploy_mods',{requestId:deployId},get('flags'),after);
     if(after.toolTimestamp!==start.toolTimestamp) {
       const attempt=JSON.parse(readFile(path.join(adapterReceipts,deployId+'.attempt.json')).data);
       assert.ok(Number.isSafeInteger(start.toolTimestamp) && Number.isSafeInteger(after.toolTimestamp)
@@ -448,9 +548,38 @@ export function verifyOwnerSwitch(input,health,event) {
   }
   assert.deepEqual(previous.manifest,manifest.pin);
   assert.deepEqual(fs.readdirSync(journalRoot).sort(),journalIds.sort());
-  assert.deepEqual(fs.readdirSync(adapterReceipts).filter(name=>name.startsWith(prefix)).sort(),receiptFiles.sort());
+  if(combined) {
+    // Enumerate this entire private receipt directory. A third request with
+    // an unrelated prefix is an unexpected effect, even when it succeeded.
+    const add=(id,...kinds)=>receiptFiles.push(...kinds.map(kind=>runId+'_'+id+'.'+kind+'.json'));
+    for(const id of ['batch_zip','batch_rar5'])add(id,'attempt','completion');
+    if(input.installRoute==='mcp-local-archive') {
+      for(const id of ['install','enable','deploy','disable','restore'])add(id,'attempt','completion');
+      add('install','diagnostics');
+      if(input.withExistingMod)add('collision','attempt','failed','diagnostics');
+    }
+    assert.deepEqual(fs.readdirSync(adapterReceipts).sort(),receiptFiles.sort());
+    const marks=[
+      ['archivePreparation','tracked-switch-start'],['batch','tracked-batch-intent'],
+      ['disabledReadback','tracked-batch-result'],['fixtureControls','tracked-switch-installed'],
+      ['fixtureBaseline','tracked-switch-controls'],['forwardReview','owner-switch-baseline'],
+      ['forwardFlags','owner-switch-forward-intent'],['forwardDeploy','owner-switch-forward-flags'],
+      ['reverseReview','owner-switch-forward-deployed'],['reverseFlags','owner-switch-reverse-intent'],
+      ['reverseDeploy','owner-switch-reverse-flags'],['end','owner-switch-reverse-deployed'],
+    ];
+    const times=marks.map(([,phase])=>fixtureMs(event(phase).at));
+    const phasesMs=Object.fromEntries(marks.slice(0,-1).map(([name],i)=>[name,times[i+1]-times[i]]));
+    assert.ok(Object.values(phasesMs).every(ms=>ms>=0));
+    const stagedFiles=joined.targets.reduce((n,group)=>n+group.length,0);
+    return {schema:'isolated-tracked-switch/1',pairs:priors.length,stagedFiles,
+      archiveFiles:stagedFiles+event('tracked-batch-disabled').documentFiles,
+      deployedFiles:event('owner-switch-forward-deployed').rows.filter(row=>row.game).length,
+      restoredFiles:model.files.length,totalMs:times.at(-1)-times[0],phasesMs};
+  } else assert.deepEqual(fs.readdirSync(adapterReceipts).filter(name=>name.startsWith(prefix)).sort(),receiptFiles.sort());
 }
 
+// 2.12 InstallDriver skips finalization on an incomplete required round.
+// Prove the round actually ended, not merely that the deploy event was absent.
 export function assertPauseRound(version, modId, paused) {
   assert.ok(['2.11.0', '2.12.0'].includes(version));
   const deferred = version === '2.12.0';

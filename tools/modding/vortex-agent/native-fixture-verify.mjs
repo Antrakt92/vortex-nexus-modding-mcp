@@ -43,8 +43,10 @@ const isolated = result.ordinaryMode === 'isolated-only';
 const trackedRar5 = input.trackedRar5Probe === true;
 const trackedBatch = input.trackedBatchProbe === true;
 const trackedRemainder = input.trackedRemainderProbe === true;
-const ownerSwitch = input.ownerSwitchProbe === true;
-assert.equal([input.trackedZipProbe === true, trackedRar5, trackedBatch, trackedRemainder, ownerSwitch]
+const trackedSwitch = input.trackedSwitchProbe === true;
+const ownerSwitch = input.ownerSwitchProbe === true || trackedSwitch;
+assert.equal([input.trackedZipProbe === true, trackedRar5, trackedBatch, trackedRemainder,
+  input.ownerSwitchProbe === true, trackedSwitch]
   .filter(Boolean).length, Number(isolated));
 if (isolated) {
   assert.ok(stock212 && input.installRoute === 'mcp-local-archive' && input.installedReadbackRequired === true);
@@ -1555,16 +1557,25 @@ if (isolated) {
   assert.equal(receipt.nexusReuse.status,'synthetic');
   assert.equal(receipt.nexusReuse.actualNexusDownload,false);
 }
+let trackedSwitchEvidence;
 if (trackedBatch || trackedRemainder || ownerSwitch) {
   assert.ok(!receipt.events.some(row=>/^tracked-(zip|rar5)-/.test(row.phase)));
-  const prefix=ownerSwitch?'owner-switch':trackedRemainder?'tracked-remainder':'tracked-batch';
+  const prefix=trackedSwitch?'tracked-switch':ownerSwitch?'owner-switch':trackedRemainder?'tracked-remainder':'tracked-batch';
   const preflight=event(prefix+'-client-preflight');
-  const phases=ownerSwitch?['owner-switch-baseline',...['forward','reverse'].flatMap(direction=>
-    ['intent','result','flags','deployed'].map(phase=>'owner-switch-'+direction+'-'+phase))]
+  const batchPhases=['tracked-batch-intent','tracked-batch-result','tracked-batch-disabled'];
+  const switchPhases=['owner-switch-baseline',...['forward','reverse'].flatMap(direction=>
+    ['intent','result','flags','deployed'].map(phase=>'owner-switch-'+direction+'-'+phase))];
+  const phases=trackedSwitch?['tracked-switch-start',...batchPhases,'tracked-switch-installed',
+    'tracked-switch-controls',...switchPhases]:ownerSwitch?switchPhases
     :trackedRemainder?['intent','stopped','reviewed','preflight','result','disabled'].map(phase=>prefix+'-'+phase)
-    :['tracked-batch-intent','tracked-batch-result','tracked-batch-disabled'];
-  assert.deepEqual(receipt.events.map(row=>row.phase).filter(phase=>/^(?:tracked-(?:batch|remainder)|owner-switch)-/.test(phase)),
+    :batchPhases;
+  assert.deepEqual(receipt.events.map(row=>row.phase).filter(phase=>/^(?:tracked-(?:batch|remainder|switch)|owner-switch)-/.test(phase)),
     [prefix+'-client-preflight',...phases]);
+  if(trackedSwitch) {
+    const times=phases.map(name=>Date.parse(event(name).at));
+    assert.ok(times.every((time,i)=>Number.isFinite(time) && (!i || time>=times[i-1])));
+    assert.ok(Date.parse(rollback.at)<=times[0] && times.at(-1)<=Date.parse(receipt.finished));
+  }
   const order=[preflight,install,rollback,...phases.map(event)].map(row=>receipt.events.indexOf(row));
   assert.deepEqual(order,[...order].sort((a,b)=>a-b));
   assert.equal(preflight.nativeEffects,false); assert.equal(preflight.entry,'session.mjs');
@@ -1582,11 +1593,11 @@ if (trackedBatch || trackedRemainder || ownerSwitch) {
     assert.equal(hash(path.join(path.dirname(fileURLToPath(import.meta.url)),name)),pin.sha256);
   }
   const health=event('authenticated-native-health').health;
-  if(ownerSwitch) verifyOwnerSwitch(input,health,event);
+  if(ownerSwitch) trackedSwitchEvidence=verifyOwnerSwitch(input,health,event);
   else if(trackedRemainder) verifyTrackedRemainder(input,health,event);
   else verifyTrackedBatch(input,health,event('tracked-batch-intent'),event('tracked-batch-result').result,event('tracked-batch-disabled'));
 } else if (isolated) {
-  assert.ok(!receipt.events.some(row=>/^tracked-(?:batch|remainder)-/.test(row.phase)));
+  assert.ok(!receipt.events.some(row=>/^(?:tracked-(?:batch|remainder|switch)|owner-switch)-/.test(row.phase)));
   const phase = trackedRar5 ? 'tracked-rar5' : 'tracked-zip';
   assert.ok(!receipt.events.some(row => row.phase.startsWith(trackedRar5 ? 'tracked-zip-' : 'tracked-rar5-')));
   const observed = event(phase + '-disabled-and-rollback');
@@ -1647,14 +1658,18 @@ if (trackedBatch || trackedRemainder || ownerSwitch) {
   }
   assert.deepEqual(fs.readdirSync(input.adapterReceipts).filter(name => name.startsWith(prefix)).sort(), expectedFiles.sort());
 }
-const proof = { passed: true, root, checks: ['native import/install', 'authenticated compiled agent enable/deploy/disable/restore', 'manifest ownership', 'deployed hardlink identity', 'original hash and filesystem identity restored', 'post-shutdown game/staging hashes', 'ZIP size/SHA-256/CRC',
+const proof = { passed: true, root, ...(trackedSwitch?{trackedSwitchEvidence}:{}), checks: ['native import/install', 'authenticated compiled agent enable/deploy/disable/restore', 'manifest ownership', 'deployed hardlink identity', 'original hash and filesystem identity restored', 'post-shutdown game/staging hashes', 'ZIP size/SHA-256/CRC',
   input.ownLocalPlan ? 'eleven durable completions without unresolved marker' : completionSuffixes.length === 5 ? 'five durable completions without unresolved marker' : 'four durable completions without unresolved marker',
   ...(input.withExistingMod ? ['existing mod/flags/staged identity preserved', 'same-archive collision refused before effects'] : []),
   ...(input.installRoute === 'mcp-local-archive' ? ['live bounded install diagnostics and retained sidecar bound to original attempt'] : []),
   ...(input.installedReadbackRequired ? ['authenticated profile, mod, download, lifecycle and fingerprint readback before activation'] : []),
   ...(input.ownLocalPlan ? ['actual two-ZIP runPlan with disabled installation checkpoints, strict receipts/journal, one final deployment and independent restoration'] : []),
   ...(input.candidateAssessment ? ['built native candidate assessment: compatible/conflict/choices/ignored/pending-profile, immutable state and no payload authority'] : []),
-  ...(ownerSwitch
+  ...(trackedSwitch
+    ? ['isolated stock host, two disabled tracked ZIP and RAR5 installations before synthetic rollback controls',
+      'same 68 staged files across two version switches, preserved inactive profile and separate DEV',
+      '69 deployed hardlinks, then 3 after undo, three journals and no replay']
+    : ownerSwitch
     ? ['isolated stock host, native synthetic versions with a shared script path and a separate DEV control',
       'forward and reverse plans with four verified flag receipts, two inspected journals and no implicit deployment',
       'manual deployments, active hardlink identity, DEV preservation and independently verified rollback bytes']

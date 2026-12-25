@@ -504,7 +504,7 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "69f578f878e4a7272a1e52ae0a9fb7c68f112926b874858e7d515a8cc000b285"
+      "sha256_lf": "5de515547a1b5b7e92be4bdbc047e90d9ada1ce6fbde15e462e1aa82e9bbecb5"
     },
     {
       "path": "docs/TRACKED-UPDATE-PLAN.md",
@@ -772,7 +772,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/README.md",
-      "sha256_lf": "fedc170094354805df98af8188b44db10c38bf693b6fa6e7d726a4c528854c5e"
+      "sha256_lf": "16f2b623ae902dcebd6b8c8d54872ca31d25e4a946374f6c14dc6dcf1fa9ac0b"
     },
     {
       "path": "tools/modding/vortex-agent/archive-temp-lease.test.py",
@@ -1612,23 +1612,23 @@
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-snapshot.mjs",
-      "sha256_lf": "487fbcec2ad33a864bda8cfe7af17f380a83dca16ab8b3725aca65173662de6f"
+      "sha256_lf": "91c433e6e76716fbc3d68f33f2eac2c4f2c454517096e2d532dd3ad662ce6a80"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-snapshot.test.mjs",
-      "sha256_lf": "17bc0159bef1a3edae869b6174b32ac688680330c52e470cd4488408a1c9376c"
+      "sha256_lf": "84bff1cff7e5b59aeb5f40b20517760d57dcae5b4ce3d1ef0988d686685ef404"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-verify.mjs",
-      "sha256_lf": "6dbd214ddfb717a449a9b83b54b9e5f0b2394e6c2e494217caca1224941c2019"
+      "sha256_lf": "210936d51a62d879676e9281668e4f9bda5b508afcfa26fef28cc24aab927504"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture-worker.cjs",
-      "sha256_lf": "6b6c487d62e330ed7889d7c02478629c35bcbda0976e06110c83638725f6993b"
+      "sha256_lf": "9241c2bdec4d30885208be1ac63af147ff1bcf9dff4beac7520a57033d047d6e"
     },
     {
       "path": "tools/modding/vortex-agent/native-fixture.mjs",
-      "sha256_lf": "55ee9d064a3cfbdd0d2f9a1b7560861236a527bcbeb9207b7c9015f3fc1ea63f"
+      "sha256_lf": "7f36450921ff5996043c3326e7eb58a96df7646088fc0d9c09e81808db22dea0"
     },
     {
       "path": "tools/modding/vortex-agent/native-game-activation-readiness.test.mjs",

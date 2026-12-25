@@ -558,6 +558,12 @@ separate RAR5 plan, both original receipts, the exclusive parent reservation
 and both replay refusals after exit. The stock 2.12.0 run uses synthetic
 archives and a separate fixture profile.
 
+Use [`--tracked-switch-probe`](../tools/modding/vortex-agent/README.md#verify-a-batch-and-version-switches-together)
+to verify both installations followed by a guarded switch and its reversal
+in one isolated renderer. This includes separate fixture preparation for
+the previous versions. It does not test registering a second version while
+a provider from the same Nexus page already exists.
+
 ### Measure the joint review
 
 Run the optional benchmark in a fresh PowerShell process at the repository

@@ -364,8 +364,9 @@ async function main() {
   write(path.join(root, 'ordinary-before.json'), before);
   const input = { root, runId, adapterReceipts: path.join(root, 'local-state/vortex-agent-build/receipts'), userData: path.join(root, 'userdata'), earlyData: path.join(root, 'early-userdata'), game: path.join(root, 'game'), stage: path.join(root, 'staging'), downloads: path.join(root, 'downloads/cyberpunk2077'), archive: path.join(root, 'inbox/native-agent-synthetic.zip'), payloadPath: 'archive/pc/mod/native_agent_fixture.archive' };
   if (isolated) {
-    if (['--tracked-batch-probe','--tracked-remainder-probe','--owner-switch-probe'].some(flag=>process.argv.includes(flag))) {
-      if (process.argv.includes('--owner-switch-probe')) input.ownerSwitchProbe = true;
+    if (['--tracked-batch-probe','--tracked-remainder-probe','--owner-switch-probe','--tracked-switch-probe'].some(flag=>process.argv.includes(flag))) {
+      if (process.argv.includes('--tracked-switch-probe')) input.trackedSwitchProbe = true;
+      else if (process.argv.includes('--owner-switch-probe')) input.ownerSwitchProbe = true;
       else if (process.argv.includes('--tracked-remainder-probe')) input.trackedRemainderProbe = true;
       else input.trackedBatchProbe = true;
       Object.assign(input, prepareBatchClient(root));
@@ -611,7 +612,8 @@ async function main() {
   let runtime = original;
   // The switch uses the same pinned host and helper census as ordinary
   // profile operations. Its source verifier needs the installed provenance.
-  const residentAdapter = wizardProbe || downloadRetirementProbe || input.ownerSwitchProbe;
+  const switchProbe = input.ownerSwitchProbe || input.trackedSwitchProbe;
+  const residentAdapter = wizardProbe || downloadRetirementProbe || switchProbe;
   if (residentAdapter) {
     // Load the candidate in the stock extension layout. The paired worker owns
     // its loopback listener and token so the ordinary port is never contested.
@@ -640,7 +642,7 @@ async function main() {
     }
   }
   if (input.ownLocalPlan || input.wizardRunner || releaseCaptureProbe || input.trackedBatchProbe
-      || input.trackedRemainderProbe || input.ownerSwitchProbe)
+      || input.trackedRemainderProbe || switchProbe)
     must(JSON.stringify(planClientSources(releaseCaptureProbe,privateReuseRecoveryProbe,input.planClientRoot)) === JSON.stringify(input.planClientSources),
       'FIXTURE_CLIENT_SOURCE_CHANGED');
   if (input.candidateAssessment) {
@@ -654,7 +656,7 @@ async function main() {
   const supportDest = path.join(plugins, residentAdapter ? path.basename(support) : 'fixture-cyberpunk-support');
   if (wizardProbe) input.wizardProbe.supportFolder = supportDest;
   if (downloadRetirementProbe) input.downloadRetirementSupportFolder = supportDest;
-  if (input.ownerSwitchProbe) input.ownerSwitchSupportFolder = supportDest;
+  if (switchProbe) input.ownerSwitchSupportFolder = supportDest;
   fs.mkdirSync(supportDest);
   const supportHashes = {};
   for (const name of ['index.js', 'info.json', 'LICENSE', 'gameart.png', 'gameicon.jpg', 'REDdeploy.png', 'REDLauncher.png', 'SaveEditor.jpg']) { const src = path.join(support, name); must(!fs.lstatSync(src).isSymbolicLink(), 'SUPPORT_REPARSE_POINT'); fs.copyFileSync(src, path.join(supportDest, name), fs.constants.COPYFILE_EXCL); supportHashes[name] = sha(fs.readFileSync(src)); must(sha(fs.readFileSync(path.join(supportDest, name))) === supportHashes[name], 'SUPPORT_COPY_CHANGED'); }

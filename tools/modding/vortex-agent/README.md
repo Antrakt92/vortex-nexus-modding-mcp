@@ -350,6 +350,42 @@ after two explicit deployments. Run `--tracked-batch-probe` separately.
 Use `--tracked-remainder-probe` in another isolated run to check cancellation
 after the first ZIP and the separate remaining RAR5 plan.
 
+### Verify a batch and version switches together
+
+Use `--tracked-switch-probe` as the **only** probe flag to test a complete
+handoff on an isolated stock 2.12.0 host. Keep the same executable and support
+copy pins. Follow the [isolated setup](../../../docs/TRACKED-NEXUS-HELPER-REVIEW.md)
+in a fresh shell, with `NEXUS_WORKSPACE` and `NEXUS_RUNTIME_WORKSPACE` both
+set to the same prepared test workspace. Run from the repository root.
+Keep the resulting directory. After the process tree exits cleanly, use
+the exact `root` from the runner's output as `$fixtureRoot`.
+
+```powershell
+$v = 'tools/modding/vortex-agent'
+node "$v/native-fixture.mjs" --run --isolated-only --mcp-local-archive --with-existing-mod --tracked-switch-probe --host-version 2.12.0 --vortex-exe-sha256 $exeSha --support-extension $fixtureSupport --support-index-sha256 $supportSha
+node "$v/native-fixture-verify.mjs" $fixtureRoot
+```
+
+The combined probe installs two **new** synthetic projects from tracked
+ZIP and RAR5 downloads through the authenticated adapter. It checks both
+disabled owners, then adds two prior versions, a second profile and a
+separate control mod in the fixture. The original two records and all 68
+staged files must survive this setup unchanged. Two guarded plans switch both
+pairs together and reverse them. Each plan requires its own explicit Deploy.
+The verifier checks all three journals, the complete receipt directory,
+intermediate manifests, hardlink identities and the absence of 66 additional
+paths after rollback.
+
+`trackedSwitchEvidence.phasesMs` reports the elapsed time between verified
+fixture events, including checks and waits. The interval starts before
+preparing the two downloads and ends at the physical rollback check. It
+includes synthetic setup and excludes host startup, the earlier local-archive
+probe, shutdown and post-exit verification. It cannot establish collection
+update time. An installed version from the same project still blocks the
+new-download writer. Use the [tracked update guide](../../../docs/TRACKED-UPDATE-PLAN.md)
+for those updates. Never attach synthetic identities to real downloads.
+
+
 The order-rebind tests optionally exercise the pinned Vortex 2.11.0 ordering
 and dependency listeners in an isolated store fixture. Set
 `VORTEX_ORDER_REBIND_FIXTURE_SOURCE` to the reviewed local upstream Git checkout,
