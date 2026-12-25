@@ -9,6 +9,7 @@ import {readPinnedReleaseFile, collectReleaseState, finalizeReleaseCapture, insp
 import receipts from './receipts.cjs';
 import releaseProjection from './collection-release-state.cjs';
 import {readReleaseWithPrivateRoots} from './private-collection-activation.cjs';
+import {createToolCaller} from './session.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 function completedReceipt(operation, parameters, at, result, completedAt = at) {
@@ -160,6 +161,7 @@ test('capture binds one immutable archive, stable native reads and the exact phy
   const {args} = await fixture(t);
   const proof = await collectReleaseState(args);
   const record = JSON.parse(await fs.readFile(proof.file,'utf8'));
+  assert.equal(proof.sha256,sha(JSON.stringify(record,null,2)+'\n'));
   assert.equal(record.candidate.sha256,args.candidate.sha256);
   assert.deepEqual(record.privateRootMatches,[]);
   assert.equal(Object.hasOwn(record.state,'privateRootMatches'),false);
@@ -175,6 +177,45 @@ test('capture binds one immutable archive, stable native reads and the exact phy
   assert.deepEqual(await recoverReleaseCapture(args), {...proof,recovered:true});
   reopen.mock.restore();
   await assert.rejects(recoverReleaseCapture({...args,inputSHA256:'e'.repeat(64)}), /RECOVERY_DIFFERS/);
+});
+
+test('large release capture preserves every row and recovers the exact compact receipt',async t=>{
+  const {args}=await fixture(t);
+  const context=await args.call('health');
+  const fields=Object.fromEntries([...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcde'].map(key=>[key,1]));
+  const files=Object.fromEntries(Array.from({length:12000},(_,i)=>['x'+i,{
+    game:[i<10000?context.gameId:'other'],state:'finished',...fields,
+  }]));
+  const state=releaseState(context,'same',files);
+  const limit=8*1024**2;
+  assert(Buffer.byteLength(JSON.stringify({state},null,2))>limit);
+  const call=createToolCaller(async(_method,{name,arguments:params})=>{
+    const result=name==='read_collection_release_state'?{...state,privateRootMatches:[]}:await args.call(name,params);
+    return {content:[{type:'text',text:JSON.stringify(result)}]};
+  });
+  const proof=await collectReleaseState({...args,call});
+  const bytes=await fs.readFile(proof.file);
+  assert(bytes.length<=limit);
+  assert.equal(sha(bytes),proof.sha256);
+  const record=JSON.parse(bytes);
+  assert.equal(sha(JSON.stringify(record)+'\n'),proof.sha256);
+  assert.equal(record.state.raw.downloads.length,12000);
+  assert.equal(record.state.raw.gameDownloads,10000);
+  assert.equal(sha(JSON.stringify(record.state)),sha(JSON.stringify(state)));
+  assert.deepEqual(await recoverReleaseCapture(args),{...proof,recovered:true});
+  await fs.appendFile(proof.file,' ');
+  await assert.rejects(recoverReleaseCapture(args),/RELEASE_CAPTURE_FILE_CHANGED/);
+});
+
+test('the release receipt size limit still applies without indentation',async t=>{
+  const {args,output}=await fixture(t);
+  const call=async(name,params)=>{
+    const result=await args.call(name,params);
+    if(name==='read_collection_release_state')result.tags[0].referenceTag='\u00e9'.repeat(4*1024**2);
+    return result;
+  };
+  await assert.rejects(collectReleaseState({...args,call}),/RELEASE_CAPTURE_RECEIPT_INVALID_RECORD/);
+  await assert.rejects(fs.stat(path.join(output,'RELEASE-STATE-AND-DISK.json')),{code:'ENOENT'});
 });
 
 for(const [kind, alter] of [

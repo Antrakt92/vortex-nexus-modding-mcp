@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {parseStrictJSON} from './strict-json.cjs';
+import {parseStrictJSON,parseStrictSnapshotGroup} from './strict-json.cjs';
 import {checkUpdateRoute} from './tracked-update-materials.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {prepareTrackedUpdate,prepareWindowRows} from './tracked-update-plan.mjs';
@@ -17,6 +17,7 @@ import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {checkRecordedRegistration,inspectObservation} from './tracked-owner-persisted-readback.mjs';
 import {retainedUtcNs,updateReviewLimit} from './tracked-prestart-review.mjs';
 import {isTrackedOwnerLaunchable} from './tracked-owner-start.mjs';
+import {updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {validSelection} from './owner-switch.cjs';
 import {prepareSwitchScope,previewOwnerUpdate} from './owner-update-plan.mjs';
 import {previewSwitchConflicts} from './owner-conflict-review.mjs';
@@ -37,7 +38,8 @@ function captureNs(s) {
 const fileTime=s=>(BigInt(s)-116444736000000000n)*100n;
 const createdMs=s=>fileTime(s)/1000000n*1000000n;
 const maxBytes=48*1024*1024;
-const parse=bytes=>parseStrictJSON(bytes,{maxBytes,maxTokens:2000000,maxDepth:64});
+const parseLimits={maxBytes,maxTokens:2000000,maxDepth:64};
+const parse=bytes=>parseStrictJSON(bytes,parseLimits);
 const limits={nativeEffects:false,flagsAuthorized:false,deploymentAuthorized:false,retryAllowed:false};
 
 function absolute(file){
@@ -315,7 +317,8 @@ function decodeCaptures(value){
       check(typeof part==='string' && part.length>0 && part.length<=partUnits && part.isWellFormed(),'CAPTURES');
       check((bytes+=Buffer.byteLength(part))<=maxBytes,'LIMIT');
     }
-    return parse(Buffer.from(parts.join('')));
+    return parseStrictSnapshotGroup(Buffer.from(parts.join('')),parseLimits,
+      ['packet.before.state','packet.after.state']);
   }
   return {candidate:decode(value.candidateParts),stock:decode(value.stockParts)};
 }
@@ -393,7 +396,7 @@ export async function inspectTrackedSwitch(mode,input,locations){
   check(exact(batch,'profileId sources') || exact(batch,'schema profileId sources'),'BATCH');
   const {report,windows}=prepareTrackedUpdate(batch);
   check(report.status==='review_required' && report.archives<=10 && Array.isArray(pins)
-    && (recovering?batch.schema==='tracked-single-window/1' && windows.length===1 && [1,2].includes(pins.length)
+    && (recovering?updateRendererForSchema(batch.schema) && windows.length===1 && [1,2].includes(pins.length)
       :pins.length===windows.length) && Array.isArray(locations) && locations.length===1+pins.length,'WINDOWS');
   const [runtime,...paths]=Array.from(locations,absolute);
   check(exact(current,'context state stateSHA256 deploymentManifestSHA256'),'CURRENT');
@@ -489,7 +492,12 @@ async function main(){
     }
     const input=Buffer.concat(chunks);
     check(sha(input)===expected,'INPUT_PIN');
-    const result=await inspectTrackedSwitch(mode,parse(input),paths);
+    // Verification combines a current snapshot with the pre-switch snapshot.
+    // The unframed recovery data still shares the original envelope budget.
+    const request=mode==='verify'
+      ?parseStrictSnapshotGroup(input,parseLimits,['current.state','packet.before.state'])
+      :parse(input);
+    const result=await inspectTrackedSwitch(mode,request,paths);
     console.log(JSON.stringify(result));
     if(result.status==='held')process.exitCode=2;
   }catch(error){

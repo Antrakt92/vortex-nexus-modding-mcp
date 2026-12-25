@@ -5,7 +5,10 @@ const sha=v=>crypto.createHash('sha256').update(v).digest('hex');
 async function fixture(t){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'external-host-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const packagePath=path.join(root,'app.asar');await fs.writeFile(packagePath,'app');
  const target='F:\\reviewed\\config.json',body=Buffer.alloc(600000,97);let version=1,externalOpens=0,reads=0,reparse=false,race=false;
- const norm=p=>path.win32.normalize(p).toLowerCase(),external=p=>/^[a-z]:[\\/]/i.test(p)&&norm(p).startsWith('f:');
+ const norm=p=>path.win32.normalize(p).toLowerCase();
+ // Only the synthetic source and its ancestors are mocked. TEMP can be on F: too.
+ const externalPaths=new Set([target,path.win32.dirname(target),path.win32.parse(target).root].map(norm));
+ const external=p=>externalPaths.has(norm(p));
  const stat=p=>({dev:1n,ino:5n,size:BigInt(body.length),mtimeNs:BigInt(version),ctimeNs:BigInt(version),isFile:()=>norm(p)===norm(target),isSymbolicLink:()=>reparse&&norm(p)===norm('F:/reviewed')});
  const disk={...fs,lstat:async(p,o)=>external(p)?stat(p):fs.lstat(p,o),open:async(p,...args)=>{if(!external(p))return fs.open(p,...args);externalOpens++;let offset=0;return{stat:async()=>stat(p),read:async(buffer,bufferOffset,length)=>{reads++;const n=Math.min(length,body.length-offset);body.copy(buffer,bufferOffset,offset,offset+n);offset+=n;if(race)version++;return{bytesRead:n};},close:async()=>{}};}};
  const expected={appAsarSha256:sha('app'),dynamic:[],additionalSources:[{path:target,sha256:sha(body)}]};

@@ -1,0 +1,22 @@
+{
+  "parentSHA256": "d65cef4619550fe717ad9ee32bd0ffb238ce4505b52a3afdf95c5a085e00af06",
+  "reviewSchema": "tracked-single-window/2",
+  "candidateAsarSHA256": "0e6245b802a6610065b8b54c1943871ae7632ba30f7ddcb1b655a8b413d7a5ea",
+  "replacementSHA256": {
+    "renderer.js": "30e6ff50f69aed3e82e5272143afabf8275c83e9f57480f05ea76777779cffc8",
+    "renderer.js.map": "c9de8c31c1de18083c329281c583c18a010ba310da5b0de9a14c0062c863107a",
+    "renderer.js.LICENSE.txt": "f81a2aafbedf5da49d09bc3240b5191153519c2a2db39f269861ab1235c48763"
+  },
+  "fixtureSourcesSHA256": "ffbedde750706e976ba0f74c271e7958d81858806ebfd846d5a27850b10ecb73",
+  "reader": {
+    "path": "src/renderer/src/collection-release-state.cjs",
+    "before": "8e13d9068c096f6c10c8c9ee81775712dce266aefca53e8017f729f4a4a71cc0",
+    "after": "2f958fe5feb00f616dbc6bab1bb3fe9e59dc2cd260310692cec058be42e87cdf"
+  },
+  "legacy": {
+    "patch": "vortex-2.12.0/legacy-update-collection-release-state.patch",
+    "offset": 0,
+    "patchSHA256": "7d291371ed372b1259efcc530a1f8c59a140486566a730f8e35bbe859092bdab"
+  },
+  "installationApproved": false
+}

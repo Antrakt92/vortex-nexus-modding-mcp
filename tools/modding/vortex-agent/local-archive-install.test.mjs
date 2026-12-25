@@ -610,19 +610,47 @@ test('rejects native wrong returned ID and keeps operation held against replay',
   assert.equal(f.counts().effectCount, effects);
 });
 
-test('native timeout holds API against retry and late unowned hook calls', async t => {
+test('a late import can time out before the install event is ever emitted', {timeout:5000}, async t => {
+  const f = fixture(t, {timeout: true});
+  let time = 0;
+  f.services.diagnostics = diagnostics.createInstallDiagnostics({now: () => time});
+  const emit = f.api.events.emit;
+  f.api.events.emit = (name, ...args) => {
+    const result = emit(name, ...args);
+    if (name === 'import-downloads') time += f.services.timeoutMs + 1;
+    return result;
+  };
+  await assert.rejects(installLocalArchive(f.api, f.args, f.services), /LOCAL_ARCHIVE_NATIVE_TIMEOUT_RECONCILE/);
+  assert.deepEqual(f.calls.map(row => row.name), ['import-downloads']);
+  assert.equal(f.counts().effectCount, 1);
+  assert.equal(f.services.diagnostics.snapshot().phase, 'import');
+  await assert.rejects(installLocalArchive(f.api, f.args, {...f.services, diagnostics: undefined}),
+    /LOCAL_ARCHIVE_NATIVE_OPERATION_HELD/);
+  assert.equal(f.counts().effectCount, 1);
+});
+
+test('native timeout holds API against retry and late unowned hook calls', {timeout:5000}, async t => {
   const f = fixture(t, { timeout: true });
+  // Keep the import independent of physical disk latency. Advance the clock
+  // only after the native installation has actually started.
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let time = 0;
+  f.services.diagnostics = diagnostics.createInstallDiagnostics({now: () => time});
   const outcome = assert.rejects(installLocalArchive(f.api, f.args, f.services), /LOCAL_ARCHIVE_NATIVE_TIMEOUT_RECONCILE/);
-  await f.installationStarted;
+  await Promise.race([f.installationStarted, outcome.then(() => assert.fail('Timed out before install'))]);
   assert.throws(() => f.api.events.emit('start-install', 'unowned.zip', () => {}), /LOCAL_ARCHIVE_UNOWNED_INSTALL/);
   assert.throws(() => f.api.events.emit('start-install-download', 'newdownload',
     { allowAutoEnable: false, profileId: P }, () => {}), /LOCAL_ARCHIVE_UNOWNED_INSTALL/);
   assert.throws(() => f.api.events.emit('remove-mods', ['previous']), /LOCAL_ARCHIVE_REPLACEMENT_REFUSED/);
   await assert.rejects(f.hooks.get('will-install-mod')(G, 'foreign-download', 'foreign-mod', {}), /LOCAL_ARCHIVE_UNOWNED_INSTALL/);
   await assert.rejects(f.hooks.get('will-remove-mods')(), /LOCAL_ARCHIVE_REPLACEMENT_REFUSED/);
+  time += f.services.timeoutMs;
+  t.mock.timers.tick(f.services.timeoutMs);
   await outcome;
+  assert.equal(f.services.diagnostics.snapshot().phase, 'install');
   await assert.rejects(f.hooks.get('will-install-mod')(G, 'newdownload', ID, {}), /LOCAL_ARCHIVE_UNOWNED_INSTALL/);
-  await assert.rejects(installLocalArchive(f.api, f.args, f.services), /LOCAL_ARCHIVE_NATIVE_OPERATION_HELD/);
+  await assert.rejects(installLocalArchive(f.api, f.args, {...f.services, diagnostics: undefined}),
+    /LOCAL_ARCHIVE_NATIVE_OPERATION_HELD/);
   assert.equal(f.counts().effectCount, 2);
 });
 

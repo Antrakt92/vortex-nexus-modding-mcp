@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const disk = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { execFile, spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { safe } = require('./serialization.cjs');
@@ -323,11 +324,36 @@ function checkArchiveConsumers(state, args, md5, verifiedOwner, reservedOwners =
   }
 }
 
-function modIdentity(state, gameId, id) {
-  const mod = state.persistent?.mods?.[gameId]?.[id];
-  insist(mod?.state === 'installed', 'MOD_NOT_INSTALLED');
-  return JSON.stringify([mod.id ?? id, mod.state, mod.installationPath ?? null, mod.archiveId ?? null, mod.type ?? null,
-    mod.attributes?.modId ?? null, mod.attributes?.fileId ?? null, mod.attributes?.version ?? null, mod.attributes?.installTime ?? null]);
+function flagWriteView(state, gameId, modIds) {
+  const mods = state.persistent?.mods?.[gameId] ?? {};
+  return {appVersion: state.app?.appVersion, profiles: state.persistent?.profiles,
+    owners: modIds.map(id => Object.hasOwn(mods, id) ? mods[id] : undefined)};
+}
+
+function validFlagStamp(stamp, {start, end, elapsed}) {
+  if (!Number.isSafeInteger(stamp)) return false;
+  if (end >= start && (stamp < start || stamp > end)) return false;
+  // A wall-clock correction in either direction can leave a gap that the
+  // operation never covered. Use the monotonic duration at each end.
+  return (start <= stamp && stamp <= start + elapsed) || (end - elapsed <= stamp && stamp <= end);
+}
+
+// Only the changed entries may differ. Stock stamps the direction of the
+// change. Preserve the opposite stamp, other fields and missing no-op entries.
+function expectedFlags(profile, changed, enabled, current, timing, requireStamp) {
+  const key = enabled ? 'enabledTime' : 'disabledTime';
+  const modState = {...profile.modState};
+  for (const id of changed) {
+    const row = current?.modState?.[id];
+    insist(row && Object.hasOwn(row, 'enabled') && row.enabled === enabled, 'ENABLED_FLAGS_UNVERIFIED');
+    const flag = {...profile.modState?.[id], enabled};
+    if (requireStamp || (Object.hasOwn(row, key) && row[key] !== flag[key])) {
+      insist(Object.hasOwn(row, key) && validFlagStamp(row[key], timing), 'ENABLED_FLAGS_UNVERIFIED');
+      flag[key] = row[key];
+    }
+    Object.defineProperty(modState, id, {value: flag, enumerable: true});
+  }
+  return {...profile, modState};
 }
 // Atomic filesystem exclusion spans renderer processes and all bridge clients. Never
 // steal a stale lock: a missing callback may still represent an in-flight mutation.
@@ -746,27 +772,55 @@ function createOperations(api, actions, selectors, options = {}) {
     read_tracked_nexus_batch_plan:(args,signal)=>readTrackedBatch(api,args,installs,signal),
     install_local_archive: args => mutate('install_local_archive', args, async (effect, beforeCompletion, diagnostics, measuredCheck, measuredContextCheck) =>
       installLocalArchive(api, args, { check: measuredCheck, checkContext: measuredContextCheck, effect, beforeCompletion, admitHost: options.admitLocalInstallHost, diagnostics })),
-    set_mods_enabled: args => mutate('set_mods_enabled', args, async (effect, beforeCompletion) => {
-      if(Object.hasOwn(args,'switchGuard'))return applySwitch(switchHost(),args,effect,beforeCompletion);
-      const initialState = api.getState();
-      const before = flags(args, initialState);
-      const modIds = [...new Set(args.modIds)];
-      const identities = modIds.map(id => modIdentity(initialState, args.gameId, id));
-      const eligible = () => {
-        const state = api.getState();
-        insist(modIds.every((id, index) => modIdentity(state, args.gameId, id) === identities[index]), 'MOD_RECORD_CHANGED');
-        return flags(args, state);
-      };
-      const changed = modIds.filter(id => (before[id] === true) !== args.enabled);
-      if (changed.length) await effect(() => actions.setModsEnabled(api, args.profileId, changed, args.enabled,
-        { allowAutoDeploy: false, reason: 'user_manual', installed: true }), eligible);
-      beforeCompletion(() => {
-        const after = eligible();
-        insist(modIds.every(id => (after[id] === true) === args.enabled), 'ENABLED_FLAGS_UNVERIFIED');
-        unchangedFlags(args, before, args.modIds, after);
+    set_mods_enabled: async request => {
+      // The lock and receipt flushes yield to the caller. The dispatch and
+      // both receipts must describe the very same request.
+      const args = structuredClone(request);
+      if (Object.hasOwn(args, 'switchGuard')) return mutate('set_mods_enabled', args,
+        (effect, beforeCompletion) => applySwitch(switchHost(), args, effect, beforeCompletion));
+      const {gameId, profileId, enabled} = args;
+      const modIds = Array.isArray(args.modIds) ? [...new Set(args.modIds)] : [];
+      // Capture before the first receipt write. A mutable Redux reference
+      // could otherwise hide a change during either disk flush.
+      const expected = structuredClone(flagWriteView(api.getState(), gameId, modIds));
+      return mutate('set_mods_enabled', args, async (effect, beforeCompletion) => {
+        let timing;
+        const verify = (applied = false) => {
+          const state = api.getState();
+          const {appVersion, profiles, owners} = flagWriteView(state, gameId, modIds);
+          insist(appVersion === expected.appVersion && isRecord(profiles) && Object.hasOwn(profiles, profileId)
+            && (profiles[profileId].id === undefined || profiles[profileId].id === profileId), 'STALE_ACTIVE_CONTEXT');
+          insist(owners.every(mod => mod?.state === 'installed'), 'MOD_NOT_INSTALLED');
+          insist(owners.every((mod, i) => mod.id === undefined || mod.id === modIds[i])
+            && isDeepStrictEqual(owners, expected.owners), 'MOD_RECORD_CHANGED');
+          const current = flags(args, state);
+          if (applied) {
+            insist(modIds.every(id => (current[id] === true) === enabled), 'ENABLED_FLAGS_UNVERIFIED');
+            // Pin the allowed transition once, after the active context is
+            // rechecked. The receipt flush may not introduce a second stamp.
+            if (timing) {
+              expected.profiles[profileId] = expectedFlags(expected.profiles[profileId], changed, enabled,
+                profiles[profileId], timing, appVersion === '2.12.0');
+              timing = undefined;
+            }
+          }
+          insist(isDeepStrictEqual(profiles, expected.profiles), 'OTHER_ENABLED_FLAGS_CHANGED');
+          return current;
+        };
+        const before = verify();
+        const changed = modIds.filter(id => (before[id] === true) !== enabled);
+        if (changed.length) {
+          await effect(async () => {
+            const monotonic = performance.now(), start = Date.now();
+            await actions.setModsEnabled(api, profileId, changed.slice(), enabled,
+              {allowAutoDeploy: false, reason: 'user_manual', installed: true});
+            timing = {start, end: Date.now(), elapsed: Math.ceil(performance.now() - monotonic)};
+          }, verify);
+        }
+        beforeCompletion(() => verify(true));
+        return {modIds: args.modIds, enabled, enabledFlagsVerified: true};
       });
-      return { modIds: args.modIds, enabled: args.enabled, enabledFlagsVerified: true };
-    }),
+    },
     deploy_mods: args => mutate('deploy_mods', args, async (effect, beforeCompletion, _diagnostics, _check, _checkContext, onRelease) => {
       const before = flags(args);
       const events = api.events;

@@ -6,6 +6,7 @@ const path = require('node:path');
 const { insist, normalized, identity } = require('./guard.cjs');
 const { resolveDownload, catalogSnapshot, gameDomainSnapshot, positiveId, INVENTORY_STATES } = require('./download-identity.cjs');
 const { normalizeSession } = require('./collection-wizard-native.cjs');
+const { ownerKey } = require('./owner-switch.cjs');
 function externalChanges(api) {
   const scalar = value => ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined;
   return (api.getState().session?.mods?.changes || []).map(item => Object.fromEntries(
@@ -424,7 +425,32 @@ async function conflicts(api, selectors, args) {
   checkBudget();
   const root = await fs.realpath(configured);
   const rootIdentity = identity(root);
-  const owners = new Map(); let entries = 0;
+  const byLower = new Map(), byOwner = new Map(), groups = [];
+  const filter = args.nameFilter?.toLowerCase(), filterKey = filter && ownerKey(args.nameFilter);
+  let entries = 0;
+  function record(rel, modId) {
+    // Keep the scanner's lowercase matches and the switch review's NFC/uppercase
+    // matches independent. Composing the transforms invents unobserved aliases.
+    const lower = rel.toLowerCase(), key = ownerKey(rel);
+    const legacy = byLower.get(lower), projected = byOwner.get(key);
+    let group = legacy || projected;
+    if (!group) {
+      group = { path: rel, lower, key, modIds: [], matches: false };
+      groups.push(group);
+    } else {
+      // One row must have a common key across every spelling. A bridge such as
+      // ẞ / ß / SS cannot be described as one overlap or counted twice.
+      insist(!legacy || !projected || legacy === projected, 'CONFLICT_SCAN_AMBIGUOUS_ALIASES');
+      if (group.lower !== lower) group.lower = null;
+      if (group.key !== key) group.key = null;
+      insist(group.lower !== null || group.key !== null, 'CONFLICT_SCAN_AMBIGUOUS_ALIASES');
+    }
+    if (!legacy) byLower.set(lower, group);
+    if (!projected) byOwner.set(key, group);
+    // Each mod's walk finishes before the next starts.
+    if (group.modIds.at(-1) !== modId) group.modIds.push(modId);
+    group.matches ||= !filter || lower.includes(filter) || key.includes(filterKey);
+  }
   async function walk(dir, modRoot, modId, depth = 0) {
     insist(depth <= 32, 'CONFLICT_SCAN_LIMIT');
     checkBudget();
@@ -439,9 +465,7 @@ async function conflicts(api, selectors, args) {
       if (stat.isDirectory()) await walk(file, modRoot, modId, depth + 1);
       else if (stat.isFile()) {
         const rel = path.relative(modRoot, file).replaceAll('\\', '/');
-        const key = rel.toLowerCase();
-        if (!owners.has(key)) owners.set(key, { path: rel, modIds: [] });
-        owners.get(key).modIds.push(modId);
+        record(rel, modId);
       } else insist(false, 'UNSUPPORTED_STAGE_ENTRY');
     }
   }
@@ -463,11 +487,15 @@ async function conflicts(api, selectors, args) {
   const liveRoot = disk.realpathSync(liveConfigured);
   insist(normalized(liveRoot) === normalized(root) && identity(liveRoot) === rootIdentity, 'STALE_SCAN_CONTEXT');
   insist(live.persistent?.profiles?.[profileId]?.gameId === gameId && scanScope(live, gameId, profileId) === scope, 'STALE_SCAN_SCOPE');
-  const all = [...owners.values()].filter(item => item.modIds.length > 1
-    && (!args.nameFilter || item.path.toLowerCase().includes(args.nameFilter.toLowerCase())));
+  const conflicts = [], limit = args.limit || 100;
+  let totalCount = 0;
+  for (const { path, modIds, matches } of groups) {
+    if (modIds.length < 2 || !matches) continue;
+    totalCount++;
+    if (conflicts.length < limit) conflicts.push({ path, modIds });
+  }
   checkBudget();
-  return { conflicts: all.slice(0, args.limit || 100), totalCount: all.length,
-    truncated: all.length > (args.limit || 100), entriesScanned: entries, winnerVerified: false };
+  return { conflicts, totalCount, truncated: totalCount > limit, entriesScanned: entries, winnerVerified: false };
 }
 // Hash the full bounded view, including off-page rows. Do not retain account
 // data or a mutable Redux reference across requests.

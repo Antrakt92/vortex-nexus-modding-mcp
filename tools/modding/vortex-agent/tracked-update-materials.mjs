@@ -9,6 +9,7 @@ import {checkTrackedObservation,matchesPlannedOwners,reviewDecoder212} from './t
 import {inspectArchivePairs} from './tracked-zip-review.mjs';
 import {persistentSegment,safeComponent} from './owner-context.mjs';
 import {assertUpdatePlan} from './tracked-update-212.mjs';
+import {updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {bindUpdatePayload} from './tracked-update-host.mjs';
 import {isPatchedTaskFile,prepareTrackedUpdate,prepareWindowRows} from './tracked-update-plan.mjs';
 
@@ -100,7 +101,8 @@ export async function inspectUpdateArchives(window,downloads,planned,signal){
 
 export function matchUpdateReview(plan,input){
   assertUpdatePlan(plan);
-  check(input?.schema==='tracked-single-window/1' && input.profileId===plan.profileId,'REVIEW');
+  const renderer=updateRendererForSchema(input?.schema);
+  check(renderer && renderer===plan.appAsarSHA256 && input.profileId===plan.profileId,'REVIEW');
   const {windows:[window]}=prepareTrackedUpdate(input);
   check(window.rows.length===plan.rows.length,'REVIEW');
   const draft=prepareWindowRows(window,{context:{profileId:plan.profileId},

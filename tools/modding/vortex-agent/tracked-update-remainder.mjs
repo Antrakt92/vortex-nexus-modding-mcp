@@ -6,6 +6,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {ownerKey,safeComponent} from './owner-context.mjs';
 import {parseStrictJSON} from './strict-json.cjs';
 import {prepareTrackedUpdate} from './tracked-update-plan.mjs';
+import {updateRendererForSchema} from './tracked-update-renderers.mjs';
 
 const check=(condition,reason)=>{if(!condition)throw Error('TRACKED_UPDATE_REMAINDER_'+reason);};
 const digest=text=>createHash('sha256').update(text).digest('hex');
@@ -13,7 +14,7 @@ const parse=text=>parseStrictJSON(Buffer.from(text),{maxBytes:16*1024**2,maxToke
 const noEffects={approved:false,nativeEffects:false,retryAllowed:false};
 
 function reviewedWindow(input){
-  check(input?.schema==='tracked-single-window/1','SCHEMA');
+  check(updateRendererForSchema(input?.schema),'SCHEMA');
   const {report,windows}=prepareTrackedUpdate(input);
   check(report.status==='review_required' && windows.length===1 && windows[0].kind==='reviewed-update','WINDOW');
   return windows[0];

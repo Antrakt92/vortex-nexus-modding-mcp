@@ -25,6 +25,47 @@ function fixture() {
   return {state, api:{getState:() => state}};
 }
 
+test('large catalogs keep complete download evidence in both projections and on the wire',async()=>{
+  const {readReleaseWithPrivateRoots}=require('./private-collection-activation.cjs');
+  const {createToolCaller}=await import('./session.mjs');
+  const {MAX_RESPONSE_BYTES}=await import('./bridge.mjs');
+  const {state,api}=fixture();
+  const files=state.persistent.downloads.files;
+  for(let i=1;i<10000;i++){
+    const id='00000000-0000-4000-8000-'+String(i).padStart(12,'0');
+    files[id]={game:[args.gameId],state:'finished',size:i,fileTime:1,received:i,
+      localPath:'Example '+i+'.zip',fileMD5:'a'.repeat(32),modInfo:{},urls:[]};
+  }
+  const got=readCollectionReleaseState(api,selectors,args);
+  assert.equal(got.raw.downloads.length,10000);
+  assert.equal(got.raw.gameDownloads,10000);
+  assert(Buffer.byteLength(JSON.stringify(got))>2*1024**2);
+  const {privateRootMatches,...snapshot}=readReleaseWithPrivateRoots(api,selectors,{...args,includePrivateRoots:true});
+  assert.deepEqual(privateRootMatches,[]);
+  assert.deepEqual(snapshot,got);
+  const response={content:[{type:'text',text:JSON.stringify(safe(got,api,'read_collection_release_state'))}]};
+  assert(Buffer.byteLength(JSON.stringify(response))<MAX_RESPONSE_BYTES-16384);
+  const call=createToolCaller(async()=>response);
+  assert.deepEqual(await call('read_collection_release_state',args),got);
+  const lastId='00000000-0000-4000-8000-000000009999';
+  const original=got.raw.downloads.find(d=>d.id===lastId);
+  files[lastId].received--;
+  const changed=readCollectionReleaseState(api,selectors,args).raw.downloads.find(d=>d.id===lastId);
+  assert.notEqual(changed.recordSHA256,original.recordSHA256);
+  assert.deepEqual(changed.recordKeys,Object.keys(files[lastId]).sort());
+});
+
+test('extra download rows never pay for oversized variable metadata',()=>{
+  const {state,api}=fixture();
+  const files=state.persistent.downloads.files;
+  for(let i=0;i<10000;i++)files['f'+i]={};
+  state.persistent.mods.cyberpunk2077.mod.attributes.referenceTag='x'.repeat(2*1024**2);
+  assert.throws(()=>readCollectionReleaseState(api,selectors,args),/COLLECTION_RELEASE_STATE_LIMIT/);
+  delete state.persistent.mods.cyberpunk2077.mod.attributes.referenceTag;
+  for(let i=10000;i<12000;i++)files['f'+i]={};
+  assert.throws(()=>readCollectionReleaseState(api,selectors,args),/COLLECTION_RELEASE_STATE_LIMIT/);
+});
+
 test('opt-in private roots use one state read without changing the pinned catalog',()=>{
   const {readReleaseWithPrivateRoots}=require('./private-collection-activation.cjs');
   const {state,api}=fixture();

@@ -7,7 +7,7 @@ const { inspect } = require('./collection-wizard-dom.cjs');
 const { completedSessionProof } = require('./collection-wizard-native.cjs');
 const { build } = require('./paths.cjs');
 const { validDownloadId } = require('./download-identity.cjs');
-const { readCollectionReleaseState } = require('./collection-release-state.cjs');
+const { readCollectionReleaseState, fitsReleaseCapture } = require('./collection-release-state.cjs');
 const {
   readTrackedReview, reviewedTrackedPins, proveStagedReview, proveTrackedPatchTargets,
   trackedSessionMismatch,
@@ -39,7 +39,7 @@ function readReleaseWithPrivateRoots(api, selectors, args) {
     if (origin.ambiguous === false) privateRootMatches.push(mod.id);
   }
   const response = {...result,privateRootMatches};
-  need(Buffer.byteLength(JSON.stringify(response)) <= 2 * 1024 * 1024, 'RELEASE_STATE_LIMIT');
+  need(fitsReleaseCapture(response), 'RELEASE_STATE_LIMIT');
   return response;
 }
 

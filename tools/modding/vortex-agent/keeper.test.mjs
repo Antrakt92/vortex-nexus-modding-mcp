@@ -102,7 +102,9 @@ test('copy-map tamper, missing/extra copied files and proof pin mismatch refuse 
 });
 test('output scope, existing directories, source overlap and reparse outputs are refused', t => {
   const f = fixture(t), opts = f.options();
-  assert.throws(() => createKeeper({ ...opts, output: path.join(f.outputs, 'outside-production') }), /KEEPER_OUTPUT_SCOPE/);
+  // TEMP can itself be inside the production local-state directory. The
+  // existing module directory is always outside that allowed output root.
+  assert.throws(() => createKeeper({ ...opts, output: import.meta.dirname }), /KEEPER_OUTPUT_SCOPE/);
   assert.throws(() => f.api.createKeeper({ ...opts, output: path.join(f.outputs, '..', 'escape') }), /KEEPER_OUTPUT_SCOPE|KEEPER_UNSAFE_PATH/);
   const existing = path.join(f.outputs, 'existing'); fs.mkdirSync(existing); assert.throws(() => f.api.createKeeper({ ...opts, output: existing }), /KEEPER_OUTPUT_EXISTS/);
   const broken = path.join(f.outputs, 'broken'); fs.symlinkSync(path.join(f.outputs, 'missing-target'), broken);

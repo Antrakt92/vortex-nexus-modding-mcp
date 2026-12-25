@@ -7,7 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const {createHash} = require('node:crypto');
 const {createOperations,identity} = require('./guard.cjs');
-const {readDownloadRetirementReadiness,downloadRetirementPaths} = require('./download-retirement-readiness.cjs');
+const {readDownloadRetirementReadiness,downloadRetirementPaths,MAX_RETIREMENT_PATH_LENGTH} = require('./download-retirement-readiness.cjs');
 const {retireDownload} = require('./download-retirement.cjs');
 const sha = data => createHash('sha256').update(data).digest('hex');
 
@@ -20,7 +20,8 @@ async function fixture(t, options={}) {
     return dir;
   });
   const gameId='cyberpunk2077',profileId='primary',downloadId='synthetic-target',requestId='retirement-test-1';
-  const file=options.file ?? 'Synthetic.zip',archivePath=path.join(downloadPath,file),data=Buffer.from('protected fixture content');
+  const file=options.filenameFor?.(downloadPath) ?? 'Synthetic.zip';
+  const archivePath=path.join(downloadPath,file),data=Buffer.from('protected fixture content');
   fs.writeFileSync(archivePath,data);
   const manifest=path.join(gamePath,'vortex.deployment.json');
   fs.writeFileSync(manifest,'{}');
@@ -174,8 +175,17 @@ test('client cancellation during recycle still refuses completion when protected
 
 
 test('a requested retained path above the native cap is refused before arming',async t=>{
-  const f=await fixture(t,{file:'p'.repeat(115)+'.zip'});
-  f.args.requestId='r'.repeat(80);
+  let requestId;
+  const f=await fixture(t,{filenameFor(dir){
+    const base=downloadRetirementPaths(dir,path.join(dir,'p.zip'),'').heldArchivePath;
+    const available=MAX_RETIREMENT_PATH_LENGTH+1-base.length;
+    assert(available>=9, 'Fixture must fit the eight-character minimum request ID');
+    requestId='r'.repeat(Math.min(80,available));
+    return 'p'.repeat(1+available-requestId.length)+'.zip';
+  }});
+  f.args.requestId=requestId;
+  assert.equal(downloadRetirementPaths(f.args.downloadPath,f.args.archivePath,requestId).heldArchivePath.length,
+    MAX_RETIREMENT_PATH_LENGTH+1);
   await assert.rejects(f.ops.retire_download(f.args),/DOWNLOAD_RETIRE_ARCHIVE_PATH_TOO_LONG/);
   const result=await f.ops.reconcile_operation(f.args);
   assert.equal(result.interlock,null);

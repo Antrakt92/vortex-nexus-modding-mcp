@@ -7,6 +7,7 @@ its full notes. Dates are the original publication dates in UTC.
 Each entry describes what that version supported. The suite version and
 the embedded Vortex adapter's compatibility label are separate. See
 [Downloads and upgrades](#downloads-and-upgrades) for checksums and setup.
+See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
@@ -43,6 +44,63 @@ the embedded Vortex adapter's compatibility label are separate. See
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | [Offline helper preparation, installation diagnostics and development dependencies](#020--2026-10-29) |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | [Combined inspection, collection download reuse and coordinated plans](#010--2026-10-29) |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | [Pinned upstream Git bundles for source recovery](#recovery-sources--2026-10-25) |
+
+## Unreleased
+
+### Large collections and downloads
+
+- Release captures now account separately for the fixed fields in every
+  download record. A large catalog can fit even when the complete JSON
+  exceeds 2 MiB. The 2 MiB limit on variable data and the 12,000-row limit
+  still apply. The session reader accepts longer lists of record keys.
+  When indentation alone would exceed the 8 MiB receipt limit, the capture
+  tool saves compact JSON and verifies those same bytes during recovery.
+- A tracked update now checks the selected downloads across all planned
+  windows before reading the first operation receipt. An incomplete page,
+  a changed catalog, a duplicate Nexus file or a download already in use
+  stops the review. The paged inventory covers up to 10,000 downloads for
+  the selected game. Older adapters must show every selected download.
+- [Single-window update reviews](docs/TRACKED-UPDATE-PLAN.md#one-registration-window)
+  support `tracked-single-window/2` for the larger catalog. The review
+  includes the space needed by the new owners and download markers.
+  Existing `/1` reviews retain the original renderer and size limit. Prepare
+  a fresh review to change versions. An interrupted update keeps its
+  original format when preparing the remaining downloads.
+- Offline owner and switch reviews now count the data in each named
+  snapshot separately. A recovery check can compare large before and
+  after catalogs without dropping rows. The [recovery instructions](docs/TRACKED-UPDATE-PLAN.md#review-a-recovered-batch)
+  explain how to supply both captures within the 48 MiB input limit.
+
+### Profiles and file conflicts
+
+- `set_mods_enabled` takes a copy of the request before waiting. The
+  operation and receipts keep the original mod IDs even if the caller
+  changes its list. Ordinary calls without `switchGuard` recheck the
+  selected mod records and all profiles before and after the change.
+  Vortex 2.12.0 must record the matching enable or disable time for each
+  changed flag. If the system clock jumps, the check uses elapsed time
+  to reject timestamps in the gap.
+- `list_file_conflicts` also finds overlapping paths that differ in Unicode
+  normalization or case. A mod counts only once per path. If multiple
+  spellings cannot be grouped consistently, the scan stops with
+  `CONFLICT_SCAN_AMBIGUOUS_ALIASES`. The scan does not select a winner.
+
+### Verification and limits
+
+- An isolated Vortex 2.12.0 test with three profiles found eight selected
+  archives across pages four and five of a 9,817-download catalog. The
+  reviewed renderer registered four ZIP and four RAR5 downloads, two with
+  patches. All eight were disabled when the stock host reopened.
+- Switching to the new versions deployed 16 hard links. Rolling back
+  restored the eight original links and kept the new versions disabled.
+  The catalog, original rules and other profiles matched after reopening.
+  The raw settings and inventory hash differed at the renderer handoff.
+  The recorded projections matched, but they do not cover every setting.
+  This test used synthetic data and did not launch the game.
+- Tests now distinguish an import timeout from an installation timeout.
+  Both cases check that a second request cannot repeat the operation.
+  Archive path and keeper tests also run with temporary files inside the
+  project workspace or on a separate drive.
 
 ## 0.27.0 — 2026-12-25
 
