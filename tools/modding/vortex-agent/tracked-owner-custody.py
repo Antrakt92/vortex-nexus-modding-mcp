@@ -15,8 +15,10 @@ def emit(value):
     print(json.dumps(value, separators=(',', ':'), ensure_ascii=True), flush=True)
 
 
-def read(maximum):
+def read(maximum, *, allow_eof=False):
     data = sys.stdin.buffer.readline(maximum + 1)
+    if allow_eof and not data:
+        raise EOFError
     if not data or len(data) > maximum or not data.endswith(b'\n'):
         raise ValueError('frame')
     return json.loads(data)
@@ -37,11 +39,12 @@ def load_transfer():
 
 
 def journal_once(path, value):
-    with path.open('x', encoding='utf-8') as file:
-        json.dump(value, file, separators=(',', ':'), ensure_ascii=True)
-        file.write('\n')
+    data = (json.dumps(value, separators=(',', ':'), ensure_ascii=True) + os.linesep).encode('ascii')
+    with path.open('xb') as file:
+        file.write(data)
         file.flush()
         os.fsync(file.fileno())
+    return hashlib.sha256(data).hexdigest()
 
 
 def serve():
@@ -92,9 +95,26 @@ def serve():
                   for row in files]
         held = {'phase': 'held', 'operationId': request['operationId'], 'requestSHA256': request['requestSHA256'],
                 'destination': lease.destination_observation(), 'files': output}
-        journal_once(root / (request['operationId'] + '.held.json'), held)
+        held_sha = journal_once(root / (request['operationId'] + '.held.json'), held)
         emit(held)
-        control = read(2048)
+        try:
+            control = read(2048, allow_eof=True)
+        except EOFError:
+            # No release was requested. Report only closure, on the original pipe,
+            # after checking the pinned directory and relinquishing every handle.
+            if lease.destination_observation() != held['destination']:
+                raise ValueError('destination generation')
+            close_attempted = True
+            status = lease.close()
+            if (not status['acquired'] or not status['closed'] or status['poisoned']
+                    or status['closeUncertain'] or status['retainedHandles'] != 0
+                    or status['attemptedFiles'] != len(files) or status['attemptedBytes'] != total):
+                raise ValueError('close uncertain')
+            emit({'phase': 'custody_closed_after_eof', 'operationId': request['operationId'],
+                  'requestSHA256': request['requestSHA256'], 'heldReceiptSHA256': held_sha,
+                  'workerPid': os.getpid(), 'closed': True, 'retainedHandles': 0,
+                  'poisoned': False, 'closeUncertain': False})
+            raise SystemExit(73) from None
         keys(control, 'operationId requestSHA256 action registrationReceiptSHA256')
         if (control['operationId'] != request['operationId'] or control['requestSHA256'] != request['requestSHA256']
                 or control['action'] != 'release' or not SHA.fullmatch(control['registrationReceiptSHA256'])):

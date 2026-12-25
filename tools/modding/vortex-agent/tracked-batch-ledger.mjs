@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON} from './strict-json.cjs';
+import {matchesCustodyStop} from './tracked-owner-custody.mjs';
 import {matchesRegistrationReceipt,observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {checkOwnerEvidencePlan,inspectRecoveryDisk,prepareStageTree,diagnoseTrackedOwnerProgress,inspectHeldPrefix,
   validIdentity} from './tracked-owner-persisted-readback.mjs';
@@ -35,7 +36,7 @@ async function capture(root,update) {
       records.set(name,await observeOrdinary(path.join(root,name),updateReviewLimit));
       continue;
     }
-    check(/^(?:op_[a-f0-9]{32}\.(?:intent|held|dispatch-intent|renderer|registration|release-intent|released|archive-proof)|command-[0-7]|window-(?:intent|dispatched|lock-held)|renderer-ready|start-observed)\.json(?:\.ready)?$/.test(name),'UNEXPECTED');
+    check(/^(?:op_[a-f0-9]{32}\.(?:intent|held|dispatch-intent|renderer|custody-stop|registration|release-intent|released|archive-proof)|command-[0-7]|window-(?:intent|dispatched|lock-held)|renderer-ready|start-observed)\.json(?:\.ready)?$/.test(name),'UNEXPECTED');
     const data=await observeOrdinary(path.join(root,name),name.endsWith('.ready')?0:limit);
     check((total+=data.buffer.length)<=32*1024*1024,'SIZE');
     records.set(name,data);
@@ -105,6 +106,7 @@ function inspect(plan,launchSHA256,records,paths){
     map.set(intent.requestSHA256,intent.operationId);
   }
   const heldReceipts=[],parentPins=[],patchSources=new Set();
+  let custodyStopSHA256;
   const member=i=>'member-'+String(i).padStart(4,'0');
   function trace({selection:s,requestSHA256,files,collectionInstallSpec},index){
     const operationId=ids.get(requestSHA256);
@@ -161,7 +163,14 @@ function inspect(plan,launchSHA256,records,paths){
     if(!records.has(prefix+'renderer.json.ready'))return 'renderer_unsealed';
     take(prefix+'renderer.json.ready');
     const registrationReceiptSHA256=records.get(prefix+'registration.json')?.sha256;
-    if(!registrationReceiptSHA256)return 'renderer_sealed';
+    if(!registrationReceiptSHA256){
+      const name=prefix+'custody-stop.json';
+      if(records.has(name)){
+        custodyStopSHA256=records.get(name).sha256;
+        check(plan.schema===updateSchema && matchesCustodyStop(take(name),expected,nativeReceiptSHA256),'CUSTODY_STOP');
+      }
+      return 'renderer_sealed';
+    }
     check(same(take(prefix+'registration.json'),{...binding,nativeReceiptSHA256,ownerId,
       disabled:true,archiveMarkerMatched:true}));
     if(!records.has(prefix+'release-intent.json'))return 'registration';
@@ -198,7 +207,7 @@ function inspect(plan,launchSHA256,records,paths){
     windowPhase='dispatched';
   }
   check(records.size===0,'UNCONSUMED');
-  return {heldReceipts,parentPins,items,windowPhase};
+  return {heldReceipts,parentPins,items,windowPhase,custodyStopSHA256};
 }
 
 export async function inspectTrackedBatchLedger(file,launchSHA256,packet) {
@@ -233,7 +242,7 @@ async function readLedger(file,launchSHA256,packet) {
   check(launch.sha256===launchSHA256,'PIN');
   const plan=parseStrictJSON(launch.buffer,{maxBytes:16*1024*1024,maxTokens:1000000});
   const root=path.dirname(file);
-  const {heldReceipts,parentPins,items,windowPhase,stamp}=await verifyChain(root,plan,launchSHA256);
+  const {heldReceipts,parentPins,items,windowPhase,stamp,custodyStopSHA256}=await verifyChain(root,plan,launchSHA256);
   const end=await observeOrdinary(file,16*1024*1024);
   check(end.generation===launch.generation && end.sha256===launchSHA256,'CHANGED');
   let progress;
@@ -243,7 +252,8 @@ async function readLedger(file,launchSHA256,packet) {
     for(const item of items)item.projection=progress.items[item.index].projection;
   }
   return {heldReceipts,parentPins,report:{status:'held',code:'TRACKED_BATCH_EVIDENCE_ONLY',launchSHA256,
-    ledgerSHA256:stamp,windowPhase,items,projectionSHA256:progress?.projectionSHA256??null,
+    ledgerSHA256:stamp,windowPhase,items,...(custodyStopSHA256?{custodyStopSHA256}:{}),
+    projectionSHA256:progress?.projectionSHA256??null,
     filesVerified:false,persistenceVerified:false,retryAllowed:false,settlementAllowed:false,nativeEffects:false}};
 }
 

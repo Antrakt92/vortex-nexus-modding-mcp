@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {patchCase} from './tracked-update-fixture.mjs';
 import {prepareTrackedUpdate,prepareWindowRows} from './tracked-update-plan.mjs';
-import {prepareTrackedUpdateRemainder} from './tracked-update-remainder.mjs';
+import {prepareTrackedUpdateRemainder,prepareConfirmedRemainder} from './tracked-update-remainder.mjs';
 
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const member=(id,name='main')=>({path:'r6/scripts/owner'+id+'/'+name+'.reds',
@@ -66,6 +66,7 @@ test('all non-empty proper prefixes preserve order, download receipts, original 
     const completed=parent.packages.slice(0,n).map(p=>p.downloadId);
     const recompiled=n===3||n===4?documents(patched(n===3?[4,5]:[5],'next-task')):undefined;
     const result=prepareTrackedUpdateRemainder(input,{released:completed,recompiled});
+    assert.deepEqual(prepareConfirmedRemainder(input,completed,recompiled),result);
     assert.deepEqual(result,{status:'review_required',input:result.input,...noEffects});
     const child=plan(result.input);
     assert.equal(result.input.profileId,input.profileId);
@@ -119,6 +120,7 @@ test('requires a dense exact download prefix and original request identities, ne
   for(const value of [0,1,[],Array(1),[...released(1),,download(3)],['DOWNLOAD-1'],['download-original-1'],
     released(1,3),released(2,1),released(1,1),released(1,2,3,4,5,6,7),released(1,2,3,4,5,6,7,8)]){
     assert.throws(()=>prepareTrackedUpdateRemainder(input,{released:value}),/REMAINDER_PREFIX/);
+    assert.throws(()=>prepareConfirmedRemainder(input,value),/REMAINDER_PREFIX/);
   }
   for(const extra of [{approved:true},{requestIds:['substitute']},{count:1},{recompiled:null},
     {recompiled:documents(input.sources[1])}]){

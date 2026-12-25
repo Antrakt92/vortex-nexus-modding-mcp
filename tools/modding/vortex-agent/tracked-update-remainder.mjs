@@ -1,4 +1,4 @@
-// Pure review preparation. The caller must independently verify the released
+// Pure review preparation. The caller must independently verify the confirmed
 // download IDs, settlement, live generations and all files before any new plan.
 import {createHash} from 'node:crypto';
 import path from 'node:path';
@@ -44,15 +44,21 @@ function checkRecompilation(parent,child,skip){
 }
 
 export function prepareTrackedUpdateRemainder(input,options){
-  const parent=structuredClone(input);
-  const window=reviewedWindow(parent);
   check(options && typeof options==='object' && !Array.isArray(options)
     && Object.keys(options).every(k=>k==='released'||k==='recompiled'),'OPTIONS');
   const {released,recompiled}=structuredClone(options);
-  check(Array.isArray(released) && released.length>0 && released.length<window.packages.length
-    && same(released,window.packages.slice(0,released.length).map(p=>p.downloadId)),'PREFIX');
+  return prepareConfirmedRemainder(input,released,recompiled);
+}
 
-  let skip=released.length,index=0;
+// A verified, persisted prefix can include a sealed but unreleased last
+// operation. Never label that operation as released in the caller's ledger.
+export function prepareConfirmedRemainder(input,confirmed,recompiled){
+  const parent=structuredClone(input);
+  const window=reviewedWindow(parent);
+  check(Array.isArray(confirmed) && confirmed.length>0 && confirmed.length<window.packages.length
+    && same(confirmed,window.packages.slice(0,confirmed.length).map(p=>p.downloadId)),'PREFIX');
+
+  let skip=confirmed.length,index=0;
   while(skip>=parent.sources[index].packages.length){
     skip-=parent.sources[index].packages.length;
     index++;
@@ -83,7 +89,7 @@ export function prepareTrackedUpdateRemainder(input,options){
   const next={...parent,sources};
   const child=reviewedWindow(next);
   if(splitPatch)checkRecompilation(first,sources[0],skip);
-  check(same(child.rows,window.rows.slice(released.length))
-    && same(child.originals,window.originals.slice(released.length)),'TREES');
+  check(same(child.rows,window.rows.slice(confirmed.length))
+    && same(child.originals,window.originals.slice(confirmed.length)),'TREES');
   return {status:'review_required',input:next,...noEffects};
 }

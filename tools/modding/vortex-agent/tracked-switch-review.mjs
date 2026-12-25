@@ -81,6 +81,14 @@ async function checkArchive(runtime,root,pins,evidence,observe){
   const {row:done}=await read('COMPLETE.json',completeSHA256);
   check(same(done,{sessionId,launchSHA256,readbackSHA256,deploymentSHA256,
     ordinaryLockArchived:true,dialogLockArchived:true,installedDisabled:plan.rows.length}),'COMPLETE');
+  const at=await checkArchivedLanes({root,settled,read,sessionId,stock,review,window,launchSHA256,readbackSHA256,deploymentSHA256});
+  return {at,archiveSHA256:digest(identities)};
+}
+
+// Shared evidence check only. Each caller must verify its own terminal
+// outcome before interpreting archived locks as an interruption or success.
+export async function checkArchivedLanes({root,settled,read,sessionId,stock,review,window,
+  launchSHA256,readbackSHA256,deploymentSHA256}){
   let at=fileTime(stock.mainGeneration);
   for(const lane of ['native-dialog','ordinary']){
     const ordinary=lane==='ordinary';
@@ -100,7 +108,7 @@ async function checkArchive(runtime,root,pins,evidence,observe){
     check(next>=at && next<=BigInt(Date.now())*1000000n,'ARCHIVE_TIME');
     at=next;
   }
-  return {at,archiveSHA256:digest(identities)};
+  return at;
 }
 
 async function checkPayload(route,window,expected,root,heldReceipts,observe){

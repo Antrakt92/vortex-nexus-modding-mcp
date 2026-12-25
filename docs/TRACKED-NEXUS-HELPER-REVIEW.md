@@ -931,6 +931,69 @@ permission to archive locks or start another batch. The observation stays
 registration reports three releases and four disabled owners. Never
 manufacture a fourth release or reuse the pre-dispatch quarantine route.
 
+### Review an interrupted update after a verified worker exit
+
+The private SDK supports one narrower case on 2.12. The update callback
+failed after the renderer sealed its registration, before the controller
+wrote `registration.json`. The pinned worker received clean EOF, rechecked
+the held directory, closed all handles and reported `custody_closed_after_eof`.
+The controller observed that worker exit with code 73 and no signal, then
+bound the PID, command, original held bytes and renderer receipt in
+`<operation>.custody-stop.json`. This record belongs to the initial ledger.
+Never add it retrospectively. A timeout with an outstanding callback,
+missing seal, uncertain close, different PID or missing exit remains held.
+
+Use this reader only with independent process, adapter, file and deployment
+evidence. The caller must verify the ordinary return to stock separately.
+The full-window close controller still requires a complete dispatch chain.
+Do not pass it partial evidence or manufacture a dispatch, registration,
+release or completion. Historical holds without a stop receipt remain held.
+
+Keep a private, independently checked `RETURN.json` under the runtime
+`local-state/vortex-agent-build/tracked-owners-interrupted-<sessionId>/`.
+Pin its exact bytes. The `tracked-interrupted-return/1` record includes
+
+* Original session, launch, start and window-intent hashes, ledger hash and
+  custody-stop hash from the interrupted update.
+* `before` and `after`, each with a process and context `snapshot` and the
+  corresponding `comparison` from `captureSealedUpdatePrefix` above. Use
+  the first prefix digest on the stock read. Bind process generations,
+  adapter hash, inventory size, state and manifest on both sides.
+* `exit` with the candidate PID, generation, clean end, database close,
+  observed exit times, code, signal, remaining process IDs and force flag.
+  `stock` binds the previous and new main processes, stock binary hashes and
+  both lock hashes. `review` preserves the two original lock generations.
+* Independently verified hardlink and byte evidence in `deployment` and
+  the full protected `baseline`. Bind `deployment.baselineSHA256` to the
+  UTF-8 bytes of `JSON.stringify(baseline)`. Preserve the underlying
+  physical observations with full file identities separately.
+
+```js
+import {reviewInterruptedUpdate} from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
+
+const request = {...input, returnSHA256};
+const held = await reviewInterruptedUpdate(stockRead, request);
+// Only after independent archival and verification of both original locks.
+const nextReview = await reviewInterruptedUpdate(stockRead, {...request, settledSHA256});
+```
+
+`lock_review_required` returns counts and evidence digests only. An
+independent controller must retain both lock files with their exact
+identities, intents and results in `tracked-owners-settled-<sessionId>`.
+The pinned `INTERRUPTED.json` binds the session, launch, return, readback
+and deployment hashes, archived lanes, actual disabled and released counts
+and `windowCompleted: false`. A `COMPLETE.json` there is inconsistent.
+
+After settlement, the reader checks the whole original batch and verifies
+a fresh preflight of only the unobserved suffix. `review_required` supplies
+`input`, `observation` and `draft` for a separate, newly authorized window.
+Use the original download receipt IDs and new registration hashes. Omit
+both patched payload fields when the suffix contains only unmodified
+archives. `recompile_required` needs a new compilation for a split patch
+group. `no_remaining_rows` means every owner was already observed. None
+of these results opens a host, moves a lock, retries an effect or enables
+a mod.
+
 ### Replay a patched package offline
 
 The patched payload compiler takes a digest-pinned evidence document and a

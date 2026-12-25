@@ -246,7 +246,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
         require(matchesRegistrationReceipt(witness,row.selection,plan.profileId,operationId,requestSHA256,heldReceiptSHA256),
           'TRACKED_WINDOW_RENDERER_WITNESS');
         return {...witness,nativeReceiptSHA256};
-      },{deadline:plan.deadline});
+      },{deadline:plan.deadline,...(update?{interruption:{sessionId:plan.sessionId,index,selection:row.selection}}:{})});
     };
     const result=update?await stageUpdate(index,stagePayload)
       :patched?await stagePayload(patchedRows[index])

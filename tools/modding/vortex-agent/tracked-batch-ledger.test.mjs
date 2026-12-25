@@ -43,6 +43,8 @@ async function fixture(t,states,{complete=false,locked=false,reverse=false,ready
     exeSHA256:'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae',
     appAsarSHA256:'c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9'};
   if(prepare)await prepare(plan,emit);
+  const local=win32.join(plan.runtimeWorkspace,'local-state','vortex-agent-build','receipts');
+  const dialogLock=win32.join(local,'native-dialog-control','mutation.lock'),ordinaryLock=win32.join(local,'mutation.lock');
   const launchSHA256=await emit('LAUNCH.json',plan);
   const scope={launchSHA256,sessionId};
   const startSHA256=await emit('start-observed.json',{...scope,mainPid:325,mainGeneration:'134410176000000000',
@@ -502,6 +504,145 @@ async function settledDisk(t,{overlap=false,update=false,second=false}={}){
   }
   return {patches,context,prepare,quarantine,read,update:updateProof};
 }
+
+test('only a stopped, persisted, separately archived update can propose the untouched suffix',
+  {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
+    const {captureSealedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
+    const {reviewInterruptedUpdate}=await import('./tracked-interrupted-update.mjs');
+    const {observeOrdinary}=await import('./tracked-owner-close-readiness.mjs');
+    const requestIds=['previous-0','previous-1','previous-2'];
+    const disk=await settledDisk(t,{update:true,second:true});
+    const runtime=fixtures.fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'interrupted-');
+    const build=join(runtime,'local-state','vortex-agent-build');
+    const dir=join(build,'tracked-owners-interrupted-'+sessionId);
+    const settled=join(build,'tracked-owners-settled-'+sessionId);
+    const {file,launchSHA256,plan,emit,root}=await fixture(t,['released','renderer_sealed','no_intent_observed'],{
+      patch:disk.patches,async prepare(p,write){
+        const {update}=await disk.prepare(p,requestIds);
+        p.runtimeWorkspace=runtime;
+        await write('UPDATE-REVIEW.json',update.review);
+        p.preflightSHA256=await write('baseline.json',update.observation);
+      }});
+    const local=join(build,'receipts');
+    await fs.mkdir(join(local,'native-dialog-control'),{recursive:true});
+    await fs.mkdir(dir);
+    const send=(name,value)=>fs.writeFile(name,JSON.stringify(value),{flag:'wx'});
+    const pin=async name=>hash(await fs.readFile(name));
+    const read=async name=>JSON.parse(await fs.readFile(file(name)));
+    const input={file:file('LAUNCH.json'),launchSHA256,approvedPlan:plan,requestIds};
+    const {index,sessionId:session,...binding}=await read('command-1.json');
+    const base=binding.operationId,workerPid=412;
+    const custodyStopSHA256=await emit(base+'.custody-stop.json',{schema:'tracked-owner-custody-stop/1',sessionId:session,index,
+      exitCode:73,exitSignal:null,workerPid,nativeReceiptSHA256:await pin(file(base+'.renderer.json')),
+      frame:{phase:'custody_closed_after_eof',...binding,workerPid,closed:true,retainedHandles:0,poisoned:false,closeUncertain:false}});
+    const a=await captureSealedUpdatePrefix(disk.read,input);
+    const b=await captureSealedUpdatePrefix(disk.read,input,a.observation.prefixSHA256);
+    const start=await read('start-observed.json'),intent=await read('window-intent.json');
+    const manifestSHA256=plan.deploymentManifestSHA256;
+    const lock=async(lane,target)=>{
+      await send(target,{schema:'tracked-owner-window-lock/1',lane,ledger:root,sessionId,launchSHA256});
+      return observeOrdinary(target);
+    };
+    const dialog=await lock('native-dialog',intent.dialogLock),ordinary=await lock('ordinary',intent.ordinaryLock);
+    const generation=n=>String((BigInt(Date.parse(intent.atUTC))+11644473600000n)*10000n+BigInt(n)*10000000n);
+    const stock={stockExecutable:win32.join(runtime,'official','Vortex.exe'),stockExeSHA256:start.stockExeSHA256,
+      stockAppAsarSHA256:start.stockAppAsarSHA256,previousMainPid:start.mainPid,previousMainGeneration:start.mainGeneration,
+      mainPid:521,mainGeneration:generation(5),mainCreationCim:creation(generation(5)),
+      heldLockSHA256:ordinary.sha256,heldDialogLockSHA256:dialog.sha256};
+    const snapshot=(host,exe)=>({main:{name:'Vortex.exe',parent:520,pid:host.mainPid,generation:host.mainGeneration,
+      role:'main',creationCim:host.mainCreationCim,exe},bundle:start.retainedBundleSHA256,manifest:manifestSHA256,
+      context:disk.context,stateSHA:a.observation.afterStateSHA256,inventoryCount:a.packet.after.state.raw.downloads.length});
+    const baseline={manifestSHA256,files:{'r6/old.reds':{device:1,fileIndex:7,owner:'existing',sha256:hash('old'),bytes:3}}};
+    const deployment={schema:'tracked-owner-protected-deployment/1',manifestSHA256,profileId,hardlinkIdentityAndBytesMatch:true,
+      newOwnersDeployed:false,nativeEffects:false,bytes:3,files:1,baselineSHA256:hash(JSON.stringify(baseline))};
+    const after={snapshot:snapshot(stock,stock.stockExecutable),comparison:b.observation};
+    const proof={schema:'tracked-interrupted-return/1',sessionId,launchSHA256,custodyStopSHA256,ledgerSHA256:a.report.ledgerSHA256,
+      startSHA256:await pin(file('start-observed.json')),windowIntentSHA256:await pin(file('window-intent.json')),
+      before:{snapshot:snapshot(start,plan.exe),comparison:a.observation},after,stock,baseline,deployment,
+      exit:{mainPid:start.mainPid,mainGeneration:start.mainGeneration,forceUsed:false,exitCode:0,exitSignal:null,remainingPids:[],
+        cleanEndUTC:creation(generation(1)),databaseClosedUTC:creation(generation(2)),observedAtUTC:creation(generation(3))},
+      review:{trackedOwnerOrdinaryLockGeneration:ordinary.generation,trackedOwnerDialogLockGeneration:dialog.generation}};
+    const packet=join(dir,'RETURN.json');
+    for(const change of [
+      d=>d.before.snapshot.context.profileId='other',d=>d.exit.forceUsed=true,d=>d.exit.remainingPids.push(325),
+      d=>d.exit.cleanEndUTC=creation(generation(-1)),d=>d.exit.databaseClosedUTC=creation(generation(6)),d=>d.stock.stockAppAsarSHA256=hash('another'),
+      d=>d.baseline.files['r6/old.reds'].sha256=hash('new'),d=>d.after.comparison.registeredDisabled=3,
+      d=>d.review.trackedOwnerDialogLockGeneration=ordinary.generation,d=>d.custodyStopSHA256=hash('elsewhere'),
+    ]){
+      const clone=structuredClone(proof);
+      change(clone);
+      await fs.writeFile(packet,JSON.stringify(clone));
+      await assert.rejects(reviewInterruptedUpdate(()=>assert.fail(),{...input,returnSHA256:await pin(packet)}),
+        /TRACKED_(INTERRUPTED|COUNTS)/,String(change));
+    }
+    await fs.writeFile(packet,JSON.stringify(proof));
+    const returnSHA256=input.returnSHA256=await pin(packet);
+    const pending=await reviewInterruptedUpdate(disk.read,input);
+    assert.equal(pending.status,'lock_review_required');
+    assert.equal(pending.input,undefined);
+    assert.equal(pending.settlementAllowed,false);
+    const {readbackSHA256,deploymentSHA256}=pending;
+    await fs.mkdir(settled);
+    const receipt=join(settled,'INTERRUPTED.json');
+    const result={schema:'tracked-interrupted-settlement/1',sessionId,launchSHA256,returnSHA256,readbackSHA256,
+      deploymentSHA256,ordinaryLockArchived:true,dialogLockArchived:true,installedDisabled:2,released:1,windowCompleted:false};
+    await send(receipt,result);
+    input.settledSHA256=await pin(receipt);
+    await assert.rejects(reviewInterruptedUpdate(()=>assert.fail(),input),/ACTIVE_LANE/);
+    for(const [lane,source,{generation,sha256}] of [['native-dialog',intent.dialogLock,dialog],['ordinary',intent.ordinaryLock,ordinary]]){
+      const destination=join(settled,lane+'.mutation.lock');
+      await send(join(settled,lane+'.intent.json'),{schema:'tracked-owner-lock-archive-intent/1',sessionId,lane,source,destination,
+        sha256,generation,readbackSHA256,deploymentSHA256,atUTC:creation(stock.mainGeneration)});
+      await fs.rename(source,destination);
+      await send(join(settled,lane+'.result.json'),{sessionId,lane,path:destination,sha256,confirmed:true});
+    }
+    const reviewed=await reviewInterruptedUpdate(disk.read,input);
+    assert.equal(reviewed.status,'review_required');
+    assert.equal(reviewed.approved,false);
+    assert.equal(reviewed.retryAllowed,false);
+    assert.deepEqual(reviewed.input.sources.flatMap(s=>s.packages.map(p=>p.requestId)),['previous-2']);
+    assert.deepEqual(reviewed.draft.rows.map(r=>r.selection.downloadId),[plan.rows[2].selection.downloadId]);
+    assert.notEqual(reviewed.draft.rows[0].requestSHA256,plan.rows[2].requestSHA256);
+    await fs.writeFile(receipt,JSON.stringify({...result,installedDisabled:1}));
+    await assert.rejects(reviewInterruptedUpdate(()=>assert.fail(),{...input,settledSHA256:await pin(receipt)}),/SETTLEMENT/);
+  });
+
+test('worker closure is independently pinned and never upgrades a sealed update to released',
+  {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
+    const {captureSealedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
+    const requestIds=['previous-0','previous-1','previous-2'];
+    const disk=await settledDisk(t,{update:true,second:true});
+    const {file,launchSHA256,plan,emit,read}=await fixture(t,['released','renderer_sealed','no_intent_observed'],{
+      patch:disk.patches,async prepare(p,write){
+        const {update}=await disk.prepare(p,requestIds);
+        await write('UPDATE-REVIEW.json',update.review);
+        p.preflightSHA256=await write('baseline.json',update.observation);
+      }});
+    const input={file:file('LAUNCH.json'),launchSHA256,approvedPlan:plan,requestIds};
+    const {observation:initial}=await captureSealedUpdatePrefix(disk.read,input);
+    const {sessionId,index,...binding}=JSON.parse(await fs.readFile(file('command-1.json')));
+    const workerPid=345,base=binding.operationId;
+    const frame={...binding,workerPid,phase:'custody_closed_after_eof',closed:true,retainedHandles:0,
+      poisoned:false,closeUncertain:false};
+    const nativeReceiptSHA256=hash(await fs.readFile(file(base+'.renderer.json')));
+    const stop={schema:'tracked-owner-custody-stop/1',sessionId,index,workerPid,nativeReceiptSHA256,
+      exitCode:73,exitSignal:null,frame};
+    const name=base+'.custody-stop.json';
+    const pin=await emit(name,stop);
+    const {report,observation}=await captureSealedUpdatePrefix(disk.read,input);
+    assert.equal(report.custodyStopSHA256,pin);
+    assert.equal(observation.phase,'renderer_sealed');
+    assert.equal(observation.registeredDisabled,2);
+    assert.equal(observation.released,1);
+    assert.equal(observation.settlementAllowed,false);
+    await assert.rejects(captureSealedUpdatePrefix(disk.read,input,initial.prefixSHA256),/PREFIX_CHANGED/);
+    for(const delta of [{sessionId:'1'.repeat(32)},{index:0},{workerPid:333},{exitCode:0},{exitSignal:'SIGTERM'},
+      {nativeReceiptSHA256:hash('wrong')},{extra:true},...[{heldReceiptSHA256:hash('other')},{closed:false},
+        {retainedHandles:1},{closeUncertain:true},{poisoned:true},{requestSHA256:hash('lost')}].map(x=>({frame:{...frame,...x}}))]){
+      await fs.writeFile(file(name),JSON.stringify({...stop,...delta}));
+      await assert.rejects(read(),/TRACKED_BATCH_CUSTODY_STOP/);
+    }
+  });
 
 test('lost controller confirmation binds two independent observations without releasing or replaying',
   {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{

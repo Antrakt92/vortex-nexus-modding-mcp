@@ -75,6 +75,85 @@ test('missing registration acknowledgement keeps original intent and refuses rep
   await assert.rejects(withTrackedOwnerCustody(python,ledger,request,async()=>assert.fail('replayed')),/NOT_HELD/);
 });
 
+async function sealedUpdate(t){
+  const job=await fixture(t);
+  const {request,ledgerFile,ledger}=job;
+  const {operationId,requestSHA256,ownerId}=request;
+  const selection={ownerId,nexusModId:15,nexusFileId:27,downloadId:'sample',profileId:'fixture'};
+  const interruption={sessionId:'a'.repeat(32),index:0,selection};
+  const command=path.join(ledger,'command-0.json');
+  const write=(file,value)=>fs.writeFile(file,value?JSON.stringify(value)+'\n':'',{flag:'wx'});
+  const loss=Object.freeze(Error('observed ACK loss'));
+  async function publish(mutator){
+    const heldReceiptSHA256=digest(await fs.readFile(ledgerFile('held')));
+    const binding={operationId,requestSHA256,heldReceiptSHA256};
+    const dispatch={...binding,sessionId:interruption.sessionId,index:0};
+    const renderer={schema:'tracked-owner-renderer-registration/1',...binding,...selection,
+      disabled:true,archiveMarkerMatched:true,protectedStateUnchanged:true,persistenceVerified:false};
+    if(mutator)mutator(dispatch,renderer);
+    await write(command,dispatch);
+    await write(command+'.ready');
+    await write(ledgerFile('dispatch-intent'),dispatch);
+    await write(ledgerFile('renderer'),renderer);
+    await write(ledgerFile('renderer')+'.ready');
+    throw loss;
+  }
+  return {...job,publish,interruption,loss};
+}
+
+test('rejected update callback retains an exited worker proof distinct from release',{skip:process.platform!=='win32'},async t=>{
+  const {python,ledger,request,target,bytes,ledgerFile,publish,interruption,loss}=await sealedUpdate(t);
+  await assert.rejects(withTrackedOwnerCustody(python,ledger,request,()=>publish(),{interruption}),e=>e===loss);
+  const proof=JSON.parse(await fs.readFile(ledgerFile('custody-stop')));
+  assert.equal(proof.exitCode,73);
+  assert.equal(proof.exitSignal,null);
+  assert.ok(Number.isSafeInteger(proof.workerPid) && proof.workerPid>0);
+  assert.equal(proof.workerPid,proof.frame.workerPid);
+  assert.equal(proof.frame.phase,'custody_closed_after_eof');
+  assert.equal(proof.frame.closed,true);
+  assert.equal(proof.frame.retainedHandles,0);
+  assert.equal(proof.frame.heldReceiptSHA256,digest(await fs.readFile(ledgerFile('held'))));
+  assert.equal(proof.nativeReceiptSHA256,digest(await fs.readFile(ledgerFile('renderer'))));
+  assert.deepEqual(await fs.readFile(target),bytes);
+  for(const name of ['registration','release-intent','released'])await assert.rejects(fs.access(ledgerFile(name)),{code:'ENOENT'});
+  await assert.rejects(withTrackedOwnerCustody(python,ledger,request,()=>assert.fail('replayed'),{interruption}),/NOT_HELD/);
+  assert.deepEqual(JSON.parse(await fs.readFile(ledgerFile('custody-stop'))),proof);
+});
+
+test('missing seals or wrong dispatch or native identity cannot prove a stopped update',{skip:process.platform!=='win32'},async t=>{
+  for(const alter of [null,d=>d.index++,(_,r)=>r.ownerId+=' other',(_,r)=>r.disabled=false]){
+    const {python,ledger,request,ledgerFile,publish,interruption,loss}=await sealedUpdate(t);
+    const cb=()=>{if(!alter)throw loss;return publish(alter);};
+    await assert.rejects(withTrackedOwnerCustody(python,ledger,request,cb,{interruption}),alter?
+      e=>e.cause===loss && e.errors.length===2 && /CUSTODY_STOP/.test(e.message):e=>e===loss);
+    await assert.rejects(fs.access(ledgerFile('custody-stop')),{code:'ENOENT'});
+  }
+});
+
+test('stale, poisoned or non-terminal worker signals cannot prove a custody stop',
+  {skip:process.platform!=='win32'},async t=>{
+    for(const [prior,replacement] of [
+      ['SystemExit(73)','SystemExit(0)'],['raise SystemExit(73)',"emit({'extra': True}); raise SystemExit(73)"],
+      ["'workerPid': os.getpid()","'workerPid': os.getpid()+1"],
+      ["'heldReceiptSHA256': held_sha","'heldReceiptSHA256': '0'*64"],
+      ['status = lease.close()', "status = lease.close(); status['closeUncertain'] = True"],
+      ['status = lease.close()', "status = lease.close(); status['retainedHandles'] = 1"],
+    ]){
+      const {python,ledger,request,ledgerFile,publish,interruption,loss}=await sealedUpdate(t);
+      const call=await copiedWrapper(t,(worker,runner)=>{
+        const nextWorker=Buffer.from(worker.toString().replace(prior,replacement));
+        assert.notEqual(digest(nextWorker),digest(worker));
+        const nextRunner=runner.toString().replace(digest(worker),digest(nextWorker))
+          .replaceAll("import('./", "import('"+new URL('.',import.meta.url).href);
+        return {nextWorker,nextRunner};
+      });
+      await assert.rejects(call(python,ledger,request,()=>publish(),{interruption}),error=>
+        error.cause===loss && /TRACKED_CUSTODY_(?:STOP_UNVERIFIED|FRAME_LIMIT)/.test(error.errors[1]?.message));
+      await assert.rejects(fs.access(ledgerFile('custody-stop')),{code:'ENOENT'});
+      await assert.rejects(fs.access(ledgerFile('released')),{code:'ENOENT'});
+    }
+  });
+
 async function copiedWrapper(t, changeWorker) {
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tracked-owner-worker-fixture-'));
   const files=['tracked-owner-custody.mjs','tracked-owner-custody.py','owned-file-transfer.py'];

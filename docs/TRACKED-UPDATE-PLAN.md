@@ -233,7 +233,9 @@ Do not rerun an install to reconstruct evidence.
   [ledger and marker readers](TRACKED-NEXUS-HELPER-REVIEW.md#selected-archive-markers-in-large-inventories).
   If the renderer sealed the registration but the controller lost confirmation,
   [compare the two observations](TRACKED-NEXUS-HELPER-REVIEW.md#compare-a-sealed-registration-after-lost-confirmation).
-  Keep the operation held. Do not retry the command or prepare the remaining batch.
+  Keep the operation held. Never retry the command. Only an independently
+  [verified worker exit, stock return and archived interruption](TRACKED-NEXUS-HELPER-REVIEW.md#review-an-interrupted-update-after-a-verified-worker-exit)
+  can supply a fresh review for the untouched suffix after a sealed registration.
 * For a pre-dispatch interruption, after the [partial settlement checks](TRACKED-NEXUS-HELPER-REVIEW.md#prepare-a-new-review-after-partial-settlement),
   `reviewRemainingBatch` can prepare a fresh proposal for a legacy plain ZIP
   batch or a single reviewed ZIP and RAR5 window. It excludes released owners
