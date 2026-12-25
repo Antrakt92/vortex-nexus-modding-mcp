@@ -15,7 +15,7 @@ import {retainedUtcNs,updateReviewLimit} from './tracked-prestart-review.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {verifyReviewedUpdateWindow} from './tracked-update-materials.mjs';
 import {prepareConfirmedRemainder} from './tracked-update-remainder.mjs';
-import {inspectPreparedWindow} from './tracked-update-plan.mjs';
+import {beginCompiledReview,inspectPreparedWindow,prepareTrackedUpdate} from './tracked-update-plan.mjs';
 import {captureSealedUpdatePrefix} from './tracked-remaining-review.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_INTERRUPTED_'+code);};
@@ -122,26 +122,68 @@ async function evidence(input){
 
 // A matching worker exit by itself grants nothing. Re-open the full original
 // batch on the independently verified stock host even for a four-row suffix.
-export async function reviewInterruptedUpdate(read,input){
+export function reviewInterruptedUpdate(read,input){
+  return review(read,input);
+}
+
+// In-memory controller entry. Only the original trusted launcher can supply
+// the approved roots, interpreter and request IDs. No MCP request supplies a
+// filename, a command or a replacement for the independent return evidence.
+export async function reviewInterruptedSession(input,services){
+  check(input && Object.keys(input).every(k=>['approvedPlan','file','launchSHA256','requestIds',
+    'returnSHA256','settledSHA256','recompiled'].includes(k)),'SESSION_INPUT');
+  services?.signal?.throwIfAborted();
   const source=structuredClone(input);
+  const {stockSession}=await import('./tracked-stock-session.mjs');
+  const session=stockSession(services);
+  const {input:remaining,draft,observation,patchDownloadIds,...result}=await review(session.read,source,session);
+  const {status}=result;
+  const summary={...result,launchSHA256:source.launchSHA256,requestCount:source.requestIds.length,
+    ...(source.settledSHA256?{settledSHA256:source.settledSHA256}:{})};
+  if(status==='review_required'){
+    const nextWindow={input:remaining,observation,draft};
+    Object.assign(summary,{nextInputSHA256:digest(remaining),nextObservationSHA256:digest(observation),
+      nextDraftSHA256:digest(draft)});
+    return {status,summary,nextWindow};
+  }
+  return {status,summary,...(patchDownloadIds?{patchDownloadIds}:{})};
+}
+
+async function review(read,input,session){
+  const source=structuredClone(input);
+  session?.signal?.throwIfAborted();
   const {approvedPlan:plan,file,returnSHA256,recompiled}=source;
   const prior=await evidence(source);
   const {original,after,count,archived,readbackSHA256,deploymentSHA256}=prior;
   check(typeof read==='function' && (recompiled===undefined || archived && count<plan.rows.length),'INPUT');
-  await verifyReviewedUpdateWindow(plan,path.dirname(file));
-  const {packet,observation:current}=await captureSealedUpdatePrefix(read,source,after.comparison.prefixSHA256);
+  const before=await session?.checkSession(plan,after.snapshot);
+  await verifyReviewedUpdateWindow(plan,path.dirname(file),session?.signal);
+  const proposal=archived && count<plan.rows.length
+    ?prepareConfirmedRemainder(original,plan.rows.slice(0,count).map(r=>r.selection.downloadId),recompiled):undefined;
+  // The registration ledger covers the staged prefix and the empty suffix.
+  // Keep the separate compiler inputs pinned through the last host reads,
+  // including a newly compiled subset after a partially installed group.
+  const compiled=[];
+  if(plan.patchedPayloadFile){
+    for(const input of recompiled?[original,proposal.input]:[original]){
+      const {windows:[{patched}]}=prepareTrackedUpdate(input);
+      compiled.push(await beginCompiledReview(patched,after.snapshot.context,{signal:session?.signal}));
+    }
+  }
+  const verifySession=session && (()=>session.checkSession(plan,after.snapshot,before));
+  const {packet,observation:current}=await captureSealedUpdatePrefix(read,source,after.comparison.prefixSHA256,
+    proposal?.status==='review_required'?undefined:verifySession);
   check(same(current,{...after.comparison,diskGenerationSHA256:current.diskGenerationSHA256})
     && same(after.snapshot.context,packet.after.context) && same(after.snapshot.context,packet.before.context)
     && after.snapshot.inventoryCount===packet.after.state.raw.downloads.length,'STATE');
   const summary={returnSHA256,readbackSHA256,deploymentSHA256,registeredDisabled:count,released:count-1,
     remaining:plan.rows.length-count,...limits};
   let result={...summary,status:archived?'no_remaining_rows':'lock_review_required'};
-  if(archived && count<plan.rows.length){
-    const proposal=prepareConfirmedRemainder(original,plan.rows.slice(0,count).map(r=>r.selection.downloadId),recompiled);
+  if(proposal){
     result={...proposal,...summary};
     if(proposal.status==='review_required'){
       const {observation,draft}=await inspectPreparedWindow(proposal.input,'all',read,
-        {localDownloadIds:plan.updateLocalDownloadIds});
+        {localDownloadIds:plan.updateLocalDownloadIds,signal:session?.signal});
       check(same(observation.context,packet.after.context) && same(observation.baseline.state,packet.after.state)
         && observation.deploymentPending===plan.deploymentPending && observation.protectedStateSHA256===current.afterStateSHA256
         && observation.deploymentManifestSHA256===plan.deploymentManifestSHA256
@@ -152,10 +194,12 @@ export async function reviewInterruptedUpdate(read,input){
             && !plan.rows.some(r=>r.requestSHA256===row.requestSHA256);
         }),'SUFFIX');
       result={...result,observation,draft};
-      const final=await captureSealedUpdatePrefix(read,source,current.prefixSHA256);
+      const final=await captureSealedUpdatePrefix(read,source,current.prefixSHA256,verifySession);
       check(same(current,final.observation),'CHANGED');
     }
   }
   check(same(prior,await evidence(source)),'CHANGED');
+  for(const review of compiled)await review.finish();
+  session?.signal?.throwIfAborted();
   return result;
 }

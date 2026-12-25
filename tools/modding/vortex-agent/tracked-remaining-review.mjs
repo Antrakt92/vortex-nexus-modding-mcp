@@ -71,9 +71,9 @@ function prefixEvidence(plan,count,beforeStateSHA256,afterStateSHA256,inventoryR
 
 // The last renderer registration is sealed, but the worker's terminal
 // receipt is missing. This is a separate observation, never a release.
-export async function captureSealedUpdatePrefix(read,input,expectedPrefixSHA256){
+export async function captureSealedUpdatePrefix(read,input,expectedPrefixSHA256,verifySession){
   check(expectedPrefixSHA256===undefined || sha(expectedPrefixSHA256),'PREFIX_PIN');
-  const {packet,report}=await captureBatchRecovery(read,input,{sealedOnly:true});
+  const {packet,report}=await captureBatchRecovery(read,input,{sealedOnly:true,verifySession});
   const {plan}=packet;
   const stopped=report.items.findIndex(item=>item.phase!=='released');
   const phase=report.items[stopped].phase;

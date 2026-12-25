@@ -235,6 +235,20 @@ async function writeOnce(file,data) {
   finally { await out.close(); }
 }
 
+// The ordinary bridge uses one fixed IPv4 loopback endpoint. Reject shared
+// or wildcard listeners before asking it for any authenticated observations.
+export function readTrackedStockListener(run=powershell) {
+  const pidText=run(`
+$ErrorActionPreference='Stop'
+$owners=@(Get-NetTCPConnection -State Listen -LocalPort 3701 -ErrorAction Stop)
+if($owners.Count -ne 1 -or $owners[0].LocalAddress -cne '127.0.0.1'){throw 'Unexpected listener'}
+$owners[0].OwningProcess
+`,censusBudgetMs);
+  require(typeof pidText==='string' && /^[1-9][0-9]{0,9}$/.test(pidText)
+    && pid(Number(pidText)),'TRACKED_START_LISTENER');
+  return Number(pidText);
+}
+
 export function parseTrackedStartupCensus(output) {
   const census=JSON.parse(output);
   require(exact(census,['schema','rows']) && census.schema==='tracked-owner-process-census/1'

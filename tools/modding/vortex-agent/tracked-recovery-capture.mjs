@@ -57,7 +57,7 @@ export function checkRecoveryOriginal(plan,before,index,proof){
     || proof.trackedMD5Verified===true),'UNVERIFIED_MD5');
 }
 
-export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,requestIds},{sealedOnly=false}={}){
+export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,requestIds},{sealedOnly=false,verifySession}={}){
   const plan=structuredClone(approvedPlan),ids=structuredClone(requestIds);
   const initial=await inspectTrackedBatchLedger(file,launchSHA256);
   if(sealedOnly){
@@ -113,6 +113,9 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet,async()=>{
     check(hash(await snapshot())===after.stateSHA256,'STATE_CHANGED');
     check(await health()===maximum,'CONTEXT');
+    // Keep the stock renderer check after all transport reads and before
+    // the final disk and ledger checks, including still-empty destinations.
+    if(verifySession)await verifySession();
     for(const [name,prior,limit] of [[manifest,observed,16*1024*1024],[baseline,source,maxBytes]]){
       const current=await observeOrdinary(name,limit);
       check(prior.sha256===current.sha256 && prior.generation===current.generation,'FILE_CHANGED');

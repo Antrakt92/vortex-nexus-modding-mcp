@@ -70,7 +70,27 @@ export function matchesPlannedOwners(doc,packages){
       doc.baseline.state.raw.mods.filter(m=>Number(m.attributes?.modId)===r.nexusModId).map(ownerEvidence)));
 }
 
-function checkRouteState(context,state,native,automation){
+export async function readTrackedWindowState(call,scope,localDownloadIds){
+  if(!localDownloadIds)return call('read_collection_release_state',scope);
+  const state=await call('read_collection_release_state',{...scope,localDownloadIds});
+  const {validateLocalDownloadFingerprints}=await import('./tracked-download-reconciliation.mjs');
+  validateLocalDownloadFingerprints(state,localDownloadIds);
+  return state;
+}
+
+export async function readTrackedNativeStatus(call,context,reviewRoute,join){
+  const scope={gameId:context.gameId,profileId:context.profileId};
+  const [host,collection,native]=await join([
+    call('read_native_host_activity',scope),call('read_collection_health',{}),call('read_native_preflight',{}),
+  ]);
+  if(reviewRoute)require(isDeepStrictEqual(native.context,context) && native.nativeEffects===false
+    && host.gameId===scope.gameId && host.profileId===scope.profileId && host.nativeEffects===false,
+    'TRACKED_WINDOW_NATIVE_CONTEXT');
+  return {activity:host.activity,activeCollection:collection.collectionSession?.present,
+    updater:native.updater,appVersion:native.appVersion};
+}
+
+export function checkRouteState(context,state,native,automation){
   checkTrackedObservation(context,state,native);
   require(automation.idle===true && typeof automation.pendingDeployment==='boolean'
     && automation.gameId===context.gameId && automation.profileId===context.profileId && automation.nativeEffects===false,'TRACKED_WINDOW_BUSY');
@@ -292,13 +312,7 @@ async function observeWindows(frames,profileId,reader,{includeBaseline,reviewRou
       downloads:path.resolve(context.downloadPath),filesystemIds:context.filesystemIds});
   };
   if(reviewRoute)verifyRoots();
-  const readState=async()=>{
-    if(!localDownloadIds)return call('read_collection_release_state',scope);
-    const state=await call('read_collection_release_state',{...scope,localDownloadIds});
-    const {validateLocalDownloadFingerprints}=await import('./tracked-download-reconciliation.mjs');
-    validateLocalDownloadFingerprints(state,localDownloadIds);
-    return state;
-  };
+  const readState=()=>readTrackedWindowState(call,scope,localDownloadIds);
   const manifestPath=path.join(context.gamePath,'vortex.deployment.json');
   let manifestGeneration;
   const readManifest=async()=>{
@@ -312,16 +326,7 @@ async function observeWindows(frames,profileId,reader,{includeBaseline,reviewRou
     return sha256;
   };
   const readAutomation=()=>call('read_deployment_automation',scope);
-  const readNativeStatus=async()=>{
-    const [host,collection,native]=await join([
-      call('read_native_host_activity',scope),call('read_collection_health',{}),call('read_native_preflight',{}),
-    ]);
-    if(reviewRoute)require(isDeepStrictEqual(native.context,context) && native.nativeEffects===false
-      && host.gameId===scope.gameId && host.profileId===profileId && host.nativeEffects===false,
-      'TRACKED_WINDOW_NATIVE_CONTEXT');
-    return {activity:host.activity,activeCollection:collection.collectionSession?.present,
-      updater:native.updater,appVersion:native.appVersion};
-  };
+  const readNativeStatus=()=>readTrackedNativeStatus(call,context,reviewRoute,join);
   const [before,manifest,nativeBefore,automation]=await join([
     readState(),readManifest(),readNativeStatus(),readAutomation(),
   ]);

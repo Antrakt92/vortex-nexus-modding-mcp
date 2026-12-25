@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { bindTrackedPatchedPayload } from './tracked-owner-patched-bindings.mjs';
-import {inspectCompiledPayload,isPatchedTaskFile} from './tracked-update-plan.mjs';
+import {beginCompiledReview,inspectCompiledPayload,isPatchedTaskFile} from './tracked-update-plan.mjs';
 
 const hash = (value, algorithm = 'sha256') => createHash(algorithm).update(value).digest('hex');
 const id = async file => {
@@ -168,6 +168,22 @@ test('read-only preparation verifies compiled payload bytes without approving a 
   await assert.rejects(inspectCompiledPayload(window,{...context,gamePath:task},{localStateRoot}),/BATCH_PATCH_ROOT/);
   await fs.writeFile(path.join(task,'payload-0','member-0000'),'fixture modified postimagE');
   await assert.rejects(inspectCompiledPayload(window,context,{localStateRoot}),/BATCH_COMPILED_FILE/);
+});
+
+test('a late write invalidates a retained patch review even when the bytes were restored',async t=>{
+  const {root,task,plan,receipt}=await fixture(t);
+  const localStateRoot=path.join(root,'local-state');
+  const window={patchedPayloadFile:plan.patchedPayloadFile,payloadSHA256:plan.patchedPayloadSHA256,
+    rows:receipt.packages.map(pkg=>({files:pkg.files.map(({sourceRelative,...file})=>file)}))};
+  const context={gamePath:plan.game,stagingPath:plan.stage,downloadPath:plan.downloads};
+  const review=await beginCompiledReview(window,context,{localStateRoot});
+  const first=path.join(task,'payload-0','member-0000');
+  const original=await fs.readFile(first);
+  await fs.writeFile(first,'fixture modified postimagE');
+  await fs.writeFile(first,original);
+  await fs.utimes(first,new Date(1000),new Date(1000));
+  assert.equal(await inspectCompiledPayload(window,context,{localStateRoot}),4);
+  await assert.rejects(review.finish(),/BATCH_COMPILED_FILE/);
 });
 
 test('draft refuses a change to an earlier postimage while reading the next member',async t=>{

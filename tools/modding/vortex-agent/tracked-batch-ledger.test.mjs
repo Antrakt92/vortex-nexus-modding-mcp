@@ -520,6 +520,7 @@ test('only a stopped, persisted, separately archived update can propose the unto
       patch:disk.patches,async prepare(p,write){
         const {update}=await disk.prepare(p,requestIds);
         p.runtimeWorkspace=runtime;
+        p.userData=join(runtime,'test-data');
         await write('UPDATE-REVIEW.json',update.review);
         p.preflightSHA256=await write('baseline.json',update.observation);
       }});
@@ -581,6 +582,91 @@ test('only a stopped, persisted, separately archived update can propose the unto
     assert.equal(pending.status,'lock_review_required');
     assert.equal(pending.input,undefined);
     assert.equal(pending.settlementAllowed,false);
+    const {reviewInterruptedSession}=await import('./tracked-interrupted-update.mjs');
+    // Simulate only the outer host and authenticated transport. This test still
+    // executes the ordinary file, inventory, archive, custody and NTFS checks.
+    const host={runtimeWorkspace:runtime,userData:plan.userData,stockExecutable:stock.stockExecutable,
+      adapterSHA256:start.retainedBundleSHA256,listenerPid:522,processes:[after.snapshot.main,
+        {...after.snapshot.main,role:'renderer',pid:522,parent:stock.mainPid,generation:generation(6),creationCim:creation(generation(6))}]};
+    const observed=[],tools=[];
+    const quiet={
+      read_local_install_readiness:{hostVersion:'2.12.0',sourceAdmissionVerified:true,nativeEffects:false,localArchiveInstallSupported:true},
+      read_native_dialog:{schema:'native-dialog-readiness/1',status:'empty',queueSize:0,eligibleActions:[]},
+    };
+    const services={
+      async observeHost(){observed.push('host');return structuredClone(host);},
+      async transport(method,{name,arguments:args}){
+        assert.equal(method,'tools/call');
+        tools.push(name);
+        const value=name==='health'?{...await disk.read(name,args),protocol:'vortex-agent/1',rendererAppVersion:'2.12.0'}
+          :Object.hasOwn(quiet,name)?structuredClone(quiet[name]):await disk.read(name,args);
+        return {content:[{type:'text',text:JSON.stringify(value)}]};
+      },
+    };
+    const active=await reviewInterruptedSession(input,services);
+    assert.equal(active.status,'lock_review_required');
+    assert.equal(active.nextWindow,undefined);
+    assert.equal(active.summary.remaining,1);
+    assert.equal(active.summary.settlementAllowed,false);
+    assert.equal(active.summary.retryAllowed,false);
+    assert.equal(active.summary.registeredDisabled,2);
+    assert.equal(active.summary.released,1);
+    assert.equal(active.summary.returnSHA256,returnSHA256);
+    assert.equal(active.summary.nativeEffects,false);
+    assert.equal(active.summary.approved,false);
+    assert(!JSON.stringify(active.summary).includes(runtime));
+    assert(!JSON.stringify(active.summary).includes(profileId));
+    assert.ok(observed.length>=2);
+    assert.equal(tools.filter(k=>k==='read_native_dialog').length,2);
+    assert.equal(tools.filter(k=>k==='read_local_install_readiness').length,2);
+    assert.equal(tools.filter(k=>k==='read_tracked_nexus_original').length,3);
+    const bad={...input,returnSHA256:hash('wrong proof')};
+    const cancelledBeforeRead=AbortSignal.abort(Error('cancelled before evidence'));
+    await assert.rejects(reviewInterruptedSession(bad,{...services,signal:cancelledBeforeRead}),
+      /cancelled before evidence/);
+    const beforeReads=tools.length;
+    await assert.rejects(reviewInterruptedSession(bad,services),/INTERRUPTED_PIN/);
+    await assert.rejects(reviewInterruptedSession({...input,apply:true},services),/INTERRUPTED_SESSION_INPUT/);
+    await assert.rejects(reviewInterruptedSession({...input,approvedPlan:{...plan,python:join(runtime,'other.exe')}},services),
+      /INTERRUPTED_PLAN/);
+    for(const tamper of [
+      h=>h.processes[0].pid++,h=>h.processes[0].generation=generation(7),
+      h=>h.processes[0].exe=plan.exe,h=>h.stockExecutable=plan.exe,
+      h=>h.listenerPid=stock.mainPid,h=>h.processes[1].parent=416,
+      h=>h.processes.push({name:'Cyberpunk2077.exe',pid:100}),
+      h=>h.processes.push({...h.processes[0],pid:911}),
+      h=>h.runtimeWorkspace=join(runtime,'foreign'),h=>h.userData=join(runtime,'other'),
+      h=>h.adapterSHA256=hash('mismatch'),
+    ]){
+      const changed=structuredClone(host);tamper(changed);
+      await assert.rejects(reviewInterruptedSession(input,{...services,observeHost:async()=>changed}),
+        /INTERRUPTED_SESSION_HOST/,String(tamper));
+    }
+    assert.equal(tools.length,beforeReads);
+    for(const [name,mutate] of [
+      ['health',r=>r.rendererAppVersion='2.11.0'],['health',r=>r.profileId='other'],
+      ['read_native_dialog',r=>r.queueSize=1],['read_native_host_activity',r=>r.activity.otherActivityCount=1],
+      ['read_local_install_readiness',r=>r.sourceAdmissionVerified=false],
+      ['read_native_preflight',r=>r.updater.state='downloading'],
+      ['read_deployment_automation',r=>r.enabled=true],
+      ['read_collection_health',r=>r.collectionSession.present=true],
+    ]){
+      const transport=async(method,params)=>{
+        const result=await services.transport(method,params);
+        if(params.name===name){
+          const value=JSON.parse(result.content[0].text);mutate(value);
+          return {structuredContent:value};
+        }
+        return result;
+      };
+      await assert.rejects(reviewInterruptedSession(input,{...services,transport}),/TRACKED_(INTERRUPTED|WINDOW)_/,name);
+    }
+    const abort=new AbortController();
+    const cancelled=async(method,params)=>{
+      abort.abort(Error('stop read'));
+      return services.transport(method,params);
+    };
+    await assert.rejects(reviewInterruptedSession(input,{...services,signal:abort.signal,transport:cancelled}),/stop read/);
     const {readbackSHA256,deploymentSHA256}=pending;
     await fs.mkdir(settled);
     const receipt=join(settled,'INTERRUPTED.json');
@@ -603,6 +689,65 @@ test('only a stopped, persisted, separately archived update can propose the unto
     assert.deepEqual(reviewed.input.sources.flatMap(s=>s.packages.map(p=>p.requestId)),['previous-2']);
     assert.deepEqual(reviewed.draft.rows.map(r=>r.selection.downloadId),[plan.rows[2].selection.downloadId]);
     assert.notEqual(reviewed.draft.rows[0].requestSHA256,plan.rows[2].requestSHA256);
+    const ready=await reviewInterruptedSession(input,services);
+    assert.equal(ready.status,'review_required');
+    assert.deepEqual(ready.nextWindow.input,reviewed.input);
+    assert.equal(ready.nextWindow.draft.approved,false);
+    assert.equal(ready.nextWindow.draft.nativeEffects,false);
+    assert.equal(ready.summary.settledSHA256,input.settledSHA256);
+    assert.deepEqual(ready.nextWindow.draft.rows.map(r=>r.selection.downloadId),[plan.rows[2].selection.downloadId]);
+    assert.deepEqual(ready.nextWindow.observation.baseline,reviewed.observation.baseline);
+    assert.equal(ready.summary.nextInputSHA256,hash(JSON.stringify(ready.nextWindow.input)));
+    assert.equal(ready.summary.nextObservationSHA256,hash(JSON.stringify(ready.nextWindow.observation)));
+    assert.equal(ready.summary.nextDraftSHA256,hash(JSON.stringify(ready.nextWindow.draft)));
+    assert.equal(ready.summary.requestCount,3);
+    assert.equal(ready.summary.launchSHA256,launchSHA256);
+    assert(!JSON.stringify(ready.summary).includes(plan.rows[0].selection.downloadId));
+    let samples=0;
+    await assert.rejects(reviewInterruptedSession(input,{...services,observeHost:async()=>{
+      const copy=structuredClone(host);
+      if(++samples>1)copy.processes[1].generation=generation(7);
+      return copy;
+    }}),/INTERRUPTED_SESSION_HOST/);
+    let observations=0;
+    await assert.rejects(reviewInterruptedSession(input,{...services,transport:async(method,params)=>{
+      if(params.name==='read_native_dialog'&&++observations===2)
+        return {structuredContent:{schema:'native-dialog-readiness/1',status:'ready',queueSize:1}};
+      return services.transport(method,params);
+    }}),/INTERRUPTED_SESSION_DIALOG/);
+    assert(tools.every(tool=>['health','read_collection_health','read_native_host_activity','read_inventory_page',
+      'read_native_preflight','read_collection_release_state','read_tracked_nexus_original','read_deployment_automation',
+      'read_native_dialog','read_local_install_readiness','reconcile_operation'].includes(tool)));
+    for(const delta of [{profileId:'switched'},{rendererAppVersion:'2.11.0'},{protocol:'other'},{renderer:true}]){
+      let activityChecks=0,switched=false,finalRead=false;
+      await assert.rejects(reviewInterruptedSession(input,{...services,
+        async observeHost(){
+          const current=structuredClone(host);
+          if(delta.renderer && finalRead)current.processes[1].generation=generation(7);
+          return current;
+        },
+        async transport(method,params){
+          if(params.name==='read_native_dialog')activityChecks++;
+          const result=await services.transport(method,params);
+          if(activityChecks===2 && params.name==='read_native_preflight')switched=true;
+          if(switched && params.name==='health'){
+            finalRead=true;
+            if(!delta.renderer)return {structuredContent:{...JSON.parse(result.content[0].text),...delta}};
+          }
+          return result;
+        },
+      }),delta.renderer?/INTERRUPTED_SESSION_HOST/:/TRACKED_(RECOVERY|INTERRUPTED_SESSION)_CONTEXT/);
+      assert(finalRead);
+    }
+    let dialogs=0;
+    await assert.rejects(reviewInterruptedSession(input,{...services,transport:async(method,params)=>{
+      if(params.name==='read_native_dialog'&&++dialogs===2){
+        // The would-be destination appears while stock activity is rechecked.
+        await fs.mkdir(join(plan.stage,plan.rows[2].selection.ownerId));
+      }
+      return services.transport(method,params);
+    }}),/TRACKED_READBACK_(?:STAGE|DISK)/);
+    assert.equal(dialogs,2);
     await fs.writeFile(receipt,JSON.stringify({...result,installedDisabled:1}));
     await assert.rejects(reviewInterruptedUpdate(()=>assert.fail(),{...input,settledSHA256:await pin(receipt)}),/SETTLEMENT/);
   });

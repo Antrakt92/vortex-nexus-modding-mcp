@@ -11,9 +11,10 @@ import http from 'node:http';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import { createRequire, isBuiltin } from 'node:module';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { handler, remote, clientRemote, runStdio } from './bridge.mjs';
+import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import {PassThrough} from 'node:stream';
 import {batchInventory, registerDispatchBoundaryTests} from './dispatch-boundary-fixture.mjs';
 import credential from './credential.cjs';
@@ -391,6 +392,132 @@ test('built native-dialog observation survives separate HTTP requests and curren
     if(creation)Object.defineProperty(process,'getCreationTime',creation);else delete process.getCreationTime;
   }
 });
+
+// Read the unfiltered adapter response. remote() hides the disabled historical
+// writer and adds guidance to three descriptions before returning tools/list.
+async function rawToolList(endpoint, token) {
+  const response = await fetch(endpoint, {
+    method:'POST', redirect:'error', signal:AbortSignal.timeout(10000),
+    headers:{'content-type':'application/json', accept:'application/json, text/event-stream', authorization:'Bearer '+token},
+    body:JSON.stringify({jsonrpc:'2.0', id:'raw', method:'tools/list', params:{}}),
+  });
+  assert.equal(response.status, 200);
+  const type = response.headers.get('content-type').split(';')[0].trim();
+  const body = await response.text();
+  let reply;
+  if (type === 'text/event-stream') {
+    const data = body.split(/\r?\n\r?\n/).map(event => event.split(/\r?\n/)
+      .filter(line => line.startsWith('data:')).map(line => line.slice(5)).join('\n')).filter(Boolean);
+    assert.equal(data.length, 1);
+    reply = JSON.parse(data[0]);
+  } else {
+    assert.equal(type, 'application/json');
+    reply = JSON.parse(body);
+  }
+  assert.equal(reply.jsonrpc, '2.0');
+  assert.equal(reply.id, 'raw');
+  assert.equal(reply.error, undefined);
+  assert.equal(reply.result.nextCursor, undefined);
+  return reply.result.tools;
+}
+
+function assertAdapterInventory(raw, exposed) {
+  assert.equal(raw.length, 66);
+  assert.deepEqual(raw.map(t=>t.name).sort(), [...exposed.map(t=>t.name), 'install_download'].sort());
+  const tools = new Map(raw.map(t=>[t.name,t]));
+  assert.equal(tools.size, raw.length);
+  for (const tool of exposed) {
+    const original = tools.get(tool.name);
+    if (['health','read_deployment_automation','read_native_host_activity'].includes(tool.name)) {
+      assert.ok(tool.description.startsWith(original.description));
+      assert.deepEqual({...tool,description:original.description}, original, tool.name);
+    } else assert.deepEqual(tool, original, tool.name);
+  }
+  const legacy = tools.get('install_download');
+  const {inputSchema:write,outputSchema,annotations} = tools.get('deploy_mods');
+  const {size,sha256} = tools.get('install_local_archive').inputSchema.properties;
+  assert.deepEqual(legacy.inputSchema, {...write,
+    required:[...write.required,'size','sha256','downloadId'],
+    properties:{...write.properties,size,sha256,downloadId:write.properties.gameId}});
+  assert.deepEqual(legacy.outputSchema, outputSchema);
+  assert.deepEqual(legacy.annotations, annotations);
+}
+
+// The public client template launches the source distribution's bridge. Copy
+// only shipped modules and data, so an untracked dependency cannot mask a gap.
+async function isolatedClient(root, endpoint, token) {
+  const manifest = JSON.parse(await fs.readFile(new URL('../../../recovery-manifest.json', import.meta.url), 'utf8'));
+  const cwd = path.join(root, 'release/tools/modding/vortex-agent');
+  await fs.mkdir(cwd, {recursive:true});
+  const files = manifest.files.map(row => /^tools\/modding\/vortex-agent\/([\w.-]+\.(?:[cm]js|json))$/.exec(row.path)?.[1])
+    .filter(name => name && !name.includes('.test.'));
+  assert.ok(files.includes('bridge.mjs') && files.includes('session.mjs'));
+  const copy = name => fs.copyFile(new URL(name, import.meta.url), path.join(cwd,name), fsSync.constants.COPYFILE_EXCL);
+  for (const name of files) if (name !== 'session.mjs') await copy(name);
+  const preload = path.join(root, 'redirect-fetch.mjs');
+  await fs.writeFile(preload, `
+    import {registerHooks, isBuiltin} from 'node:module';
+    const base = new URL('./release/tools/modding/vortex-agent/', import.meta.url);
+    registerHooks({resolve(name, context, next) {
+      const result = next(name, context);
+      if (!isBuiltin(result.url) && !result.url.startsWith(base.href)) throw Error('Client loaded outside its distribution');
+      return result;
+    }});
+    const {default:credential} = await import(new URL('credential.cjs', base));
+    credential.readToken = async () => ${JSON.stringify(token)};
+    const original = globalThis.fetch;
+    globalThis.fetch = (_url, options) => original(${JSON.stringify(endpoint)}, {...options, redirect:'error'});
+  `, {flag:'wx'});
+  const args = ['--import', pathToFileURL(preload).href, path.join(cwd, 'bridge.mjs')];
+  const options = {cwd, windowsHide:true, timeout:15000, env:{
+    NEXUS_WORKSPACE:root, NEXUS_RUNTIME_WORKSPACE:root, NEXUS_CONTEXT_ROOT:path.join(root, 'local-state/upstream-sources'),
+  }};
+  const missing = spawnSync(process.execPath, args, {...options, input:'', encoding:'utf8'});
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /ERR_MODULE_NOT_FOUND.*session\.mjs/);
+  await copy('session.mjs');
+  // Exercise the trusted controller's lazy stock-session import. Stop on
+  // synthetic invalid scope before opening a ledger or observing a host.
+  const smoke = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import {reviewInterruptedSession} from './tracked-interrupted-update.mjs';
+    const denied = () => assert.fail('Unexpected stock observation');
+    await assert.rejects(reviewInterruptedSession({approvedPlan:{}}, {transport:denied,observeHost:denied}),
+      {message:'TRACKED_INTERRUPTED_SCOPE'});
+    assert.equal(typeof (await import('./tracked-stock-session.mjs')).stockSession, 'function');
+  `], {...options, input:'', encoding:'utf8'});
+  assert.equal(smoke.status, 0, smoke.stderr);
+  assert.equal(smoke.stdout, '');
+  return (...extra) => spawn(process.execPath, [...args,...extra], options);
+}
+
+function assertClientInventory(adapter, client) {
+  assert.equal(adapter.nextCursor, undefined);
+  assert.equal(client.nextCursor, undefined);
+  assert.equal(adapter.tools.length, 65);
+  const names = ['inspect_session','find_collection_downloads','run_mod_plan','preflight_mod_plan','inspect_mod_plan','run_collection_wizard'];
+  assert.deepEqual(client.tools.map(t=>t.name).sort(), [...adapter.tools.map(t=>t.name), ...names].sort());
+  const tools = new Map(client.tools.map(t=>[t.name,t]));
+  assert.equal(tools.size, 71);
+  for (const tool of [...adapter.tools, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL])
+    assert.deepEqual(tools.get(tool.name), tool, tool.name);
+  for (const name of ['inspect_session','find_collection_downloads']) {
+    assert.equal(tools.get(name).outputSchema, undefined);
+    assert.deepEqual(tools.get(name).annotations, {readOnlyHint:true, destructiveHint:false, idempotentHint:true, openWorldHint:false});
+  }
+  assert.deepEqual(tools.get('inspect_session').inputSchema, {type:'object', additionalProperties:false,
+    properties:{diagnostics:{type:'boolean',default:false}}});
+  const id = {type:'integer', minimum:1, maximum:Number.MAX_SAFE_INTEGER};
+  assert.deepEqual(tools.get('find_collection_downloads').inputSchema, {
+    type:'object', required:['gameId','files'], additionalProperties:false, properties:{
+      gameId:{type:'string',pattern:'^[a-z0-9_-]{1,200}$'},
+      files:{type:'array',minItems:1,maxItems:100,items:{type:'object',additionalProperties:false,
+        required:['nexusModId','nexusFileId'],properties:{nexusModId:id,nexusFileId:id}}},
+    },
+  });
+}
+
 test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and browser protection', async t => {
   let listener;
   const token = '7'.repeat(64);
@@ -454,6 +581,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     const handle = handler(call);
     const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
     assert.ok(init.result, JSON.stringify(init));
+    const raw = await rawToolList(endpoint, token);
     const list = await call('tools/list', {});
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
       'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'read_inventory_page', 'read_download_retirement_readiness', 'read_tracked_nexus_original', 'retire_download',
@@ -468,6 +596,9 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       'retire_reviewed_collection', 'pause_collection_install', 'dismiss_incomplete_private_collection', 'clone_active_cyberpunk_profile', 'read_profile_clone_readiness', 'read_deployment_automation', 'set_deployment_automation', 'read_private_collection_start', 'read_private_collection_patch_readiness',
     ].sort());
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
+    assertAdapterInventory(raw, list.tools);
+    await assert.rejects(call('tools/call', {name:'install_download',arguments:{}}), /Native installation is unsupported by this adapter/);
+    t.diagnostic('authenticated HTTP: 66 tools, only disabled install_download filtered by the bridge');
     // Exercise every tool's closed input contract against the real HTTP
     // endpoint. Invalid requests must stop before any API operation.
     for (const tool of list.tools) {
@@ -552,7 +683,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(readiness.inputSchema.properties.size.maximum, 64 * 1024 ** 2);
     assert.equal(originalTool.annotations.readOnlyHint, true);
     assert.equal(originalTool.inputSchema.properties.requireUnclaimed.const, true);
-    assert.deepEqual(originalTool.inputSchema.required.sort(), ['gameId','profileId','gamePath','stagingPath','downloadPath',
+    assert.deepEqual(originalTool.inputSchema.required.toSorted(), ['gameId','profileId','gamePath','stagingPath','downloadPath',
       'filesystemIds','downloadId','nexusModId','nexusFileId','size','sha256'].sort());
     for (const format of ['zip','rar5']) {
       const plan='read_tracked_nexus_'+format+'_plan',install='install_tracked_nexus_'+format;
@@ -562,7 +693,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
         assert.equal(tool.annotations.destructiveHint,write);
         const required=[...originalTool.inputSchema.required,...(write?['modId','requestId','reviewSHA256']:[])].sort();
         assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(),required);
-        assert.deepEqual(tool.inputSchema.required.sort(),required);
+        assert.deepEqual(tool.inputSchema.required.toSorted(),required);
         assert.equal(tool.inputSchema.additionalProperties,false);
       }
       for (const change of [
@@ -597,7 +728,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     const pauseSchema = pauseTool.inputSchema;
     assert.equal(Object.hasOwn(pauseSchema.properties, 'reuseReviewSHA256'), false);
     assert.equal(pauseSchema.required.includes('earlyPause'), false);
-    assert.deepEqual(pauseSchema.properties.earlyPause.required.sort(),['acceptNativePostprocess','pendingMemberKeys']);
+    assert.deepEqual(pauseSchema.properties.earlyPause.required.toSorted(),['acceptNativePostprocess','pendingMemberKeys']);
     assert.equal(pauseTool.outputSchema.properties.deploymentManifestPreserved.type,'boolean');
     assert.equal(pauseTool.outputSchema.properties.nativeToolDiscoveryTimestampRefreshed.type,'boolean');
     const dismissTool = list.tools.find(tool => tool.name === 'dismiss_incomplete_private_collection');
@@ -989,35 +1120,40 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       });
       assert.equal(status, 403, JSON.stringify(headers));
     }
-    // Exercise real newline stdin/stdout using a preload that redirects ONLY the
-    // test child's fetch to this ephemeral modeled extension.
-    const preload = modelDir + '/redirect-fetch.mjs';
-    const authModule = new URL('./credential.cjs', import.meta.url).href;
-    await fs.writeFile(preload, `import credential from ${JSON.stringify(authModule)}; credential.readToken=async()=>${JSON.stringify(token)}; const original = globalThis.fetch; globalThis.fetch = (_url, options) => original(${JSON.stringify(endpoint)}, options);`);
-    const bridge = fileURLToPath(new URL('./bridge.mjs', import.meta.url));
-    const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, bridge]);
+    const launch = await isolatedClient(modelDir, endpoint, token);
+    const child = launch();
+    const closed = new Promise((resolve, reject) => child.once('close', resolve).once('error', reject));
     let output = '', error = ''; child.stdout.on('data', data => output += data); child.stderr.on('data', data => error += data);
     child.stdin.write('{bad-json}\n');
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2024-11-05' } }) + '\n');
-    await new Promise((resolve, reject) => { const timer = setTimeout(() => { clearInterval(poll); child.kill(); reject(new Error('stdio init timeout: ' + output + ' STDERR ' + error)); }, 10000);
-      const poll = setInterval(() => { if (output.includes('"id":"init"')) { clearTimeout(timer); clearInterval(poll); resolve(); } }, 10); });
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', () => { if (output.includes('"id":"init"')) resolve(); });
+      closed.then(() => reject(new Error('stdio closed before initialize: ' + output + ' STDERR ' + error)), reject);
+    });
     child.stdin.end(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'
       + JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }) + '\n'
-      + JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params:{name:'read_native_preflight',arguments:{}} }) + '\n');
-    const exit = await new Promise(resolve => child.on('exit', resolve));
+      + JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params:{name:'read_native_preflight',arguments:{}} }) + '\n'
+      + JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params:{name:'inspect_session',arguments:{}} }) + '\n');
+    const exit = await closed;
     assert.equal(exit, 0, error);
     const messages = output.trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(messages.length, 4); assert.equal(messages[0].error.code, -32700);
-    assert.ok(messages.find(item => item.id === 5).result.tools);
-    assert.ok(messages.find(item => item.id === 5).result.tools.some(tool=>tool.name==='read_native_preflight'));
+    assert.equal(messages.length, 5); assert.equal(messages[0].error.code, -32700);
+    assertClientInventory(list, messages.find(item => item.id === 5).result);
+    const stdioInspection = messages.find(item => item.id === 7).result;
+    assert.ok(!stdioInspection.isError);
+    const inspection = stdioInspection.structuredContent;
+    assert.equal(inspection.status, 'ok');
+    assert.equal(inspection.results.health.profileId, 'p');
+    assert.ok(inspection.results.list_mods.some(row => row.id==='candidate' && row.enabled));
+    t.diagnostic('isolated stdio: 65 adapter + 6 local tools, exact schemas, inspect_session and missing session.mjs checked');
     const stdioNative=JSON.parse(messages.find(item=>item.id===6).result.content[0].text);
     assert.deepEqual(stdioNative.deploymentTargets.map(row=>row.typeId),['','own_alias']);
     assert.equal(stdioNative.updater.state,'idle');assert.equal(stdioNative.shutdownPermit,false);
     assert.equal(stdioNative.staging.tagStatus,'present');assert.equal(stdioNative.staging.readinessVerified,false);
     for (const args of [['--health'], ['--call', 'list_dialogs', '{}']]) {
-      const cli = spawn(process.execPath, ['--import', pathToFileURL(preload).href, bridge, ...args]);
+      const cli = launch(...args);
       let stdout = '', stderr = ''; cli.stdout.on('data', data => stdout += data); cli.stderr.on('data', data => stderr += data);
-      assert.equal(await new Promise(resolve => cli.on('exit', resolve)), 0, stderr);
+      assert.equal(await new Promise(resolve => cli.on('close', resolve)), 0, stderr);
       assert.ok(JSON.parse(stdout).content);
     }
   }

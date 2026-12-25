@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { isTrackedOwnerLaunchable,isTrackedOwnerCandidate,isTrackedOwnerRuntime,observeTrackedStartupHost,parseTrackedStartupCensus,readTrackedStartupProcesses,
+import { isTrackedOwnerLaunchable,isTrackedOwnerCandidate,isTrackedOwnerRuntime,observeTrackedStartupHost,parseTrackedStartupCensus,readTrackedStartupProcesses,readTrackedStockListener,
   trackedOwnerHostEnv,validateTrackedOwnerClose } from './tracked-owner-start.mjs';
 
 const hash=value=>value.repeat(64);
@@ -138,6 +138,14 @@ test('candidate-to-stock proof requires both occupied lock pins and actual candi
   }
   scoped.intent.priorMainCreationTime=scoped.result.priorMainCreationTime='134410234567890124';
   assert.throws(()=>validateTrackedOwnerClose(scoped),/TRACKED_START_CLOSE_UNVERIFIED/);
+});
+
+test('stock listener accepts just one positive native process ID and propagates probe failures',()=>{
+  assert.equal(readTrackedStockListener(()=>'4928'),4928);
+  for(const output of ['','0','-1','1.0','4294967296','123\n123','127.0.0.1:3701','001','1e3',null,[],[1],123]){
+    assert.throws(()=>readTrackedStockListener(()=>output),/TRACKED_START_LISTENER/);
+  }
+  assert.throws(()=>readTrackedStockListener(()=>{throw Error('multiple bindings');}),/multiple bindings/);
 });
 
 function census(rows) {

@@ -18,13 +18,17 @@ const ack = {protocol, operation, requestId:step.requestId, operationCompleted:t
   verificationRequired:receipts.VERIFICATION, modId:'owned', downloadId:'dl-1', installedRecordVerified:true,
   enabled:false, archiveSha256Verified:true, payloadFilesVerified:3};
 const reply = value => Response.json({jsonrpc:'2.0', id:1, result:{content:[{type:'text', text:JSON.stringify(value)}]}});
-function fixture({edit=()=>{}, initial=unused, lostRead=false, pending=false, changedProfile=false}={}) {
+function fixture({edit=()=>{}, initial=unused, lostRead=false, pending=false, changedProfile=false, switchAfterReceipt=false}={}) {
   const calls = [];
-  let record;
+  let record,postInstallChecks=0;
   const fetcher = async (_url, {body}) => {
     const {name,arguments:parameters} = JSON.parse(body).params;
     calls.push(name);
-    if (name==='health') return reply({protocol,...context,...(changedProfile && record ? {profileId:'changed'} : {})});
+    if (name==='health') {
+      if(record)postInstallChecks++;
+      const switched=record && (changedProfile || (switchAfterReceipt && postInstallChecks>1));
+      return reply({protocol,...context,...(switched ? {profileId:'changed'} : {})});
+    }
     if (name==='read_local_install_readiness') return reply({localArchiveInstallSupported:true,
       sourceAdmissionVerified:true, hostVersion:'2.12.0', nativeEffects:false, reviewedDynamicExtensions:1});
     if (name==='reconcile_operation') {
@@ -114,13 +118,24 @@ test('a cancelled observation neither waits for an unresponsive reader nor repea
 test('run_mod_plan independently verifies a recovered acknowledgement, stops on interlock', async()=>{
   const f=fixture(), completed=await f.run();
   assert.equal(completed.status,'completed',JSON.stringify(completed));
-  assert.deepEqual(f.calls.slice(f.calls.indexOf(operation)),[operation,'reconcile_operation','health','reconcile_operation']);
+  assert.deepEqual(f.calls.slice(f.calls.indexOf(operation)),[operation,'reconcile_operation','health','reconcile_operation','health']);
   const held=fixture({initial:{...unused,interlock:{}}});
   assert.equal((await held.run()).status,'stopped');
   assert.deepEqual(held.calls,['reconcile_operation']);
   const later=fixture({edit:r=>r.interlock={}});
   assert.equal((await later.run()).status,'stopped');
   assert.equal(later.calls.filter(x=>x===operation).length,1);
+});
+
+test('a late profile switch retains the verified archive receipt and stops the plan without replay',async()=>{
+  const f=fixture({switchAfterReceipt:true});
+  const result=await f.run();
+  assert.equal(result.status,'stopped');
+  assert.equal(result.code,'PLAN_CONTEXT_DRIFT');
+  assert.equal(result.completed.length,1);
+  assert.equal(result.completed[0].downloadId,ack.downloadId);
+  assert.equal(f.calls.filter(name=>name===operation).length,1);
+  assert.deepEqual(f.calls.slice(-2),['reconcile_operation','health']);
 });
 
 test('one still-running attempt can settle without another install, a foreign lock stops immediately',async()=>{

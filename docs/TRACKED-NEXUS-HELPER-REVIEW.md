@@ -969,13 +969,27 @@ Pin its exact bytes. The `tracked-interrupted-return/1` record includes
   physical observations with full file identities separately.
 
 ```js
-import {reviewInterruptedUpdate} from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
+import {reviewInterruptedSession} from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
 
-const request = {...input, returnSHA256};
-const held = await reviewInterruptedUpdate(stockRead, request);
-// Only after independent archival and verification of both original locks.
-const nextReview = await reviewInterruptedUpdate(stockRead, {...request, settledSHA256});
+const request = {file, approvedPlan, launchSHA256, requestIds, returnSHA256};
+const held = await reviewInterruptedSession(request, {signal});
+// Stop here for separate archival and verification of both original locks.
+// Only after that verification, in the same stock session, run the second read.
+const next = await reviewInterruptedSession({...request, settledSHA256}, {signal});
 ```
+
+Call this private SDK from the trusted launcher. Retain its independently
+approved plan, interpreter, paths and original request IDs. Never accept
+these inputs from an MCP request or a saved launch file alone. The reader
+uses the authenticated bridge and checks that the loopback listener belongs
+to the expected stock renderer. It rechecks adapter identity, source
+admission, profile, deployment state, native activity and dialogs. Both calls
+must match the stock main process and adapter hash in the return proof.
+Each call checks that the renderer and installed adapter file generation
+remain stable from its first to its last read. A renderer replacement
+between the calls requires a fresh check against that same main process.
+The lower-level `reviewInterruptedUpdate(stockRead, request)` expects the
+caller to supply its own current host proofs.
 
 `lock_review_required` returns counts and evidence digests only. An
 independent controller must retain both lock files with their exact
@@ -985,8 +999,11 @@ and deployment hashes, archived lanes, actual disabled and released counts
 and `windowCompleted: false`. A `COMPLETE.json` there is inconsistent.
 
 After settlement, the reader checks the whole original batch and verifies
-a fresh preflight of only the unobserved suffix. `review_required` supplies
-`input`, `observation` and `draft` for a separate, newly authorized window.
+a fresh preflight of only the unobserved suffix. Use `next.summary` for
+counts, status and digests. Only `review_required` supplies
+`next.nextWindow` with private `input`, `observation` and `draft` for a
+separate, newly authorized window. Preserve the compiler outputs for the
+original and any recompiled group until the final file check.
 Use the original download receipt IDs and new registration hashes. Omit
 both patched payload fields when the suffix contains only unmodified
 archives. `recompile_required` needs a new compilation for a split patch
