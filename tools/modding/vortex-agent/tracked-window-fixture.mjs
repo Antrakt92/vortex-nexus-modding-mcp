@@ -1,9 +1,10 @@
 import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
-import {join,win32} from 'node:path';
+import {dirname,join,win32} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import fixtures from './test-fixture-directory.cjs';
 import hosts from './official-vortex-hosts.cjs';
+import {updateSchema} from './tracked-update-212.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 export const id=n=>({schema:'win-file-id128/1',volumeSerialNumber:'763',fileId:String(n)});
@@ -25,9 +26,12 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
     await fs.writeFile(file,bytes,{flag:'wx'});
     return hash(bytes);
   };
+  let patchTask;
   const emit=async(name,value)=>{
     const row=structuredClone(value);
     edit(name,row);
+    if(name==='LAUNCH.json' && row.schema===updateSchema && row.patchedPayloadFile)
+      patchTask=dirname(row.patchedPayloadFile);
     const bytes=row===undefined?'':JSON.stringify(row)+'\n';
     return write(join(root,name),bytes);
   };
@@ -95,6 +99,7 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
     ...scope,startSHA256,ordinaryLock,dialogLock,persistenceStartup:startup,rendererPid:350+offset,rendererGeneration:generation(time(6)),
     atUTC:time(10)});
   const results=[],installed=[],owners=[];
+  let patchIndex=0;
   for(const [index,{selection,files,requestSHA256}] of rows.entries()){
     const {ownerId,downloadId,nexusModId,nexusFileId}=selection,operationId='op_'+(chain?String(base+index+1).padStart(32,'0'):String(index+1).repeat(32));
     const binding={operationId,requestSHA256},parentIdentity=id(11),directoryIdentity=id(base+100+index);
@@ -102,6 +107,8 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
       ...binding,schema:'tracked-input-loader-projection/1',launchSHA256,...chain.projections[index]});
     const heldFiles=files.map((f,j)=>({...f,destinationIdentity:id(base+200+index*100+j)}));
     await emit(operationId+'.intent.json',{schema:'tracked-owner-custody/1',...binding,ownerId,parentIdentity,
+      ...(patchTask && rows[index].collectionInstallSpec
+        ?{sourceRoot:join(patchTask,'payload-'+patchIndex++),sourceIdentity:id(base+120+index)}:{}),
       destinationParent:stage,files:files.map((f,j)=>({...f,sourceRelative:'member-'+String(j).padStart(4,'0')}))});
     const heldReceiptSHA256=await emit(operationId+'.held.json',{...binding,phase:'held',files:heldFiles,
       destination:{parent:stage,parentIdentity,directoryIdentity,leaf:ownerId}});

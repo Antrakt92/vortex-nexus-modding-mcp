@@ -1083,10 +1083,39 @@ its own evidence. Reconcile any uncertain result before proceeding.
 
 ### Prepare a new review after partial settlement
 
-Only use this route after an independently verified normal return to stock,
-quarantine and settlement of both locks. It covers plain ZIP batches with one
-or more released rows followed by exactly one sealed command without a dispatch
-receipt. Later rows must have no observed intent. Preserve all original records.
+Use this review for a legacy plain ZIP batch or one reviewed ZIP and RAR5
+window (`tracked-owner-update-launch/1`). One or more released rows must be
+followed by exactly one sealed command without a dispatch receipt. Later
+rows must have no observed intent. Preserve all original records.
+
+For a reviewed update, use the following observations in the separately
+authorized recovery procedure. These readers require a trusted client,
+pinned roots, interpreter and launch, and an exclusive idle window.
+
+1. Before close, call `captureBatchRecovery(read,{file,launchSHA256,approvedPlan,requestIds})`
+   from [tracked-recovery-capture.mjs](../tools/modding/vortex-agent/tracked-recovery-capture.mjs).
+   Pass its private `packet` and `report` together to
+   `compareTrackedUpdatePrefix(packet,report)`. Every released row needs
+   both its exact disabled owner and installed marker. The remainder must
+   have neither. Record the held comparison and `inspectHeldPrefix` result
+   for all held trees, including the unregistered directory. Match its
+   owners digest to `report.heldTreesSHA256`. Keep the original refusal if
+   any comparison fails.
+2. After independently verifying a normal close, the exact move into
+   quarantine and the stock start, call `captureQuarantinedUpdatePrefix(read,input)`.
+   Supply the same four inputs plus the canonical `quarantine` directory and
+   independently verified `approvedIntent` from its INTENT.json. Retain the
+   returned comparison, staging owners, `inventoryRows` and unregistered
+   file ID alongside the actual stock snapshot. Only the released directories
+   may remain in staging. Pin the stock and candidate process identities,
+   adapter digest and deployment manifest in the snapshots. Use the complete
+   download count for `snapshot.inventoryCount`. The current game's
+   `inventoryRows` may be smaller when other games have downloads.
+3. Both comparisons must agree. Neither certifies a complete installation.
+   The reader cannot authorize a close, perform quarantine or archive locks.
+   Use the remaining review only after the independently verified return,
+   protected deployment check and settlement of both locks. A missing
+   receipt, ambiguous dispatch or additional drift stops this route.
 
 From the trusted SDK, import `deriveRemainingReview` and `reviewRemainingBatch`
 from [tracked-remaining-review.mjs](../tools/modding/vortex-agent/tracked-remaining-review.mjs).
@@ -1094,20 +1123,29 @@ Provide absolute canonical paths and independently reviewed SHA-256 values.
 
 | Input | Meaning |
 | --- | --- |
-| `file`, `launchSHA256` | Original LAUNCH.json and digest, beside baseline.json, PAYLOAD.json, PROTECTED-DEPLOY-BASELINE.json and the original ledger |
+| `file`, `launchSHA256` | Original LAUNCH.json and digest, beside baseline.json, PROTECTED-DEPLOY-BASELINE.json, the original ledger and either legacy PAYLOAD.json or UPDATE-REVIEW.json |
 | `recovery` | Directory containing partial.json and the quarantine and restore directories |
 | `settled` | Directory containing both archived locks, their intents, results and COMPLETE.json |
 | `stockSHA256`, `quarantineSHA256`, `completeSHA256` | Digests of restore/stock-start-observed.json, quarantine/RESULT.json and settled COMPLETE.json respectively |
 | `requestIds` | Original download request IDs for the entire batch in launch order |
 
 `await deriveRemainingReview(input)` compares retained evidence offline.
-It excludes the confirmed disabled owners, keeps the quarantined row first
-and recalculates the payload digest over the remaining rows in order. The
-private `payloadText` is exact UTF-8 JSON without a BOM or trailing newline.
-Use the private `packages` array only as review input. Offline comparison
-cannot verify the supplied legacy request IDs, current files or running host.
+It excludes the confirmed disabled owners and keeps the quarantined row
+first. For a legacy ZIP batch, retain the exact `payloadText` without a BOM
+or trailing newline. Offline comparison cannot verify legacy request IDs,
+current files or the running host.
 
-`await reviewRemainingBatch(read,input)` also runs the full ZIP preflight
+For a reviewed update, keep the same original download receipt IDs. If a
+patch group is split, `status: "recompile_required"` lists only the remaining
+`patchDownloadIds`. Slice the original evidence packages in order, preserving
+the review digest and original patch ZIP. Run the existing
+`--compile-update-212` compiler in a fresh task directory. Supply the exact
+UTF-8 `evidenceText`, `payloadText` and `replayText` as `input.recompiled`.
+The SDK compares the source trees, final trees, patch metadata and replay
+measurements after renumbering. Do not edit the previous compiler output.
+With a complete review, use `draft.input` only as a proposal.
+
+`await reviewRemainingBatch(read,input)` also runs the applicable preflight
 with an explicit authenticated client. In addition to the table above, supply
 `input.approvedPlan`, the complete independently reviewed original launch
 object. Verify the pinned Python interpreter and all root paths first. Never
@@ -1116,7 +1154,10 @@ launch file on demand.
 
 The SDK verifies the original archives for every row, the released staging
 trees and the absence of all remaining destinations. It checks each remaining
-download receipt and owner name. The quarantine directory must still match
+download receipt and owner name. Reviewed updates also require a fresh
+paged inventory and receipt checks for released rows. The returned
+`windowDraft` contains fresh registration hashes for the remaining rows
+and always has `approved: false`. The quarantine directory must still match
 the retained name, parent, directory and child NTFS identities, file sizes
 and hashes, with no extra entries or named data streams. A final observation
 checks for changes across the review. Historical Windows timestamps may lose

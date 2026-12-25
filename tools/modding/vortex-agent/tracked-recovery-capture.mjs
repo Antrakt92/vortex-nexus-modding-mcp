@@ -9,6 +9,7 @@ import {inspectBatchRecovery,inspectTrackedBatchLedger} from './tracked-batch-le
 import {groupedReviewReads} from './plan-contract.mjs';
 import {readTrackedOwnerProgress,prepareTrackedOriginal,trackedSnapshotReader} from './tracked-owner-markers.mjs';
 import {reviewContext} from './owner-context.mjs';
+import {updateSchema} from './tracked-update-212.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_RECOVERY_'+code);};
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -43,6 +44,17 @@ export function inspectRecoveryBaseline(plan,bytes,requestIds){
       && item.occupied===false && item.expectedEnabled===false;
   }),'SELECTION');
   return doc;
+}
+
+// A matching disk hash alone cannot replace a tracked digest that was
+// present at preflight, or the digest required by a patched install spec.
+export function checkRecoveryOriginal(plan,before,index,proof){
+  check(proof.nativeEffects===false && proof.installSupported===false,'ORIGINAL');
+  if(plan.schema!==updateSchema)return;
+  const row=plan.rows[index];
+  const base=before.state.raw.downloads.find(item=>item.id===row.selection.downloadId);
+  check(Array.isArray(base?.recordKeys) && ((!row.collectionInstallSpec && !base.recordKeys.includes('fileMD5'))
+    || proof.trackedMD5Verified===true),'UNVERIFIED_MD5');
 }
 
 export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,requestIds}){
@@ -84,11 +96,10 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
       return await prepareTrackedOriginal(originalRead,context,row,ids[index]);
     }catch{throw Error('TRACKED_RECOVERY_'+phase+'_'+index);}
   },async(verify,index)=>{
-    try{
-      const data=await verify();
-      check(data.proof.nativeEffects===false && data.proof.installSupported===false,'ORIGINAL');
-      return hash(data);
-    }catch{throw Error('TRACKED_RECOVERY_ORIGINAL_'+index);}
+    let data;
+    try{data=await verify();}catch{throw Error('TRACKED_RECOVERY_ORIGINAL_'+index);}
+    checkRecoveryOriginal(plan,before,index,data.proof);
+    return hash(data);
   });
   const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet);
   check(disk.ledgerSHA256===initial.report.ledgerSHA256,'LEDGER_CHANGED');
@@ -100,7 +111,7 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   }
   const final=await inspectTrackedBatchLedger(file,launchSHA256,packet);
   check(final.report.ledgerSHA256===disk.ledgerSHA256,'LEDGER_CHANGED');
-  return {packet,report:{...disk,preflightSHA256:source.sha256,beforeStateSHA256:before.stateSHA256,
+  return {packet,report:{...disk,planSHA256:hash(plan),preflightSHA256:source.sha256,beforeStateSHA256:before.stateSHA256,
     afterStateSHA256:after.stateSHA256,downloadEvidenceSHA256:proofs,downloadReceiptsVerified:proofs.length,
     items:disk.items.map(item=>({...item,destination:item.heldFileCount===null?'observed_absent':'verified_tree'}))}};
 }

@@ -341,7 +341,7 @@ const safeComponent = value => /^[\x20-\x7e]{1,255}$/.test(value) && value === v
   && !/[~<>:"/\\|?*]/.test(value) && !value.endsWith('.')
   && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])\s*(?:\.|$)/i.test(value);
 const identitySchema = 'win-file-id128/1';
-const validIdentity = value => record(value) && Object.keys(value).length === 3 && value.schema === identitySchema
+export const validIdentity = value => record(value) && Object.keys(value).length === 3 && value.schema === identitySchema
   && typeof value.volumeSerialNumber === 'string' && /^[1-9]\d{0,19}$/.test(value.volumeSerialNumber)
   && BigInt(value.volumeSerialNumber) < 2n ** 64n && typeof value.fileId === 'string'
   && /^[1-9]\d{0,38}$/.test(value.fileId) && BigInt(value.fileId) < 2n ** 128n;
@@ -691,7 +691,8 @@ export async function inspectRetainedPayload(approvedPlan,index,parent,approvedI
   const {python,pythonSHA256}=plan;
   const {destination,targetParentIdentity,tree,held}=structuredClone(approvedIntent);
   const absolute=p=>typeof p==='string' && /^[a-z]:\\/i.test(p) && path.resolve(p)===p;
-  need(process.platform==='win32' && plan.schema==='tracked-owner-launch/1' && plan.gameId===gameId
+  need(process.platform==='win32' && ['tracked-owner-launch/1',updateSchema].includes(plan.schema)
+    && plan.gameId===gameId
     && plan.approved===true && plan.exclusiveWindow===true && absolute(plan.stage)
     && absolute(parent) && absolute(python) && sha(pythonSHA256) && validIdentity(targetParentIdentity)
     && Number.isSafeInteger(index) && index>=0 && index<plan.rows.length && plan.rows.length<=8

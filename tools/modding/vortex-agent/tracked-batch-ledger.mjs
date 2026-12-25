@@ -8,7 +8,8 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON} from './strict-json.cjs';
 import {matchesRegistrationReceipt,observeOrdinary} from './tracked-owner-close-readiness.mjs';
-import {checkOwnerEvidencePlan,inspectRecoveryDisk,prepareStageTree,diagnoseTrackedOwnerProgress,inspectHeldPrefix} from './tracked-owner-persisted-readback.mjs';
+import {checkOwnerEvidencePlan,inspectRecoveryDisk,prepareStageTree,diagnoseTrackedOwnerProgress,inspectHeldPrefix,
+  validIdentity} from './tracked-owner-persisted-readback.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {updateReviewLimit,verifyRetainedUpdateReview} from './tracked-prestart-review.mjs';
 import {inputLoaderProjection,verifyInputLoaderReceipt} from './tracked-native-payload.mjs';
@@ -94,8 +95,9 @@ function inspect(plan,launchSHA256,records){
     operations.set(intent.operationId,intent.requestSHA256);
     map.set(intent.requestSHA256,intent.operationId);
   }
-  const heldReceipts=[],parentPins=[];
-  function trace({selection:s,requestSHA256,files},index){
+  const heldReceipts=[],parentPins=[],patchSources=new Set();
+  const member=i=>'member-'+String(i).padStart(4,'0');
+  function trace({selection:s,requestSHA256,files,collectionInstallSpec},index){
     const operationId=ids.get(requestSHA256);
     const proofId=proofs.get(requestSHA256);
     if(proofId){
@@ -109,11 +111,24 @@ function inspect(plan,launchSHA256,records){
     if(plan.schema==='tracked-owner-launch/1' && inputLoaderProjection(plan.appVersion,rows[index]))check(proofId,'PROJECTION');
     const prefix=operationId+'.', binding={operationId,requestSHA256};
     const intent=take(prefix+'intent.json');
-    const sorted=list=>list.map(({path,bytes,sha256})=>[path,bytes,sha256]).sort(([a],[b])=>a<b?-1:Number(a>b));
-    check(intent.schema==='tracked-owner-custody/1' && intent.destinationParent===stage
-      && intent.ownerId===s.ownerId && intent.files.every((x,i)=>x.sourceRelative==='member-'+String(i).padStart(4,'0'))
-      && new Set(files.map(x=>x.path.toLowerCase())).size===files.length
-      && same(sorted(intent.files),sorted(files)));
+    check(intent.schema==='tracked-owner-custody/1' && intent.destinationParent===stage && intent.ownerId===s.ownerId);
+    if(plan.schema===updateSchema && collectionInstallSpec){
+      // The compiler numbers only patched packages. UPDATE-REVIEW.json has
+      // already bound their ordered files, including every postimage.
+      const {sourceIdentity,parentIdentity}=intent;
+      const patchIndex=patchSources.size;
+      const sourceRoot=path.join(path.dirname(plan.patchedPayloadFile),'payload-'+patchIndex);
+      check(intent.sourceRoot===sourceRoot && validIdentity(sourceIdentity) && validIdentity(parentIdentity)
+        && !same(sourceIdentity,parentIdentity)
+        && same(intent.files,files.map((f,i)=>({...f,sourceRelative:member(i)}))),'PATCH_CUSTODY');
+      patchSources.add(sourceIdentity.volumeSerialNumber+':'+sourceIdentity.fileId);
+      check(patchSources.size===patchIndex+1,'PATCH_CUSTODY');
+    }else{
+      const sorted=list=>list.map(({path,bytes,sha256})=>[path,bytes,sha256]).sort(([a],[b])=>a<b?-1:Number(a>b));
+      check(intent.files.every((x,i)=>x.sourceRelative===member(i))
+        && new Set(files.map(x=>x.path.toLowerCase())).size===files.length
+        && same(sorted(intent.files),sorted(files)));
+    }
     parentPins.push(intent.parentIdentity);
     const heldReceiptSHA256=records.get(prefix+'held.json')?.sha256;
     if(!heldReceiptSHA256)return 'custody_intent';

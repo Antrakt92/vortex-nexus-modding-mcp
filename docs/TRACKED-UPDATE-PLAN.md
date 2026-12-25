@@ -96,13 +96,18 @@ An approval for a legacy launch cannot be reused.
 
 Each registration runs separately with the previous results checked.
 A failure can leave a completed prefix. Stop there and reconcile the original
-requests and locks. Automatic continuation of a mixed remainder is unsupported.
+requests and locks. A [new review of the remaining archives](TRACKED-NEXUS-HELPER-REVIEW.md#prepare-a-new-review-after-partial-settlement)
+requires independent proof of settlement. There is no automatic retry.
 Require a fresh stock readback of owner records, file identities, profiles,
 archive markers and protected deployment before any version switch.
 The isolated 2.12.0 check registered a plain ZIP, plain RAR5, patched ZIP
 and patched RAR5 together. Stock reopened all four as disabled, preserving
-four pre-existing exact dependencies across three profiles. Activation,
-deployment and gameplay require their own checks.
+four pre-existing exact dependencies across three profiles. A separate
+isolated stock run activated all four replacements, deployed, reversed
+the flags and deployed again. The fixture had four original hardlinks,
+eight after replacement and four after rollback. A further stock start
+confirmed the restored manifest. The new disabled records remained
+available. Gameplay and conflicts in a real collection still need tests.
 
 ## Read the running session before registration
 
@@ -226,10 +231,12 @@ Do not rerun an install to reconstruct evidence.
 
 * For a partial registration, keep the original intent and call the existing
   [ledger and marker readers](TRACKED-NEXUS-HELPER-REVIEW.md#selected-archive-markers-in-large-inventories).
-  Only after proof of settlement, use `reviewRemainingBatch` in
-  `tracked-remaining-review.mjs` for the supported plain ZIP remainder. It
-  excludes released owners and checks the retained files, disk and original
-  archive generations again. It cannot retry or unlock an operation.
+  After the [partial settlement checks](TRACKED-NEXUS-HELPER-REVIEW.md#prepare-a-new-review-after-partial-settlement),
+  `reviewRemainingBatch` can prepare a fresh proposal for a legacy plain ZIP
+  batch or a single reviewed ZIP and RAR5 window. It excludes released owners
+  and checks retained files, disk and original archive generations again.
+  A split patch group needs fresh compiler output for the remaining rows.
+  The reader cannot retry, move files, unlock an operation or issue approval.
 * To examine changes in local downloads, select 1–32 exact existing own ZIP
   download IDs at preflight. Use the same ordered IDs in
   `read_collection_release_state({gameId, profileId, localDownloadIds})`

@@ -66,6 +66,24 @@ test('update ledger observes the review generation and binds the exact strict do
   await assert.rejects(ledger(),/GAP/);
 });
 
+for(const [label,change] of [
+  ['missing compiler root',row=>delete row.sourceRoot],
+  ['batch ordinal instead of patch ordinal',row=>row.sourceRoot=join(row.sourceRoot,'..','payload-1')],
+  ['different compiler task',row=>row.sourceRoot=join(row.sourceRoot,'../..','other-task','payload-0')],
+  ['missing source identity',row=>delete row.sourceIdentity],
+  ['invalid source identity',row=>row.sourceIdentity=id(0)],
+  ['source identical to stage',row=>row.sourceIdentity=row.parentIdentity],
+  ['renumbered members',row=>{
+    row.files.reverse();
+    row.files.forEach((f,i)=>f.sourceRelative='member-'+String(i).padStart(4,'0'));
+  }],
+])test('mixed ledger refuses patched custody with '+label,async t=>{
+  const {ledger}=await updateLedger(t,(_,row)=>{
+    if(row?.schema==='tracked-owner-custody/1' && row.ownerId==='DDR')change(row);
+  });
+  await assert.rejects(ledger(),/TRACKED_BATCH_PATCH_CUSTODY/);
+});
+
 for(const [label,edit] of [
   ['missing plain fingerprint',row=>delete row[0].recordSHA256],
   ['replaced plain fingerprint',row=>row[0].recordSHA256=hash('wrong owner')],

@@ -1,19 +1,106 @@
 // Private, read-only SDK. This derives review inputs, never a launch or a retry.
 import path from 'node:path';
-import {inspectRetainedPayload,inspectRecoveryDisk} from './tracked-owner-persisted-readback.mjs';
+import {inspectRetainedPayload,inspectRecoveryDisk,updateOwnerRecordSHA256,
+  checkUpdateBaseline,diagnoseTrackedOwnerProgress} from './tracked-owner-persisted-readback.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
-import {bindRecoveryBaseline} from './tracked-recovery-capture.mjs';
+import {bindRecoveryBaseline,checkRecoveryOriginal} from './tracked-recovery-capture.mjs';
 import {bindZipReview} from './tracked-zip-review.mjs';
-import {inspectTrackedOwnerWindow} from './tracked-owner-preflight.mjs';
+import {checkTrackedObservation,inspectTrackedOwnerWindow,matchesPlannedOwners} from './tracked-owner-preflight.mjs';
+import {readTrackedOwnerProgress,trackedSnapshotReader,verifyTrackedOriginal} from './tracked-owner-markers.mjs';
+import {updateSchema} from './tracked-update-212.mjs';
+import {checkTrackedDeployment,checkTrackedSnapshots} from './tracked-window-counts.mjs';
+import {updateReviewLimit} from './tracked-prestart-review.mjs';
+import {isTrackedOwnerRuntime} from './tracked-owner-start.mjs';
+import {checkUpdateRoute,matchUpdateReview,verifyReviewedUpdateWindow} from './tracked-update-materials.mjs';
+import {inspectPreparedWindow} from './tracked-update-plan.mjs';
+import {prepareTrackedUpdateRemainder} from './tracked-update-remainder.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_REMAINING_'+code);};
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sha=x=>typeof x==='string' && /^[a-f0-9]{64}$/.test(x);
 const maxBytes=16*1024*1024;
+
+function updateSource(plan,baseline,raw,requestIds){
+  const review=parseStrictJSON(raw,{maxBytes:updateReviewLimit,maxTokens:2000000,maxDepth:64});
+  check(digest(JSON.stringify(review))===plan.updateReviewSHA256,'REVIEW');
+  const window=matchUpdateReview(plan,review);
+  const doc=parseStrictJSON(baseline,{maxBytes:64*1024**2,maxTokens:2000000});
+  checkUpdateBaseline(plan,doc.baseline);
+  checkTrackedObservation(doc.context,doc.baseline.state,doc);
+  checkUpdateRoute(doc.routeReview,window);
+  check(same(window.packages.map(p=>p.requestId),requestIds)
+    && matchesPlannedOwners(doc,window.packages) && doc.deploymentPending===plan.deploymentPending
+    && doc.approved===false && doc.liveTransportVerified===false,'REVIEW');
+  return review;
+}
+
+async function legacySource(bytes,root,baseline,rows,requestIds){
+  const {planned}=parseStrictJSON(baseline,{maxBytes:64*1024*1024,maxTokens:2000000});
+  const payloadBytes=await bytes(root,'PAYLOAD.json',planned[0].manifestSHA256);
+  const originals=rows.map(({selection:s,archiveSHA256,format},i)=>({
+    modId:s.nexusModId,fileId:s.nexusFileId,downloadId:s.downloadId,archiveFilename:s.fileName,
+    format,bytes:s.size,sha256:archiveSHA256,manifestSHA256:planned[i].manifestSHA256,
+    md5:s.md5,version:s.version,requestId:requestIds[i]}));
+  const checked=bindZipReview(originals,payloadBytes);
+  check(checked.every((row,i)=>same(row.files,rows[i].files)),'PAYLOAD');
+  return {originals,payload:parseStrictJSON(payloadBytes,{maxBytes,maxTokens:1000000})};
+}
+
+function releasedCount(report){
+  const count=report.items.findIndex(item=>item.phase!=='released');
+  check(count>=1 && report.windowPhase==='intent' && report.items.every(({index,phase},i)=>
+    index===i && phase===(i<count?'released':i===count?'command_sealed':'no_intent_observed')),'PHASE');
+  return count;
+}
+
+function prefixEvidence(plan,count,beforeStateSHA256,afterStateSHA256,inventoryRows){
+  const installed=plan.rows.slice(0,count).map((row)=>{
+    const {ownerId,downloadId,nexusModId,nexusFileId}=row.selection;
+    return {ownerId,downloadId,nexusModId,nexusFileId,enabled:false,recordSHA256:updateOwnerRecordSHA256(row)};
+  });
+  return {schema:'tracked-update-prefix-readback/1',status:'held',sessionId:plan.sessionId,
+    gameId:plan.gameId,profileId:plan.profileId,beforeStateSHA256,afterStateSHA256,inventoryRows,
+    deploymentManifestSHA256:plan.deploymentManifestSHA256,installed,profilesUnchanged:true,
+    existingModsAndRulesUnchanged:true,otherDownloadsUnchanged:true,selectedDownloadOpaqueFieldsVerified:false,
+    deployedFilesVerified:false,nativeEffects:false,persistenceVerified:false,retryAllowed:false,settlementAllowed:false};
+}
+
+// Compare a full inventory packet against the original ledger. Never trim a
+// launch to its released rows or issue a successful window readback for it.
+export function compareTrackedUpdatePrefix(packet,report){
+  const {plan}=packet;
+  check(plan.schema===updateSchema && report.status==='held' && report.nativeEffects===false
+    && report.settlementAllowed===false && report.retryAllowed===false,'SCOPE');
+  const count=releasedCount(report);
+  const review=diagnoseTrackedOwnerProgress(packet),size=plan.rows.length;
+  check(report.code==='TRACKED_BATCH_EVIDENCE_ONLY' && report.persistenceVerified===false
+    && report.filesVerified===false && !Object.hasOwn(report,'strictReadbackRefused')
+    && report.planSHA256===review.planSHA256 && report.preflightSHA256===plan.preflightSHA256
+    && report.beforeStateSHA256===review.beforeStateSHA256 && report.afterStateSHA256===review.afterStateSHA256
+    && report.projectionSHA256===review.projectionSHA256 && report.downloadReceiptsVerified===size
+    && Array.isArray(report.downloadEvidenceSHA256) && report.downloadEvidenceSHA256.length===size
+    && Array.from(report.downloadEvidenceSHA256).every(sha) && report.originalArchivesVerified===size
+    && report.deploymentManifestVerified===true && report.heldTreesVerified===count+1
+    && report.absentDestinationsObserved===size-count-1
+    && [report.ledgerSHA256,report.launchSHA256,report.heldTreesSHA256,report.diskGenerationSHA256].every(sha)
+    && report.heldFilesVerified===plan.rows.slice(0,count+1).reduce((n,row)=>n+row.files.length,0)
+    && report.items.length===size && report.items.every((item,i)=>item.projection===review.items[i].projection
+      && item.heldFileCount===(i<=count?plan.rows[i].files.length:null)
+      && item.destination===(i<=count?'verified_tree':'observed_absent')),'CAPTURE');
+  return comparePrefix(packet,report,review,count);
+}
+
+function comparePrefix({plan,before,after},report,review,count){
+  check(same(before.state.localDownloadFingerprints,after.state.localDownloadFingerprints),'FINGERPRINT');
+  check(review.items.length===report.items.length && review.items.every(({nexusModId,nexusFileId,projection},i)=>
+    nexusModId===report.items[i].nexusModId && nexusFileId===report.items[i].nexusFileId
+    && projection===(i<count?'both':'neither')),'OWNER_PREFIX');
+  return prefixEvidence(plan,count,before.stateSHA256,after.stateSHA256,review.pageRows);
+}
 
 // Only a contiguous released prefix, one quarantined pre-dispatch row and
 // an untouched suffix match the existing partial settlement protocol.
@@ -22,15 +109,14 @@ export async function deriveRemainingReview(input){
 }
 
 async function settlement(input){
-  const {file,recovery,settled,launchSHA256,stockSHA256,quarantineSHA256,completeSHA256,requestIds}=structuredClone(input);
+  const {file,recovery,settled,launchSHA256,stockSHA256,quarantineSHA256,completeSHA256,requestIds,recompiled}=structuredClone(input);
   const root=path.dirname(file);
   check([file,recovery,settled].every(p=>path.isAbsolute(p) && path.resolve(p)===p)
     && [launchSHA256,stockSHA256,quarantineSHA256,completeSHA256].every(sha),'SCOPE');
   const first=await inspectTrackedBatchLedger(file,launchSHA256);
   const {report,heldReceipts}=first;
-  const count=heldReceipts.length-1;
-  check(count>=1 && report.windowPhase==='intent' && report.items.every(({phase},i)=>
-    phase===(i<count?'released':i===count?'command_sealed':'no_intent_observed')),'PHASE');
+  const count=releasedCount(report);
+  check(heldReceipts.length===count+1,'PHASE');
   const observed=new Map();
   async function bytes(dir,name,pin,limit=maxBytes){
     const target=path.join(dir,name);
@@ -48,21 +134,20 @@ async function settlement(input){
   const json=async(dir,name,pin)=>parseStrictJSON(await bytes(dir,name,pin),{maxBytes,maxTokens:1000000});
   const plan=await json(root,'LAUNCH.json',launchSHA256);
   const {sessionId,rows}=plan;
-  check(plan.schema==='tracked-owner-launch/1' && rows.every(r=>r.format==='zip'
+  const update=plan.schema===updateSchema;
+  check(update || plan.schema==='tracked-owner-launch/1' && recompiled===undefined && rows.every(r=>r.format==='zip'
     && typeof r.selection.fileName==='string' && /\.zip$/i.test(r.selection.fileName)
     && r.selection.fileName.slice(0,-4)===r.selection.ownerId),'FORMAT');
   const bound=x=>x.sessionId===sessionId && x.launchSHA256===launchSHA256;
   const baseline=await bytes(root,'baseline.json',plan.preflightSHA256,64*1024*1024);
   const before=bindRecoveryBaseline(plan,baseline,requestIds);
-  const {planned}=parseStrictJSON(baseline,{maxBytes:64*1024*1024,maxTokens:2000000});
-  const payloadBytes=await bytes(root,'PAYLOAD.json',planned[0].manifestSHA256);
-  const originals=rows.map(({selection:s,archiveSHA256,format},i)=>({
-    modId:s.nexusModId,fileId:s.nexusFileId,downloadId:s.downloadId,archiveFilename:s.fileName,
-    format,bytes:s.size,sha256:archiveSHA256,manifestSHA256:planned[i].manifestSHA256,
-    md5:s.md5,version:s.version,requestId:requestIds[i]}));
-  const checked=bindZipReview(originals,payloadBytes);
-  check(checked.every((row,i)=>same(row.files,rows[i].files)),'PAYLOAD');
-  const payload=parseStrictJSON(payloadBytes,{maxBytes,maxTokens:1000000});
+  let review,legacy;
+  if(update){
+    const target=path.join(root,'UPDATE-REVIEW.json');
+    const data=await observeOrdinary(target,updateReviewLimit);
+    observed.set(target,[data.generation,data.sha256,updateReviewLimit]);
+    review=updateSource(plan,baseline,data.buffer,requestIds);
+  }else legacy=await legacySource(bytes,root,baseline,rows,requestIds);
   const restore=path.join(recovery,'restore'), quarantine=path.join(recovery,'quarantine');
   const done=await json(settled,'COMPLETE.json',completeSHA256);
   const stock=await json(restore,'stock-start-observed.json',stockSHA256);
@@ -75,6 +160,8 @@ async function settlement(input){
   check([done,stock,result,partial,binding,start].every(bound) && done.partialRecovery===true
     && done.ordinaryLockArchived===true && done.dialogLockArchived===true && done.installedDisabled===count
     && done.unregisteredQuarantined===fileId,'SETTLEMENT');
+  if(update)check(isTrackedOwnerRuntime(plan,start) && stock.approved===false && stock.persistenceVerified===false
+    && plan.exe!==stock.stockExecutable && sha(start.retainedBundleSHA256),'HOST');
   check(binding.schema==='tracked-owner-close-binding/1' && binding.role==='candidate-to-stock'
     && binding.windowSHA256===result.partialSHA256 && result.closeSHA256===binding.closeResultSHA256
     && close.mode==='reviewed-native-normal-close' && close.allVortexProcessesExited===true && close.forceUsed===false
@@ -107,6 +194,16 @@ async function settlement(input){
   }
   check(same(Object.keys(partial.hashes).sort(),names.sort()),'RECORDS');
   for(const name of names)await bytes(root,name,partial.hashes[name]);
+  if(update){
+    const ready=await json(root,'renderer-ready.json',partial.hashes['renderer-ready.json']);
+    const window=await json(root,'window-intent.json',partial.hashes['window-intent.json']);
+    check(same(ready,{sessionId,pid:window.rendererPid,count:rows.length})
+      && window.startSHA256===binding.startSHA256,'RENDERER');
+  }
+  for(const row of partial.results){
+    const name=row.operationId+'.released.json';
+    check(same(row.terminal,await json(root,name,partial.hashes[name])),'PARTIAL_TERMINAL');
+  }
   for(const lane of ['ordinary','native-dialog']){
     const ordinary=lane==='ordinary';
     const pin=ordinary?binding.lockSHA256:binding.dialogLockSHA256;
@@ -132,22 +229,35 @@ async function settlement(input){
   check(prior.snapshot.main.pid===start.mainPid && prior.snapshot.main.generation===start.mainGeneration
     && same(prior.snapshot.context,before.context) && prior.snapshot.stateSHA===snapshot.stateSHA
     && prior.snapshot.manifest===snapshot.manifest && same(prior.comparison,c)
-    && prior.heldUnregisteredFileId===fileId && prior.staging.stagedPayloadsVerified===true
+    && prior.heldUnregisteredFileId===fileId && (update || prior.staging.stagedPayloadsVerified===true)
     && same(prior.staging.owners,trees),'BEFORE_CLOSE');
+  if(update){
+    checkTrackedSnapshots(plan,prior,readback,start,stock);
+    const {inventoryRows}=readback;
+    check(snapshot.inventoryCount===before.state.raw.downloads.length
+      && Number.isSafeInteger(inventoryRows) && inventoryRows>=Math.max(rows.length,before.state.raw.gameDownloads)
+      && inventoryRows<=snapshot.inventoryCount
+      && same(c,prefixEvidence(plan,count,before.stateSHA256,snapshot.stateSHA,inventoryRows))
+      && same(prior.staging,{owners:trees}) && same(staging,{owners:trees.slice(0,count)})
+      && !Object.hasOwn(readback,'strictReadbackRefused') && !Object.hasOwn(prior,'strictReadbackRefused'),
+    'PREFIX_READBACK');
+  }
   check(readback.heldUnregisteredFileId===fileId && same(snapshot.context,before.context)
     && snapshot.main.pid===stock.mainPid && snapshot.main.generation===stock.mainGeneration
     && snapshot.main.exe===stock.stockExecutable && snapshot.manifest===plan.deploymentManifestSHA256
-    && c.schema==='tracked-owner-persisted-readback/1' && c.profileId===plan.profileId && c.gameId===plan.gameId
+    && sha(snapshot.stateSHA) && (update || staging.stagedPayloadsVerified===true)
+    && same(staging.owners,trees.slice(0,count)),'READBACK');
+  if(!update)check(c.schema==='tracked-owner-persisted-readback/1' && c.profileId===plan.profileId && c.gameId===plan.gameId
     && c.beforeStateSHA256===before.stateSHA256 && c.afterStateSHA256===snapshot.stateSHA && sha(snapshot.stateSHA)
     && c.deploymentManifestSHA256===snapshot.manifest && c.profilesUnchanged===true
     && c.existingModsAndRulesUnchanged===true && c.otherDownloadsUnchanged===true
     && same(c.installed,rows.slice(0,count).map(({selection:{ownerId,downloadId,nexusModId,nexusFileId}})=>
-      ({ownerId,downloadId,nexusModId,nexusFileId,enabled:false})))
-    && staging.stagedPayloadsVerified===true && same(staging.owners,trees.slice(0,count)), 'READBACK');
+      ({ownerId,downloadId,nexusModId,nexusFileId,enabled:false}))), 'READBACK');
   check(deployed.schema==='tracked-owner-protected-deployment/1' && deployed.profileId===plan.profileId
     && deployed.manifestSHA256===snapshot.manifest && deployed.hardlinkIdentityAndBytesMatch===true
     && deployed.newOwnersDeployed===false && deployed.files>0,'DEPLOYMENT');
   const protectedDisk=await json(root,'PROTECTED-DEPLOY-BASELINE.json',deployed.baselineSHA256);
+  if(update)checkTrackedDeployment(plan,deployed,protectedDisk);
   const files=Object.values(protectedDisk.files);
   check(protectedDisk.manifestSHA256===snapshot.manifest && !Array.isArray(protectedDisk.files)
     && files.length===deployed.files && files.every(f=>Number.isSafeInteger(f.bytes) && f.bytes>=0 && sha(f.sha256))
@@ -157,17 +267,84 @@ async function settlement(input){
     check(now.generation===generation && now.sha256===pin,'CHANGED');
   }
   check(same(first,await inspectTrackedBatchLedger(file,launchSHA256)),'CHANGED');
-  const payloadText=JSON.stringify({packages:payload.packages.slice(count)});
-  const manifestSHA256=digest(payloadText);
-  const packages=originals.slice(count).map(p=>({...p,manifestSHA256}));
-  const draft={payloadText,packages,context:before.context,stateSHA256:snapshot.stateSHA,manifest:snapshot.manifest,
+  let proposal;
+  if(update){
+    proposal=prepareTrackedUpdateRemainder(review,{released:rows.slice(0,count).map(r=>r.selection.downloadId),recompiled});
+    if(proposal.input)proposal.packages=proposal.input.sources.flatMap(s=>s.packages);
+  }else{
+    const payloadText=JSON.stringify({packages:legacy.payload.packages.slice(count)});
+    const manifestSHA256=digest(payloadText);
+    proposal={payloadText,packages:legacy.originals.slice(count).map(p=>({...p,manifestSHA256}))};
+  }
+  const draft={...proposal,context:before.context,stateSHA256:snapshot.stateSHA,manifest:snapshot.manifest,
     generations:rows.slice(count).map(r=>r.archiveGenerationSHA256),excluded:count,quarantinedFileId:fileId,
     retryAllowed:false,approved:false,nativeEffects:false};
   if(before.state.localDownloadFingerprints){
     draft.localDownloadIds=before.state.localDownloadFingerprints.rows.map(row=>row.downloadId);
   }
-  return {draft,plan,intent,quarantine,heldReceipts,parentPins:heldReceipts.map(h=>h.destination.parentIdentity),
+  return {draft,plan,intent,quarantine,heldReceipts,...(update?{before,report,comparison:c}:{}),
+    parentPins:heldReceipts.map(h=>h.destination.parentIdentity),
     ledgerSHA256:report.ledgerSHA256};
+}
+
+// Trusted SDK. Use only after an independently verified normal close, retained
+// move and stock start. A post-move observation is not settlement or permission
+// to archive locks. Never reclassify the sealed command as a released owner.
+export async function captureQuarantinedUpdatePrefix(read,input){
+  const {file,launchSHA256,approvedPlan:plan,requestIds,quarantine,approvedIntent:intent}=structuredClone(input);
+  const first=await inspectTrackedBatchLedger(file,launchSHA256);
+  const {report,heldReceipts}=first;
+  const count=releasedCount(report);
+  const launch=await observeOrdinary(file,maxBytes);
+  check(launch.sha256===launchSHA256 && plan.schema===updateSchema
+    && same(plan,parseStrictJSON(launch.buffer,{maxBytes,maxTokens:1000000}))
+    && intent.schema==='tracked-quarantine-intent/1' && intent.sessionId===plan.sessionId
+    && intent.launchSHA256===launchSHA256 && same(intent.held,heldReceipts[count])
+    && intent.operationId===intent.held.operationId && intent.nexusFileId===plan.rows[count].selection.nexusFileId,
+  'PREFIX_SCOPE');
+  const root=path.dirname(file);
+  const baseline=await observeOrdinary(path.join(root,'baseline.json'),64*1024*1024);
+  const before=bindRecoveryBaseline(plan,baseline.buffer,requestIds);
+  checkUpdateBaseline(plan,before);
+  const retained=await inspectRetainedPayload(plan,count,quarantine,intent);
+  const disk=await inspectRecoveryDisk(plan,heldReceipts.slice(0,count),heldReceipts.map(h=>h.destination.parentIdentity));
+  const result=await readPrefixState(read,plan,before,report,requestIds,plan.rows.length);
+  check(same(first,await inspectTrackedBatchLedger(file,launchSHA256)),'CHANGED');
+  await disk.recheck();
+  await retained.recheck();
+  return {comparison:result.comparison,staging:{owners:disk.owners},inventoryRows:result.inventoryRows,
+    heldUnregisteredFileId:intent.nexusFileId};
+}
+
+async function readPrefixState(read,plan,before,report,requestIds,verifyRows,expectedState){
+  const count=releasedCount(report);
+  for(let i=0;i<verifyRows;i++){
+    const {proof}=await verifyTrackedOriginal(read,before.context,plan.rows[i],requestIds[i]);
+    checkRecoveryOriginal(plan,before,i,proof);
+  }
+  const state=structuredClone(await trackedSnapshotReader(read,before.context,before)());
+  const after={context:before.context,state,stateSHA256:digest(JSON.stringify(state)),
+    deploymentManifestSHA256:plan.deploymentManifestSHA256};
+  if(expectedState!==undefined)check(after.stateSHA256===expectedState,'CURRENT_DRIFT');
+  const {packet,review}=await readTrackedOwnerProgress(read,{plan,before,after});
+  return {state,comparison:comparePrefix(packet,report,review,count),inventoryRows:review.pageRows};
+}
+
+// A sealed command alone is not evidence of absence. Inspect the complete
+// catalog and the original transfer receipts again after stock restoration.
+// Only the unregistered suffix goes through the new install preflight.
+async function reviewSettledUpdate(read,source,{plan,before,draft,report,comparison}){
+  check(draft.status==='review_required','RECOMPILE_REQUIRED');
+  await verifyReviewedUpdateWindow(plan,path.dirname(source.file));
+  const {state,comparison:current,inventoryRows}=await readPrefixState(read,plan,before,report,
+    source.requestIds,draft.excluded,draft.stateSHA256);
+  check(same(current,comparison),'CURRENT_DRIFT');
+  const {observation,draft:windowDraft}=await inspectPreparedWindow(draft.input,'all',read,
+    {localDownloadIds:plan.updateLocalDownloadIds});
+  check(observation.deploymentPending===plan.deploymentPending && same(observation.baseline.state,state)
+    && windowDraft.rows.length===plan.rows.length-draft.excluded
+    && windowDraft.rows.every(row=>!plan.rows.some(r=>r.requestSHA256===row.requestSHA256)),'CURRENT_DRIFT');
+  return {observation,windowDraft,inventoryRows};
 }
 
 export async function reviewRemainingBatch(read,input){
@@ -181,8 +358,10 @@ export async function reviewRemainingBatch(read,input){
   check(Object.keys(draft.context).every(k=>same(health[k],draft.context[k])),'CONTEXT_CHANGED');
   const retained=await inspectRetainedPayload(plan,draft.excluded,quarantine,intent);
   const disk=await inspectRecoveryDisk(plan,heldReceipts.slice(0,draft.excluded),parentPins);
-  const observation=await inspectTrackedOwnerWindow(draft.packages,draft.context.profileId,read,
-    {reviewRoute:true,includeBaseline:true,payloadBytes:Buffer.from(draft.payloadText),localDownloadIds:draft.localDownloadIds});
+  const {observation,windowDraft,inventoryRows}=plan.schema===updateSchema
+    ? await reviewSettledUpdate(read,source,initial)
+    : {observation:await inspectTrackedOwnerWindow(draft.packages,draft.context.profileId,read,
+      {reviewRoute:true,includeBaseline:true,payloadBytes:Buffer.from(draft.payloadText),localDownloadIds:draft.localDownloadIds})};
   check(same(observation.context,draft.context) && observation.protectedStateSHA256===draft.stateSHA256
     && observation.deploymentManifestSHA256===draft.manifest
     && observation.planned.every((r,i)=>r.ownerId===draft.packages[i].archiveFilename.slice(0,-4)
@@ -190,7 +369,8 @@ export async function reviewRemainingBatch(read,input){
   check(same(initial,await settlement(source)),'CHANGED');
   await disk.recheck();
   await retained.recheck();
-  return {draft,observation,diskReview:{originalArchivesVerified:plan.rows.length,
+  return {draft,observation,...(windowDraft?{windowDraft}:{}),
+    diskReview:{...(windowDraft?{inventoryRows}:{}),originalArchivesVerified:plan.rows.length,
     releasedOwnersVerified:disk.owners.length,absentDestinationsObserved:draft.packages.length,
     diskGenerationSHA256:disk.diskGenerationSHA256,quarantinedFilesVerified:retained.files,
     quarantinedBytes:retained.bytes,nativeEffects:false,retryAllowed:false}};

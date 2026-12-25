@@ -41,7 +41,7 @@ function checkProcess(main,exe,pid,generation){
     && Date.parse(main.creationCim)===filetimeMs(generation),'PROCESS');
 }
 
-function checkDeployment(plan,disk,baseline){
+export function checkTrackedDeployment(plan,disk,baseline){
   check(disk.schema==='tracked-owner-protected-deployment/1' && disk.profileId===plan.profileId
     && disk.manifestSHA256===plan.deploymentManifestSHA256 && disk.hardlinkIdentityAndBytesMatch===true
     && disk.newOwnersDeployed===false && disk.nativeEffects===false
@@ -59,12 +59,23 @@ function checkDeployment(plan,disk,baseline){
     && Number.isSafeInteger(disk.bytes) && rows.reduce((n,r)=>n+r.bytes,0)===disk.bytes,'DEPLOYMENT_TOTALS');
 }
 
+export function checkTrackedSnapshots(plan,pre,post,start,stock){
+  check(sha(start.retainedBundleSHA256) && Number.isSafeInteger(pre.snapshot.inventoryCount)
+    && pre.snapshot.inventoryCount>=plan.rows.length && pre.snapshot.inventoryCount===post.snapshot.inventoryCount,
+    'RESTART_DRIFT');
+  const {comparison}=post;
+  for(const [snapshot,source,exe] of [[pre.snapshot,start,plan.exe],[post.snapshot,stock,stock.stockExecutable]]){
+    checkProcess(snapshot.main,exe,source.mainPid,source.mainGeneration);
+    check(snapshot.main.creationCim===source.mainCreationCim
+      && snapshot.bundle===start.retainedBundleSHA256 && snapshot.stateSHA===comparison.afterStateSHA256
+      && snapshot.manifest===plan.deploymentManifestSHA256,'SNAPSHOT');
+  }
+}
+
 function countOwners(plan,held,original,pre,post,start,stock){
   const {comparison,staging}=post;
   check(same(pre.comparison,comparison) && same(pre.staging,staging)
-    && same(pre.snapshot.context,post.snapshot.context)
-    && Number.isSafeInteger(pre.snapshot.inventoryCount) && pre.snapshot.inventoryCount>=plan.rows.length
-    && pre.snapshot.inventoryCount===post.snapshot.inventoryCount,'RESTART_DRIFT');
+    && same(pre.snapshot.context,post.snapshot.context),'RESTART_DRIFT');
   const {gameId,profileId,game,stage,downloads,filesystemIds}=plan;
   check(same(original.scope,{gameId,profileId}) && same(original.context,post.snapshot.context)
     && original.stateSHA===comparison.beforeStateSHA256 && original.bundle===start.retainedBundleSHA256
@@ -81,12 +92,7 @@ function countOwners(plan,held,original,pre,post,start,stock){
     && comparison.nativeEffects===false
     && staging.schema==='tracked-owner-staging-readback/1' && staging.stagedPayloadsVerified===true
     && staging.nativeEffects===false,'READBACK');
-  for(const [snapshot,source,exe] of [[pre.snapshot,start,plan.exe],[post.snapshot,stock,stock.stockExecutable]]){
-    checkProcess(snapshot.main,exe,source.mainPid,source.mainGeneration);
-    check(snapshot.main.creationCim===source.mainCreationCim
-      && snapshot.bundle===start.retainedBundleSHA256 && snapshot.stateSHA===comparison.afterStateSHA256
-      && snapshot.manifest===plan.deploymentManifestSHA256,'SNAPSHOT');
-  }
+  checkTrackedSnapshots(plan,pre,post,start,stock);
   const {installed}=comparison,{owners}=staging;
   check([installed,owners,held].every(list=>Array.isArray(list) && list.length===plan.rows.length),'SIZE');
   for(const [i,{selection,files}] of plan.rows.entries()){
@@ -184,7 +190,7 @@ export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA25
   const post=await read('restore/PERSISTED-READBACK.json',readbackSHA256);
   const disk=await read('restore/PROTECTED-DEPLOYMENT-READBACK.json',deploymentSHA256);
   const baseline=await read('PROTECTED-DEPLOY-BASELINE.json',disk.baselineSHA256);
-  checkDeployment(plan,disk,baseline);
+  checkTrackedDeployment(plan,disk,baseline);
   const counts=countOwners(plan,heldReceipts,original,pre,post,start,stock);
   // stock-start-observed inherits its time from a pre-spawn observation.
   // Neither startup readiness nor registration duration can be inferred from it.
