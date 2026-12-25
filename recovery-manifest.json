@@ -504,11 +504,11 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "a185f391561959aa37f4abb868c663c3033002b693ba253e5ea9604f7620e252"
+      "sha256_lf": "fcbc1131b912318506c2166a8c4acfe7a90e955a9215397cc5162fb5d60dabf8"
     },
     {
       "path": "docs/TRACKED-UPDATE-PLAN.md",
-      "sha256_lf": "66d4413c16d77be4c616273f1b38f7644e4faeb86e068180e3a792f6192bee8a"
+      "sha256_lf": "d62dff7250afedbadc9096c4322518f7583f8729adfc7c8ce245863898e4ba15"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -3796,11 +3796,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-batch-ledger.mjs",
-      "sha256_lf": "1817d9aacf247dc60bb411af5da9746e833807dabf55603ddf8a09458f50b454"
+      "sha256_lf": "59477324f69840d926b21f8f8323ba2b2aea07f772d69ba354db7787c8f9c983"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-batch-ledger.test.mjs",
-      "sha256_lf": "92dd015425ab7d1be27b8f67b1b7a55cd26a65d8f193b73e255285222d0af4e3"
+      "sha256_lf": "ce842972133a5facbd32d4d691786dc48e5651d52a04b0c674eb36371a703568"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-batch.cjs",
@@ -3964,7 +3964,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-persisted-readback.mjs",
-      "sha256_lf": "660e29cd3687308aef5606ecb69e5e51d600e8683a54439faa5d92cd3facd800"
+      "sha256_lf": "1f10a59f6f698e45dc967c8cf8915318b23e6d5f4b0c3caab5d0c05595cddeaa"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-persisted-readback.test.mjs",
@@ -4028,7 +4028,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-recovery-capture.mjs",
-      "sha256_lf": "01b9558e87f935fb785a566e9b070fd7f4dc10b9d50e2fb98e9ab31d85337b33"
+      "sha256_lf": "9299478a3f7c92d52b8773195fc599825ad9091f76d1dab097a9ae6142c9ed6f"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-remainder.test.mjs",
@@ -4036,7 +4036,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-remaining-review.mjs",
-      "sha256_lf": "b087cc97b174bb36eed23e73916bf3eb11596747e1fa57e89e2a63c2f3add796"
+      "sha256_lf": "34b8c25b8bed4523598a8de87c1060c6efe11885faf5a93d11c5d76501f66516"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-startup.test.mjs",

@@ -7,7 +7,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
-import {bindRecoveryBaseline,checkRecoveryOriginal} from './tracked-recovery-capture.mjs';
+import {bindRecoveryBaseline,captureBatchRecovery,checkRecoveryOriginal} from './tracked-recovery-capture.mjs';
 import {bindZipReview} from './tracked-zip-review.mjs';
 import {checkTrackedObservation,inspectTrackedOwnerWindow,matchesPlannedOwners} from './tracked-owner-preflight.mjs';
 import {readTrackedOwnerProgress,trackedSnapshotReader,verifyTrackedOriginal} from './tracked-owner-markers.mjs';
@@ -69,13 +69,38 @@ function prefixEvidence(plan,count,beforeStateSHA256,afterStateSHA256,inventoryR
     deployedFilesVerified:false,nativeEffects:false,persistenceVerified:false,retryAllowed:false,settlementAllowed:false};
 }
 
+// The last renderer registration is sealed, but the worker's terminal
+// receipt is missing. This is a separate observation, never a release.
+export async function captureSealedUpdatePrefix(read,input,expectedPrefixSHA256){
+  check(expectedPrefixSHA256===undefined || sha(expectedPrefixSHA256),'PREFIX_PIN');
+  const {packet,report}=await captureBatchRecovery(read,input,{sealedOnly:true});
+  const {plan}=packet;
+  const stopped=report.items.findIndex(item=>item.phase!=='released');
+  const phase=report.items[stopped].phase;
+  const count=stopped+1;
+  const evidence=compareCapturedPrefix(packet,report,count,count);
+  // A fresh capture validates every disk generation within its own read.
+  // Across processes, compare all file generations and root identities.
+  const {diskGenerationSHA256,...stable}=report;
+  check(sha(stable.protectedDiskSHA256),'CAPTURE');
+  const prefixSHA256=digest(JSON.stringify(stable));
+  check(expectedPrefixSHA256===undefined || prefixSHA256===expectedPrefixSHA256,'PREFIX_CHANGED');
+  return {packet,report,observation:{...evidence,schema:'tracked-sealed-update-observation/1',
+    phase,released:stopped,registeredDisabled:count,unobserved:plan.rows.length-count,
+    prefixSHA256,diskGenerationSHA256,priorMatched:expectedPrefixSHA256!==undefined}};
+}
+
 // Compare a full inventory packet against the original ledger. Never trim a
 // launch to its released rows or issue a successful window readback for it.
 export function compareTrackedUpdatePrefix(packet,report){
+  const count=releasedCount(report);
+  return compareCapturedPrefix(packet,report,count,count+1);
+}
+
+function compareCapturedPrefix(packet,report,count,heldCount){
   const {plan}=packet;
   check(plan.schema===updateSchema && report.status==='held' && report.nativeEffects===false
     && report.settlementAllowed===false && report.retryAllowed===false,'SCOPE');
-  const count=releasedCount(report);
   const review=diagnoseTrackedOwnerProgress(packet),size=plan.rows.length;
   check(report.code==='TRACKED_BATCH_EVIDENCE_ONLY' && report.persistenceVerified===false
     && report.filesVerified===false && !Object.hasOwn(report,'strictReadbackRefused')
@@ -84,13 +109,13 @@ export function compareTrackedUpdatePrefix(packet,report){
     && report.projectionSHA256===review.projectionSHA256 && report.downloadReceiptsVerified===size
     && Array.isArray(report.downloadEvidenceSHA256) && report.downloadEvidenceSHA256.length===size
     && Array.from(report.downloadEvidenceSHA256).every(sha) && report.originalArchivesVerified===size
-    && report.deploymentManifestVerified===true && report.heldTreesVerified===count+1
-    && report.absentDestinationsObserved===size-count-1
+    && report.deploymentManifestVerified===true && report.heldTreesVerified===heldCount
+    && report.absentDestinationsObserved===size-heldCount
     && [report.ledgerSHA256,report.launchSHA256,report.heldTreesSHA256,report.diskGenerationSHA256].every(sha)
-    && report.heldFilesVerified===plan.rows.slice(0,count+1).reduce((n,row)=>n+row.files.length,0)
+    && report.heldFilesVerified===plan.rows.slice(0,heldCount).reduce((n,row)=>n+row.files.length,0)
     && report.items.length===size && report.items.every((item,i)=>item.projection===review.items[i].projection
-      && item.heldFileCount===(i<=count?plan.rows[i].files.length:null)
-      && item.destination===(i<=count?'verified_tree':'observed_absent')),'CAPTURE');
+      && item.heldFileCount===(i<heldCount?plan.rows[i].files.length:null)
+      && item.destination===(i<heldCount?'verified_tree':'observed_absent')),'CAPTURE');
   return comparePrefix(packet,report,review,count);
 }
 

@@ -898,6 +898,39 @@ It binds the canonical downloads and reviewed patch results to the collection's
 install specification. Run the patch-readiness check on the staged root before
 Start. Collection Start can enable dependencies in its target profile.
 
+### Compare a sealed registration after lost confirmation
+
+For a reviewed 2.12 update with a sealed renderer receipt and no final
+custody receipt, compare two observations with the read-only SDK. This
+covers `renderer_sealed`, `registration` and `release_intent`. Every
+command requires the original renderer handshake and its seal. Confirm
+exclusive access and stopped workers independently for each observation.
+
+```js
+import {captureSealedUpdatePrefix} from './tools/modding/vortex-agent/tracked-remaining-review.mjs';
+
+const input = {file, launchSHA256, approvedPlan, requestIds};
+const first = await captureSealedUpdatePrefix(candidateRead, input);
+// Keep first.observation and the full private evidence outside the ledger.
+// Only after an independently verified normal return to stock
+const next = await captureSealedUpdatePrefix(stockRead, input, first.observation.prefixSHA256);
+```
+
+Keep the original launch and both locks. The ledger digest includes its
+directory generation. Save the first proof in a separate directory and
+verify its digest before using it again. The comparison covers disabled
+owners, download markers, the untouched suffix, original archives, staged
+trees, the profile and the deployment manifest. Files and root identities
+must match across reads. Each individual read also checks the three root
+directory timestamps, which may change between processes.
+
+`priorMatched` only confirms matching evidence. It does not identify a
+new process, establish worker release, check deployed hardlinks or grant
+permission to archive locks or start another batch. The observation stays
+`held`. A prefix of three released rows followed by one sealed renderer
+registration reports three releases and four disabled owners. Never
+manufacture a fourth release or reuse the pre-dispatch quarantine route.
+
 ### Replay a patched package offline
 
 The patched payload compiler takes a digest-pinned evidence document and a

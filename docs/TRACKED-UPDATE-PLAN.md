@@ -231,7 +231,10 @@ Do not rerun an install to reconstruct evidence.
 
 * For a partial registration, keep the original intent and call the existing
   [ledger and marker readers](TRACKED-NEXUS-HELPER-REVIEW.md#selected-archive-markers-in-large-inventories).
-  After the [partial settlement checks](TRACKED-NEXUS-HELPER-REVIEW.md#prepare-a-new-review-after-partial-settlement),
+  If the renderer sealed the registration but the controller lost confirmation,
+  [compare the two observations](TRACKED-NEXUS-HELPER-REVIEW.md#compare-a-sealed-registration-after-lost-confirmation).
+  Keep the operation held. Do not retry the command or prepare the remaining batch.
+* For a pre-dispatch interruption, after the [partial settlement checks](TRACKED-NEXUS-HELPER-REVIEW.md#prepare-a-new-review-after-partial-settlement),
   `reviewRemainingBatch` can prepare a fresh proposal for a legacy plain ZIP
   batch or a single reviewed ZIP and RAR5 window. It excludes released owners
   and checks retained files, disk and original archive generations again.

@@ -57,9 +57,18 @@ export function checkRecoveryOriginal(plan,before,index,proof){
     || proof.trackedMD5Verified===true),'UNVERIFIED_MD5');
 }
 
-export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,requestIds}){
+export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,requestIds},{sealedOnly=false}={}){
   const plan=structuredClone(approvedPlan),ids=structuredClone(requestIds);
   const initial=await inspectTrackedBatchLedger(file,launchSHA256);
+  if(sealedOnly){
+    // Validate the interrupted phase before any SDK read. The final ledger
+    // check below binds this decision to the exact same receipt generations.
+    const {windowPhase,items}=initial.report;
+    const stopped=items.findIndex(item=>item.phase!=='released');
+    check(plan.schema===updateSchema && windowPhase==='intent'
+      && ['renderer_sealed','registration','release_intent'].includes(items[stopped]?.phase)
+      && items.every((item,i)=>item.index===i && (i<=stopped || item.phase==='no_intent_observed')),'SEALED_PREFIX');
+  }
   const launch=await observeOrdinary(file,16*1024*1024);
   check(launch.sha256===launchSHA256 && same(plan,parseStrictJSON(launch.buffer,
     {maxBytes:16*1024*1024,maxTokens:1000000})),'PLAN');

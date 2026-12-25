@@ -461,7 +461,13 @@ export async function inspectRecoveryDisk(plan,heldReceipts,parentPins){
     const stats=await Promise.all(paths.map((p,i)=>ordinary(p,i<roots.length)));
     need(proof({pins:last.pins,stats})===proof(first),'TRACKED_READBACK_DISK_CHANGED');
   }
-  return {owners,diskGenerationSHA256:proof(last),recheck};
+  // Opening stock Vortex can update the three parent directory timestamps.
+  // Keep the full generation for each read. A second digest isolates those
+  // timestamps from the file identities and generations we compare across reads.
+  const parents=last.stats.slice(0,roots.length).map(s=>[s.dev,s.ino,s.nlink,s.size,s.birthtimeNs].join(':'));
+  const protectedDiskSHA256=hashState([last.pins,parents,last.stats.slice(roots.length).map(stamp),
+    trees.map(tree=>[...tree.nodes.values()].map(node=>node.generation))]);
+  return {owners,diskGenerationSHA256:proof(last),protectedDiskSHA256,recheck};
 }
 
 // Python 3.12+ exposes full-width FILE_ID_INFO on Windows. The pinned

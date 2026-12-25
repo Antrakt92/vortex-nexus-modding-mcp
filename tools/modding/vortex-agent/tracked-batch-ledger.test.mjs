@@ -29,7 +29,7 @@ function planned(index) {
 
 // Physical files below are just scratch protocol records. The Windows paths
 // inside the JSON are deliberately fictional and must never be dereferenced.
-async function fixture(t,states,{complete=false,locked=false,reverse=false,patch={},prepare}={}) {
+async function fixture(t,states,{complete=false,locked=false,reverse=false,ready=true,patch={},prepare}={}) {
   const root=fixtures.fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'batch-ledger-');
   const file=name=>join(root,name);
   async function emit(name,record) {
@@ -94,7 +94,7 @@ async function fixture(t,states,{complete=false,locked=false,reverse=false,patch
     await emit(operationId+'.released.json',terminal);
     results.push({fileId:nexusFileId,operationId,terminal});
   }
-  if(complete){
+  if(ready){
     await emit('renderer-ready.json',{sessionId,pid:321,count:rows.length});
     await emit('renderer-ready.json.ready');
   }
@@ -122,6 +122,18 @@ test('each interrupted checkpoint reports just the observed prefix',async t=>{
   for(const phase of phases){
     const {read}=await fixture(t,[phase]);
     assert.equal((await read()).report.items[0].phase,phase);
+  }
+});
+
+test('even an interrupted command requires the renderer handshake and its seal',async t=>{
+  for(const phase of phases.slice(phases.indexOf('command_unsealed'))){
+    const {read}=await fixture(t,[phase],{ready:false});
+    await assert.rejects(read(),/TRACKED_BATCH_RENDERER/,phase);
+  }
+  for(const name of ['renderer-ready.json','renderer-ready.json.ready']){
+    const {read,emit}=await fixture(t,['renderer_sealed'],{ready:false});
+    await emit(name,name.endsWith('.ready')?undefined:{sessionId,pid:321,count:1});
+    await assert.rejects(read(),/TRACKED_BATCH_RENDERER/);
   }
 });
 
@@ -222,8 +234,6 @@ async function settledFixture(t,patch={},changePlan=()=>{},disk){
   const recovery=file('recovery'),settled=file('settled');
   for(const name of ['recovery','settled','recovery/restore','recovery/quarantine'])await fs.mkdir(file(name));
   const restore=(name,value)=>emit('recovery/restore/'+name+'.json',value);
-  await emit('renderer-ready.json',{sessionId,pid:321,count:plan.rows.length});
-  await emit('renderer-ready.json.ready');
   const hashes={};
   for(const name of await fs.readdir(root)){
     if(/^(?:op_|command-|renderer-ready|start-observed|window-intent)/.test(name))
@@ -358,7 +368,7 @@ for(const [file,change,reason] of [
 });
 
 // Real files and download receipts in a private fixture, modeled renderer.
-async function settledDisk(t,{overlap=false,update=false}={}){
+async function settledDisk(t,{overlap=false,update=false,second=false}={}){
   const {execFileSync}=await import('node:child_process');
   const {storedZip}=await import('./stored-zip-test-fixture.mjs');
   const {storedRar5}=await import('./stored-rar5-test-fixture.mjs');
@@ -449,15 +459,16 @@ async function settledDisk(t,{overlap=false,update=false}={}){
       patches[op+'.held.json']={destination:{parent:stagingPath,parentIdentity,directoryIdentity:pin(owner),leaf:s.ownerId},
         files:row.files.map(f=>({...f,destinationIdentity:pin(join(owner,f.path))}))};
     }
-    const s=plan.rows[0].selection;
-    mods[s.ownerId]={id:s.ownerId,state:'installed',installationPath:s.ownerId,archiveId:s.downloadId,
-      attributes:{modId:s.nexusModId,fileId:s.nexusFileId,fileMD5:s.md5}};
-    files[s.downloadId].installed={gameId,modId:s.ownerId};
-    if(update){
-      mods[s.ownerId].type='';
-      Object.assign(mods[s.ownerId].attributes,{name:s.ownerId,source:'nexus',downloadGame:gameId,
-        fileName:s.fileName,fileSize:s.size,version:s.version,installTime:s.installTime});
-      updateProof.recordSHA256=project().raw.mods.find(m=>m.id===s.ownerId).recordSHA256;
+    for(const {selection:s} of plan.rows.slice(0,second?2:1)){
+      mods[s.ownerId]={id:s.ownerId,state:'installed',installationPath:s.ownerId,archiveId:s.downloadId,
+        attributes:{modId:s.nexusModId,fileId:s.nexusFileId,fileMD5:s.md5}};
+      files[s.downloadId].installed={gameId,modId:s.ownerId};
+      if(update){
+        mods[s.ownerId].type='';
+        Object.assign(mods[s.ownerId].attributes,{name:s.ownerId,source:'nexus',downloadGame:gameId,
+          fileName:s.fileName,fileSize:s.size,version:s.version,installTime:s.installTime});
+        updateProof.recordSHA256??=project().raw.mods.find(m=>m.id===s.ownerId).recordSHA256;
+      }
     }
     return {before,after:project(),update:updateProof};
   }
@@ -491,6 +502,58 @@ async function settledDisk(t,{overlap=false,update=false}={}){
   }
   return {patches,context,prepare,quarantine,read,update:updateProof};
 }
+
+test('lost controller confirmation binds two independent observations without releasing or replaying',
+  {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
+    const {captureSealedUpdatePrefix,compareTrackedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
+    const requestIds=['previous-0','previous-1','previous-2'];
+    for(const phase of ['renderer_sealed','registration','release_intent']){
+      const disk=await settledDisk(t,{update:true,second:true});
+      const {file,launchSHA256,plan}=await fixture(t,['released',phase,'no_intent_observed'],{
+        patch:disk.patches,async prepare(p,write){
+          const {update}=await disk.prepare(p,requestIds);
+          await write('UPDATE-REVIEW.json',update.review);
+          p.preflightSHA256=await write('baseline.json',update.observation);
+        }});
+      const input={file:file('LAUNCH.json'),launchSHA256,approvedPlan:plan,requestIds};
+      const allowed=new Set(['health','read_collection_release_state','read_inventory_page',
+        'read_tracked_nexus_original','reconcile_operation']);
+      const read=(name,args)=>{assert.ok(allowed.has(name),name);return disk.read(name,args);};
+      const names=await fs.readdir(file(''));
+      const {packet,report,observation:first}=await captureSealedUpdatePrefix(read,input);
+      assert.throws(()=>compareTrackedUpdatePrefix(packet,report),/TRACKED_REMAINING_PHASE/);
+      assert.equal(first.status,'held');
+      assert.equal(first.phase,phase);
+      assert.equal(first.released,1);
+      assert.equal(first.registeredDisabled,2);
+      assert.equal(first.unobserved,1);
+      assert.equal(first.priorMatched,false);
+      assert.deepEqual(first.installed.map(r=>r.nexusFileId),[997,998]);
+      for(const field of ['retryAllowed','settlementAllowed','nativeEffects','persistenceVerified'])
+        assert.equal(first[field],false,field);
+      assert.match(report.protectedDiskSHA256,/^[a-f0-9]{64}$/);
+      const again=await captureSealedUpdatePrefix(read,input,first.prefixSHA256);
+      assert.deepEqual(again.observation,{...first,priorMatched:true});
+      assert.deepEqual(await fs.readdir(file('')),names);
+      if(phase==='renderer_sealed'){
+        await assert.rejects(captureSealedUpdatePrefix(read,input,hash('unrelated')),/PREFIX_CHANGED/);
+        await assert.rejects(captureSealedUpdatePrefix(()=>assert.fail(),input,null),/PREFIX_PIN/);
+        await assert.rejects(captureSealedUpdatePrefix(async(name,args)=>{
+          const value=await read(name,args);
+          if(name==='read_inventory_page'){
+            const item=value.rows.find(r=>r.id===plan.rows[1].selection.downloadId);
+            if(item)delete item.installedModId;
+          }
+          return value;
+        },input),/OWNER_PREFIX|MARKER|PROGRESS|INVENTORY|LINK/);
+        const row=plan.rows[1];
+        const target=join(plan.stage,row.selection.ownerId,row.files[0].path);
+        const bytes=await fs.readFile(target);
+        await fs.writeFile(target,bytes);
+        await assert.rejects(captureSealedUpdatePrefix(read,input,first.prefixSHA256),/PREFIX_CHANGED/);
+      }
+    }
+  });
 
 test('recheck a settled three-ZIP batch through original receipts, retained bytes and fresh route preflight',
   {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
@@ -526,6 +589,10 @@ test('reconcile a single-window prefix against a fresh paged inventory before pr
     const alien=structuredClone(disk.update.post);
     alien.approvedIntent.sessionId='b'.repeat(32);
     await assert.rejects(captureQuarantinedUpdatePrefix(()=>assert.fail(),alien),/PREFIX_SCOPE/);
+    const {captureSealedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
+    // Reject the pre-dispatch path before calling any authenticated reader.
+    await assert.rejects(captureSealedUpdatePrefix(()=>assert.fail('unexpected host read'),input),
+      /TRACKED_RECOVERY_SEALED_PREFIX/);
     const {packet,report}=disk.update.capture;
     for(const delta of [{beforeStateSHA256:hash('wrong')},{afterStateSHA256:hash('wrong')},
       {planSHA256:hash('wrong')},{projectionSHA256:hash('wrong')},{preflightSHA256:hash('wrong')},

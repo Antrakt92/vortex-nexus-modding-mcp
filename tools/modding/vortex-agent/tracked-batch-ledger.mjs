@@ -83,7 +83,10 @@ function inspect(plan,launchSHA256,records,paths){
     && start.mainPid!==window.rendererPid
     && [start.mainPid,window.rendererPid].every(pid=>Number.isSafeInteger(pid) && pid>0)
     && [start.mainGeneration,window.rendererGeneration].every(g=>typeof g==='string' && /^\d{17,20}$/.test(g)),'HOST');
-  if(records.has('window-dispatched.json') || records.has('renderer-ready.json') || records.has('renderer-ready.json.ready')){
+  // A command cannot predate the sealed renderer handshake, even when the
+  // controller lost the final response and never wrote window-dispatched.
+  if(records.has('window-dispatched.json') || records.has('renderer-ready.json') || records.has('renderer-ready.json.ready')
+    || [...records.keys()].some(name=>name.startsWith('command-'))){
     check(records.has('renderer-ready.json') && records.has('renderer-ready.json.ready')
       && same(take('renderer-ready.json'),{sessionId,pid:window.rendererPid,count:rows.length}),'RENDERER');
     take('renderer-ready.json.ready');
@@ -271,6 +274,7 @@ async function inspectDisk(file,launchSHA256,approvedPlan,packet,full,verifySnap
   check(same(first,last),'CHANGED');
   if(full)await observed.recheck();
   return {...report,...(full?{diskGenerationSHA256:observed.diskGenerationSHA256,
+    protectedDiskSHA256:observed.protectedDiskSHA256,
     originalArchivesVerified:plan.rows.length,absentDestinationsObserved:plan.rows.length-heldReceipts.length,
     deploymentManifestVerified:true}:{}),heldTreesVerified:observed.owners.length,
     heldFilesVerified:observed.owners.reduce((total,x)=>total+x.files,0),
