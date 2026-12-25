@@ -1,6 +1,6 @@
 'use strict';
 
-const { supportsPrivateCollection } = require('./collection-wizard-host.cjs');
+const { supportsPrivateCollection } = require('./official-vortex-hosts.cjs');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const path = require('node:path');

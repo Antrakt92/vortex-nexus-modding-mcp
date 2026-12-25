@@ -171,12 +171,37 @@ function trackedWorker(bindings = {}) {
     Object.keys(scope))(...Object.values(scope));
 }
 
-async function batchClient(root) {
+function fixtureClientSources() {
   const source = fs.readFileSync(new URL('./native-fixture.mjs', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('function planClientSources('), source.indexOf('async function tool('));
   const scope = {fs,path,here:fileURLToPath(new URL('.',import.meta.url)),
     must:(ok,code)=>{if(!ok)throw Error(code);},sha:bytes=>crypto.createHash('sha256').update(bytes).digest('hex')};
-  const prepare = vm.compileFunction(body + '\nreturn prepareBatchClient;',Object.keys(scope))(...Object.values(scope));
+  return vm.compileFunction(body + '\nreturn {prepareBatchClient, planClientSources};',Object.keys(scope))(...Object.values(scope));
+}
+
+test('release capture pins the worker source even when the fixture is too small to start it',()=>{
+  const {planClientSources}=fixtureClientSources();
+  const pins=planClientSources(true,true);
+  const name='disk-recheck-worker.mjs';
+  const file=fileURLToPath(new URL('./'+name,import.meta.url));
+  const sha=f=>crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  assert.equal(pins[name]?.sha256,sha(file));
+  const source=fs.readFileSync(new URL('./native-fixture-worker.cjs',import.meta.url),'utf8');
+  const body=source.slice(source.indexOf('function verifyPlanClientSources('),source.indexOf('function contained('));
+  const input={planClientRoot:path.dirname(file),planClientSources:pins,
+    wizardProbe:{releaseCaptureProbe:true,privateStage:{reuse:{recoverAfterRefusal:true}}}};
+  const scope={input,fs,path,sha,must:(ok,code)=>{if(!ok)throw Error(code);}};
+  const verify=vm.compileFunction(body+'\nverifyPlanClientSources();',Object.keys(scope));
+  const run=()=>verify(...Object.values(scope));
+  run();
+  pins[name].sha256='0'.repeat(64);
+  assert.throws(run,/FIXTURE_CLIENT_SOURCE_CHANGED/);
+  delete pins[name];
+  assert.throws(run,/FIXTURE_CLIENT_SOURCE_SCOPE/);
+});
+
+async function batchClient(root) {
+  const {prepareBatchClient:prepare}=fixtureClientSources();
   const client = prepare(root);
   assert.equal(client.planClientRoot, path.join(root,'batch-client'));
   assert.throws(()=>prepare(root),/EEXIST/);

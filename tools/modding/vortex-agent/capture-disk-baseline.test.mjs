@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import os from 'node:os';
+import {Worker} from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
-import {captureDiskBaseline, captureDetachedOwnerTree, captureOwnerTrees, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
+import {captureReleaseDiskBaseline, captureDiskBaseline, captureDetachedOwnerTree, captureOwnerTrees, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
 import fixtureDirectories from './test-fixture-directory.cjs';
 
 const scratch = fileURLToPath(new URL('../../../local-state/', import.meta.url));
@@ -593,6 +595,92 @@ test('owner sampling compares exact names even when the child count stays the sa
   duringRead({deployed:f.replacement},()=>{renamed=true;},
     ()=>assert.throws(f.sample,/DISK_BASELINE_FILE_CHANGED/));
 });
+
+function largeCapture(t) {
+  const f=fixture(t);
+  for (let i=1;i<=200;i++) {
+    const source=i===200?'Last':'Owner', relPath=`archive/pc/mod/${i}.archive`;
+    const staged=path.join(f.stage,source,relPath);
+    write(staged,'synthetic payload '+i);
+    fs.linkSync(staged,path.join(f.game,relPath));
+    f.manifest.files.push({source,relPath,target:''});
+  }
+  const options={...f.refresh(),apply:true};
+  return {...f,options,last:path.join(f.stage,'Last/archive/pc/mod/200.archive')};
+}
+
+function watchRechecks(t,onSend) {
+  t.mock.method(os,'availableParallelism',()=>4);
+  const seen=new Map(), stopped=new Set();
+  const post=Worker.prototype.postMessage, stop=Worker.prototype.terminate;
+  t.mock.method(Worker.prototype,'postMessage',function(round){
+    if (!seen.has(this)) seen.set(this,[]);
+    seen.get(this).push(round);
+    if (!onSend?.(this,round)) return post.call(this,round);
+  });
+  t.mock.method(Worker.prototype,'terminate',function(){
+    stopped.add(this);
+    return stop.call(this);
+  });
+  return {seen,stopped};
+}
+
+test('release capture rechecks all six sweeps in bounded workers and emits the same ledger',async t=>{
+  const f=largeCapture(t);
+  const serial=captureDiskBaseline(f.options);
+  const {seen,stopped}=watchRechecks(t);
+  const parallel=await captureReleaseDiskBaseline({...f.options,output:path.join(f.root,'parallel')});
+  assert.equal(seen.size,3);
+  assert.deepEqual(stopped,new Set(seen.keys()));
+  for(const passes of seen.values()) assert.deepEqual(passes,[1,2,3,4,5,6]);
+  const read=file=>JSON.parse(fs.readFileSync(file,'utf8'));
+  const a=read(serial.file),b=read(parallel.file);
+  assert.equal(a.records.length,201);
+  assert.deepEqual({...a,atUTC:b.atUTC},b);
+  assert.equal(hash(fs.readFileSync(parallel.file)),parallel.sha256);
+});
+
+test('release capture keeps small captures and one-core jobs serial',async t=>{
+  const small=fixture(t),large=largeCapture(t);
+  const {seen}=watchRechecks(t);
+  await captureReleaseDiskBaseline({...small.options,apply:true});
+  t.mock.method(os,'availableParallelism',()=>1);
+  assert.equal((await captureReleaseDiskBaseline(large.options)).manifestPairs,201);
+  assert.equal(seen.size,0);
+});
+
+for (const mode of ['file','parent','exit','wrong round','short count','error before write','error after last reply','late reply']) {
+  test('release disk sweep fails closed on '+mode,async t=>{
+    const f=largeCapture(t);
+    const phase=mode==='parent'||mode==='error after last reply'?6:mode==='error before write'?4:2;
+    let injected=false;
+    let now=0;
+    if(mode==='late reply') t.mock.method(performance,'now',()=>now);
+    const {seen,stopped}=watchRechecks(t,(worker,n)=>{
+      if(injected || n!==phase)return;
+      injected=true;
+      if(mode==='file')fs.appendFileSync(f.last,'changed');
+      if(mode==='parent'){
+        const dir=path.join(f.stage,'Last/archive');
+        const before=node(f.last);
+        fs.renameSync(dir,dir+'-old');
+        fs.mkdirSync(dir);
+        fs.renameSync(path.join(dir+'-old','pc'),path.join(dir,'pc'));
+        assert.equal(node(f.last),before);
+      }
+      if(mode==='exit'){void worker.terminate();return true;}
+      if(mode.startsWith('error ')) worker.once('message',()=>worker.emit('error',Error('after-ack')));
+      if(mode==='late reply') worker.prependOnceListener('message',()=>{now+=120001;});
+      if(mode==='short count'){worker.emit('message',{round:n,count:1});return true;}
+      if(mode==='wrong round'){worker.emit('message',{round:n-1,count:0});return true;}
+    });
+    const error=mode==='parent'?/DISK_BASELINE_PARENT_CHANGED/:mode==='file'?/DISK_BASELINE_FILE_CHANGED/:/DISK_BASELINE_RECHECK_FAILED/;
+    await assert.rejects(captureReleaseDiskBaseline(f.options),error);
+    assert.ok(injected);
+    assert.deepEqual(stopped,new Set(seen.keys()));
+    assert.equal(fs.existsSync(f.output),phase===6);
+  });
+}
 
 test('relative roots and a deployed manifest cannot support a detached sample', t=>{
   const f=ownerFixture(t);

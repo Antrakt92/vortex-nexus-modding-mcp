@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {captureDiskBaseline, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
+import {captureReleaseDiskBaseline, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
 import {createToolCaller, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {createImmutableRecordIO} from './immutable-records.mjs';
@@ -87,7 +87,7 @@ async function verifyFile(file, expected, limit, retainBytes = false) {
 }
 
 export async function collectReleaseState({input, inputSHA256, output, candidate, call = createToolCaller(),
-    capture = captureDiskBaseline}) {
+    capture = captureReleaseDiskBaseline}) {
   need(typeof candidate?.path === 'string' && path.isAbsolute(candidate.path)
     && digest(candidate.sha256), 'RELEASE_CAPTURE_CANDIDATE_REQUIRED');
   await verifyFile(candidate.path, candidate.sha256, 512 * 1024 * 1024);

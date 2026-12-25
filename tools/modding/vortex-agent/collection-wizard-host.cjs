@@ -2,7 +2,7 @@
 const fs=(()=>{try{return require('original-fs');}catch(_){return require('node:fs');}})();
 const path=require('node:path'),crypto=require('node:crypto');
 const {createLocalInstallHostAdmission,normalizeAdditionalSources}=require('./local-install-host.cjs');
-const {officialVortexHost,officialLocalInstallHost,reviewedProfileWitnessHost}=require('./official-vortex-hosts.cjs');
+const {supportsPrivateCollection,officialVortexHost,officialLocalInstallHost,reviewedProfileWitnessHost}=require('./official-vortex-hosts.cjs');
 const {receipts}=require('./paths.cjs');
 const OFFICIAL_HOST='ec3a29d58ea65a1ca84e456742c894a19efe96920a6710063d221d451a26d59a';
 const need=(v,c)=>{if(!v)throw Error(c);};
@@ -77,9 +77,6 @@ function census(api){
  return identities.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 function freeze(value){if(value&&typeof value==='object'){for(const item of Object.values(value))freeze(item);Object.freeze(value);}return value;}
-// This scopes the workflow only. The exact ASAR, extensions and live generation
-// are verified separately before any operation.
-const supportsPrivateCollection = version => version === '2.11.0' || version === '2.12.0';
 // A new HTTP request gets its own proof and census. Share only the
 // verifier's file-generation cache, for the exact same reviewed sources.
 const switchVerifiers=new WeakMap();

@@ -140,7 +140,7 @@ function verifyPlanClientSources() {
     'FIXTURE_CLIENT_SOURCE_CHANGED');
     seen.add(relative);
     if (relative.endsWith('.json')) continue;
-    for (const match of fs.readFileSync(file, 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(|\brequire\s*\()\s*['"]([^'"]+)['"]/g)) {
+    for (const match of fs.readFileSync(file, 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(|\brequire\s*\(|\bnew\s+Worker\s*\(\s*new\s+URL\s*\()\s*['"]([^'"]+)['"]/g)) {
       if (match[1].startsWith('node:')) continue;
       must(/^\.\/[a-zA-Z0-9_.-]+\.(?:mjs|cjs|json)$/.test(match[1]), 'FIXTURE_CLIENT_EXTERNAL_IMPORT');
       pending.push(match[1].slice(2));

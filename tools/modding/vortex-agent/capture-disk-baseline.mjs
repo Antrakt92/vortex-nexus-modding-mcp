@@ -7,6 +7,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import strictJSON from './strict-json.cjs';
 import {safeComponent,ownerKey} from './owner-context.mjs';
 import physicalProof from './physical-proof.cjs';
+import {checkObservation, checkParents, finishRelease, finishSerial, node, stamp} from './disk-observations.mjs';
 
 const scratch = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-state');
 export const LIMITS = Object.freeze({inputBytes: 1024 * 1024, manifestBytes: 32 * 1024 * 1024,
@@ -19,8 +20,6 @@ const need = (value, code) => {if (!value) throw Error(code);};
 const canonical = value => JSON.stringify(value, null, 2) + '\n';
 const norm = value => path.resolve(value).replace(/\\/g, '/').toLowerCase();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const node = stat => `${stat.dev}:${stat.ino}`;
-const stamp = stat => [stat.dev, stat.ino, stat.size, stat.nlink, stat.mtimeNs, stat.ctimeNs].join(':');
 const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
   && same(Object.keys(value).sort(), [...keys].sort());
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -55,16 +54,6 @@ function sampleFile(file, max = LIMITS.fileBytes) {
   const parents = ancestry(file), stat = fs.lstatSync(file, {bigint: true});
   need(stat.isFile() && !stat.isSymbolicLink() && stat.size >= 0n && stat.size <= BigInt(max), 'DISK_BASELINE_FILE_REFUSED');
   return {file, stat, generation: stamp(stat), parents};
-}
-function checkParents(parents) {
-  for (const [dir, id] of parents) {
-    const stat = fs.lstatSync(dir, {bigint: true});
-    need(stat.isDirectory() && !stat.isSymbolicLink() && node(stat) === id, 'DISK_BASELINE_PARENT_CHANGED');
-  }
-}
-function checkObservation(observation) {
-  checkParents(observation.parents);
-  need(stamp(fs.lstatSync(observation.file, {bigint: true})) === observation.generation, 'DISK_BASELINE_FILE_CHANGED');
 }
 function hashObservedFile(observation, buffer) {
   const fd = fs.openSync(observation.file, 'r');
@@ -402,7 +391,14 @@ function parseDeployment(bytes,health) {
   return deployment;
 }
 
-export function captureDiskBaseline({input, inputSHA256, output, apply = false}) {
+export function captureDiskBaseline(options) {
+  return finishSerial(captureSteps(options));
+}
+export async function captureReleaseDiskBaseline(options) {
+  return finishRelease(captureSteps(options));
+}
+
+function* captureSteps({input, inputSHA256, output, apply = false}) {
   need(typeof apply === 'boolean' && digest(inputSHA256), 'DISK_BASELINE_INVALID_ARGUMENTS');
   input = absolute(input); const started = Date.now();
   if (output !== undefined) {
@@ -447,19 +443,21 @@ export function captureDiskBaseline({input, inputSHA256, output, apply = false})
   }
   const plannedBytes = [...unique.values()].reduce((sum, observation) => sum + Number(observation.stat.size), 0);
   need(plannedBytes <= LIMITS.totalBytes, 'DISK_BASELINE_TOTAL_LIMIT');
-  const assertCurrent = () => {
+  // Prepare the rechecks while the coordinator hashes the payload.
+  yield {observations, rounds: apply ? 6 : 2};
+  function* assertCurrent() {
     for (const root of observedRoots) checkObservation(root);
-    for (const observation of observations.values()) checkObservation(observation);
+    yield;
     const final = discover(health.gamePath, excludedLogLinks);
     need(same(initial.proof, final.proof), 'DISK_BASELINE_DISCOVERY_CHANGED');
     need(same(initial.directories.map(d => [norm(d.dir), d.generation, d.names]), final.directories.map(d => [norm(d.dir), d.generation, d.names])), 'DISK_BASELINE_DISCOVERY_CHANGED');
-    for (const observation of observations.values()) checkObservation(observation);
+    yield;
     for (const root of observedRoots) checkObservation(root);
-  };
+  }
   const summary = {status: apply ? 'captured' : 'plan', health: structuredClone(health), manifestPairs: pairs.length, settings: settings.size,
     uniquePhysicalFiles: unique.size, plannedBytesHashed: plannedBytes, output: output ?? null,
     nativeContextVerified: false, sourceAdmissionVerified: false, effectsAllowed: false, noManagedWrites: true};
-  if (!apply) {assertCurrent(); return summary;}
+  if (!apply) {yield* assertCurrent(); return summary;}
   // Synchronous hashes consume each slice before the next read. Never share across captures.
   const buffer = Buffer.alloc(LIMITS.chunkBytes);
   const physical = physicalProof.createPhysicalReader({fs, hash: file => hashObservedFile(sampleFile(file), buffer)});
@@ -470,7 +468,7 @@ export function captureDiskBaseline({input, inputSHA256, output, apply = false})
     return {game, stage, ...a, generation:observations.get(game).generation};
   });
   const preferences = [...settings.values()].sort((a, b) => norm(a).localeCompare(norm(b))).map(file => ({path: file, ...project(file)}));
-  assertCurrent();
+  yield* assertCurrent();
   const reread = readStable(manifestPath, LIMITS.manifestBytes);
   need(sha(reread.bytes) === value.manifestSHA256, 'DISK_BASELINE_MANIFEST_SHA_DIFFERS');
   const ledger = {schema: 'root-current-physical-ledger/1', atUTC: new Date().toISOString(), health: structuredClone(health), manifestSHA256: value.manifestSHA256,
@@ -478,7 +476,7 @@ export function captureDiskBaseline({input, inputSHA256, output, apply = false})
     sourceProof: input, sourceProofSHA256: inputSHA256, observedAtUTC: value.observedAtUTC,
     nativeContextVerified: false, sourceAdmissionVerified: false, effectsAllowed: false, noManagedWrites: true};
   const bytes = Buffer.from(canonical(ledger)); need(bytes.length <= 64 * 1024 * 1024, 'DISK_BASELINE_OUTPUT_LIMIT');
-  assertCurrent();
+  yield* assertCurrent();
   const parents = ancestry(path.join(path.dirname(output), '__leaf__'));
   fs.mkdirSync(output); const created = fs.lstatSync(output, {bigint: true}), outputNode = node(created);
   need(created.isDirectory() && !created.isSymbolicLink(), 'DISK_BASELINE_OUTPUT_CHANGED');
@@ -499,7 +497,7 @@ export function captureDiskBaseline({input, inputSHA256, output, apply = false})
   const written = readStable(file, 64 * 1024 * 1024);
   need(written.bytes.equals(bytes) && node(written.observation.stat) === writtenNode
     && written.observation.stat.nlink === 1n, 'DISK_BASELINE_OUTPUT_CHANGED');
-  assertCurrent();
+  yield* assertCurrent();
   checkParents(outputParents); checkObservation(written.observation);
   return {...summary, file, sha256: sha(bytes), physicalProofMetrics: physical.metrics()};
 }

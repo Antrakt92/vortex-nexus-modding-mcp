@@ -1,6 +1,6 @@
 'use strict';
 
-const { supportsPrivateCollection } = require('./collection-wizard-host.cjs');
+const { supportsPrivateCollection } = require('./official-vortex-hosts.cjs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { inspect } = require('./collection-wizard-dom.cjs');

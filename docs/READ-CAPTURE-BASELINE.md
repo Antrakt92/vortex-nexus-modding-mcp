@@ -78,6 +78,21 @@ all protected leaf generations, roots and discovery directory generations/file
 sets are checked again before publication and after writing the ledger. This is
 a sampled read proof, not an OS ownership lock or an atomic filesystem snapshot.
 
+The [collection release collector](COLLECTION-RELEASES.md) can split repeated
+metadata checks across the calling thread and up to three short-lived Node
+workers. This applies to 384–8,192 distinct observed paths with at most
+8,388,608 combined file and ancestor path characters. Small, very large and
+single-core jobs use the same checks sequentially. The standalone baseline
+CLI stays synchronous.
+
+Each of the three checkpoints checks every observed path and all its
+ancestors both before and after preference discovery. A parallel pass must
+receive a matching round and full count from each worker within 120 seconds.
+The last pass also requires all workers to exit cleanly. The coordinator
+retains payload reads, hashing, discovery and all output. A failed check
+leaves any partial output in place. Only the combined release receipt can
+be recovered. Use a fresh directory for a new capture.
+
 Output uses `root-current-physical-ledger/1` with the input `health`, `manifestSHA256`, deployment
 `records[{game,stage,nodeId,bytes,links,sha256}]` and
 `settings[{path,nodeId,bytes,links,sha256}]`; bytes are numbers. It adds
