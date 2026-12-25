@@ -10,7 +10,8 @@ import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
 import {bindRecoveryBaseline,captureBatchRecovery,checkRecoveryOriginal} from './tracked-recovery-capture.mjs';
 import {bindZipReview} from './tracked-zip-review.mjs';
 import {checkTrackedObservation,inspectTrackedOwnerWindow,matchesPlannedOwners} from './tracked-owner-preflight.mjs';
-import {readTrackedOwnerProgress,trackedSnapshotReader,verifyTrackedOriginal} from './tracked-owner-markers.mjs';
+import {captureTrackedOwnerProgress,prepareTrackedOriginal} from './tracked-owner-markers.mjs';
+import {groupedReviewReads} from './plan-contract.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {checkTrackedDeployment,checkTrackedSnapshots} from './tracked-window-counts.mjs';
 import {updateReviewLimit} from './tracked-prestart-review.mjs';
@@ -349,15 +350,12 @@ export async function captureQuarantinedUpdatePrefix(read,input){
 
 async function readPrefixState(read,plan,before,report,requestIds,verifyRows,expectedState){
   const count=releasedCount(report);
-  for(let i=0;i<verifyRows;i++){
-    const {proof}=await verifyTrackedOriginal(read,before.context,plan.rows[i],requestIds[i]);
-    checkRecoveryOriginal(plan,before,i,proof);
-  }
-  const state=structuredClone(await trackedSnapshotReader(read,before.context,before)());
-  const after={context:before.context,state,stateSHA256:digest(JSON.stringify(state)),
-    deploymentManifestSHA256:plan.deploymentManifestSHA256};
-  if(expectedState!==undefined)check(after.stateSHA256===expectedState,'CURRENT_DRIFT');
-  const {packet,review}=await readTrackedOwnerProgress(read,{plan,before,after});
+  check(verifyRows===count || verifyRows===plan.rows.length,'PREFIX_SCOPE');
+  await groupedReviewReads(plan.rows.slice(0,verifyRows),
+    (row,i)=>prepareTrackedOriginal(read,before.context,row,requestIds[i]),
+    async(verify,i)=>checkRecoveryOriginal(plan,before,i,(await verify()).proof));
+  const {packet,review}=await captureTrackedOwnerProgress(read,{plan,before,expectedStateSHA256:expectedState});
+  const {state}=packet.after;
   return {state,comparison:comparePrefix(packet,report,review,count),inventoryRows:review.pageRows};
 }
 

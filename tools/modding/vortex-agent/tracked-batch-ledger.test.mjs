@@ -1219,6 +1219,39 @@ test('reconcile a single-window prefix against a fresh paged inventory before pr
     // Reject the pre-dispatch path before calling any authenticated reader.
     await assert.rejects(captureSealedUpdatePrefix(()=>assert.fail('unexpected host read'),input),
       /TRACKED_RECOVERY_SEALED_PREFIX/);
+    // Three original downloads, one receipt phase and one archive phase.
+    // The second phase may start only after every receipt has been checked.
+    const observed=[],finished=[];
+    const post=await captureQuarantinedUpdatePrefix(async(name,args)=>{
+      observed.push(name);
+      if(name==='reconcile_operation'){
+        if(args.requestId===input.requestIds[0])await new Promise(resolve=>setImmediate(resolve));
+        const value=await disk.read(name,args);
+        finished.push(args.requestId);
+        return value;
+      }
+      if(name==='read_tracked_nexus_original')assert.equal(finished.length,3);
+      return disk.read(name,args);
+    },disk.update.post);
+    assert.deepEqual(finished.slice().sort(),input.requestIds);
+    assert.deepEqual(observed,[
+      ...Array(3).fill('reconcile_operation'),...Array(3).fill('read_tracked_nexus_original'),
+      'health','read_collection_release_state','read_inventory_page','read_collection_release_state','health',
+    ]);
+    assert.equal(post.comparison.installed.length,1);
+    // A bad receipt must drain its already-started siblings and stop the batch.
+    const rejected=[],drained=[];
+    const disconnected=Error('lost original receipt');
+    await assert.rejects(captureQuarantinedUpdatePrefix(async(name,args)=>{
+      rejected.push(name);
+      if(args.requestId===input.requestIds[0])throw disconnected;
+      await new Promise(resolve=>setImmediate(resolve));
+      const value=await disk.read(name,args);
+      drained.push(args.requestId);
+      return value;
+    },disk.update.post),error=>error===disconnected);
+    assert.deepEqual(rejected,Array(3).fill('reconcile_operation'));
+    assert.deepEqual(drained.sort(),input.requestIds.slice(1));
     const {packet,report}=disk.update.capture;
     for(const delta of [{beforeStateSHA256:hash('wrong')},{afterStateSHA256:hash('wrong')},
       {planSHA256:hash('wrong')},{projectionSHA256:hash('wrong')},{preflightSHA256:hash('wrong')},

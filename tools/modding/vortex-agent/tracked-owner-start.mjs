@@ -237,16 +237,51 @@ async function writeOnce(file,data) {
 
 // The ordinary bridge uses one fixed IPv4 loopback endpoint. Reject shared
 // or wildcard listeners before asking it for any authenticated observations.
-export function readTrackedStockListener(run=powershell) {
-  const pidText=run(`
+const stockListener=`
 $ErrorActionPreference='Stop'
 $owners=@(Get-NetTCPConnection -State Listen -LocalPort 3701 -ErrorAction Stop)
 if($owners.Count -ne 1 -or $owners[0].LocalAddress -cne '127.0.0.1'){throw 'Unexpected listener'}
 $owners[0].OwningProcess
-`,censusBudgetMs);
+`;
+function listenerProcess(pidText){
   require(typeof pidText==='string' && /^[1-9][0-9]{0,9}$/.test(pidText)
     && pid(Number(pidText)),'TRACKED_START_LISTENER');
   return Number(pidText);
+}
+
+export function readTrackedStockListener(run=powershell) {
+  return listenerProcess(run(stockListener,censusBudgetMs));
+}
+
+const censusChanged=error=>error?.status===censusChurnStatus && error.signal===null;
+
+// One PowerShell invocation per stable sample. Preserve the two independent
+// listener queries around the native process census, including the first PID
+// on an early churn exit. Missing output is never a reason to retry.
+export function readTrackedStockHost({run=powershell,clock,timeoutMs}={}){
+  let listenerPid;
+  function retain(line){
+    const value=listenerProcess(line);
+    require(listenerPid===undefined || listenerPid===value,'TRACKED_START_LISTENER_CHANGED');
+    listenerPid=value;
+  }
+  const processes=readTrackedStartupProcesses({clock,timeoutMs,run:(script,budget)=>{
+    let output;
+    try{output=run(stockListener+script+stockListener,budget);}
+    catch(error){
+      if(censusChanged(error)){
+        require(typeof error.stdout==='string','TRACKED_START_LISTENER');
+        retain(error.stdout.replace(/\r?\n$/,''));
+      }
+      throw error;
+    }
+    const parts=typeof output==='string'?output.split(/\r?\n/):[];
+    require(parts.length===3,'TRACKED_START_LISTENER');
+    retain(parts[0]);
+    retain(parts[2]);
+    return parts[1];
+  }});
+  return {listenerPid,processes};
 }
 
 export function parseTrackedStartupCensus(output) {
@@ -281,7 +316,7 @@ export function readTrackedStartupProcesses({run = powershell, timeoutMs = censu
     let output;
     try { output=run(processes,remaining); }
     catch(error) {
-      if(error?.status!==censusChurnStatus || error.signal!==null) throw error;
+      if(!censusChanged(error)) throw error;
       continue;
     }
     const cohort=parseTrackedStartupCensus(output);

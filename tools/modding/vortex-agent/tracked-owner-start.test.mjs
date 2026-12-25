@@ -148,6 +148,69 @@ test('stock listener accepts just one positive native process ID and propagates 
   assert.throws(()=>readTrackedStockListener(()=>{throw Error('multiple bindings');}),/multiple bindings/);
 });
 
+test('stock host brackets the process census in one read and retains the first listener on churn',async()=>{
+  const {readTrackedStockHost}=await import('./tracked-owner-start.mjs');
+  const frame=(a,b)=>a+'\r\n'+census([])+'\r\n'+b;
+  let runs=0;
+  const observed=readTrackedStockHost({run:()=>{runs++;return frame('111','111');}});
+  assert.equal(runs,1);
+  assert.deepEqual(observed,{listenerPid:111,processes:[]});
+  for(const payload of [frame('111','112'),frame('1e3','1e3'),frame('0','0'),frame('123','123')+'\n123',
+    census([]),'111\n'+census([]),'123\nbad\n123',null]){
+    assert.throws(()=>readTrackedStockHost({run:()=>payload}));
+  }
+  for(const initial of ['112\r\n','','111\n111\n',undefined]){
+    let count=0;
+    assert.throws(()=>readTrackedStockHost({run:()=>{
+      if(++count===1)throw Object.assign(Error('churn'),{status:75,signal:null,stdout:initial});
+      return frame('111','111');
+    }}),/TRACKED_START_LISTENER/);
+    assert.equal(count,initial==='112\r\n'?2:1);
+  }
+  let elapsed=0;
+  assert.throws(()=>readTrackedStockHost({timeoutMs:800,clock:()=>elapsed,run:(_,timeout)=>{
+    assert.equal(timeout,800);elapsed=800;return frame('111','111');
+  }}),/CENSUS_TIMEOUT/);
+});
+
+test('Windows stock host reads both listener edges and retries only a transient process change',
+  {skip:process.platform!=='win32'},async()=>{
+    const {readTrackedStockHost}=await import('./tracked-owner-start.mjs');
+    const shell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    for(const outcome of ['stable','churn','different','shared','wildcard']){
+      let runs=0;
+      const inspect=()=>readTrackedStockHost({run:(script,timeout)=>{
+        ++runs;
+        const fixture=`
+          $script:steps=''
+          function Get-NetTCPConnection {
+            param($State,$LocalPort,$ErrorAction)
+            if($State -cne 'Listen' -or $LocalPort -ne 3701 -or $ErrorAction -cne 'Stop'){throw 'Bad listener query'}
+            if($script:steps -notin '','LCC'){throw 'Unexpected listener read'}
+            $script:steps+='L'
+            $last=($script:steps -eq 'LCCL')
+            $address=if($last -and '${outcome}' -eq 'wildcard'){'0.0.0.0'}else{'127.0.0.1'}
+            $owner=if($last -and '${outcome}' -eq 'different'){112}else{111}
+            if($last -and '${outcome}' -eq 'shared'){[pscustomobject]@{LocalAddress=$address;OwningProcess=99}}
+            [pscustomobject]@{LocalAddress=$address;OwningProcess=$owner}
+          }
+          function Get-CimInstance {
+            if($script:steps -notin 'L','LC'){throw 'Unexpected process read'}
+            $script:steps+='C'
+            if($script:steps -eq 'LCC' -and '${outcome}' -eq 'churn' -and ${runs} -eq 1){
+              [pscustomobject]@{Name='7z.exe';ProcessId=123;CreationDate=[datetime]::UtcNow}
+            }
+          }
+        `;
+        return execFileSync(shell,['-NoProfile','-NonInteractive','-Command',fixture+'\n'+script],
+          {encoding:'utf8',timeout,windowsHide:true,stdio:'pipe'}).trim();
+      }});
+      if(['stable','churn'].includes(outcome))assert.deepEqual(inspect(),{listenerPid:111,processes:[]});
+      else assert.throws(inspect,/Unexpected listener|TRACKED_START_LISTENER/);
+      assert.equal(runs,outcome==='churn'?2:1);
+    }
+  });
+
 function census(rows) {
   return JSON.stringify({schema:'tracked-owner-process-census/1',rows});
 }

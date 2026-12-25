@@ -842,11 +842,15 @@ const {packet, report} = await captureBatchRecovery(read, {
 });
 ```
 
-This checks the launch and baseline, complete inventory pages, terminal
-download receipts and original archive proofs, then performs the disk
-review. It rechecks the journal and disk generations after the last profile
-and health reads. If the last read fails, obtain a fresh observation before
-drawing conclusions. Keep the packet private. Each report row
+This checks the launch and baseline, opens the deployment manifest and
+captures fresh health and profile state before reading inventory pages.
+The first profile sample also anchors the inventory. The reader samples
+state and health again after the last page and once more after checking the
+original download receipts, archives and staged files. It rechecks the
+journal and disk generations after those final reads. A disconnect or a
+different inventory generation requires a fresh observation.
+
+Keep the packet private. Each report row
 separates the last receipt phase, current owner and marker projection,
 and observed destination. For example, a verified tree with neither
 record present still requires investigation. A row at `renderer_sealed`
@@ -1032,6 +1036,12 @@ rounded file IDs reconstructed from JSON numbers. The SDK rehashes each
 distinct deployed file and verifies that the two paths still refer to the
 same file. It checks the original downloads, staged owners, ledger, source
 admission, profile, deployment state, native activity and dialogs again.
+
+On each stock host check, one PowerShell process reads the loopback
+listener before and after the process census. Both observations must
+identify the same renderer. The eight-second budget includes both reads
+and any retries for transient process changes. The first PID remains
+pinned across those attempts. An incomplete observation stops recovery.
 
 ```js
 const request = {...original, returnSHA256};
@@ -1326,6 +1336,12 @@ pinned roots, interpreter and launch, and an exclusive idle window.
    adapter digest and deployment manifest in the snapshots. Use the complete
    download count for `snapshot.inventoryCount`. The current game's
    `inventoryRows` may be smaller when other games have downloads.
+
+   The reader checks originals in launch order, up to three at a time.
+   It verifies every receipt in the group before requesting those archive
+   hashes. If one fails, it waits for outstanding reads and stops before
+   starting another group. The subsequent review checks released owners
+   this way and preflights the unregistered remainder separately.
 3. Both comparisons must agree. Neither certifies a complete installation.
    The reader cannot authorize a close, perform quarantine or archive locks.
    Use the remaining review only after the independently verified return,

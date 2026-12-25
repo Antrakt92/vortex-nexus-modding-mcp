@@ -7,7 +7,7 @@ import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {inspectBatchRecovery,inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
 import {groupedReviewReads} from './plan-contract.mjs';
-import {readTrackedOwnerProgress,prepareTrackedOriginal,trackedSnapshotReader} from './tracked-owner-markers.mjs';
+import {captureTrackedOwnerProgress,prepareTrackedOriginal,trackedSnapshotReader} from './tracked-owner-markers.mjs';
 import {reviewContext} from './owner-context.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 
@@ -76,23 +76,19 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   const source=await observeOrdinary(baseline,maxBytes);
   const before=bindRecoveryBaseline(plan,source.buffer,ids);
   const {context}=before;
-  const health=async()=>{
-    const h=await read('health',{});
-    check(h.inventoryPageVersion===1 && Object.keys(context).every(k=>same(h[k],context[k])),'CONTEXT');
-    return h.inventoryMaxPageSize;
-  };
-  const maximum=await health();
-  const snapshot=trackedSnapshotReader(read,context,before);
-  const state=structuredClone(await snapshot());
   const manifest=path.join(plan.game,'vortex.deployment.json');
   const observed=await observeOrdinary(manifest,16*1024*1024);
   check(observed.sha256===plan.deploymentManifestSHA256,'MANIFEST');
-  const after={context,state,stateSHA256:hash(state),deploymentManifestSHA256:observed.sha256};
-  const {packet}=await readTrackedOwnerProgress(async(tool,args)=>{
+  // Open the manifest first. One fresh profile sample now starts both the
+  // recovery and its paged inventory. Still check both closing boundaries.
+  const checkedRead=async(tool,args)=>{
     const value=await read(tool,args);
-    if(tool==='health')check(value.inventoryMaxPageSize===maximum,'CONTEXT');
+    if(tool==='health')check(value?.inventoryPageVersion===1
+      && Object.keys(context).every(k=>same(value[k],context[k])),'CONTEXT');
     return value;
-  },{plan,before,after});
+  };
+  const {packet,maximum}=await captureTrackedOwnerProgress(checkedRead,{plan,before});
+  const snapshot=trackedSnapshotReader(read,context,before);
   const proofs=await groupedReviewReads(plan.rows,async(row,index)=>{
     let phase='SELECTION';
     const originalRead=async(tool,args)=>{
@@ -111,8 +107,8 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
     return hash(data);
   });
   const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet,async()=>{
-    check(hash(await snapshot())===after.stateSHA256,'STATE_CHANGED');
-    check(await health()===maximum,'CONTEXT');
+    check(hash(await snapshot())===packet.after.stateSHA256,'STATE_CHANGED');
+    check((await checkedRead('health',{})).inventoryMaxPageSize===maximum,'CONTEXT');
     // Keep the stock renderer check after all transport reads and before
     // the final disk and ledger checks, including still-empty destinations.
     if(verifySession)await verifySession();
@@ -123,6 +119,6 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
   });
   check(disk.ledgerSHA256===initial.report.ledgerSHA256,'LEDGER_CHANGED');
   return {packet,report:{...disk,planSHA256:hash(plan),preflightSHA256:source.sha256,beforeStateSHA256:before.stateSHA256,
-    afterStateSHA256:after.stateSHA256,downloadEvidenceSHA256:proofs,downloadReceiptsVerified:proofs.length,
+    afterStateSHA256:packet.after.stateSHA256,downloadEvidenceSHA256:proofs,downloadReceiptsVerified:proofs.length,
     items:disk.items.map(item=>({...item,destination:item.heldFileCount===null?'observed_absent':'verified_tree'}))}};
 }

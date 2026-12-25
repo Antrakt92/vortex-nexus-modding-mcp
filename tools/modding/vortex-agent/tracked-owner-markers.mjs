@@ -182,13 +182,27 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
 
 // Diagnostic only. Use complete pages even when the expected owner is
 // missing. Never infer absence from the older capped download listing.
-export async function readTrackedOwnerProgress(read,{plan,before,after}) {
+export async function readTrackedOwnerProgress(read,input) {
+  const {plan,before,after}=structuredClone(input);
+  assert(after && same(before.context,after.context) && digest(JSON.stringify(after.state))===after.stateSHA256,
+    'TRACKED_READBACK_PROGRESS_CONTEXT');
+  const {packet,review}=await observeProgress(read,plan,before,after);
+  return {packet,review};
+}
+
+// A fresh recovery capture owns its first state sample. The standalone
+// verifier above still requires and checks an independently retained "after".
+export function captureTrackedOwnerProgress(read,{plan,before,expectedStateSHA256}){
+  return observeProgress(read,plan,before,undefined,expectedStateSHA256);
+}
+
+async function observeProgress(read,plan,before,after,expectedStateSHA256){
   const {diagnoseTrackedOwnerProgress}=await import('./tracked-owner-persisted-readback.mjs');
   const {readInventoryPages}=await import('./session.mjs');
-  const context=structuredClone(validateContext(after.context));
+  // The persisted projection hash binds the original JSON key order.
+  const context=structuredClone(validateContext(after ? after.context : before.context));
   const {gameId,profileId}=context;
-  assert(gameId==='cyberpunk2077' && plan.gameId===gameId && plan.profileId===profileId
-    && same(before.context,context) && digest(JSON.stringify(after.state))===after.stateSHA256,
+  assert(gameId==='cyberpunk2077' && plan.gameId===gameId && plan.profileId===profileId,
     'TRACKED_READBACK_PROGRESS_CONTEXT');
   const health=async()=>{
     const h=await read('health',{});
@@ -197,26 +211,27 @@ export async function readTrackedOwnerProgress(read,{plan,before,after}) {
     return h.inventoryMaxPageSize;
   };
   const observe=trackedSnapshotReader(read,context,before);
-  const snapshot=async()=>{
-    const state=await observe();
-    assert(digest(JSON.stringify(state))===after.stateSHA256,'TRACKED_READBACK_PROGRESS_CHANGED');
-  };
   const maximum=await health();
-  await snapshot();
+  const state=structuredClone(await observe());
+  const stateSHA256=digest(JSON.stringify(state));
+  if(after)assert(stateSHA256===after.stateSHA256,'TRACKED_READBACK_PROGRESS_CHANGED');
+  else{
+    assert(expectedStateSHA256===undefined || expectedStateSHA256===stateSHA256,'TRACKED_REMAINING_CURRENT_DRIFT');
+    after={context,state,stateSHA256,deploymentManifestSHA256:plan.deploymentManifestSHA256};
+  }
   let generationSHA256,total;
   const visible=await readInventoryPages(async(tool,args)=>{
     const page=structuredClone(await read(tool,args));
     if(args.offset===0)({generationSHA256,total}=page);
     return page;
   },gameId,'list_downloads',maximum);
-  await snapshot();
+  assert(digest(JSON.stringify(await observe()))===stateSHA256,'TRACKED_READBACK_PROGRESS_CHANGED');
   assert.equal(await health(),maximum,'TRACKED_READBACK_PROGRESS_CONTEXT');
   // The host cursor hashes pre-redaction names. Bind the exact private
   // operational projection separately, without retaining display names.
   const rows=visible.map(({id,state,gameId,nexusModId,nexusFileId,size,identityVerified,identityAmbiguous,installedModId})=>
     ({id,state,gameId,nexusModId,nexusFileId,size,identityVerified,identityAmbiguous,installedModId}));
-  const stateSHA256=after.stateSHA256;
   const projectionSHA256=digest(JSON.stringify([context,stateSHA256,generationSHA256,total,rows]));
   const packet={plan,before,after,inventoryPageSet:{context,stateSHA256,generationSHA256,total,rows,projectionSHA256}};
-  return {packet,review:diagnoseTrackedOwnerProgress(packet)};
+  return {packet,review:diagnoseTrackedOwnerProgress(packet),maximum};
 }

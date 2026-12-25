@@ -588,6 +588,27 @@ test('large recovery page preserves the redacted projection and rejects capabili
   }),/TRACKED_READBACK_PROGRESS_CONTEXT/);
 });
 
+test('standalone progress preserves the retained context order in its projection digest',async()=>{
+  const {input,run}=await interruptedFixture();
+  const reversed=value=>Object.fromEntries(Object.entries(value).reverse());
+  const context=reversed(input.after.context);
+  context.filesystemIds=reversed(context.filesystemIds);
+  input.after.context=context;
+  const {packet,review}=await run();
+  assert.equal(review.items[0].projection,'both');
+  assert.equal(JSON.stringify(packet.inventoryPageSet.context),JSON.stringify(context));
+});
+
+test('standalone progress cannot replace the expected snapshot while reading health',async()=>{
+  const {input,run,calls}=await interruptedFixture();
+  const actual=structuredClone(input.after);
+  Object.assign(input.after,structuredClone(input.before));
+  await assert.rejects(run(tool=>{
+    if(tool==='health')Object.assign(input.after,actual);
+  }),/TRACKED_READBACK_PROGRESS_CHANGED/);
+  assert.deepEqual(calls,['health','read_collection_release_state']);
+});
+
 test('later reads cannot retroactively change the page captured for recovery',async()=>{
   const {run}=await interruptedFixture();
   let selected;
@@ -924,13 +945,43 @@ test('recovery joins original receipts, paged Vortex state and NTFS without repl
     assert.equal(report.settlementAllowed,false);
     assert.equal(calls.filter(x=>x==='read_inventory_page').length,2);
     assert.equal(packet.inventoryPageSet.total,595);
-    for(const maximum of [undefined,2000]){
+    assert.deepEqual(calls,[
+      'health','read_collection_release_state','read_inventory_page','read_inventory_page',
+      'read_collection_release_state','health',
+      'reconcile_operation','reconcile_operation','read_tracked_nexus_original','read_tracked_nexus_original',
+      'read_collection_release_state','health',
+    ]);
+    // Keep an independent observation after paging, before any receipt or archive.
+    let pages=0,probes=0,shared;
+    await assert.rejects(captureBatchRecovery(async(name,params)=>{
+      if(name==='read_inventory_page')++pages;
+      if(name==='reconcile_operation')++probes;
+      const result=await read(name,params);
+      if(name==='read_collection_release_state'){
+        shared??=result;
+        if(pages)shared.raw.downloads[0].state='paused';
+        return shared;
+      }
+      return result;
+    },args),/TRACKED_READBACK_PROGRESS_CHANGED/);
+    assert.deepEqual([pages,probes],[2,0]);
+    for(const edge of [1,3]){
+      let n=0;
+      await assert.rejects(captureBatchRecovery(async(name,params)=>{
+        const value=await read(name,params);
+        if(name==='health' && ++n===edge)value.profileId='wrong';
+        return value;
+      },args),{message:'TRACKED_RECOVERY_CONTEXT'});
+      assert.equal(n,edge);
+    }
+    for(const maximum of [undefined,2000])for(const changed of [2,3]){
       let healthReads=0;
       await assert.rejects(captureBatchRecovery(async(name,args)=>{
         const value=await read(name,args);
-        if(name==='health')value.inventoryMaxPageSize=[1,4].includes(++healthReads)?maximum:(maximum?undefined:2000);
+        if(name==='health')value.inventoryMaxPageSize=++healthReads===changed?(maximum?undefined:2000):maximum;
         return value;
       },args),/CONTEXT/);
+      assert.equal(healthReads,changed);
     }
     assert.ok(!JSON.stringify(report).includes('Fixture Owner'));
     await assert.rejects(captureBatchRecovery(read,{...args,requestIds:[...requestIds].reverse()}),/REQUESTS/);
@@ -958,19 +1009,29 @@ test('recovery joins original receipts, paged Vortex state and NTFS without repl
       return result;
     },args);
     assert.deepEqual(isolated.report.downloadEvidenceSHA256,report.downloadEvidenceSHA256);
-    let snapshots=0;
-    await assert.rejects(captureBatchRecovery(async(name,params)=>{
-      const result=await read(name,params);
-      if(name==='read_collection_release_state' && ++snapshots===4)result.profileId='wrong';
+    // Bind faults to the final read after all originals, independent of
+    // how many earlier observations were needed to project the inventory.
+    function atFinalSnapshot(change){
+      let originals=0,applied=false;
+      return async(name,params)=>{
+        if(name==='read_collection_release_state' && originals===plan.rows.length){
+          assert.equal(applied,false);
+          applied=true;
+          return change(()=>read(name,params));
+        }
+        const result=await read(name,params);
+        if(name==='read_tracked_nexus_original')originals++;
+        return result;
+      };
+    }
+    await assert.rejects(captureBatchRecovery(atFinalSnapshot(async observe=>{
+      const result=await observe();
+      result.profileId='wrong';
       return result;
-    },args),/STATE_CHANGED/);
-    snapshots=0;
+    }),args),/STATE_CHANGED/);
     const disconnected=Error('final snapshot disconnected');
-    await assert.rejects(captureBatchRecovery(async(name,params)=>{
-      if(name==='read_collection_release_state' && ++snapshots===4)throw disconnected;
-      return read(name,params);
-    },args),error=>error===disconnected);
-    assert.equal(snapshots,4);
+    await assert.rejects(captureBatchRecovery(atFinalSnapshot(()=>{throw disconnected;}),args),
+      error=>error===disconnected);
     const legacy={...doc};delete legacy.routeReview;
     const bytes=Buffer.from(JSON.stringify(legacy));
     assert.deepEqual(bindRecoveryBaseline({...plan,preflightSHA256:hashBytes(bytes)},bytes,requestIds),doc.baseline);
@@ -991,27 +1052,22 @@ test('recovery joins original receipts, paged Vortex state and NTFS without repl
     const late=path.join(plan.stage,plan.rows[1].selection.ownerId);
     let lateWrite=false;
     try{
-      snapshots=0;
-      await assert.rejects(captureBatchRecovery(async(name,params)=>{
-        const result=await read(name,params);
-        if(name==='read_collection_release_state' && ++snapshots===4){
-          await fs.mkdir(late);
-          lateWrite=true;
-        }
+      await assert.rejects(captureBatchRecovery(atFinalSnapshot(async observe=>{
+        const result=await observe();
+        await fs.mkdir(late);
+        lateWrite=true;
         return result;
-      },args),/TRACKED_READBACK_STAGE_OCCUPIED|TRACKED_READBACK_DISK_CHANGED/);
+      }),args),/TRACKED_READBACK_STAGE_OCCUPIED|TRACKED_READBACK_DISK_CHANGED/);
       assert.equal(lateWrite,true);
     }finally{
       if(lateWrite)await fs.rmdir(late);
     }
     // A held file can also change after its hash was checked.
-    snapshots=0;
-    await assert.rejects(captureBatchRecovery(async(name,params)=>{
-      const result=await read(name,params);
-      if(name==='read_collection_release_state' && ++snapshots===4)await fs.writeFile(target,'late');
+    await assert.rejects(captureBatchRecovery(atFinalSnapshot(async observe=>{
+      const result=await observe();
+      await fs.writeFile(target,'late');
       return result;
-    },args),/TRACKED_READBACK_STAGE_GENERATION/);
-    assert.equal(snapshots,4);
+    }),args),/TRACKED_READBACK_STAGE_GENERATION/);
   });
 
 test('settled recovery binds the renamed quarantine tree to original file identities and bytes',

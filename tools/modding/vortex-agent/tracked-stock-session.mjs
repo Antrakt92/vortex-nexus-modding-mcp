@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import paths from './paths.cjs';
 import {remote} from './bridge.mjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
-import {readTrackedStartupProcesses,readTrackedStockListener} from './tracked-owner-start.mjs';
+import {readTrackedStockHost} from './tracked-owner-start.mjs';
 import {assertTrackedOwnerRoots} from './tracked-owner-host.mjs';
 import {checkRouteState,createTrackedWindowReader,readTrackedNativeStatus,readTrackedWindowState} from './tracked-owner-preflight.mjs';
 
@@ -27,9 +27,7 @@ async function observeStock(plan){
   check(userData===plan.userData,'HOST');
   const file=path.join(userData,'plugins','vortex-agent','index.js');
   const {sha256:adapterSHA256,generation}=await observeOrdinary(file,16*1024**2);
-  const listenerPid=readTrackedStockListener();
-  const processes=readTrackedStartupProcesses();
-  check(listenerPid===readTrackedStockListener(),'HOST');
+  const {listenerPid,processes}=readTrackedStockHost();
   return {runtimeWorkspace,userData,stockExecutable,adapterSHA256,generation,listenerPid,processes};
 }
 
