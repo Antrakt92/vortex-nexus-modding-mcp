@@ -862,7 +862,7 @@ test('recovery joins original receipts, paged Vortex state and NTFS without repl
     const requestIds=['download-100','download-200'];
     let ctx,read,doc,persistent;
     const calls=[];
-    const {file,launchSHA256,plan}=await recoveryFixture(t,async(p,write)=>{
+    const {file,launchSHA256,plan,target}=await recoveryFixture(t,async(p,write)=>{
       const {native}=fixture(599);
       persistent=native.persistent;
       const files=persistent.downloads.files;
@@ -952,6 +952,13 @@ test('recovery joins original receipts, paged Vortex state and NTFS without repl
       if(name==='read_collection_release_state' && ++snapshots===4)result.profileId='wrong';
       return result;
     },args),/STATE_CHANGED/);
+    snapshots=0;
+    const disconnected=Error('final snapshot disconnected');
+    await assert.rejects(captureBatchRecovery(async(name,params)=>{
+      if(name==='read_collection_release_state' && ++snapshots===4)throw disconnected;
+      return read(name,params);
+    },args),error=>error===disconnected);
+    assert.equal(snapshots,4);
     const legacy={...doc};delete legacy.routeReview;
     const bytes=Buffer.from(JSON.stringify(legacy));
     assert.deepEqual(bindRecoveryBaseline({...plan,preflightSHA256:hashBytes(bytes)},bytes,requestIds),doc.baseline);
@@ -967,6 +974,32 @@ test('recovery joins original receipts, paged Vortex state and NTFS without repl
         return value;
       },args),reason);
     }
+    // A renderer or installer can publish the next directory while the last
+    // profile read is still in flight. Its absence must not be reported.
+    const late=path.join(plan.stage,plan.rows[1].selection.ownerId);
+    let lateWrite=false;
+    try{
+      snapshots=0;
+      await assert.rejects(captureBatchRecovery(async(name,params)=>{
+        const result=await read(name,params);
+        if(name==='read_collection_release_state' && ++snapshots===4){
+          await fs.mkdir(late);
+          lateWrite=true;
+        }
+        return result;
+      },args),/TRACKED_READBACK_STAGE_OCCUPIED|TRACKED_READBACK_DISK_CHANGED/);
+      assert.equal(lateWrite,true);
+    }finally{
+      if(lateWrite)await fs.rmdir(late);
+    }
+    // A held file can also change after its hash was checked.
+    snapshots=0;
+    await assert.rejects(captureBatchRecovery(async(name,params)=>{
+      const result=await read(name,params);
+      if(name==='read_collection_release_state' && ++snapshots===4)await fs.writeFile(target,'late');
+      return result;
+    },args),/TRACKED_READBACK_STAGE_GENERATION/);
+    assert.equal(snapshots,4);
   });
 
 test('settled recovery binds the renamed quarantine tree to original file identities and bytes',

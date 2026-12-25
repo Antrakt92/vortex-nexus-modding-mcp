@@ -94,6 +94,10 @@ async function fixture(t,states,{complete=false,locked=false,reverse=false,patch
     await emit(operationId+'.released.json',terminal);
     results.push({fileId:nexusFileId,operationId,terminal});
   }
+  if(complete){
+    await emit('renderer-ready.json',{sessionId,pid:321,count:rows.length});
+    await emit('renderer-ready.json.ready');
+  }
   if(complete)await emit('window-dispatched.json',{schema:'tracked-owner-window-dispatched/1',...scope,results,
     persistenceVerified:false,retainedMutationLock:ordinaryLock,retainedDialogLock:dialogLock});
   return {root,plan,emit,results,launchSHA256,file,read:(pin=launchSHA256)=>inspectTrackedBatchLedger(file('LAUNCH.json'),pin)};
@@ -152,6 +156,8 @@ for(const [label,states,options] of [
   ['swapped command digest',['command_sealed'],{patch:{'command-0.json':{heldReceiptSHA256:hash('wrong')}}}],
   ['foreign native receipt',['released'],{patch:{[first+'.renderer.json']:{profileId:'other'}}}],
   ['stale registration',['released'],{patch:{[first+'.registration.json']:{nativeReceiptSHA256:hash('wrong')}}}],
+  ['wrong ready renderer',['released'],{complete:true,patch:{'renderer-ready.json':{pid:322}}}],
+  ['wrong ready count',['released'],{complete:true,patch:{'renderer-ready.json':{count:2}}}],
   ['unrelated result',['released'],{complete:true,patch:{'window-dispatched.json':{results:[]}}}],
 ])test('rejects '+label,async t=>{
   const {read}=await fixture(t,states,options);
@@ -537,8 +543,11 @@ test('reconcile a single-window prefix against a fresh paged inventory before pr
     const partial=structuredClone(report);
     delete partial.items[1].projection;
     assert.throws(()=>compareTrackedUpdatePrefix(packet,partial),/TRACKED_REMAINING_/);
-    partial.items[1].phase='dispatch_intent';
-    assert.throws(()=>compareTrackedUpdatePrefix(packet,partial),/TRACKED_REMAINING_PHASE/);
+    for(const phase of ['dispatch_intent','renderer_unsealed','renderer_sealed','registration','release_intent']){
+      const uncertain=structuredClone(report);
+      Object.assign(uncertain.items[1],{phase,projection:'both'});
+      assert.throws(()=>compareTrackedUpdatePrefix(packet,uncertain),/TRACKED_REMAINING_PHASE/,phase);
+    }
     const requests=[];
     const result=await reviewRemainingBatch(async(name,args)=>{
       if(name==='reconcile_operation')requests.push(args.requestId);
@@ -593,9 +602,12 @@ test('reconcile a single-window prefix against a fresh paged inventory before pr
 test('a partial update requires the original renderer and exact visible inventory count',
   {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
     const {deriveRemainingReview}=await import('./tracked-remaining-review.mjs');
+    // A foreign renderer now fails in the live observation, before an offline review exists.
+    const foreign=await settledDisk(t,{update:true});
+    foreign.patches['renderer-ready.json']={pid:302};
+    await assert.rejects(settledFixture(t,foreign.patches,undefined,foreign),/TRACKED_BATCH_RENDERER/);
     for(const [name,change,code] of [
       ['recovery/restore/PERSISTED-READBACK.json',{inventoryRows:4},/PREFIX_READBACK/],
-      ['renderer-ready.json',{pid:302},/RENDERER/],
       ['recovery/restore/stock-start-observed.json',{mainCreationCim:'2026-01-01T00:00:00.000Z'},/SNAPSHOT/],
     ]){
       const disk=await settledDisk(t,{update:true});

@@ -136,8 +136,10 @@ export async function inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,re
   need(canonical(launchFile) && canonical(reviewFile),'TRACKED_CLOSE_INPUT');
   const root=path.dirname(launchFile);
   need(samePath(path.dirname(reviewFile),path.join(root,'restore')),'TRACKED_CLOSE_REVIEW_PATH');
-  const review=(await bindJSON(reviewFile,reviewSHA256)).value;
-  const plan=(await bindJSON(launchFile,review.trackedOwnerLaunchSHA256,2*1024*1024)).value;
+  const reviewRecord=await bindJSON(reviewFile,reviewSHA256);
+  const review=reviewRecord.value;
+  const launchRecord=await bindJSON(launchFile,review.trackedOwnerLaunchSHA256,2*1024*1024);
+  const plan=launchRecord.value;
   const now=Date.now();
   need(review.schema==='vortex-private-driver-restart-close-review/1'
     && review.nativeCloseApproved===true && review.restartOnly===true && review.exclusiveWindowConfirmed===true
@@ -175,6 +177,20 @@ export async function inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,re
   const input={review,root,receipts,plan,window,intent};
   await validateLocks(input);
   for(const [index,row] of plan.rows.entries()) await proveReleased(root,plan.stage,plan.profileId,row,window.results[index]);
+  if(plan.appVersion==='2.12.0'){
+    // The final receipt alone does not establish who actually sent each command.
+    const {verifyDispatchedChain}=await import('./tracked-batch-ledger.mjs');
+    try{await verifyDispatchedChain(root,plan,review);}
+    catch(error){
+      const reason=/^TRACKED_BATCH_[A-Z_]+$/.test(error?.message)?error.message.slice(14):'INVALID';
+      throw Error('TRACKED_CLOSE_BATCH_'+reason,{cause:error});
+    }
+    const [currentLaunch,currentReview]=await Promise.all([
+      observeOrdinary(launchFile,2*1024*1024),observeOrdinary(reviewFile),
+    ]);
+    need(currentLaunch.sha256===launchRecord.sha256 && currentLaunch.generation===launchRecord.generation
+      && currentReview.sha256===reviewRecord.sha256 && currentReview.generation===reviewRecord.generation,'TRACKED_CLOSE_CHANGED');
+  }
   // Repeat comparison after all witness reads so this observation never
   // blesses a changed physical lock or an unresolved file created mid-read.
   await validateLocks(input);

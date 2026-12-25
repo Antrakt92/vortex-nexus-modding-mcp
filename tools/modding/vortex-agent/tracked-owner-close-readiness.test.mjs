@@ -36,11 +36,14 @@ async function fixture(t, runtime={}, stock={},rendererFields={}) {
   const sessionId='a'.repeat(32);
   const operationId='op_'+'b'.repeat(32);
   const requestSHA256='c'.repeat(64);
+  const identity=fileId=>({schema:'win-file-id128/1',volumeSerialNumber:'763',fileId:String(fileId)});
+  const files=[{path:'r6/module.reds',bytes:3,sha256:digest('abc')}];
+  const parentIdentity=identity(32);
   const plan={schema:'tracked-owner-launch/1',approved:true,exclusiveWindow:true,sessionId,runtimeWorkspace,
     gameId:'cyberpunk2077',profileId:'fixture',appVersion:'2.11.0',stage,
     exeSHA256:'de0d6e37fed4ddf81f6e09090cc3e5cd30eb662a454e8a11cca9d85f7a567efb',
     appAsarSHA256:'3feccd1c0d9dc91e18e28ab5b9cb39abc0425a2430b3b7e7c678ff6df88d838f',
-    ...runtime,rows:[{format:'zip',requestSHA256,selection:{profileId:'fixture',nexusModId:55,nexusFileId:73,downloadId:'dl',ownerId:'owner'}}]};
+    ...runtime,rows:[{format:'zip',files,requestSHA256,selection:{profileId:'fixture',nexusModId:55,nexusFileId:73,downloadId:'dl',ownerId:'owner'}}]};
   const launchSHA256=await write(launch,plan);
   const startSHA256=await write(path.join(root,'start-observed.json'),{
     sessionId,launchSHA256,mainPid:325,mainGeneration:'134410176000000000',
@@ -55,8 +58,20 @@ async function fixture(t, runtime={}, stock={},rendererFields={}) {
   const ordinarySHA=await write(ordinaryLock,{...commonLock,lane:'ordinary'});
   const dialogSHA=await write(dialogLock,{...commonLock,lane:'native-dialog'});
   const heldReceiptSHA256=await write(path.join(root,operationId+'.held.json'),{
-    phase:'held',operationId,requestSHA256,destination:{leaf:'owner',parent:stage},
+    phase:'held',operationId,requestSHA256,destination:{leaf:'owner',parent:stage,parentIdentity,directoryIdentity:identity(33)},
+    files:files.map(f=>({...f,destinationIdentity:identity(34)})),
   });
+  const command={sessionId,index:0,operationId,requestSHA256,heldReceiptSHA256};
+  await write(path.join(root,'renderer-ready.json'),{sessionId,pid:321,count:1});
+  await fs.writeFile(path.join(root,'renderer-ready.json.ready'),'');
+  await write(path.join(root,operationId+'.intent.json'),{
+    schema:'tracked-owner-custody/1',operationId,requestSHA256,ownerId:'owner',destinationParent:stage,
+    parentIdentity,sourceIdentity:identity(40),sourceRoot:path.join(task,'source'),
+    files:files.map(f=>({...f,sourceRelative:'member-0000'})),
+  });
+  await write(path.join(root,'command-0.json'),command);
+  await fs.writeFile(path.join(root,'command-0.json.ready'),'');
+  await write(path.join(root,operationId+'.dispatch-intent.json'),command);
   const renderer=path.join(root,operationId+'.renderer.json');
   const nativeReceiptSHA256=await write(renderer,{
     schema:'tracked-owner-renderer-registration/1',operationId,requestSHA256,heldReceiptSHA256,ownerId:'owner',downloadId:'dl',nexusFileId:73,
@@ -190,6 +205,32 @@ test('2.12 close accepts only a reviewed plain launch bound to the corresponding
   ]){
     await assert.rejects(inspect(await fixture(t,plan,stock)),/TRACKED_CLOSE_(REVIEW|WINDOW)_SCOPE/);
   }
+});
+
+test('2.12 close requires the complete command chain and the exact ready renderer',async t=>{
+  const f=await fixture(t,runtime212,stock212);
+  const inspect=()=>inspectTrackedOwnerCloseReadiness(f.launch,f.review,f.reviewSHA256);
+  assert.equal((await inspect()).verified,true);
+  for(const name of [f.operationId+'.intent.json','command-0.json','command-0.json.ready',
+    f.operationId+'.dispatch-intent.json','renderer-ready.json','renderer-ready.json.ready']){
+    const file=path.join(f.root,name);
+    await fs.rename(file,path.join(f.root,'saved-proof'));
+    try{await assert.rejects(inspect(),/TRACKED_CLOSE_BATCH/,name);}
+    finally{await fs.rename(path.join(f.root,'saved-proof'),file);}
+  }
+  for(const [name,edit] of [
+    [f.operationId+'.dispatch-intent.json',{sessionId:'d'.repeat(32)}],
+    ['command-0.json',{index:1}], ['renderer-ready.json',{pid:322}],
+    ['renderer-ready.json',{count:2}], ['renderer-ready.json',{sessionId:'d'.repeat(32)}],
+  ]){
+    const file=path.join(f.root,name),bytes=await fs.readFile(file);
+    await write(file,{...JSON.parse(bytes),...edit});
+    await assert.rejects(inspect(),/TRACKED_CLOSE_BATCH/,name);
+    await fs.writeFile(file,bytes);
+  }
+  assert.equal((await inspect()).verified,true);
+  await fs.writeFile(path.join(f.root,'command-1.json.ready'),'');
+  await assert.rejects(inspect(),/TRACKED_CLOSE_BATCH/);
 });
 
 test('a sealed registration must bind the expected profile, project and persistence phase',async t=>{

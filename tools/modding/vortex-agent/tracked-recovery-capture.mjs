@@ -101,16 +101,15 @@ export async function captureBatchRecovery(read,{file,launchSHA256,approvedPlan,
     checkRecoveryOriginal(plan,before,index,data.proof);
     return hash(data);
   });
-  const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet);
+  const disk=await inspectBatchRecovery(file,launchSHA256,plan,packet,async()=>{
+    check(hash(await snapshot())===after.stateSHA256,'STATE_CHANGED');
+    check(await health()===maximum,'CONTEXT');
+    for(const [name,prior,limit] of [[manifest,observed,16*1024*1024],[baseline,source,maxBytes]]){
+      const current=await observeOrdinary(name,limit);
+      check(prior.sha256===current.sha256 && prior.generation===current.generation,'FILE_CHANGED');
+    }
+  });
   check(disk.ledgerSHA256===initial.report.ledgerSHA256,'LEDGER_CHANGED');
-  check(hash(await snapshot())===after.stateSHA256,'STATE_CHANGED');
-  check(await health()===maximum,'CONTEXT');
-  for(const [name,prior,limit] of [[manifest,observed,16*1024*1024],[baseline,source,maxBytes]]){
-    const current=await observeOrdinary(name,limit);
-    check(prior.sha256===current.sha256 && prior.generation===current.generation,'FILE_CHANGED');
-  }
-  const final=await inspectTrackedBatchLedger(file,launchSHA256,packet);
-  check(final.report.ledgerSHA256===disk.ledgerSHA256,'LEDGER_CHANGED');
   return {packet,report:{...disk,planSHA256:hash(plan),preflightSHA256:source.sha256,beforeStateSHA256:before.stateSHA256,
     afterStateSHA256:after.stateSHA256,downloadEvidenceSHA256:proofs,downloadReceiptsVerified:proofs.length,
     items:disk.items.map(item=>({...item,destination:item.heldFileCount===null?'observed_absent':'verified_tree'}))}};

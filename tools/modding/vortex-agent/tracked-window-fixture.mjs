@@ -98,6 +98,8 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
   const trackedOwnerWindowIntentSHA256=await emit('window-intent.json',{schema:'tracked-owner-window-intent/1',
     ...scope,startSHA256,ordinaryLock,dialogLock,persistenceStartup:startup,rendererPid:350+offset,rendererGeneration:generation(time(6)),
     atUTC:time(10)});
+  await emit('renderer-ready.json',{sessionId,pid:350+offset,count:rows.length});
+  await emit('renderer-ready.json.ready');
   const results=[],installed=[],owners=[];
   let patchIndex=0;
   for(const [index,{selection,files,requestSHA256}] of rows.entries()){

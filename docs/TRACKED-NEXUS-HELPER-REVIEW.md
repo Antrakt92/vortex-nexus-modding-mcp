@@ -787,6 +787,15 @@ the evidence could not be validated. A sealed command can still be pending.
 Missing evidence cannot establish that an operation never started. A
 released row cannot prove that Vortex persisted it. Preserve all locks.
 
+A complete 2.12 window also requires the sealed `renderer-ready.json` for the
+same session, renderer PID and row count. The candidate close check verifies
+the entire command chain against the reviewed start, intent and dispatch.
+A partial journal missing both renderer readiness files can still be read
+for diagnosis. A lone file or mismatched renderer invalidates the pair.
+The ledger digest now covers both files when present. Keep historical
+digests with their original reader revision. Compare fresh observations
+made with the same reader and retain any earlier refusal.
+
 For a joint comparison, pass the private batch-progress packet as the
 optional third argument to `inspectTrackedBatchLedger(file,launchSHA256,packet)`.
 The returned report keeps the receipt phase and observed metadata in
@@ -835,10 +844,16 @@ const {packet, report} = await captureBatchRecovery(read, {
 
 This checks the launch and baseline, complete inventory pages, terminal
 download receipts and original archive proofs, then performs the disk
-review and checks for drift. Keep the packet private. Each report row
+review. It rechecks the journal and disk generations after the last profile
+and health reads. If the last read fails, obtain a fresh observation before
+drawing conclusions. Keep the packet private. Each report row
 separates the last receipt phase, current owner and marker projection,
 and observed destination. For example, a verified tree with neither
-record present still requires investigation. Retain the report with
+record present still requires investigation. A row at `renderer_sealed`
+with both the owner and download marker visible may already be installed.
+The controller has no registration receipt yet. Do not retry the command,
+move the tree or prepare the remaining batch from this state.
+Retain the report with
 `downloadEvidenceSHA256` in row order. Errors ending in `INTERLOCK_N`,
 `RECEIPT_N` or `ORIGINAL_N` identify a shared interlock, a receipt problem
 or a failed original check at zero-based row N. Preserve all locks and

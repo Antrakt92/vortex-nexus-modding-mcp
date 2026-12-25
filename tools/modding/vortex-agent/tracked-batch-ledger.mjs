@@ -19,7 +19,7 @@ const check=(condition,reason='CHAIN')=>{if(!condition)throw Error('TRACKED_BATC
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const operation=id=>typeof id==='string' && /^op_[a-f0-9]{32}$/.test(id);
-const relevant=/^(op_|command-|window-|start-observed\.|update-review\.)/i;
+const relevant=/^(op_|command-|window-|renderer-ready\.|start-observed\.|update-review\.)/i;
 const limit=2*1024*1024;
 
 async function capture(root,update) {
@@ -35,7 +35,7 @@ async function capture(root,update) {
       records.set(name,await observeOrdinary(path.join(root,name),updateReviewLimit));
       continue;
     }
-    check(/^(?:op_[a-f0-9]{32}\.(?:intent|held|dispatch-intent|renderer|registration|release-intent|released|archive-proof)|command-[0-7]|window-(?:intent|dispatched|lock-held)|start-observed)\.json(?:\.ready)?$/.test(name),'UNEXPECTED');
+    check(/^(?:op_[a-f0-9]{32}\.(?:intent|held|dispatch-intent|renderer|registration|release-intent|released|archive-proof)|command-[0-7]|window-(?:intent|dispatched|lock-held)|renderer-ready|start-observed)\.json(?:\.ready)?$/.test(name),'UNEXPECTED');
     const data=await observeOrdinary(path.join(root,name),name.endsWith('.ready')?0:limit);
     check((total+=data.buffer.length)<=32*1024*1024,'SIZE');
     records.set(name,data);
@@ -45,7 +45,7 @@ async function capture(root,update) {
   return {records,stamp};
 }
 
-function inspect(plan,launchSHA256,records){
+function inspect(plan,launchSHA256,records,paths){
   const {sessionId,rows,profileId,stage}=plan;
   if(plan.schema===updateSchema){
     const review=records.get('UPDATE-REVIEW.json');
@@ -54,7 +54,8 @@ function inspect(plan,launchSHA256,records){
     records.delete('UPDATE-REVIEW.json');
   }
   check(plan.approved===true && plan.exclusiveWindow===true && plan.gameId==='cyberpunk2077'
-    && [stage,plan.runtimeWorkspace].every(p=>typeof p==='string' && /^[a-z]:\\/i.test(p) && path.win32.normalize(p)===p)
+    && [stage,plan.runtimeWorkspace].every(p=>typeof p==='string' && paths.isAbsolute(p)
+      && (paths!==path.win32 || /^[a-z]:\\/i.test(p)) && paths.normalize(p)===p)
     && plan.appVersion==='2.12.0' && typeof profileId==='string' && profileId.length>0
     && typeof sessionId==='string' && /^[a-f0-9]{32}$/.test(sessionId)
     && Array.isArray(rows) && rows.length>=1 && rows.length<=8
@@ -75,13 +76,18 @@ function inspect(plan,launchSHA256,records){
   check(start.sessionId===sessionId && start.launchSHA256===launchSHA256
     && window.schema==='tracked-owner-window-intent/1' && window.startSHA256===startSHA256
     && window.launchSHA256===launchSHA256 && window.sessionId===sessionId,'WINDOW');
-  const lanes=path.win32.join(plan.runtimeWorkspace,'local-state','vortex-agent-build','receipts');
-  const ordinaryLock=path.win32.join(lanes,'mutation.lock');
-  const dialogLock=path.win32.join(lanes,'native-dialog-control','mutation.lock');
+  const lanes=paths.join(plan.runtimeWorkspace,'local-state','vortex-agent-build','receipts');
+  const ordinaryLock=paths.join(lanes,'mutation.lock');
+  const dialogLock=paths.join(lanes,'native-dialog-control','mutation.lock');
   check(window.ordinaryLock===ordinaryLock && window.dialogLock===dialogLock
     && start.mainPid!==window.rendererPid
     && [start.mainPid,window.rendererPid].every(pid=>Number.isSafeInteger(pid) && pid>0)
     && [start.mainGeneration,window.rendererGeneration].every(g=>typeof g==='string' && /^\d{17,20}$/.test(g)),'HOST');
+  if(records.has('window-dispatched.json') || records.has('renderer-ready.json') || records.has('renderer-ready.json.ready')){
+    check(records.has('renderer-ready.json') && records.has('renderer-ready.json.ready')
+      && same(take('renderer-ready.json'),{sessionId,pid:window.rendererPid,count:rows.length}),'RENDERER');
+    take('renderer-ready.json.ready');
+  }
   const ids=new Map(),proofs=new Map(),operations=new Map(),results=[];
   for(const [name,data] of records){
     const proof=name.endsWith('.archive-proof.json');
@@ -197,6 +203,26 @@ export async function inspectTrackedBatchLedger(file,launchSHA256,packet) {
   return {heldReceipts,report};
 }
 
+async function verifyChain(root,plan,launchSHA256,closeReview){
+  checkOwnerEvidencePlan(plan,'TRACKED_BATCH_PLAN');
+  const update=plan.schema===updateSchema;
+  const {records,stamp}=await capture(root,update);
+  if(closeReview){
+    check(records.get('start-observed.json')?.sha256===closeReview.trackedOwnerStartSHA256
+      && records.get('window-intent.json')?.sha256===closeReview.trackedOwnerWindowIntentSHA256
+      && records.get('window-dispatched.json')?.sha256===closeReview.trackedOwnerWindowDispatchedSHA256,'REVIEW');
+  }
+  const chain=inspect(plan,launchSHA256,records,closeReview?path:path.win32);
+  check((await capture(root,update)).stamp===stamp,'CHANGED');
+  return {...chain,stamp};
+}
+
+// Called only after the close controller has pinned the launch, review and both locks.
+export async function verifyDispatchedChain(root,plan,review){
+  const chain=await verifyChain(root,plan,review.trackedOwnerLaunchSHA256,review);
+  check(chain.windowPhase==='dispatched','DISPATCHED');
+}
+
 async function readLedger(file,launchSHA256,packet) {
   check(sha(launchSHA256) && path.isAbsolute(file) && path.resolve(file)===file
     && /^launch\.json$/i.test(path.basename(file)),'INPUT');
@@ -204,12 +230,9 @@ async function readLedger(file,launchSHA256,packet) {
   check(launch.sha256===launchSHA256,'PIN');
   const plan=parseStrictJSON(launch.buffer,{maxBytes:16*1024*1024,maxTokens:1000000});
   const root=path.dirname(file);
-  checkOwnerEvidencePlan(plan,'TRACKED_BATCH_PLAN');
-  const {records,stamp}=await capture(root,plan.schema===updateSchema);
-  const {heldReceipts,parentPins,items,windowPhase}=inspect(plan,launchSHA256,records);
-  const second=await capture(root,plan.schema===updateSchema);
+  const {heldReceipts,parentPins,items,windowPhase,stamp}=await verifyChain(root,plan,launchSHA256);
   const end=await observeOrdinary(file,16*1024*1024);
-  check(second.stamp===stamp && end.generation===launch.generation && end.sha256===launchSHA256,'CHANGED');
+  check(end.generation===launch.generation && end.sha256===launchSHA256,'CHANGED');
   let progress;
   if(packet!==undefined){
     check(same(packet.plan,plan),'PLAN_CHANGED');
@@ -228,11 +251,11 @@ export async function inspectHeldStaging(file,launchSHA256,approvedPlan,packet){
 }
 
 // Same trusted boundary, additionally requires approved game and download roots.
-export async function inspectBatchRecovery(file,launchSHA256,approvedPlan,packet){
-  return inspectDisk(file,launchSHA256,approvedPlan,packet,true);
+export async function inspectBatchRecovery(file,launchSHA256,approvedPlan,packet,verifySnapshot){
+  return inspectDisk(file,launchSHA256,approvedPlan,packet,true,verifySnapshot);
 }
 
-async function inspectDisk(file,launchSHA256,approvedPlan,packet,full){
+async function inspectDisk(file,launchSHA256,approvedPlan,packet,full,verifySnapshot){
   const plan=structuredClone(approvedPlan);
   const first=await readLedger(file,launchSHA256,packet);
   const launch=await observeOrdinary(file,16*1024*1024);
@@ -242,6 +265,8 @@ async function inspectDisk(file,launchSHA256,approvedPlan,packet,full){
   check(full || heldReceipts.length>0,'NO_HELD');
   if(full && packet)check(same(plan.filesystemIds,packet.after.context.filesystemIds),'ROOTS');
   const observed=full?await inspectRecoveryDisk(plan,heldReceipts,first.parentPins):await inspectHeldPrefix({plan,heldReceipts});
+  // Keep the disk generation check outside the final asynchronous host reads.
+  if(verifySnapshot!==undefined)await verifySnapshot();
   const last=await readLedger(file,launchSHA256,packet);
   check(same(first,last),'CHANGED');
   if(full)await observed.recheck();
