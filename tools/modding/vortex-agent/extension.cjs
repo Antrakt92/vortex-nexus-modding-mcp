@@ -16,7 +16,7 @@ const {cloneActiveCyberpunkProfile,readProfileCloneReadiness,cloneName} = requir
 const { createPrivateCollectionRetirement } = require('./private-collection-retirement.cjs');
 const { createPrivateCollectionStage } = require('./private-collection-stage.cjs');
 const { createPrivateCollectionStart, preparePrivateCollectionActivation, privateFinishControl, matchesPrivateOrigin,
-  finishPrivateCollection, readPrivateCollectionPatchTargets, provePrivateVariantMigration } = require('./private-collection-activation.cjs');
+  finishPrivateCollection, readPrivateCollectionPatchTargets, provePrivateVariantMigration, readReleaseWithPrivateRoots } = require('./private-collection-activation.cjs');
 const { createPrivateCollectionVoteGuard } = require('./private-collection-vote.cjs');
 const { createConflictRefreshWitness } = require('./conflict-refresh-witness.cjs');
 const { refreshPrivateCollectionConflicts } = require('./conflict-refresh.cjs');
@@ -288,7 +288,7 @@ function register(server, api, options = {}) {
   });
   add('health', {}, () => {
     const version = api.getState()?.app?.appVersion;
-    return {...operations.health(), inventoryPageVersion:1, inventoryMaxPageSize:2000,
+    return {...operations.health(), inventoryPageVersion:1, inventoryMaxPageSize:2000, privateRootCheckVersion:1,
       rendererAppVersion:typeof version === 'string' && /^\d{1,4}(?:\.\d{1,6}){2,3}$/.test(version) ? version : null};
   }, false, 'rendererAppVersion reports the running renderer state. targetVortexVersion is a legacy compatibility pin. installSupported describes the disabled install_download route. Use read_local_install_readiness for local ZIPs, read_tracked_nexus_zip_plan or read_tracked_nexus_rar5_plan for new Nexus archives and read_native_preflight for host evidence.');
   add('read_inventory_page', {gameId:id, kind:z.enum(['list_mods','list_downloads']),
@@ -371,9 +371,11 @@ function register(server, api, options = {}) {
   add('list_unsolved_conflicts', {}, () => unresolvedConflicts(api, selectors, util));
   add('read_collection_health', {}, () => collectionHealth(api, selectors));
   add('read_collection_release_state', {gameId:z.literal('cyberpunk2077'), profileId:id,
+    includePrivateRoots:z.literal(true).optional(),
     localDownloadIds:z.array(z.string().regex(LOCAL_DOWNLOAD.id)).min(1).max(LOCAL_DOWNLOAD.limit).optional()},
-    args => readCollectionReleaseState(api, selectors, args), false,
-    'Read the active Cyberpunk profile, flags, record digests and stored ordering metadata in one state read. Optionally add field and remainder fingerprints for 1–32 unique installed own-local ZIP download IDs. No raw metadata, game files, conflict rescan or native effects. Pair with independent disk evidence.');
+    args => args.includePrivateRoots ? readReleaseWithPrivateRoots(api, selectors, args)
+      : readCollectionReleaseState(api, selectors, args), false,
+    'Read the active Cyberpunk profile, flags, record digests and stored ordering metadata in one state read. Set includePrivateRoots to check the archive and path of each enabled private root in that same read. Optionally add field and remainder fingerprints for 1–32 unique installed own-local ZIP download IDs. No raw metadata, game files, conflict rescan or native effects. Pair with independent disk evidence.');
   add('read_private_collection_install_specs', {gameId:z.literal('cyberpunk2077'),profileId:id,
     modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),downloadId:z.string().min(1).max(512),trackedReviewSHA256:pins.sha256},
   async args => {

@@ -7,6 +7,7 @@ const { inspect } = require('./collection-wizard-dom.cjs');
 const { completedSessionProof } = require('./collection-wizard-native.cjs');
 const { build } = require('./paths.cjs');
 const { validDownloadId } = require('./download-identity.cjs');
+const { readCollectionReleaseState } = require('./collection-release-state.cjs');
 const {
   readTrackedReview, reviewedTrackedPins, proveStagedReview, proveTrackedPatchTargets,
   trackedSessionMismatch,
@@ -24,6 +25,22 @@ function privateRootDownloadProjection(state, args) {
     && owner.installationPath === args.modId && matchesPrivateRootDownload(download, args.gameId, args.modId);
   return exact ? { state: download.state, localPath: download.localPath, gameId: args.gameId,
     ambiguous: false, ownerId: args.modId, archiveId: args.downloadId } : { ambiguous: true };
+}
+
+// The ordinary inventory is also hashed by the qualified update renderer.
+// Keep the optional origin evidence separate and use one native state read.
+function readReleaseWithPrivateRoots(api, selectors, args) {
+  const state = api.getState();
+  const result = readCollectionReleaseState({getState:()=>state}, selectors, args);
+  const privateRootMatches = [];
+  for (const mod of result.raw.mods) {
+    if (mod.type !== 'collection' || !mod.enabled || !validDownloadId(mod.archiveId)) continue;
+    const origin = privateRootDownloadProjection(state, {gameId:args.gameId,modId:mod.id,downloadId:mod.archiveId});
+    if (origin.ambiguous === false) privateRootMatches.push(mod.id);
+  }
+  const response = {...result,privateRootMatches};
+  need(Buffer.byteLength(JSON.stringify(response)) <= 2 * 1024 * 1024, 'RELEASE_STATE_LIMIT');
+  return response;
 }
 
 function matchesPrivateOrigin(state, selectors, args) {
@@ -693,5 +710,5 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     sessionId: args.sessionId, nativeTransitionVerified: true, transition: 'finished' };
 }
 
-module.exports = { provePrivateVariantMigration, matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,
+module.exports = { readReleaseWithPrivateRoots, provePrivateVariantMigration, matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,
   createPrivateCollectionStart, privateFinishControl, finishPrivateCollection,readPrivateCollectionPatchTargets };

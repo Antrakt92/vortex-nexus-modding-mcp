@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {captureReleaseDiskBaseline, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
+import {indexReleaseRows} from './release-inventory.mjs';
 import {createToolCaller, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {createImmutableRecordIO} from './immutable-records.mjs';
@@ -45,13 +46,24 @@ function activeContext(health) {
   return current;
 }
 
-function checkMetadata(snapshot, context) {
+function checkMetadata(snapshot, context, privateRootMatches) {
+  const invalid = 'RELEASE_CAPTURE_NATIVE_STATE_UNAVAILABLE';
   need(snapshot?.gameId === context.gameId && snapshot.profileId === context.profileId
     && snapshot.nativeEffects === false && snapshot.diskDeploymentVerified === false
-    && Array.isArray(snapshot.tags) && Array.isArray(snapshot.raw?.mods)
-    && Array.isArray(snapshot.raw?.profiles) && Array.isArray(snapshot.raw?.downloads)
-    && snapshot.raw.serializationSchema === 'sorted-object-keys-arrays-ordered-Date-ISO-v1',
-  'RELEASE_CAPTURE_NATIVE_STATE_UNAVAILABLE');
+    && snapshot.raw?.serializationSchema === 'sorted-object-keys-arrays-ordered-Date-ISO-v1', invalid);
+  const {mods} = indexReleaseRows(snapshot, context, {
+    invalid, duplicate:'RELEASE_CAPTURE_NATIVE_DUPLICATE',
+    validId: id => typeof id === 'string' && id.length > 0,
+  });
+  need(mods.size > 0, invalid);
+  if (privateRootMatches !== undefined) {
+    need(Array.isArray(privateRootMatches) && privateRootMatches.length <= mods.size
+      && new Set(privateRootMatches).size === privateRootMatches.length && privateRootMatches.every(id => {
+        const mod = mods.get(id);
+        return mod?.type === 'collection' && mod.state === 'installed' && mod.enabled && mod.installationPath === id
+          && typeof mod.archiveId === 'string';
+      }), 'RELEASE_CAPTURE_PRIVATE_ROOT_PROOF_INVALID');
+  }
 }
 
 const fileGeneration = info => [info.dev,info.ino,info.size,info.nlink,info.mtimeNs,info.ctimeNs].join(':');
@@ -91,8 +103,18 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
   need(typeof candidate?.path === 'string' && path.isAbsolute(candidate.path)
     && digest(candidate.sha256), 'RELEASE_CAPTURE_CANDIDATE_REQUIRED');
   await verifyFile(candidate.path, candidate.sha256, 512 * 1024 * 1024);
-  const context = activeContext(await call('health'));
+  const health = await call('health');
+  const context = activeContext(health);
   const scope = {gameId:context.gameId, profileId:context.profileId};
+  const version = health.privateRootCheckVersion;
+  need(version === undefined || version === 1, 'RELEASE_CAPTURE_PRIVATE_ROOT_VERSION');
+  const readMetadata = async () => {
+    const response = await call('read_collection_release_state', version ? {...scope,includePrivateRoots:true} : scope);
+    need((response?.privateRootMatches !== undefined) === (version === 1),
+      'RELEASE_CAPTURE_PRIVATE_ROOT_PROOF_INVALID');
+    checkMetadata(response, context, response?.privateRootMatches);
+    return response;
+  };
   const activity = async () => {
     const state = await call('wait_for_collection_activity', {...scope, timeoutMs:1});
     need(state.collectionSession?.available === true && state.collectionSession.present === false
@@ -102,8 +124,7 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
     'RELEASE_CAPTURE_COLLECTION_BUSY');
   };
   await activity();
-  const before = await call('read_collection_release_state', scope);
-  checkMetadata(before, context);
+  const before = await readMetadata();
   const disk = await capture({input, inputSHA256, output, apply:true});
   const diskContext = validateContext(disk.health);
   need(disk.status === 'captured' && disk.noManagedWrites === true && disk.manifestPairs > 0
@@ -119,15 +140,19 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
   'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
   await verifyFile(path.join(context.gamePath, 'vortex.deployment.json'), physical.manifestSHA256, LIMITS.manifestBytes);
   await verifyFile(candidate.path, candidate.sha256, 512 * 1024 * 1024);
-  const after = await call('read_collection_release_state', scope);
-  checkMetadata(after, context);
+  const after = await readMetadata();
   await activity();
-  need(same(activeContext(await call('health')), context) && same(before, after), 'RELEASE_CAPTURE_NATIVE_STATE_CHANGED');
+  const current = await call('health');
+  need(same(activeContext(current), context) && current.privateRootCheckVersion === version
+    && same(before, after), 'RELEASE_CAPTURE_NATIVE_STATE_CHANGED');
+  // Stage hashes the ordinary projection, even for enhanced release captures.
+  const {privateRootMatches,...state} = after;
   await verifyFile(path.join(context.gamePath, 'vortex.deployment.json'), physical.manifestSHA256, LIMITS.manifestBytes);
   const record = {
     schema:'collection-release-state-and-disk/1', atUTC:new Date().toISOString(), context, candidate,
     disk:{path:disk.file, sha256:disk.sha256, manifestSHA256:physical.manifestSHA256},
-    state:after, stateSHA256:sha(JSON.stringify(after)), nativeEffects:false,
+    state, stateSHA256:sha(JSON.stringify(state)), nativeEffects:false,
+    ...(version && {privateRootMatches}),
   };
   const parent = await fs.lstat(output);
   need(parent.isDirectory() && !parent.isSymbolicLink(), 'RELEASE_CAPTURE_OUTPUT_REFUSED');
@@ -186,8 +211,31 @@ async function validatedSnapshot(ref) {
   need(physical.schema === 'root-current-physical-ledger/1' && physical.noManagedWrites === true
     && same(validateContext(physical.health),context) && physical.manifestSHA256 === snapshot.disk.manifestSHA256
     && Array.isArray(physical.records) && physical.records.length > 0, 'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
-  checkMetadata(snapshot.state, context);
+  checkMetadata(snapshot.state, context, snapshot.privateRootMatches);
   return {snapshot, physical};
+}
+
+function checkRootVersion(snapshot, version) {
+  need(version === (snapshot.privateRootMatches === undefined ? undefined : 1),
+    'RELEASE_CAPTURE_PRIVATE_ROOT_VERSION');
+}
+
+async function checkReleaseHost(initial, call) {
+  const health = await call('health');
+  need(same(activeContext(health), initial.context), 'RELEASE_INSTALL_CONTEXT_CHANGED');
+  checkRootVersion(initial, health.privateRootCheckVersion);
+}
+
+// Validate the full approved pair once per run. Later new requests must
+// still match both byte pins. Existing intents only need reconciliation.
+export async function validateDownloadBaseline(before, candidateSHA256, privateRootCheckVersion) {
+  const {snapshot} = await validatedSnapshot(before);
+  checkRootVersion(snapshot, privateRootCheckVersion);
+  need(snapshot.candidate.sha256 === candidateSHA256, 'COLLECTION_WORKFLOW_CANDIDATE_DIFFERS');
+  return async () => {
+    await verifyFile(before.path,before.sha256,receiptLimit);
+    await verifyFile(snapshot.disk.path,snapshot.disk.sha256,64 * 1024 * 1024);
+  };
 }
 
 export async function recoverReleaseCapture({input, inputSHA256, output, candidate}) {
@@ -431,10 +479,27 @@ export async function inspectReleaseCapture({before, requests, finishRecovery, s
     sessionId:observed.start?.completion.sessionId ?? null, nativeEffects:false, replayAllowed:false};
 }
 
-async function checkReviewedDeployment(ref, initial, expected, afterTime) {
+function finishedGameArchive(row) {
+  return row?.state === 'finished' && row.recordKeys.includes('game') && row.recordKeys.includes('state')
+    && row.recordKeys.includes('localPath') && !Object.hasOwn(row,'installedForOtherGame');
+}
+
+function checkInstalledRoot(snapshot, {modId,downloadId}, initial) {
+  const {mods,downloads,gameDownloads} = snapshot.state.raw;
+  const root = mods.find(row => row.id === modId);
+  need(root?.type === 'collection' && root.state === 'installed' && root.enabled === true
+    && root.installationPath === modId && root.archiveId === downloadId
+    && (initial.privateRootMatches === undefined) === (snapshot.privateRootMatches === undefined)
+    && (snapshot.privateRootMatches === undefined || snapshot.privateRootMatches.includes(modId))
+    && gameDownloads > 0
+    && finishedGameArchive(downloads.find(row => row.id === downloadId)), 'RELEASE_CAPTURE_ROOT_DIFFERS');
+}
+
+async function checkReviewedDeployment(ref, initial, expected, afterTime, root) {
   const {snapshot,physical} = await validatedSnapshot(ref);
   need(same(snapshot.context,initial.context) && same(snapshot.candidate,initial.candidate)
     && Date.parse(snapshot.atUTC) >= afterTime, 'RELEASE_INSTALL_DEPLOYMENT_SNAPSHOT_DIFFERS');
+  checkInstalledRoot(snapshot,root,initial);
   const {gamePath,stagingPath} = initial.context;
   const index = new Map(physical.records.map(row => [path.relative(gamePath,row.game).toLowerCase(),row]));
   need(index.size === physical.records.length && expected.files.length === index.size,
@@ -466,7 +531,7 @@ async function captureDeploymentCheckpoint({before, initial, physical, phase, ca
   const context = initial.context;
   need(source.schema === 'read-capture-disk-input/1' && same(validateContext(source.health),context),
     'RELEASE_INSTALL_CAPTURE_SCOPE_DIFFERS');
-  need(same(activeContext(await call('health')),context), 'RELEASE_INSTALL_CONTEXT_CHANGED');
+  await checkReleaseHost(initial,call);
   const manifest = path.join(context.gamePath,'vortex.deployment.json');
   const descriptor = await fs.open(manifest,'r');
   let manifestSHA256;
@@ -515,7 +580,7 @@ export async function reviewApprovedDownloadBaseline({before,workflowId,createdD
       && same(updatedDisk.settings,physical.settings) && physical.preferenceDiscovery?.schema === 'read-capture-preference-discovery/1'
       && same(updatedDisk.preferenceDiscovery,physical.preferenceDiscovery) && !old.raw.downloads.some(item => created.has(item.id))
       && observedNew.length === created.size && new Set(observedNew.map(item => item.id)).size === created.size
-      && observedNew.every(item => item.state === 'finished')
+      && observedNew.every(finishedGameArchive) && same(snapshot.privateRootMatches,initial.privateRootMatches)
       && current.raw.gameDownloads === old.raw.gameDownloads + created.size
       && same({...current,raw:{...current.raw,gameDownloads:old.raw.gameDownloads,
         downloads:current.raw.downloads.filter(item => !created.has(item.id))}},old),
@@ -591,7 +656,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
       if (conflicts) return {...result('unresolved_conflicts',observed,next),conflicts};
       if (!expected || !after && deployment.snapshot) return result('conflicts_verified',observed,next);
       const validate = async ref => {
-        const {snapshot} = await checkReviewedDeployment(ref,initial,expected,Date.parse(observed.conflicts.completion.at));
+        const {snapshot} = await checkReviewedDeployment(ref,initial,expected,Date.parse(observed.conflicts.completion.at),storedRoot);
         need(snapshot.disk.manifestSHA256 === observed.conflicts.completion.manifestSHA256, 'RELEASE_CAPTURE_CHAIN_DIFFERS');
         return {snapshot};
       };
@@ -615,7 +680,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
       receiptIO.readJSON(intentFile);
       return result('reconciliation_required',observed,next);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    need(same(activeContext(await call('health')),context), 'RELEASE_INSTALL_CONTEXT_CHANGED');
+    await checkReleaseHost(initial,call);
 
     let pins = root, revalidateDeployment;
     if (storedRoot) pins = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,downloadId:storedRoot.downloadId};
@@ -709,7 +774,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
     }
     if (next === 'deploy') pins = {};
     if (next === 'conflicts') {
-      const validate = ref => checkReviewedDeployment(ref,initial,expected,Date.parse(observed.deploy.completion.at));
+      const validate = ref => checkReviewedDeployment(ref,initial,expected,Date.parse(observed.deploy.completion.at),storedRoot);
       const {snapshot, physical:deployed} = deployment.snapshot == null
         ? (await capture('DEPLOYED',validate)).verified : await validate(deployment.snapshot);
       pins = {...pins,manifestSHA256:snapshot.disk.manifestSHA256};
@@ -759,6 +824,7 @@ export async function finalizeReleaseCapture({before, after, requests, finishRec
   need(observed.conflicts.completion.manifestSHA256 === final.disk.manifestSHA256
     && time <= Date.parse(final.atUTC), 'RELEASE_CAPTURE_CHAIN_DIFFERS');
   need(!unresolvedConflicts(observed), 'RELEASE_CAPTURE_UNRESOLVED_CONFLICTS');
+  checkInstalledRoot(final,observed.stage.completion,initial);
   const unrelated = state => state.raw.profiles.filter(profile => profile.id !== context.profileId);
   need(same(unrelated(initial.state), unrelated(final.state)) && same(initial.state.otherGames,final.state.otherGames)
     && same(initial.state.automation,final.state.automation), 'RELEASE_CAPTURE_COLLATERAL_CHANGE');

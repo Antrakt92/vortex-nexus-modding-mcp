@@ -25,6 +25,40 @@ function fixture() {
   return {state, api:{getState:() => state}};
 }
 
+test('opt-in private roots use one state read without changing the pinned catalog',()=>{
+  const {readReleaseWithPrivateRoots}=require('./private-collection-activation.cjs');
+  const {state,api}=fixture();
+  const native=state.persistent;
+  native.mods.cyberpunk2077.root={state:'installed',type:'collection',installationPath:'root',archiveId:'archive'};
+  native.profiles.active.modState.root={enabled:true};
+  const valid={state:'finished',game:[args.gameId],localPath:'root.zip'};
+  function read(matches) {
+    let calls=0;
+    const raw=readReleaseWithPrivateRoots({getState(){ calls++;return state; }},selectors,{...args,includePrivateRoots:true});
+    assert.equal(calls,1);
+    const {privateRootMatches,...projection}=raw;
+    assert.deepEqual(privateRootMatches,matches);
+    const ordinary=readCollectionReleaseState(api,selectors,args);
+    assert.equal(JSON.stringify(projection),JSON.stringify(ordinary));
+    assert.deepEqual(safe(raw,api,'read_collection_release_state'),raw);
+    assert.ok(ordinary.raw.gameDownloads>0);
+    assert.doesNotMatch(JSON.stringify(raw),/other-private|private-name/);
+  }
+  native.downloads.files.archive=valid;
+  read(['root']);
+  for (const change of [{game:['other-private']},{game:[args.gameId,'other-private']},
+      {game:args.gameId},{localPath:'private-name.zip'},{modInfo:{source:'nexus'}},{modInfo:{ids:{collectionId:1}}}]){
+    native.downloads.files.archive={...valid,...change};
+    read([]);
+  }
+  native.downloads.files.archive=valid;
+  native.mods.cyberpunk2077.another={state:'installed',type:'collection',installationPath:'another',archiveId:'archive'};
+  native.profiles.active.modState.another={enabled:true};
+  read(['root']);
+  native.profiles.active.modState.root.enabled=false;
+  read([]);
+});
+
 test('capture is from one native state read and keeps only release fields', () => {
   const {state} = fixture();
   let reads = 0;

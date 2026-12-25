@@ -51,6 +51,22 @@ flag exposes no foreign owner or path. The field is absent on older adapters
 and whenever that assignment is unconfirmed. Compare captures using the same
 adapter version.
 
+When health advertises `privateRootCheckVersion: 1`, the collector sends
+`includePrivateRoots: true` on both state reads. The adapter checks enabled
+collection records against the original archive, game, local filename and
+installation path in that same native state. The saved `privateRootMatches`
+list is separate from the catalog used by Stage and the update renderer.
+Unscoped reads keep their original hash. On an older adapter the collector
+omits the option. Its snapshots cannot independently establish the game or
+local filename of one archive from aggregate counts and key names. Keep the
+native conflict and install-specs checks for the exact root.
+
+A snapshot must have unique store IDs, a tag row for each mod and a matching
+active profile with consistent enable flags. Other game digests, automation
+settings and typed flags for every profile are required. Separate installed
+variants may share a Nexus file or archive ID. The collector checks these
+conditions again when opening an existing capture.
+
 Use the collector from the same reviewed adapter checkout and runtime workspace:
 
 ```powershell
@@ -181,7 +197,13 @@ Run waits for activity for up to 30 seconds per invocation by default.
 
 Optional `downloadApprovals` lists exact recipe tags. The workflow pins each
 download by the original review's Nexus mod/file IDs, byte count and SHA-256.
-It never auto-installs from the download operation. When a new download record
+Preflight and the first new download validate the original state, physical
+ledger and candidate digest against the review. Subsequent new downloads
+recheck both file hashes before recording intent. A different root check
+version blocks new work. Reconcile requests already issued under their
+original IDs before preparing another plan.
+
+A download never auto-installs the package. When a new download record
 is created, Stage uses a fresh pinned capture only after proving that precisely
 the approved finished records were added and that deployment and every other
 captured field match the original baseline. Reuse of a pre-existing archive
@@ -316,7 +338,10 @@ capture the after state. Finalize with
 contains `before` and `after` file references (`path`, `sha256`) and a `requests`
 object with the `stage`, `start`, `finish`, `deploy`, and `conflicts` request IDs.
 The command reads each terminal receipt and verifies order, candidate, session,
-conflict scan and unrelated profile preservation. The resulting
+conflict scan and unrelated profile preservation. Both the deployed and final
+checkpoints must contain the same enabled collection and finished archive
+identified by Stage. When private root checks are available, both snapshots
+must include the exact collection ID in the verified list. The resulting
 `RELEASE-NATIVE-CHAIN.json` is source evidence for the collection project's
 release gate, which still checks selected identities, patch postimages, gameplay
 and Nexus readback.

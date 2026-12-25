@@ -135,6 +135,18 @@ test('update readback refuses relabelling, stale requests, before-state substitu
   }
 });
 
+for (const [what,edit,reason] of [
+  ['impossible game total',raw=>{raw.gameDownloads=raw.downloads.length+1;},/TRACKED_READBACK_PROJECTION/],
+  ['contradictory old owner',raw=>{raw.mods.find(m=>m.id==='Old Mod').enabled=false;},/OWNER_MISMATCH/],
+]) test('identical malformed persisted projections still refuse '+what,()=>{
+  const {input}=fixture();
+  for (const snapshot of [input.before,input.after]) {
+    edit(snapshot.state.raw);
+    snapshot.stateSHA256=digest(snapshot.state);
+  }
+  assert.throws(()=>compareTrackedOwnerPersistedState(input),reason);
+});
+
 test('joins five exact stock owner and marker pairs with unchanged protected state', () => {
   const {input} = fixture();
   const original = JSON.stringify(input);

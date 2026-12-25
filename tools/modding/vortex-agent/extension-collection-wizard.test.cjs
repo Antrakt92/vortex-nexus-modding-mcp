@@ -52,6 +52,11 @@ function fixture() {
       calls.push(['releaseState',args]);
       return {nativeEffects:false};
     }},
+    './private-collection-activation.cjs': {readReleaseWithPrivateRoots(owner,selected,args) {
+      assert.equal(owner,api); assert.equal(selected,selectors);
+      calls.push(['rootReleaseState',args]);
+      return {nativeEffects:false,privateRootMatches:['fixture']};
+    }},
     './private-collection-stage.cjs': {createPrivateCollectionStage:()=>()=>({})},
     './collection-wizard-controller.cjs': {getCollectionWizardController(owner, options) {
       assert.equal(options.selectors, selectors); assert.equal(options.util, util);
@@ -209,10 +214,14 @@ test('release state registers an optional bounded selection of exact local downl
   const tool=f.tools.get('read_collection_release_state');
   const schema=tool.config.inputSchema;
   assert.equal(schema.kind,'strictObject');
-  assert.deepEqual(Object.keys(schema.value).sort(),['gameId','localDownloadIds','profileId']);
+  assert.deepEqual(Object.keys(schema.value).sort(),['gameId','includePrivateRoots','localDownloadIds','profileId']);
   assert.equal(schema.value.gameId.value,'cyberpunk2077');
   assert.equal(tool.config.annotations.readOnlyHint,true);
   assert.equal(tool.config.annotations.destructiveHint,false);
+  const roots=schema.value.includePrivateRoots;
+  assert.equal(roots.kind,'literal');
+  assert.equal(roots.value,true);
+  assert.equal(roots.constraints.optional,true);
   const ids=schema.value.localDownloadIds;
   assert.equal(ids.kind,'array');
   assert.deepEqual(ids.constraints,{min:1,max:32,optional:true});
@@ -222,6 +231,10 @@ test('release state registers an optional bounded selection of exact local downl
   assert.equal(pattern.test('a'.repeat(128)),true);
   for (const id of ['', '../other', 'a'.repeat(129)]) assert.equal(pattern.test(id),false);
   const scope={gameId:'cyberpunk2077',profileId:'active'};
+  const scoped={...scope,includePrivateRoots:true};
+  const reply=await tool.handler(scoped);
+  assert.deepEqual(JSON.parse(reply.content[0].text),{nativeEffects:false,privateRootMatches:['fixture']});
+  assert.deepEqual(f.calls.at(-1),['rootReleaseState',scoped]);
   for (const args of [scope,{...scope,localDownloadIds:['dev_01-A']}]) {
     const reply=await tool.handler(args);
     assert.deepEqual(JSON.parse(reply.content[0].text),{nativeEffects:false});

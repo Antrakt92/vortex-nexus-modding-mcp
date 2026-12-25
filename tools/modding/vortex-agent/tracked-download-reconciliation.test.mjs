@@ -27,8 +27,8 @@ function fixture(count=2) {
   }));
   function observation(after) {
     const mods = proofs.map(({owner:id,id:archiveId}) => ({id, archiveId, state:'installed',
-      ruleHash:hash('[]'), recordSHA256:hash(id), attributes:{fileMD5:md5, downloadGame:gameId}}));
-    if (after) mods.push({id:'new', archiveId:'target', ruleHash:hash('[]'), recordSHA256:hash('new')});
+      enabled:false, ruleHash:hash('[]'), recordSHA256:hash(id), attributes:{fileMD5:md5, downloadGame:gameId}}));
+    if (after) mods.push({id:'new', archiveId:'target', enabled:false, state:'installed', ruleHash:hash('[]'), recordSHA256:hash('new')});
     const downloads = [...proofs, {id:'target', before:hash('old'), after:hash('new')}].map(row => ({
       id:row.id, state:'finished', recordKeys:['installed'], recordSHA256:after ? row.after : row.before,
     }));
@@ -36,7 +36,8 @@ function fixture(count=2) {
       profiles:[{id:profileId, gameId, recordSHA256:hash(profileId), modState:{}}],
       serializationSchema:'sorted-object-keys-arrays-ordered-Date-ISO-v1'};
     const state = {raw, gameId, profileId, otherGames:{}, nativeEffects:false, diskDeploymentVerified:false,
-      automation:{deploy:false}, tags:mods.map(({id}) => ({id, referenceTags:[]}))};
+      automation:{deploy:false,install:false,enable:false,start:true,minimized:true},
+      tags:mods.map(({id}) => ({id, referenceTag:null, referenceTags:[]}))};
     return {state, context, deploymentManifestSHA256, stateSHA256:hash(JSON.stringify(state))};
   }
   const rendererLog = proofs.map(({id}) =>
@@ -97,7 +98,7 @@ test('rejects stale, incomplete and ambiguous proof sets', () => {
 test('propagates readback failures and checks after-owner uniqueness even for matching digest pairs', () => {
   for (const [edit,code] of [
     [raw => raw.mods.at(-1).archiveId = 'download-1', /DRIFT_OWNER/],
-    [raw => raw.profiles[0].modState = {changed:true}, /PROFILES_CHANGED/],
+    [raw => raw.profiles[0].modState = {changed:{enabled:true}}, /PROFILES_CHANGED/],
     [raw => raw.downloads[0].recordKeys.push('changed'), /DRIFT_PAIR/],
     [raw => raw.mods[0].recordSHA256 = hash('other'), /OLD_MOD_CHANGED/],
   ]) {
@@ -339,6 +340,9 @@ test('matching local receipt and owner flags still require a matching active pro
       item.stateSHA256=hash(JSON.stringify(item.state));
     }
     input.downloadMarkers.inventorySHA256=input.after.stateSHA256;
-    assert.throws(()=>reviewTrackedMetadata(input),/TRACKED_DRIFT_BINDING/,String(value));
+    assert.throws(()=>reviewTrackedMetadata(input),/TRACKED_READBACK_PROFILE_OWNER_MISMATCH/,String(value));
+    const receiptOnly=metadataInput();
+    set(receiptOnly.localInstalls[0].localInstall);
+    assert.throws(()=>reviewTrackedMetadata(receiptOnly),/TRACKED_DRIFT_BINDING/,String(value));
   }
 });

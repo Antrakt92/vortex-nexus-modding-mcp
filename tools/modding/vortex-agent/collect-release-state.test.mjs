@@ -7,6 +7,8 @@ import test from 'node:test';
 import {readPinnedReleaseFile, collectReleaseState, finalizeReleaseCapture, inspectReleaseCapture, recoverReleaseCapture,
   reviewApprovedDownloadBaseline, runReleaseInstallation} from './collect-release-state.mjs';
 import receipts from './receipts.cjs';
+import releaseProjection from './collection-release-state.cjs';
+import {readReleaseWithPrivateRoots} from './private-collection-activation.cjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
 function completedReceipt(operation, parameters, at, result, completedAt = at) {
@@ -21,6 +23,39 @@ function completedReceipt(operation, parameters, at, result, completedAt = at) {
 const staged = {enabled:false,installedRecordVerified:true,payloadFilesVerified:1};
 const started = {started:true,sessionId:'session',rejectedUnaddressableVote:true,requiredCount:1,
   installationCompleted:false};
+function releaseState(context, modId='same', downloads={}) {
+  const {gameId,profileId}=context;
+  const state={
+    settings:{automation:{deploy:true,install:false,enable:false,start:false,minimized:true}},
+    persistent:{
+      mods:{[gameId]:{[modId]:{id:modId,state:'installed'}},other:{}},
+      profiles:{[profileId]:{gameId,modState:{[modId]:{enabled:true}}},other:{gameId:'other',modState:{}}},
+      downloads:{files:downloads},
+    },
+  };
+  return releaseProjection.readCollectionReleaseState({getState:()=>state},
+    {activeGameId:()=>gameId,activeProfileId:()=>profileId},{gameId,profileId});
+}
+function installedSnapshot(snapshot,{modId,downloadId},atUTC,change=()=>{}) {
+  const {gameId,profileId}=snapshot.context;
+  const native={settings:{automation:snapshot.state.automation},persistent:{
+    profiles:{[profileId]:{gameId,modState:{same:{enabled:true},[modId]:{enabled:true}}},
+      other:{gameId:'other',modState:{}}},
+    mods:{[gameId]:{same:{id:'same',state:'installed'},
+      [modId]:{id:modId,state:'installed',type:'collection',installationPath:modId,archiveId:downloadId}},other:{}},
+    downloads:{files:{[downloadId]:{game:[gameId],state:'finished',localPath:modId+'.zip',installed:{gameId,modId}}}},
+  }};
+  change(native.persistent);
+  const {privateRootMatches,...state}=readReleaseWithPrivateRoots({getState:()=>native},
+    {activeGameId:()=>gameId,activeProfileId:()=>profileId},{gameId,profileId,includePrivateRoots:true});
+  return {...snapshot,atUTC,state,privateRootMatches,stateSHA256:sha(JSON.stringify(state))};
+}
+function withDownloads(snapshot,...ids) {
+  const rows=Object.fromEntries(ids.map(id=>[id,{game:[snapshot.gameId],state:'finished',localPath:id+'.zip'}]));
+  const {downloads,gameDownloads}=releaseState(snapshot,'same',rows).raw;
+  return {...snapshot,raw:{...snapshot.raw,downloads,gameDownloads}};
+}
+
 async function fixture(t, drift, payload = 'x') {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'release-capture-'));
   t.after(() => fs.rm(temp,{recursive:true,force:true}));
@@ -52,17 +87,16 @@ async function fixture(t, drift, payload = 'x') {
   let reads = 0;
   return {output,game,args:{
     output, input, inputSHA256, candidate:{path:packagePath,sha256:sha('candidate bytes')},
-    async call(tool) {
-      if (tool === 'health') return {...context,protocol:'vortex-agent/1'};
+    async call(tool,params) {
+      if (tool === 'health') return {...context,protocol:'vortex-agent/1',privateRootCheckVersion:1};
       if (tool === 'wait_for_collection_activity') return {
         collectionSession:{available:true,present:false},nativeDialog:{available:true,count:0},
         renderer:{available:true,prompts:{installNow:false,done:false,downloadUpdate:false}},
       };
       assert.equal(tool,'read_collection_release_state');
       if (++reads === 2 && drift === 'manifest') await fs.writeFile(manifest,'replacement');
-      return {gameId:context.gameId,profileId:context.profileId,nativeEffects:false,diskDeploymentVerified:false,
-        tags:[],raw:{serializationSchema:'sorted-object-keys-arrays-ordered-Date-ISO-v1',
-          mods:[{id:reads > 1 && drift === 'state' ? 'changed' : 'same'}],profiles:[],downloads:[],gameDownloads:0}};
+      const state=releaseState(context,reads>1 && drift==='state'?'changed':'same');
+      return params?.includePrivateRoots ? {...state,privateRootMatches:[]} : state;
     },
     async capture() {
       await fs.mkdir(output);
@@ -84,7 +118,7 @@ test('download successor keeps the same disk evidence and accepts only exact add
   const original = JSON.parse(await fs.readFile(proof.file,'utf8'));
   const before = {path:proof.file,sha256:proof.sha256};
   const newRow = {id:'approved-archive',state:'finished'};
-  const added = {...original.state,raw:{...original.state.raw,downloads:[newRow],gameDownloads:1}};
+  const added = withDownloads(original.state,newRow.id);
   const capture = (state,updateDisk) => async ({output}) => {
     await fs.mkdir(output);
     let disk = original.disk;
@@ -106,9 +140,12 @@ test('download successor keeps the same disk evidence and accepts only exact add
   assert.deepEqual(await reviewApprovedDownloadBaseline(options),latest);
   assert.notEqual(latest.path,before.path);
   for (const [label,state,disk] of [
-    ['changed mod',{...added,raw:{...added.raw,mods:[{id:'collateral-mod'}]}}],
-    ['unrelated download',{...added,raw:{...added.raw,downloads:[newRow,{id:'stray',state:'finished'}],gameDownloads:2}}],
-    ['unfinished',{...added,raw:{...added.raw,downloads:[{...newRow,state:'started'}]}}],
+    ['changed mod',withDownloads(releaseState(original.context,'collateral-mod'),newRow.id)],
+    ['unrelated download',withDownloads(original.state,newRow.id,'stray')],
+    ['unfinished',{...added,raw:{...added.raw,downloads:[{...added.raw.downloads[0],state:'started'}]}}],
+    ...[[],['game','state'],['game','localPath'],['state','localPath']].map(recordKeys=>['missing download key '+recordKeys.join(),
+      {...added,raw:{...added.raw,downloads:[{...added.raw.downloads[0],recordKeys}]}}]),
+    ['foreign marker',{...added,raw:{...added.raw,downloads:[{...added.raw.downloads[0],installedForOtherGame:true}]}}],
     ['changed preference',added,{settings:[{path:'protected.ini',sha256:sha('changed')}]}],
     ['newly discovered preference',added,{preferenceDiscovery:{schema:'read-capture-preference-discovery/1',files:['new.ini']}}],
   ]) {
@@ -124,6 +161,8 @@ test('capture binds one immutable archive, stable native reads and the exact phy
   const proof = await collectReleaseState(args);
   const record = JSON.parse(await fs.readFile(proof.file,'utf8'));
   assert.equal(record.candidate.sha256,args.candidate.sha256);
+  assert.deepEqual(record.privateRootMatches,[]);
+  assert.equal(Object.hasOwn(record.state,'privateRootMatches'),false);
   assert.equal(sha(await fs.readFile(record.disk.path)),record.disk.sha256);
   assert.equal(proof.manifestPairs,1);
   assert.deepEqual(proof.releaseBaseline,{candidateSHA256:args.candidate.sha256,
@@ -136,6 +175,77 @@ test('capture binds one immutable archive, stable native reads and the exact phy
   assert.deepEqual(await recoverReleaseCapture(args), {...proof,recovered:true});
   reopen.mock.restore();
   await assert.rejects(recoverReleaseCapture({...args,inputSHA256:'e'.repeat(64)}), /RECOVERY_DIFFERS/);
+});
+
+for(const [kind, alter] of [
+  ['missing advertised origin proof',state=>{delete state.privateRootMatches;}],
+  ['unrelated private root',state=>{state.privateRootMatches=['same'];}],
+  ['missing automation',state=>{delete state.automation;}],
+  ['missing automation option',state=>{delete state.automation.minimized;}],
+  ['invalid automation option',state=>{state.automation.start=1;}],
+  ['missing other games',state=>{delete state.otherGames;}],
+  ['array of games',state=>{state.otherGames=[];}],
+  ['invalid foreign digest',state=>{state.otherGames.other='invalid';}],
+  ['current game under foreign games',state=>{state.otherGames[state.gameId]=sha('self');}],
+  ['inactive flag',({raw})=>{raw.profiles[1].modState.other={enabled:0};}],
+  ['invalid tag',state=>{state.tags[0].referenceTag=false;}],
+  ['invalid tag list',state=>state.tags[0].referenceTags.push(1)],
+  ['duplicate owners',({raw})=>raw.mods.push(raw.mods[0])],
+  ['duplicate tags',state=>state.tags.push(state.tags[0])],
+  ['missing tag binding',state=>{state.tags[0].id='other';}],
+  ['duplicate profiles',({raw})=>raw.profiles.push(raw.profiles[0])],
+  ['missing active profile',({raw})=>raw.profiles.shift()],
+  ['foreign active profile',({raw})=>{raw.profiles[0].gameId='other';}],
+  ['contradictory flag',({raw})=>{raw.mods[0].enabled=false;}],
+  ['invalid flag',({raw})=>{raw.profiles[0].modState.same.enabled=1;}],
+  ['native owner mismatch',({raw})=>{raw.mods[0].nativeIdMismatch=true;}],
+  ['missing record hash',({raw})=>{delete raw.profiles[0].recordSHA256;}],
+  ['duplicate downloads',({raw})=>raw.downloads.push(raw.downloads[0])],
+  ['impossible game total',({raw})=>{raw.gameDownloads=2;}],
+  ['duplicate download keys',({raw})=>raw.downloads[0].recordKeys.push('state')],
+]) test('consistent but invalid release state is refused before disk capture: '+kind,async t=>{
+  const {args,output}=await fixture(t);
+  const call=async (tool,...rest)=>{
+    const value=await args.call(tool,...rest);
+    if(tool!=='read_collection_release_state') return value;
+    const state=withDownloads(value,'approved');
+    alter(state);
+    return state;
+  };
+  await assert.rejects(collectReleaseState({...args,call}),/RELEASE_CAPTURE_(NATIVE_DUPLICATE|NATIVE_STATE_UNAVAILABLE|PRIVATE_ROOT_PROOF_INVALID)/);
+  await assert.rejects(fs.stat(output),{code:'ENOENT'});
+});
+
+test('legacy adapter never receives options it cannot parse, and a switch during capture is refused',async t=>{
+  const legacy=await fixture(t);
+  const old=async(name,args)=>{
+    const value=await legacy.args.call(name,args);
+    if(name==='health')delete value.privateRootCheckVersion;
+    if(name==='read_collection_release_state')assert.equal(Object.hasOwn(args,'includePrivateRoots'),false);
+    return value;
+  };
+  const proof=await collectReleaseState({...legacy.args,call:old});
+  const stored=JSON.parse(await fs.readFile(proof.file,'utf8'));
+  assert.equal(Object.hasOwn(stored,'privateRootMatches'),false);
+  assert.deepEqual(await recoverReleaseCapture(legacy.args),{...proof,recovered:true});
+  const latest=await fixture(t);
+  let observations=0;
+  await assert.rejects(collectReleaseState({...latest.args,call:async(name,args)=>{
+    const value=await latest.args.call(name,args);
+    if(name==='health' && observations++)delete value.privateRootCheckVersion;
+    return value;
+  }}),/RELEASE_CAPTURE_NATIVE_STATE_CHANGED/);
+  await assert.rejects(fs.stat(path.join(latest.output,'RELEASE-STATE-AND-DISK.json')),{code:'ENOENT'});
+});
+
+test('release recovery rejects duplicate owners even with a recomputed state digest',async t=>{
+  const {args}=await fixture(t);
+  const proof=await collectReleaseState(args);
+  const snapshot=JSON.parse(await fs.readFile(proof.file,'utf8'));
+  snapshot.state.raw.mods.push(snapshot.state.raw.mods[0]);
+  snapshot.stateSHA256=sha(JSON.stringify(snapshot.state));
+  await fs.writeFile(proof.file,JSON.stringify(snapshot,null,2)+'\n');
+  await assert.rejects(recoverReleaseCapture(args),/RELEASE_CAPTURE_NATIVE_DUPLICATE/);
 });
 
 for (const drift of ['state','manifest']) {
@@ -158,8 +268,8 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   };
   const time = i => new Date(Date.UTC(2026, 11, 1, 0, 0, i)).toISOString();
   const before = await save('before.json',{...snapshot,atUTC:time(0)});
-  const after = await save('after.json',{...snapshot,atUTC:time(12)});
   const root = {modId:'private',downloadId:'download1',trackedReviewSHA256:'a'.repeat(64)};
+  const after = await save('after.json',installedSnapshot(snapshot,root,time(12)));
   const requests = {stage:'stage-123',start:'start-123',finish:'finish-123',deploy:'deploy-123',conflicts:'conflict-123'};
   const operations = {
     stage:['stage_reviewed_collection',{...root,...staged},{modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,
@@ -222,6 +332,34 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
   conflictCount = 0;
   assert.equal((await inspectReleaseCapture({before,requests,call})).status,'receipts_complete');
+  const {gameId,profileId}=snapshot.context;
+  for (const [kind,alter] of [
+    ['missing-owner',p=>{delete p.mods[gameId][root.modId];}],
+    ['disabled',p=>{p.profiles[profileId].modState[root.modId].enabled=false;}],
+    ['missing-path',p=>{delete p.mods[gameId][root.modId].installationPath;}],
+    ['null-path',p=>{p.mods[gameId][root.modId].installationPath=null;}],
+    ['path',p=>{p.mods[gameId][root.modId].installationPath='other';}],
+    ['no-local-path',p=>{delete p.downloads.files[root.downloadId].localPath;}],
+    ['other-local-path',p=>{p.downloads.files[root.downloadId].localPath='other.zip';}],
+    ['foreign-unmarked',p=>{
+      const download=p.downloads.files[root.downloadId];
+      delete download.installed;
+      download.game=['other'];
+      p.downloads.files.other={state:'finished',game:[gameId]};
+    }],
+    ['non-collection',p=>{p.mods[gameId][root.modId].type='';}],
+    ['archive',p=>{p.mods[gameId][root.modId].archiveId='other';}],
+    ['missing-download',p=>{delete p.downloads.files[root.downloadId];}],
+    ['unfinished',p=>{p.downloads.files[root.downloadId].state='started';}],
+  ]) {
+    const wrong=await save(kind+'.json',installedSnapshot(snapshot,root,time(12),alter));
+    await assert.rejects(finalizeReleaseCapture({before,after:wrong,requests,call}),/RELEASE_CAPTURE_ROOT_DIFFERS/);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
+  }
+  const incomplete=installedSnapshot(snapshot,root,time(12));
+  delete incomplete.privateRootMatches;
+  const legacy=await save('missing-origin.json',incomplete);
+  await assert.rejects(finalizeReleaseCapture({before,after:legacy,requests,call}),/RELEASE_CAPTURE_ROOT_DIFFERS/);
   const result = await finalizeReleaseCapture({before,after,requests,call});
   const chain = JSON.parse(await fs.readFile(result.file,'utf8'));
   assert.equal(chain.operations.conflicts.requestId,requests.conflicts);
@@ -269,7 +407,7 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
     assert.deepEqual(stopped.ids,Object.values(requests).slice(0,[requests.stage,requests.start].includes(id)?2:4));
   }
   assert.deepEqual(await finalizeReleaseCapture({before,after,requests,call}), result);
-  const differentAfter = await save('other-after.json',{...snapshot,atUTC:time(13)});
+  const differentAfter = await save('other-after.json',installedSnapshot(snapshot,root,time(13)));
   await assert.rejects(finalizeReleaseCapture({before,after:differentAfter,requests,call}), /RECEIPT_CHANGED/);
   assert.deepEqual(await fs.readFile(result.file), saved);
   const badDisk = await save('bad-disk.json',{schema:'root-current-physical-ledger/1',health:snapshot.context,
@@ -394,6 +532,15 @@ for (const mode of ['changed stage receipt','foreign start parameters','manual c
     if (step === 'stage') throw Error('connection lost');
   };
   const options = {before,requests,root,call};
+  if (mode === 'automatic checkpoints') {
+    await assert.rejects(runReleaseInstallation({...options,call:async(name,parameters)=>{
+      const result=await call(name,parameters);
+      if(name==='health')delete result.privateRootCheckVersion;
+      return result;
+    }}),/RELEASE_CAPTURE_PRIVATE_ROOT_VERSION/);
+    assert.deepEqual(writes,[]);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-INTENT-'+requests.stage+'.json')),{code:'ENOENT'});
+  }
   const first = await runReleaseInstallation(options);
   const rounds = count => Array.from({length:count},()=>Object.values(requests)).flat();
   if (mode === 'manual checkpoints') assert.deepEqual(reads,rounds(2));
@@ -684,7 +831,7 @@ for (const mode of ['changed stage receipt','foreign start parameters','manual c
     }
     const expected = {schema:'collection-expected-deployment/1',candidateSHA256:proof.releaseBaseline.candidateSHA256,
       files:[{path:'managed',owner:'owner',bytes:Buffer.byteLength(payload),sha256:sha(payload)}]};
-    const observed = offset => ({...snapshot,atUTC:new Date(Date.parse(atUTC)+offset).toISOString()});
+    const observed = offset => installedSnapshot(snapshot,owner,new Date(Date.parse(atUTC)+offset).toISOString());
     const deployed = await save('deployed.json',observed(450));
     const invalid = await save('wrong-owner.json',{...expected,files:[{...expected.files[0],owner:'other'}]});
     const reviewed = await save('reviewed.json',expected);
@@ -751,7 +898,7 @@ for (const mode of ['stable','state changed','disk changed']) test(
   const {args} = await fixture(t);
   const proof = await collectReleaseState(args);
   const original = JSON.parse(await fs.readFile(proof.file,'utf8'));
-  const state = {...original.state,raw:{...original.state.raw,downloads:[{id:'added',state:'finished'}],gameDownloads:1}};
+  const state = withDownloads(original.state,'added');
   const data = JSON.stringify({...original,state,stateSHA256:sha(JSON.stringify(state))});
   const read = fs.open, parse = JSON.parse;
   let successor, parses = 0, reads = 0, diskReads = 0;

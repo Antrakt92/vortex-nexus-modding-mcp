@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import { ownerKey, reviewContext, persistentSegment, claimsName, discoveredLeaf, installedLinksCovered } from './owner-context.mjs';
+import {indexReleaseRows} from './release-inventory.mjs';
 import { validateContext } from './plan-contract.mjs';
 import { releaseRulesSHA256 as canonicalSHA256 } from './collection-release-state.cjs';
 import { assertUpdatePlan, updateSchema } from './tracked-update-212.mjs';
@@ -71,20 +72,13 @@ export function inspectObservation(value, profileId) {
     && state?.gameId === gameId && state.profileId === profileId
     && state.nativeEffects === false && state.diskDeploymentVerified === false
     && raw?.serializationSchema === stateSchema && state.automation?.deploy === false
-    && record(state.otherGames) && Object.values(state.otherGames).every(sha)
-    && Number.isSafeInteger(raw.gameDownloads) && raw.gameDownloads >= 0
     && sha(value.deploymentManifestSHA256) && sha(value.stateSHA256)
     && hashState(state) === value.stateSHA256, 'TRACKED_READBACK_OBSERVATION');
-  const mods = inventory(raw.mods,row=>row.id,row=>name(row?.id) && !Object.hasOwn(row,'nativeIdMismatch') && sha(row.ruleHash) && sha(row.recordSHA256));
-  const profiles = inventory(raw.profiles,row=>row.id,row=>name(row?.id) && sha(row.recordSHA256)
-    && record(row.modState));
-  const downloads = inventory(raw.downloads,row=>row.id,row=>name(row?.id) && sha(row.recordSHA256)
-    && Array.isArray(row.recordKeys) && row.recordKeys.every(key=>typeof key === 'string')
-    && new Set(row.recordKeys).size === row.recordKeys.length);
-  const tags = inventory(state.tags,row=>row.id,row=>name(row?.id) && Array.isArray(row.referenceTags));
-  need(profiles.get(profileId)?.gameId === gameId && mods.size === tags.size
-    && [...mods.keys()].every(id=>tags.has(id)), 'TRACKED_READBACK_PROJECTION');
-  return {context,state,mods,profiles,downloads,tags};
+  const rows = indexReleaseRows(state, context, {
+    validId:name, invalid:'TRACKED_READBACK_PROJECTION', duplicate:'TRACKED_READBACK_DUPLICATE',
+    mismatch:'TRACKED_READBACK_PROFILE_OWNER_MISMATCH',
+  });
+  return {context,state,...rows};
 }
 
 function unchanged(before,after,expectedChanges,message) {

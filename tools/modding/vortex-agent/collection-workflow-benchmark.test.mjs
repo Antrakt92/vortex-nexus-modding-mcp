@@ -9,9 +9,12 @@ import {collectionWorkflowStatus, registerCollectionWorkflow, runCollectionWorkf
 import downloads from './download-identity.cjs';
 import fixtureTools from './test-fixture-directory.cjs';
 import receipts from './receipts.cjs';
+import releaseProjection from './collection-release-state.cjs';
+import {readReleaseWithPrivateRoots} from './private-collection-activation.cjs';
 
 const scratch = fileURLToPath(new URL('../../../local-state/', import.meta.url));
 const memberCount = 244;
+const pathCount = process.env.VORTEX_WORKFLOW_LARGE_FIXTURE === '1' ? 1365 : memberCount;
 const downloadCount = 461;
 const steps = {
   stage:'stage_reviewed_collection', start:'start_reviewed_private_collection',
@@ -43,8 +46,8 @@ async function benchmarkFixture(t, {dropReplies = [], delayStartReceipt = false,
   const context = {gameId:'cyberpunk2077',profileId:'fixture-active',gamePath,stagingPath,downloadPath,
     filesystemIds:{gamePath:await identity(gamePath),stagingPath:await identity(stagingPath),downloadPath:await identity(downloadPath)}};
   const files = [];
-  for (let index = 0; index < memberCount; index++) {
-    const owner = `Synthetic-Owner-${index}`;
+  for (let index = 0; index < pathCount; index++) {
+    const owner = `Synthetic-Owner-${index % memberCount}`;
     const destination = `${relative}/member-${index}.archive`;
     const stage = path.join(stagingPath, owner, destination);
     const payload = Buffer.from(`synthetic archive member ${index}\n`.repeat(16));
@@ -76,6 +79,18 @@ async function benchmarkFixture(t, {dropReplies = [], delayStartReceipt = false,
     const ids = {gameId:context.gameId,modId:1000+index,fileId:2000+index};
     return [`synthetic-${index}`,{game:[context.gameId],state:'finished',modInfo:{nexus:{ids}}}];
   }));
+  const owners = new Set(files.map(file => file.owner));
+  assert.equal(owners.size,memberCount);
+  const state = {
+    settings:{automation:{deploy:false,install:false,enable:false,start:false,minimized:true}},
+    persistent:{
+      mods:{[context.gameId]:Object.fromEntries([...owners].map(id => [id,{id,state:'installed'}]))},
+      profiles:{[context.profileId]:{gameId:context.gameId,
+        modState:Object.fromEntries([...owners].map(id => [id,{enabled:true}]))}},
+      downloads:{files:rawDownloads},
+    },
+  };
+  const selectors = {activeGameId:()=>context.gameId,activeProfileId:()=>context.profileId};
   const metrics = {setupMs:performance.now()-setupAt,downloadIdentityJoinMs:0,baselineMs:0,releaseMs:[],
     snapshotMs:[],rpcCounts:{},effectMs:{},lostReplies:[],transportInstances:0};
   const records = new Map(), effectOrder = [];
@@ -84,11 +99,10 @@ async function benchmarkFixture(t, {dropReplies = [], delayStartReceipt = false,
     metrics.transportInstances++;
     return async (name, args) => {
       metrics.rpcCounts[name] = (metrics.rpcCounts[name] ?? 0)+1;
-      if (name === 'health') return {...context,protocol:'vortex-agent/1'};
+      if (name === 'health') return {...context,protocol:'vortex-agent/1',privateRootCheckVersion:1};
       if (name === 'read_collection_release_state') {
-        return {...context,nativeEffects:false,diskDeploymentVerified:false,tags:[],raw:{
-          serializationSchema:'sorted-object-keys-arrays-ordered-Date-ISO-v1',
-          mods:files.map(file => ({id:file.owner})),profiles:[],downloads:Object.keys(rawDownloads)}};
+        const read=args.includePrivateRoots ? readReleaseWithPrivateRoots : releaseProjection.readCollectionReleaseState;
+        return read({getState:()=>state},selectors,args);
       }
       if (name === 'read_private_collection_start') return {...args,status:'ready',nativeEffects:false};
       if (name === 'read_private_collection_patch_readiness') return {...args,status:'ready',nativeEffects:false,blockingTargets:0,rows:[]};
@@ -132,7 +146,14 @@ async function benchmarkFixture(t, {dropReplies = [], delayStartReceipt = false,
         conflicts:{...owner,recalculationVerified:true,count:0,hasUnsolvedConflicts:false,
           manifestSHA256:args.manifestSHA256},
       };
-      if (step === 'start') {
+      if (step === 'stage') {
+        const {gameId} = context;
+        state.persistent.mods[gameId][root.modId] = {id:root.modId,state:'installed',
+          installationPath:root.modId,type:'collection',archiveId:owner.downloadId};
+        rawDownloads[owner.downloadId] = {state:'finished',game:[gameId],localPath:root.modId+'.zip',
+          installed:{gameId,modId:root.modId}};
+      } else if (step === 'start') {
+        state.persistent.profiles[context.profileId].modState[root.modId] = {enabled:true};
         bound = true;
         const joinedAt = performance.now();
         const lookup = downloads.matchingDownloadIndex(rawDownloads, {}, {});
@@ -230,8 +251,13 @@ test('modeled 244-member workflow preserves ownership and reconciles lost Start,
   const finalChain = await read(result.chain.file);
   const finalState = await read(finalChain.after.path);
   const proof = await read(finalState.disk.path);
-  assert.equal(proof.records.length,memberCount);
-  assert.equal(new Set(proof.records.map(file => file.nodeId)).size,memberCount);
+  assert.equal(finalState.state.raw.mods.length,memberCount+1);
+  assert.equal(finalState.state.raw.downloads.length,downloadCount+1);
+  const collection=finalState.state.raw.mods.find(mod=>mod.type==='collection');
+  assert.equal(collection.enabled,true);
+  assert.equal(collection.archiveId,'synthetic-collection-download');
+  assert.equal(proof.records.length,pathCount);
+  assert.equal(new Set(proof.records.map(file => file.nodeId)).size,pathCount);
   for (const [index,file] of proof.records.entries()) {
     assert.equal(file.sha256,f.files[index].sha256);
     assert.equal(file.bytes,f.files[index].bytes);

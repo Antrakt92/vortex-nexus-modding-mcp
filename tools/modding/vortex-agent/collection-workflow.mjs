@@ -10,7 +10,7 @@ import {createImmutableRecordIO} from './immutable-records.mjs';
 import {createToolCaller, readInventoryPages, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {inspectReleaseCapture, readExpectedReleaseDeployment, readPinnedReleaseFile, reviewApprovedDownloadBaseline,
-  runReleaseInstallation} from './collect-release-state.mjs';
+  runReleaseInstallation, validateDownloadBaseline} from './collect-release-state.mjs';
 import paths from './paths.cjs';
 import tracked from './collection-wizard-tracked.cjs';
 import receipts from './receipts.cjs';
@@ -207,8 +207,9 @@ async function observeLifecycle(call,context,oldIds) {
 
 export async function preflightCollectionWorkflow({workflowId, workspace = defaultWorkspace(), call = createToolCaller()}) {
   const workflow = openWorkflow(workflowId,workspace), {plan,verify} = workflow;
-  const {context,pageVersion,maximum} = await readContextWithCapabilities(workflow,call);
+  const {context,pageVersion,maximum,privateRootCheckVersion} = await readContextWithCapabilities(workflow,call);
   const review = workflowReview(workspace,plan);
+  await validateDownloadBaseline(plan.before,review.candidateArchiveSHA256,privateRootCheckVersion);
   need(downloadIdentity.validInventoryCapabilities({inventoryPageVersion:pageVersion,inventoryMaxPageSize:maximum}),
     'COLLECTION_WORKFLOW_INVENTORY_CAPABILITIES');
   const paged=pageVersion===1;
@@ -268,7 +269,7 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
   const lifecycle = await observeLifecycle(call,context,oldIds);
   const latest = await call('health');
   need(latest?.protocol === 'vortex-agent/1' && latest.inventoryPageVersion===pageVersion
-    && latest.inventoryMaxPageSize===maximum
+    && latest.inventoryMaxPageSize===maximum && latest.privateRootCheckVersion===privateRootCheckVersion
     && same(canonical(scopeFrom(latest)),canonical(context)),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
   verify();
   return {workflowId,status:'preflight',gameId:context.gameId,profileId:context.profileId,files,
@@ -317,9 +318,20 @@ function noEffectCode(receipt,operation,args) {
 const heldFields = (kind, requestId, code) => ({requestId,
   status:code ? `${kind}_refused_before_effect` : `${kind}_reconciliation_required`,...(code && {code})});
 
-async function prepareDownloads({workflowId,workflow,workspace,directory,pins,context,call,write}) {
+function requireWorkflowContext(health,context) {
+  need(health?.protocol === 'vortex-agent/1' && compare(scopeFrom(health),context),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
+}
+
+async function recheckBeforeIntent(call,context,privateRootCheckVersion) {
+  const health = await call('health');
+  requireWorkflowContext(health,context);
+  need(health.privateRootCheckVersion === privateRootCheckVersion,'RELEASE_CAPTURE_PRIVATE_ROOT_VERSION');
+}
+
+async function prepareDownloads({workflowId,workflow,workspace,directory,pins,context,call,write,privateRootCheckVersion}) {
   if (!workflow.plan.downloadApprovals?.length) return {};
-  const required = workflowReview(workspace,workflow.plan).required;
+  const {required,candidateArchiveSHA256} = workflowReview(workspace,workflow.plan);
+  let recheckBaseline;
   const members = new Map(required.map(row => [row.tag,row]));
   need(members.size === required.length,'COLLECTION_WORKFLOW_REVIEW_MEMBER_INVALID');
   const requests = workflow.plan.downloadApprovals.map((tag,index) => {
@@ -354,6 +366,9 @@ async function prepareDownloads({workflowId,workflow,workspace,directory,pins,co
     catch { return {held:args.requestId}; }
     if (intent === undefined) {
       if (!unused(response)) return {held:args.requestId};
+      if (recheckBaseline) await recheckBaseline();
+      else recheckBaseline = await validateDownloadBaseline(workflow.plan.before,candidateArchiveSHA256,privateRootCheckVersion);
+      await recheckBeforeIntent(call,context,privateRootCheckVersion);
       workflow.verify();
       try { io.publish(directory,intentName,bytes(args),pins,() => io.sameAncestry(directory,pins)); }
       catch (error) { if (error.code !== 'EEXIST') throw error; return {held:args.requestId}; }
@@ -428,17 +443,15 @@ async function observeDialogJournal({workflowId, workflow, directory, pins, cont
   return {slot:used.size,used};
 }
 
-async function readContext(workflow,call,checkDeployment = false) {
-  return (await readContextWithCapabilities(workflow,call,checkDeployment)).context;
-}
 async function readContextWithCapabilities(workflow,call,checkDeployment = false) {
   const baseline = await readPinnedReleaseFile(workflow.plan.before,8 * 1024 * 1024);
   need(baseline?.schema === 'collection-release-state-and-disk/1','COLLECTION_WORKFLOW_BASELINE_REQUIRED');
   if (checkDeployment) await readExpectedReleaseDeployment(workflow.plan.deployment,baseline.candidate?.sha256);
   const context = scopeFrom(baseline.context);
   const current = await call('health');
-  need(current?.protocol === 'vortex-agent/1' && compare(scopeFrom(current),context),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
-  return {context, pageVersion:current.inventoryPageVersion, maximum:current.inventoryMaxPageSize};
+  requireWorkflowContext(current,context);
+  return {context, pageVersion:current.inventoryPageVersion, maximum:current.inventoryMaxPageSize,
+    privateRootCheckVersion:current.privateRootCheckVersion};
 }
 
 export async function collectionWorkflowStatus({workflowId, continuationId, workspace = defaultWorkspace(),
@@ -481,10 +494,11 @@ export async function runCollectionWorkflow({workflowId, continuationId, restart
   need(typeof restartConfirmed === 'boolean','COLLECTION_WORKFLOW_RESTART_INVALID');
   need(Number.isSafeInteger(waitMs) && waitMs >= 0 && waitMs <= 45000,'COLLECTION_WORKFLOW_WAIT_INVALID');
   const {plan,requests} = workflow;
-  const context = await readContext(workflow,call,true);
+  const {context,privateRootCheckVersion} = await readContextWithCapabilities(workflow,call,true);
   const directory = path.join(workflow.directory,workflowId), pins = io.ancestry(directory,true);
   const resultFor = (status,fields = {}) => ({workflowId,status,replayAllowed:false,...fields});
-  const downloads = await prepareDownloads({workflowId,workflow,workspace,directory,pins,context,call,write:true});
+  const downloads = await prepareDownloads({workflowId,workflow,workspace,directory,pins,context,call,write:true,
+    privateRootCheckVersion});
   if (downloads.held) return {workflowId,replayAllowed:false,...heldFields('download',downloads.held,downloads.code)};
   const before = downloads.createdDownloadIds?.length
     ? await reviewDownloads({before:plan.before,workflowId,createdDownloadIds:downloads.createdDownloadIds,apply:true,call})
@@ -524,6 +538,7 @@ export async function runCollectionWorkflow({workflowId, continuationId, restart
       return resultFor('dialog_needs_review',{release,observation:ready});
     if (!unused(await call('reconcile_operation',{requestId:args.requestId})))
       return resultFor('dialog_reconciliation_required',{requestId:args.requestId});
+    await recheckBeforeIntent(call,context,privateRootCheckVersion);
     workflow.verify();
     const intent = bytes({schema:'collection-workflow-dialog-intent/1',slot:journal.slot,args});
     try { io.publish(directory,journalName(journal.slot,'intent'),intent,pins,() => io.sameAncestry(directory,pins)); }
@@ -610,7 +625,7 @@ async function inspectChanges({workflowId,previous,workspace,call}) {
   const approvals = workflow.plan.dialogApprovals;
   const owners = [...new Set(approvals.filter(row => compared.policyChanged || projects.has(row.nexusModId))
     .map(row => row.oldModId))];
-  const context = await readContext(workflow,call);
+  const {context} = await readContextWithCapabilities(workflow,call);
   const lifecycle = await observeLifecycle(call,context,owners);
   const after = await call('health');
   need(after?.protocol === 'vortex-agent/1' && compare(scopeFrom(after),context),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');

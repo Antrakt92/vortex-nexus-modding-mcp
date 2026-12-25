@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import paths from './paths.cjs';
 import receipts from './receipts.cjs';
+import releaseProjection from './collection-release-state.cjs';
 import fixtures from './test-fixture-directory.cjs';
 import {workflowCommand, collectionWorkflowStatus, preflightCollectionWorkflow, registerCollectionWorkflow,
   registerWorkflowContinuation, runCollectionWorkflow} from './collection-workflow.mjs';
@@ -24,15 +25,26 @@ function fixture(t) {
     return {path:file,sha256:sha(data)};
   };
   const candidateSHA256 = sha('fixture');
+  const {gameId,profileId}=context;
+  const native={settings:{automation:{enable:false,install:false,deploy:false,start:false,minimized:true}},
+    persistent:{profiles:{[profileId]:{gameId,modState:{}}},downloads:{files:{}},
+      mods:{[gameId]:{'fixture-owner':{state:'installed'}}}}};
+  const state=releaseProjection.readCollectionReleaseState({getState:()=>native},
+    {activeGameId:()=>gameId,activeProfileId:()=>profileId},context);
+  const manifestSHA256=sha('manifest');
+  const physical=write('ROOT-DISK-BEFORE.json',{schema:'root-current-physical-ledger/1',health:context,
+    manifestSHA256,noManagedWrites:true,records:[{game:path.join(context.gamePath,'valid.txt'),
+      stage:path.join(context.stagingPath,'fixture-owner','valid.txt'),bytes:1,sha256:sha('x'),links:2}]});
   const before = write('RELEASE-STATE-AND-DISK.json',{schema:'collection-release-state-and-disk/1',context,
-    candidate:{sha256:candidateSHA256}});
+    candidate:{sha256:candidateSHA256},nativeEffects:false,atUTC:new Date().toISOString(),
+    state,stateSHA256:sha(JSON.stringify(state)),disk:{...physical,manifestSHA256}});
   const expected = write('expected.json',{schema:'collection-expected-deployment/1',candidateSHA256,
     files:[{path:'valid.txt',owner:'fixture-owner',bytes:1,sha256:sha('x')}]});
   const rootSHA = sha('collection.json');
   const review = JSON.stringify({schema:'required-nexus-collection-review/1',candidateArchiveSHA256:sha('fixture'),
     candidateArchiveBytes:123, recipeSHA256:rootSHA,stagedRootFiles:{'collection.json':rootSHA},patches:[],
     required:[{tag:'tag',modId:12,fileId:34,archiveBytes:123,originalSHA256:sha('fixture original')},
-      {tag:'other',modId:56,fileId:78}]});
+      {tag:'other',modId:56,fileId:78,archiveBytes:456,originalSHA256:sha('second original')}]});
   const root = {modId:'fixture-root',trackedReviewSHA256:sha(review)};
   fs.writeFileSync(path.join(reviewRoot,root.trackedReviewSHA256 + '.json'),review);
   const approval = {memberKey:'requires_tag',downloadId:'tracked-archive',nexusModId:12,nexusFileId:34,oldModId:'old-owner'};
@@ -171,12 +183,24 @@ test('only an exact approved dialog is attempted and unknown action is held acro
   assert.equal((await runCollectionWorkflow(options)).status,'dialog_needs_review');
   assert.equal(writes,0);
   incorrectlyAttributed = false;
+  for (const [drift,reason] of [
+    [{privateRootCheckVersion:1},/RELEASE_CAPTURE_PRIVATE_ROOT_VERSION/],
+    [{profileId:'changed'},/COLLECTION_WORKFLOW_CONTEXT_DIFFERS/],
+  ]) {
+    let checked=0;
+    await assert.rejects(runCollectionWorkflow({...options,call:async(name,args)=>{
+      if(name==='health' && checked++>0)return {...f.health,...drift};
+      return call(name,args);
+    }}),reason);
+    assert.equal(writes,0);
+    assert.equal(fs.existsSync(path.join(f.journal(workflowId),'dialog-0.intent.json')),false);
+  }
   const stopped = await runCollectionWorkflow(options);
   assert.equal(stopped.status,'dialog_reconciliation_required');
   assert.equal(stopped.requestId,`cw_${workflowId}_d0`);
   assert.equal(writes,1);
   assert.deepEqual(await runCollectionWorkflow({...options}),stopped);
-  assert.equal(runs,2);
+  assert.equal(runs,4);
   assert.equal(writes,1);
   assert.equal((await collectionWorkflowStatus(options)).requestId,stopped.requestId);
 });
@@ -220,6 +244,42 @@ test('one approved download survives lost reply, refreshes the baseline, and its
   assert.equal((await runCollectionWorkflow(options)).status,'download_reconciliation_required');
   assert.equal(effects,1);
   assert.equal(installs,2);
+});
+
+for(const [change,problem] of [
+  ['ledger',/RELEASE_CAPTURE_FILE_CHANGED/],
+  ['adapter',/RELEASE_CAPTURE_PRIVATE_ROOT_VERSION/],
+])test('a changed '+change+' between downloads blocks new effects and preserves the first receipt',async t=>{
+  const f=fixture(t);
+  const {workflowId}=await f.registration({...f.plan,downloadApprovals:['tag','other']});
+  const disk=JSON.parse(fs.readFileSync(f.plan.before.path)).disk;
+  const firstId='cw_'+workflowId+'_a0';
+  let first, writes=0, reads=0;
+  const call=async(name,args)=>{
+    if(name==='health')return f.health;
+    if(name==='reconcile_operation'){
+      if(args.requestId!==firstId)return empty;
+      reads++;
+      return first??empty;
+    }
+    assert.equal(name,'download_nexus');
+    writes++;
+    assert.equal(args.requestId,firstId);
+    first=terminal(name,args,{downloadId:'added',reused:false,archiveSha256Verified:true,size:args.size,
+      autoInstall:false,archiveCRCVerified:false});
+    first.download=[{id:'added',state:'finished',terminalObserved:true}];
+    if(change==='ledger')fs.appendFileSync(disk.path,' ');
+    else f.health.privateRootCheckVersion=1;
+  };
+  const options={workflowId,workspace:f.workspace,call};
+  await assert.rejects(runCollectionWorkflow(options),problem);
+  const prior=reads;
+  assert.equal((await collectionWorkflowStatus(options)).status,'downloads_pending');
+  await assert.rejects(runCollectionWorkflow(options),problem);
+  assert.equal(reads,prior+2);
+  assert.equal(writes,1);
+  assert.equal(fs.existsSync(path.join(f.journal(workflowId),'archive-0.terminal.json')),true);
+  assert.equal(fs.existsSync(path.join(f.journal(workflowId),'archive-1.intent.json')),false);
 });
 
 test('one approved dialog with a verified lost reply advances, then rechecks the native journal on resume', async t => {
@@ -277,6 +337,42 @@ test('workflow returns a required-member diagnosis without polling native progre
     call:async name => {assert.equal(name,'health');return f.health;}});
   assert.deepEqual(result,{...blocked,workflowId});
   assert.equal(runs,1);
+});
+
+for(const [kind,reason] of [
+  ['host upgraded',/RELEASE_CAPTURE_PRIVATE_ROOT_VERSION/],
+  ['host downgraded',/RELEASE_CAPTURE_PRIVATE_ROOT_VERSION/],
+  ['duplicate owner',/RELEASE_CAPTURE_NATIVE_DUPLICATE/],
+  ['unreadable disk',/RELEASE_CAPTURE_FILE_CHANGED/],
+  ['different review',/COLLECTION_WORKFLOW_CANDIDATE_DIFFERS/],
+]) test('invalid approved baseline is refused before a download intent: '+kind,async t=>{
+  const f=fixture(t);
+  const before=JSON.parse(fs.readFileSync(f.plan.before.path));
+  if(kind==='host upgraded')f.health.privateRootCheckVersion=1;
+  if(kind==='host downgraded')before.privateRootMatches=[];
+  if(kind==='duplicate owner') before.state.raw.mods.push(before.state.raw.mods[0]);
+  if(kind==='unreadable disk') fs.writeFileSync(before.disk.path,'{}');
+  if(kind==='different review'){
+    const expected=JSON.parse(fs.readFileSync(f.plan.deployment.expected.path));
+    before.candidate.sha256=expected.candidateSHA256=sha('other archive');
+    f.plan.deployment.expected=f.write('expected.json',expected);
+  }
+  before.stateSHA256=sha(JSON.stringify(before.state));
+  const {workflowId}=await f.registration({...f.plan,before:f.write('RELEASE-STATE-AND-DISK.json',before),
+    downloadApprovals:['tag']});
+  let effects=0;
+  const call=async name=>{
+    if(name==='health')return f.health;
+    if(name==='reconcile_operation')return empty;
+    if(name==='list_downloads')return [];
+    if(name==='read_mod_lifecycle')return {mods:[]};
+    effects++;
+    throw Error('unexpected dispatch');
+  };
+  await assert.rejects(runCollectionWorkflow({workflowId,workspace:f.workspace,call}),reason);
+  await assert.rejects(preflightCollectionWorkflow({workflowId,workspace:f.workspace,call}),reason);
+  assert.equal(effects,0);
+  assert.equal(fs.existsSync(path.join(f.journal(workflowId),'archive-0.intent.json')),false);
 });
 
 test('a replaced expected deployment pin does not allocate or dispatch an approved download', async t => {
@@ -503,6 +599,9 @@ test('interrupted one-command download keeps its durable intent and never resend
   assert.equal(first.report.requestId,requestId);
   assert.equal(first.report.operations.download_nexus.errors,1);
   assert.equal(first.report.nextCheck,'reconcile_original_request');
+  // A changed adapter and a damaged ledger cannot obscure an already-issued request.
+  f.health.privateRootCheckVersion=1;
+  fs.appendFileSync(JSON.parse(fs.readFileSync(f.plan.before.path)).disk.path,' ');
   for(const args of [command,['--status',first.workflowId,'--report'],['--run',first.workflowId,'--report']]){
     const next=await workflowCommand(args,opts);
     assert.equal(next.status,first.status);
@@ -547,6 +646,7 @@ test('preflight joins the second page and rejects partial legacy catalogs and ca
     let count=0;
     return preflightCollectionWorkflow({workflowId,workspace:f.workspace,call:async(name,args)=>{
       if(name==='health')return mode==='legacy'||(++count===2&&mode==='drift')?f.health:{...f.health,inventoryPageVersion:1,
+        ...(mode==='roots'&&count===2?{privateRootCheckVersion:1}:{}),
         ...(mode==='large'||(mode==='shrink'&&count===1)?{inventoryMaxPageSize:2000}:{})};
       if(name==='read_mod_lifecycle')return {gameId:f.context.gameId,profileId:f.context.profileId,effectsAllowed:false,
         mods:[{id:f.approval.oldModId,incomingRequires:[],profiles:[]}]};
@@ -561,6 +661,7 @@ test('preflight joins the second page and rejects partial legacy catalogs and ca
   }
   for(const mode of ['stable','large'])assert.equal((await check(mode)).files[0].candidates[0].downloadId,'archive500');
   await assert.rejects(check('shrink'),/CONTEXT_DIFFERS/);
+  await assert.rejects(check('roots'),/CONTEXT_DIFFERS/);
   await assert.rejects(check('drift'),/CONTEXT_DIFFERS/);
   await assert.rejects(check('legacy'),/INVENTORY_LIMIT_REACHED/);
 });
