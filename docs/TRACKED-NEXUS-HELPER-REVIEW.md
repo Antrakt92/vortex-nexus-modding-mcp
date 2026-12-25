@@ -954,30 +954,60 @@ Do not pass it partial evidence or manufacture a dispatch, registration,
 release or completion. Historical holds without a stop receipt remain held.
 
 Use the original trusted launcher for both captures. Keep its approved
-plan, interpreter, paths and original request IDs in memory. An MCP request
-or a saved launch file alone cannot supply them. Capture the checkpoint
-while the original locks are still held, before the candidate closes.
+plan, interpreter, paths and original request IDs independently of the
+ledger. Retain the protected physical records before registration. A saved
+launch file or MCP request alone cannot establish any of these inputs.
 
 ```js
-import {captureSealedUpdatePrefix} from './tools/modding/vortex-agent/tracked-remaining-review.mjs';
-import {captureInterruptedCheckpoint} from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
+import {captureInterruptedCandidate, captureInterruptedStock}
+  from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
 import {recoverInterruptedSession} from './tools/modding/vortex-agent/tracked-interrupted-archive.mjs';
 
 const original = {file, approvedPlan, launchSHA256, requestIds};
-const prior = {snapshot: candidateSnapshot, capture: await captureSealedUpdatePrefix(candidateRead, original)};
-const checkpoint = await captureInterruptedCheckpoint(original, prior);
-// Retain the prior capture and digest. Independently verify normal exit,
-// stock startup, both binaries, deployment and the original physical files.
-const current = {snapshot: stockSnapshot, capture: await captureSealedUpdatePrefix(
-  stockRead, original, prior.capture.observation.prefixSHA256)};
-const facts = {prior, current, exit, stockExeSHA256, stockAppAsarSHA256, baseline, deployment};
-const workflow = {...original, returnReview: {checkpointSHA256: checkpoint, facts}};
+const candidate = await captureInterruptedCandidate(original, records, {signal});
+if (candidate.status !== 'candidate_observed') throw Error('Hold the original window');
+const {handoff, handoffSHA256} = candidate;
+// Persist the exact JSON.stringify(handoff) bytes and its digest separately.
+// Stop here for independently authorized, verified normal exit and stock startup.
+```
+
+The candidate read checks both original locks, the window intent, the
+renderer PID and generation, the loader path, the deployed adapter, the
+reviewed executable and app.asar. It requires an idle host on both sides
+of the capture. The candidate uses the automation reader whose idle check
+includes an empty dialog queue and no active collection. The stock read
+also checks the official installation capability and native dialog reader.
+Both readers recheck the deployed hardlinks and all original archives.
+The deployment digest includes exact decimal file IDs and link counts.
+
+The trusted process controller supplies `exit` with the observed candidate
+`mainPid`, `mainGeneration`, `observedAtUTC`, `exitCode`, `exitSignal`,
+`remainingPids` and `forceUsed`. Supply `stock` with the independently
+observed new `mainPid`, `mainGeneration` and `mainCreationCim`. The reader
+checks the original `host-start.log` identity, startup prefix and retained
+candidate prefix. It requires the main process closing event, clean
+application end and database close in order. A truncated log, pending
+return directory, unrelated process, changed deployment or incomplete
+archive stops preparation. Preserve the original material for review.
+
+```js
+const observed = await captureInterruptedStock(original, records,
+  {handoff, handoffSHA256, exit, stock}, {signal});
+if (observed.status !== 'return_captured') throw Error('Hold the stock return');
+const {workflow} = observed;
 const draft = await recoverInterruptedSession(workflow, records, {signal});
-if (draft.status !== 'return_review_required') throw Error('Review the original attempt');
+if (draft.status !== 'return_review_required' || draft.summary.returnSHA256 !== observed.returnSHA256)
+  throw Error('Review the original attempt');
 const {returnSHA256, returnApprovalSHA256} = draft.summary;
-// Independently check draft.returnBytes against both captures and the exit evidence.
+// Check draft.returnBytes against both captures and the independent exit evidence.
 // Retain the digests outside the worker before granting the exact write.
 ```
+
+The two capture calls are private read-only SDK functions. They do not
+close or launch processes, create receipts or release locks. Existing
+controllers with independent observations can still use
+`captureInterruptedCheckpoint` and `prepareInterruptedReturn`. Neither
+route can grant its own approval or repeat an installation.
 
 Both snapshots include `main`, `bundle`, `manifest`, `stateSHA`, `context`
 and `inventoryCount`. Count all downloads across games. Retain the complete
@@ -987,7 +1017,7 @@ startup sample, changed generation, existing return or started archive stops
 preparation. Reconcile any existing evidence before proceeding.
 
 Use the independent pre-update disk `records` described below. Keep the
-original captures and approval pins private. The first call rechecks the
+original captures and approval pins private. The draft review rechecks the
 current host, ledger and disk without writing. `returnApprovalSHA256`
 binds the publication to those readings and the original checkpoint.
 The launcher remains responsible for confirming the normal exit and

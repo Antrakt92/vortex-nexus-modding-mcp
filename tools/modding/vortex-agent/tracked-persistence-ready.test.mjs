@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import fixtures from './test-fixture-directory.cjs';
-import {initialLogIdentity,persistenceGuard} from './tracked-persistence-ready.mjs';
+import {initialLogIdentity,persistenceGuard,interruptedLog} from './tracked-persistence-ready.mjs';
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const scratch=fileURLToPath(new URL('../../../local-state/',import.meta.url));
@@ -28,6 +28,30 @@ async function sample(t){
   const guard=(options={},ms=3000)=>persistenceGuard(root,{...main,hostLogIdentity,...options},Date.now()+ms);
   return {file,guard,root};
 }
+
+test('interrupted exit requires the pinned append-only Main log and a closed database in order',()=>{
+  const time='2020-12-15T20:37:05.300Z';
+  const startup={bytes:Buffer.byteLength(text),sha256:hash(text)};
+  const checkpoint=text+time+' [INFO] [MAIN] candidate idle\n';
+  const prior=interruptedLog(Buffer.from(checkpoint),startup,time);
+  const close='2020-12-15T20:37:05.400Z [INFO] [MAIN] Vortex closing \n';
+  const clean='2020-12-15T20:37:05.410Z [\x1b[32mINFO\x1b[39m] [MAIN] clean application end \r\n';
+  const db='2020-12-15T20:37:05.411Z [\x1b[34mDEBG\x1b[39m] [MAIN] duckdb-singleton: closed \n';
+  const end=close+clean+db,exit={observedAtUTC:'2020-12-15T20:37:05.412Z'};
+  const read=(suffix,prefix=checkpoint,options=exit)=>interruptedLog(Buffer.from(prefix+suffix),prior,time,options);
+  assert.deepEqual(read(end),{exit:{...exit,cleanEndUTC:clean.slice(0,24),databaseClosedUTC:db.slice(0,24)},
+    bytes:Buffer.byteLength(checkpoint+end),sha256:hash(checkpoint+end)});
+  assert.notEqual(read(end).sha256,read(end.replace('.400Z','.401Z')).sha256);
+  assert.throws(()=>read(end,checkpoint.replace('idle','busy')),/INTERRUPTED_LOG/);
+  assert.throws(()=>read(end,checkpoint,{observedAtUTC:clean.slice(0,24)}),/INTERRUPTED_LOG/);
+  assert.throws(()=>interruptedLog(Buffer.from(checkpoint+end),prior,time),/INTERRUPTED_LOG/);
+  for(const suffix of [close+clean,close+db+clean,clean+db,close+close+clean+db,end+db,
+    end.replace('DEBG','INFO'),end.replace('.400Z','.200Z'),end.replace('.411Z','.405Z'),
+    end.replace('MAIN','RENDERER'),end.slice(0,-1),end+time+' [ERRO] [MAIN] Failed to store application state\n',
+    end+lines[2]+'\n',end+time+' [INFO] [MAIN] second [MAIN] Vortex closing\n']){
+    assert.throws(()=>read(suffix),/INTERRUPTED_LOG/);
+  }
+});
 
 test('fresh 2.12 launch identity and append-only startup log survive repeated reads',async t=>{
   const {file,guard}=await sample(t);

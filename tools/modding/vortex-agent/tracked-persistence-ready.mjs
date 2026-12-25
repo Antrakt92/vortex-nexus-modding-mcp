@@ -38,6 +38,15 @@ const blocked=/^(?:Vortex closing|clean application end|DuckDBSingleton not init
 const relevant=/^(?:Vortex Version|initializing main persistence system|Query system initialized|persistence setup complete)/i;
 const linePattern=/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) \[([A-Z]+)\] \[MAIN\] (.*)$/;
 
+function mainLine(raw,code){
+  const line=raw.replace(/\r$/,'').replace(/ $/,'')
+    .replace('[\x1b[32mINFO\x1b[39m] [MAIN] ','[INFO] [MAIN] ')
+    .replace('[\x1b[34mDEBG\x1b[39m] [MAIN] ','[DEBG] [MAIN] ');
+  const message=line.slice(line.indexOf('[MAIN] ')+7);
+  need(!message.includes('[MAIN] '),code);
+  return {line,message,clean:message.replace(/\x1b\[[\d;]*m/g,'').trimStart()};
+}
+
 function parse(bytes,start){
   need(Number.isSafeInteger(start.mainPid) && start.mainPid>0 && start.mainPid<=0xffffffff,'PROCESS');
   need(typeof start.mainGeneration==='string' && /^[1-9]\d{16,18}$/.test(start.mainGeneration),'PROCESS');
@@ -49,13 +58,7 @@ function parse(bytes,start){
   let last=born;
   for(const raw of lines){
     if(!raw.includes('[MAIN] '))continue;
-    const line=raw.replace(/\r$/,'').replace(/ $/,'')
-      .replace('[\x1b[32mINFO\x1b[39m] [MAIN] ','[INFO] [MAIN] ')
-      .replace('[\x1b[34mDEBG\x1b[39m] [MAIN] ','[DEBG] [MAIN] ');
-    const marker=line.indexOf('[MAIN] ');
-    need(line.indexOf('[MAIN] ',marker+7)<0,'EVENT');
-    const message=line.slice(marker+7);
-    const clean=message.replace(/\x1b\[[\d;]*m/g,'').trimStart();
+    const {line,message,clean}=mainLine(raw,'EVENT');
     need(!blocked.test(clean),'ERROR');
     need(clean===message || !relevant.test(clean),'EVENT');
     if(!relevant.test(message))continue;
@@ -71,6 +74,37 @@ function parse(bytes,start){
   }
   if(unfinished || seen.size!==events.length)return;
   return {queryReadyUTC:seen.get(2),setupCompleteUTC:seen.get(3)};
+}
+
+// The return observer never closes a host. It checks the original launcher's
+// log against the startup and candidate checkpoints and an independent exit.
+// Only the exact three main-process events in order can prove a clean close.
+const terminal=[
+  ['INFO','Vortex closing'],['INFO','clean application end'],['DEBG','duckdb-singleton: closed'],
+];
+export function interruptedLog(bytes,prior,atUTC,exit){
+  const valid=ok=>need(ok,'INTERRUPTED_LOG');
+  valid(Number.isSafeInteger(prior?.bytes) && prior.bytes>0 && prior.bytes<=bytes.length
+    && bytes[prior.bytes-1]===10 && sha(bytes.subarray(0,prior.bytes))===prior.sha256);
+  const times=[];
+  const lines=bytes.toString('utf8').split('\n',65537);
+  valid(lines.length<=65536 && !lines.pop());
+  const preceding=bytes.subarray(0,prior.bytes).toString('utf8').split('\n').length-1;
+  for(const [index,raw] of lines.entries()){
+    if(!raw.includes('[MAIN] '))continue;
+    const {line,clean:text}=mainLine(raw,'INTERRUPTED_LOG');
+    if(index>=preceding)valid(!relevant.test(text));
+    if(!blocked.test(text) && !/^duckdb-singleton: closed/i.test(text))continue;
+    const match=linePattern.exec(line),expected=terminal[times.length];
+    valid(exit && index>=preceding && expected && match && match[2]===expected[0] && match[3]===expected[1]);
+    const ms=Date.parse(match[1]);
+    valid(ms>=Date.parse(times.at(-1)??atUTC) && ms<=Date.parse(exit.observedAtUTC)
+      && new Date(ms).toISOString()===match[1]);
+    times.push(match[1]);
+  }
+  if(!exit)return {bytes:bytes.length,sha256:sha(bytes)};
+  valid(times.length===terminal.length);
+  return {exit:{...exit,cleanEndUTC:times[1],databaseClosedUTC:times[2]},bytes:bytes.length,sha256:sha(bytes)};
 }
 
 // Re-read bounded append-only prefixes. A growing log may have a partial

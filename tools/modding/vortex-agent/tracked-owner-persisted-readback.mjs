@@ -372,6 +372,12 @@ async function hashOrdinaryFile(target, stat, maxBytes) {
   } finally { await file.close(); }
 }
 
+// Stream the launcher binaries instead of allocating an entire application
+// bundle for every edge of a read-only observation.
+export async function observeTrackedBinary(target) {
+  return hashOrdinaryFile(target,await ordinary(target,false),512*1024**2);
+}
+
 // The approved launch pins inputs for every row, even if custody never
 // produced a receipt. A missing ledger entry alone proves nothing on disk.
 export async function inspectStageNames(stage,ids,heldCount){

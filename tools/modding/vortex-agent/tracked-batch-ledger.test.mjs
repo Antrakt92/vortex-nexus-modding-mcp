@@ -43,7 +43,7 @@ async function fixture(t,states,{complete=false,locked=false,reverse=false,ready
     gameId:'cyberpunk2077',appVersion:'2.12.0',stage,runtimeWorkspace,profileId,rows,
     exeSHA256:'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae',
     appAsarSHA256:'c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9'};
-  if(prepare)await prepare(plan,emit);
+  if(prepare)await prepare(plan,emit,file);
   const local=win32.join(plan.runtimeWorkspace,'local-state','vortex-agent-build','receipts');
   const dialogLock=win32.join(local,'native-dialog-control','mutation.lock'),ordinaryLock=win32.join(local,'mutation.lock');
   const launchSHA256=await emit('LAUNCH.json',plan);
@@ -657,6 +657,117 @@ test('archive a verified interruption without replay after the first lane moved'
     await assert.rejects(run(),/ARCHIVE_BINDING/);
   }}));
 
+test('candidate and stock readers assemble the interrupted workflow from the original tracked window',interruptionOptions,
+  t=>stoppedWindow(t,{paired:true,onReturn:async({original,records,services,dir,packet,intent,facts,
+    candidate,appendExit,log,lines})=>{
+    const {captureInterruptedCandidate,captureInterruptedStock}=await import('./tracked-interrupted-update.mjs');
+    const {recoverInterruptedSession}=await import('./tracked-interrupted-archive.mjs');
+    const {approvedPlan:plan}=original;
+    const calls=[];
+    const selected={...candidate,async transport(method,params){
+      calls.push(params.name);
+      return candidate.transport(method,params);
+    }};
+    const before=()=>captureInterruptedCandidate(original,records,selected);
+    const first=await before();
+    assert.equal(first.status,'candidate_observed');
+    assert.deepEqual(first.handoff.prior,facts.prior);
+    // The retained context is in baseline order. Recompute the checkpoint
+    // using the independent packet and the exact serialized key order.
+    const {captureInterruptedCheckpoint}=await import('./tracked-interrupted-update.mjs');
+    assert.equal(first.handoff.checkpointSHA256,await captureInterruptedCheckpoint(original,{
+      snapshot:first.handoff.prior.snapshot,capture:facts.prior.capture,
+    }));
+    assert.equal(first.handoffSHA256,hash(JSON.stringify(first.handoff)));
+    assert.equal(calls.filter(n=>n==='read_deployment_automation').length,2);
+    assert.equal(calls.includes('read_native_dialog'),false);
+    assert.equal(calls.includes('read_local_install_readiness'),false);
+    assert.equal(calls.filter(n=>n==='reconcile_operation').length,plan.rows.length);
+    assert.equal(calls.filter(n=>n==='read_tracked_nexus_original').length,plan.rows.length);
+    assert.equal(first.nativeEffects,false);
+    await assert.rejects(fs.stat(dir),{code:'ENOENT'});
+    for(const mutate of [
+      h=>h.listenerPid++,h=>h.processes[0].pid++,h=>h.processes[1].parent++,
+      h=>h.processes[1].generation=String(BigInt(intent.rendererGeneration)+1n),
+      h=>h.adapterSHA256=hash('adapter'),h=>h.appAsarSHA256=hash('other'),
+      h=>h.exeSHA256=hash('other'),h=>h.processes.push({pid:888,name:'Cyberpunk2077.exe'}),
+    ])await assert.rejects(captureInterruptedCandidate(original,records,{...candidate,
+      async observeHost(){const host=await candidate.observeHost();mutate(host);return host;}}),/INTERRUPTED_SESSION_|TRACKED_START_/);
+    let edges=0;
+    await assert.rejects(captureInterruptedCandidate(original,records,{...candidate,
+      async observeHost(){const host=await candidate.observeHost();if(++edges===2)host.generation='10:23:456:679';return host;}
+    }),/INTERRUPTED_SESSION_/);
+    assert.equal(edges,2);
+    for(const [name,mutate] of [
+      ['read_deployment_automation',v=>v.idle=false],
+      ['read_native_preflight',v=>v.updater.state='checking'],
+      ['read_native_preflight',v=>v.extensions.loadedRows[0].path.value=plan.stage],
+      ['read_native_preflight',v=>v.extensions.loadedRows.push(v.extensions.loadedRows[0])],
+      ['read_native_preflight',v=>v.extensions.pendingRemovalCount=1],
+      ['read_collection_health',v=>v.collectionSession.present=true],
+    ]){
+      let reads=0;
+      await assert.rejects(captureInterruptedCandidate(original,records,{...candidate,async transport(method,args){
+        const result=await candidate.transport(method,args);
+        if(args.name===name && ++reads===2){
+          const value=JSON.parse(result.content[0].text);mutate(value);result.content[0].text=JSON.stringify(value);
+        }
+        return result;
+      }}),/TRACKED_WINDOW_(BUSY|UPDATER)|INTERRUPTED_SESSION_(DRIFT|EXTENSIONS)/);
+      assert.equal(reads,2);
+    }
+    const {cleanEndUTC,databaseClosedUTC,...exit}=facts.exit;
+    const {pid:mainPid,generation:mainGeneration,creationCim:mainCreationCim}=facts.current.snapshot.main;
+    const resume={handoff:JSON.parse(JSON.stringify(first.handoff)),handoffSHA256:first.handoffSHA256,
+      exit,stock:{mainPid,mainGeneration,mainCreationCim}};
+    const post=(input=resume,source=records,options=services)=>captureInterruptedStock(original,source,input,options);
+    const noHost={...services,observeHost:()=>assert.fail('read before trusted close')};
+    for(const change of [x=>x.exit.forceUsed=true,x=>x.exit.exitCode=1,x=>x.exit.remainingPids=[mainPid],
+      x=>x.exit.mainPid++,x=>x.handoff.prior.snapshot.context.profileId='other',x=>x.handoffSHA256=hash('other')]){
+      const current=structuredClone(resume);change(current);
+      await assert.rejects(post(current,records,noHost),/INTERRUPTED_(EXIT|HANDOFF)/);
+    }
+    await assert.rejects(post(resume,records,noHost),/INTERRUPTED_LOG/);
+    await appendExit(lines.slice(0,2));
+    await assert.rejects(post(resume,records,noHost),/INTERRUPTED_LOG/);
+    await appendExit(lines.slice(2));
+    await assert.rejects(before(),/INTERRUPTED_LOG/);
+    await fs.mkdir(dir);
+    await assert.rejects(post(),/INTERRUPTED_RETURN_EXISTS/);
+    await fs.rmdir(dir);
+    const altered=structuredClone(resume);altered.stock.mainPid++;
+    await assert.rejects(post(altered),/INTERRUPTED_SESSION_/);
+    await assert.rejects(post(resume,[{...records[0],links:3}]),/ARCHIVE_DEPLOYMENT|INTERRUPTED_PHYSICAL|NOT_EXPECTED_HARDLINK/);
+    const other=join(plan.stage,'existing','third.reds');
+    const changed=[{...records[0],links:3}];
+    await fs.link(records[0].game,other);
+    await assert.rejects(post(resume,changed),/INTERRUPTED_PHYSICAL/);
+    await fs.unlink(other);
+    await assert.rejects(post(resume,records,{...services,approval:hash('no')}),/INTERRUPTED_INPUT/);
+    const {workflow,status,nativeEffects}=await post();
+    assert.equal(status,'return_captured');
+    assert.equal(nativeEffects,false);
+    assert.deepEqual(workflow.returnReview.facts.exit,facts.exit);
+    assert.deepEqual(workflow.returnReview.facts.current,facts.current);
+    const {baseline,deployment}=workflow.returnReview.facts;
+    assert.deepEqual(Object.values(baseline.files),Object.values(facts.baseline.files));
+    const [{game,stage,nodeId,sha256}]=records;
+    assert.equal(baseline.physicalSHA256,hash(JSON.stringify([{game,stage,nodeId,links:2,bytes:3,sha256}])));
+    assert.equal(deployment.baselineSHA256,hash(JSON.stringify(baseline)));
+    await assert.rejects(fs.stat(dir),{code:'ENOENT'});
+    const draft=await recoverInterruptedSession(workflow,records,services);
+    assert.equal(draft.status,'return_review_required');
+    await assert.rejects(fs.stat(packet),{code:'ENOENT'});
+    const {returnSHA256}=draft.summary;
+    await fs.link(records[0].game,other);
+    await fs.mkdir(dir);
+    await fs.writeFile(packet,draft.returnBytes,{flag:'wx'});
+    await assert.rejects(recoverInterruptedSession({...original,returnSHA256},changed,services),/ARCHIVE_DEPLOYMENT/);
+    await fs.unlink(other);
+    await fs.appendFile(log,lines[2]);
+    await assert.rejects(post(),/INTERRUPTED_LOG|INTERRUPTED_RETURN_EXISTS/);
+  }}));
+
 test('review the stock return and publish it once before approving either lock',interruptionOptions,
   t=>stoppedWindow(t,{onReturn:async({original,records,services,settled,dir,packet,intent,pin,checkpointSHA256,facts,rebound})=>{
     const {recoverInterruptedSession}=await import('./tracked-interrupted-archive.mjs');
@@ -730,7 +841,7 @@ test('recover a durable return after controller exit without republishing it',in
     assert.deepEqual(await stamps(),before);
   }}));
 
-async function stoppedWindow(t,{archive,onReturn}={}){
+async function stoppedWindow(t,{archive,onReturn,paired=false}={}){
     const {captureSealedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
     const {reviewInterruptedUpdate,captureInterruptedCheckpoint,prepareInterruptedReturn}=
       await import('./tracked-interrupted-update.mjs');
@@ -759,8 +870,17 @@ async function stoppedWindow(t,{archive,onReturn}={}){
     disk.patches['start-observed.json']={hostLogIdentity};
     disk.patches['window-intent.json']={persistenceStartup:startup,atUTC:'2026-12-06T08:01:50.000Z'};
     const {file,launchSHA256,plan,emit,root}=await fixture(t,['released','renderer_sealed','no_intent_observed'],{
-      patch:disk.patches,async prepare(p,write){
+      patch:disk.patches,async prepare(p,write,locate){
         const {update}=await disk.prepare(p,requestIds);
+        if(paired){
+          const log=locate('host-start.log'),prefix='isolated startup evidence\n';
+          await fs.writeFile(log,prefix,{flag:'wx'});
+          const node=await fs.stat(log,{bigint:true});
+          const identity=[node.dev,node.ino,node.birthtimeNs].join(':');
+          disk.patches['start-observed.json'].hostLogIdentity=identity;
+          Object.assign(startup,{hostLogIdentity:identity,bytes:Buffer.byteLength(prefix),sha256:hash(prefix)});
+          p.resources=win32.join(win32.dirname(p.exe),'resources');
+        }
         p.runtimeWorkspace=runtime;
         p.deadline=Date.parse('2026-12-06T08:02:00.000Z');
         p.userData=join(runtime,'test-data');
@@ -886,12 +1006,25 @@ async function stoppedWindow(t,{archive,onReturn}={}){
         tools.push(name);
         const value=name==='health'?{...await disk.read(name,args),protocol:'vortex-agent/1',rendererAppVersion:'2.12.0'}
           :Object.hasOwn(quiet,name)?structuredClone(quiet[name]):await disk.read(name,args);
+        if(paired && name==='read_native_preflight')value.extensions={available:true,complete:true,pendingRemovalCount:0,
+          loadedRows:[{effectiveId:'vortex-agent',dynamic:{present:true,value:true},path:{present:true,
+            value:join(plan.userData,'plugins','vortex-agent')}}]};
         return {content:[{type:'text',text:JSON.stringify(value)}]};
       },
     };
     if(onReturn){
       await fs.rmdir(dir);
-      return onReturn({original:input,records,services,settled,dir,packet,intent,pin,
+      const log=file('host-start.log');
+      const lines=[['INFO','Vortex closing',1],['INFO','clean application end',1],['DEBG','duckdb-singleton: closed',2]]
+        .map(([level,text,seconds])=>creation(generation(seconds))+' ['+level+'] [MAIN] '+text+' \r\n');
+      const appendExit=lines=>fs.appendFile(log,lines.join(''));
+      const candidate={...services,async observeHost(){
+        const main=prior.snapshot.main;
+        return structuredClone({...host,listenerPid:intent.rendererPid,exeSHA256:plan.exeSHA256,
+          appAsarSHA256:plan.appAsarSHA256,processes:[main,{...main,role:'renderer',pid:intent.rendererPid,
+            parent:main.pid,generation:intent.rendererGeneration,creationCim:creation(intent.rendererGeneration)}]});
+      }};
+      return onReturn({original:input,records,services,settled,dir,packet,intent,pin,candidate,appendExit,log,lines,
         checkpointSHA256:await captureInterruptedCheckpoint(input,prior),facts,rebound});
     }
     await fs.writeFile(packet,rebound.bytes,{flag:'wx'});

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
+import {interruptedLog} from './tracked-persistence-ready.mjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {isTrackedOwnerRuntime} from './tracked-owner-start.mjs';
 import {inspectTrackedArchiveLedger,inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
@@ -138,20 +139,103 @@ export async function captureInterruptedCheckpoint(input,prior){
   return (await openCheckpoint(source,capture)).checkpoint;
 }
 
-async function openCheckpoint(source,prior){
+async function checkpointInputs(source){
   check(Object.keys(source).every(k=>['approvedPlan','file','launchSHA256','requestIds'].includes(k)),'INPUT');
   const data=await windowInputs(source);
-  const {start,header,count,root,seen}=data;
+  const {root,seen}=data;
   const plan=source.approvedPlan;
   const file=path.join(root,'baseline.json');
   const baseline=await observeOrdinary(file,64*1024**2);
   data.baseline=bindRecoveryBaseline(plan,baseline.buffer,source.requestIds);
   seen.push([file,baseline.sha256,baseline.generation]);
+  await absent(data.returnFile,'RETURN_EXISTS');
+  return data;
+}
+
+async function openCheckpoint(source,prior){
+  const data=await checkpointInputs(source);
+  const {start,header,count,seen}=data;
+  const plan=source.approvedPlan;
   const before=checkedCapture(plan,data,prior);
   checkCandidateSnapshot(plan,before,start);
   check(before.comparison.phase==='renderer_sealed' && before.comparison.registeredDisabled===count,'BEFORE');
-  await absent(data.returnFile,'RETURN_EXISTS');
   return {data,before,checkpoint:digest({header,seen,before})};
+}
+
+// Read-only handoff for the original launch controller. Neither a capture
+// nor a supplied exit receipt authorizes a close, startup or lock move.
+async function observeInterruptedWindow(input,records,services,resume){
+  check(process.platform==='win32' && Object.keys(services).every(k=>
+    ['signal','observeHost','transport'].includes(k)),'INPUT');
+  const source=structuredClone(input),physical=structuredClone(records);
+  const {approvedPlan:plan}=source;
+  const {signal,observeHost,transport}=services;
+  signal?.throwIfAborted();
+  const data=await checkpointInputs(source);
+  const target=path.dirname(data.returnFile);
+  await absent(target,'RETURN_EXISTS');
+  const {start,intent,header,seen,baseline:{context}}=data;
+  const {handoff,handoffSHA256,stock,exit}=resume??{};
+  const logFile=path.join(data.root,'host-start.log');
+  const observeLog=async prior=>{
+    const log=await observeOrdinary(logFile,8*1024**2);
+    check(log.generation.split(':').slice(0,3).join(':')===start.hostLogIdentity,'LOG');
+    return interruptedLog(log.buffer,prior,intent.atUTC,exit);
+  };
+  let log,closed;
+  if(resume){
+    check(handoff?.schema==='tracked-interrupted-handoff/1' && digest(handoff)===handoffSHA256
+      && handoff.checkpointSHA256===await captureInterruptedCheckpoint(source,handoff.prior),'HANDOFF');
+    check(exit?.mainPid===start.mainPid && exit.mainGeneration===start.mainGeneration
+      && exit.forceUsed===false && exit.exitCode===0 && exit.exitSignal===null && same(exit.remainingPids,[])
+      && Object.keys(exit).length===7 && utc(exit.observedAtUTC)<fileTime(stock.mainGeneration)
+      && fileTime(stock.mainGeneration)<=BigInt(Date.now())*1000000n,'EXIT');
+    closed=await observeLog(handoff.log);
+  }else log=await observeLog(intent.persistenceStartup);
+
+  const {stockSession}=await import('./tracked-stock-session.mjs');
+  const {captureInterruptedDeployment}=await import('./tracked-archive-observation.mjs');
+  const session=stockSession({signal,transport,observeHost});
+  const edge=await session.captureWindow(plan,context,start,resume?{process:stock}:{process:start,intent});
+  const {baseline,deployment,recheck}=await captureInterruptedDeployment(plan,context,physical);
+  if(resume)check(handoff.deploymentSHA256===digest(deployment),'PHYSICAL');
+  await verifyReviewedUpdateWindow(plan,data.root,signal);
+  const compiled=plan.patchedPayloadFile && await beginCompiledReview(
+    prepareTrackedUpdate(data.original).windows[0].patched,context,{signal});
+  const capture=await captureSealedUpdatePrefix(session.read,source,
+    handoff?.prior.capture.observation.prefixSHA256,edge.finish);
+  const sample={snapshot:edge.snapshot,capture};
+  let result;
+  if(!resume){
+    const {checkpoint}=await openCheckpoint(source,sample);
+    check(checkpoint===digest({header,seen,before:{snapshot:sample.snapshot,comparison:capture.observation}}),'CHANGED');
+    const retained={schema:'tracked-interrupted-handoff/1',prior:sample,checkpointSHA256:checkpoint,
+      deploymentSHA256:digest(deployment),log:await observeLog(log)};
+    result={status:'candidate_observed',handoff:retained,handoffSHA256:digest(retained),...limits};
+  }else{
+    const {prior,checkpointSHA256}=handoff;
+    const facts={prior,current:sample,exit:closed.exit,baseline,deployment,
+      stockExeSHA256:start.stockExeSHA256,stockAppAsarSHA256:start.stockAppAsarSHA256};
+    const draft=await prepareInterruptedReturn(source,checkpointSHA256,facts);
+    check(same(await observeLog(handoff.log),closed),'LOG');
+    result={status:'return_captured',workflow:{...source,returnReview:{checkpointSHA256,facts}},
+      returnSHA256:draft.returnSHA256,...limits};
+  }
+  if(compiled)await compiled.finish();
+  await recheck();
+  await absent(target,'RETURN_EXISTS');
+  signal?.throwIfAborted();
+  return result;
+}
+
+export function captureInterruptedCandidate(input,records,services={}){
+  return observeInterruptedWindow(input,records,services);
+}
+
+export async function captureInterruptedStock(input,records,resume,services={}){
+  check(resume && Object.keys(resume).length===4 && ['handoff','handoffSHA256','stock','exit']
+    .every(k=>Object.hasOwn(resume,k)),'INPUT');
+  return observeInterruptedWindow(input,records,services,structuredClone(resume));
 }
 
 // The caller still owns the exit, stock binary and physical deployment

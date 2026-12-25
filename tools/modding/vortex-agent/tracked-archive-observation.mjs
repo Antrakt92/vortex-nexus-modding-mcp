@@ -8,6 +8,7 @@ import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {safeComponent,ownerKey} from './owner-context.mjs';
 import {parseDeployment,proveCurrentDeployment} from './capture-disk-baseline.mjs';
 import {retainedUtcNs} from './tracked-prestart-review.mjs';
+import {checkTrackedDeployment} from './tracked-window-counts.mjs';
 import {trackedArchiveLane} from './tracked-switch-review.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_ARCHIVE_'+code);};
@@ -15,38 +16,62 @@ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const key=s=>ownerKey(s.replaceAll('\\','/'));
 const stamp=s=>typeof s==='string' && /^\d+:[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(s);
 
+// The independent records are retained before registration. For a new
+// checkpoint generate the legacy projection in manifest order and pin the
+// exact identities and link counts separately, including across a lost reply.
+export async function captureInterruptedDeployment(plan,context,records){
+  const manifestSHA256=plan.deploymentManifestSHA256;
+  const baseline={manifestSHA256,files:{}};
+  const disk=await deploymentProof({context,baseline},records,true);
+  baseline.physicalSHA256=disk.physicalSHA256;
+  const deployment={schema:'tracked-owner-protected-deployment/1',manifestSHA256,profileId:plan.profileId,
+    baselineSHA256:hash(baseline),hardlinkIdentityAndBytesMatch:true,newOwnersDeployed:false,nativeEffects:false,
+    files:records.length,bytes:records.reduce((n,row)=>n+row.bytes,0)};
+  checkTrackedDeployment(plan,deployment,baseline);
+  return {baseline,deployment,recheck:disk.recheck};
+}
+
 // Reopen the independently retained records, never paths from the manifest.
 // Do not use rounded JSON numbers for the actual hardlink equality proof.
-async function deploymentProof({context,baseline},records){
+async function deploymentProof({context,baseline},records,creating=false){
   const file=path.join(context.gamePath,'vortex.deployment.json');
   const manifest=await observeOrdinary(file,16*1024**2);
   check(manifest.sha256===baseline.manifestSHA256,'MANIFEST');
   const {files}=parseDeployment(manifest.buffer,context);
   const old=new Map(Object.entries(baseline.files).map(([rel,entry])=>[key(rel),entry]));
-  check(Array.isArray(records) && records.length===files.length && records.length===old.size,'DEPLOYMENT');
+  check(Array.isArray(records) && records.length===files.length && (creating || records.length===old.size),'DEPLOYMENT');
   const pairs=records.map((record,i)=>{
     const {source,relPath,target}=files[i];
-    const prior=old.get(key(relPath));
     const {game,stage,nodeId,links,bytes,sha256}=record;
-    check(prior && prior.owner===source && safeComponent(source) && (target===undefined || target==='')
-      && relPath.split(/[\\/]/).every(safeComponent) && old.delete(key(relPath))
-      && prior.bytes===bytes && prior.sha256===sha256 && typeof nodeId==='string'
+    check(safeComponent(source) && (target===undefined || target==='')
+      && typeof relPath==='string' && relPath.split(/[\\/]/).every(safeComponent) && typeof nodeId==='string'
       && /^\d+:[1-9]\d*$/.test(nodeId) && Number.isSafeInteger(links) && links>=2
       && path.join(context.gamePath,relPath)===game && path.join(context.stagingPath,source,relPath)===stage,
     'DEPLOYMENT');
     // Bind the numerical legacy projection as well as the exact string from
     // the independent capture. Always rehash once, even with cached stamps.
     const [dev,ino]=nodeId.split(':').map(Number);
-    check(prior.device===dev && prior.fileIndex===ino,'DEPLOYMENT');
+    if(creating){
+      check(!old.has(key(relPath)),'DEPLOYMENT');
+      old.set(key(relPath),true);
+      Object.defineProperty(baseline.files,relPath,{enumerable:true,
+        value:{owner:source,device:dev,fileIndex:ino,bytes,sha256}});
+    }else{
+      const prior=old.get(key(relPath));
+      check(prior && old.delete(key(relPath)) && prior.owner===source && prior.bytes===bytes
+        && prior.sha256===sha256 && prior.device===dev && prior.fileIndex===ino,'DEPLOYMENT');
+    }
     return {game,stage,nodeId,links,bytes,sha256};
   });
+  const physicalSHA256=hash(pairs);
+  if(Object.hasOwn(baseline,'physicalSHA256'))check(baseline.physicalSHA256===physicalSHA256,'DEPLOYMENT');
   const verify=proveCurrentDeployment(context,pairs);
   const recheck=async()=>{
     verify();
     const again=await observeOrdinary(file,16*1024**2);
     check(manifest.generation===again.generation && manifest.sha256===again.sha256,'MANIFEST');
   };
-  return {physicalSHA256:hash(pairs),manifestPin:[file,manifest.sha256,manifest.generation],recheck};
+  return {physicalSHA256,manifestPin:[file,manifest.sha256,manifest.generation],recheck};
 }
 
 // Hold the same disk witnesses and independently approved scope through
