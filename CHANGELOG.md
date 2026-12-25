@@ -1,84 +1,207 @@
 # Changelog
 
-Source-release history for [Vortex Nexus Modding MCP](https://github.com/Antrakt92/vortex-nexus-modding-mcp).
-Dates are the original GitHub publication dates, in UTC. Each section describes
-the code and verification available at that version; historical limitations are
-not a statement about the latest release. The suite version is separate from the
-embedded Vortex adapter's compatibility label.
+This changelog covers the source releases of [Vortex Nexus Modding MCP](https://github.com/Antrakt92/vortex-nexus-modding-mcp).
+Select a **version** to open its GitHub release or a **summary** to jump to
+its full notes. Dates are the original publication dates in UTC.
 
-| Version | Published | Main changes |
+Each entry describes what that version supported. The suite version and
+the embedded Vortex adapter's compatibility label are separate. See
+[Downloads and upgrades](#downloads-and-upgrades) for checksums and setup.
+
+| Version | Published | Summary |
 | --- | --- | --- |
-| [0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.27.0) | 2026-12-25 | Install existing Nexus ZIP and RAR5 downloads, review batches and recover interrupted updates |
-| [0.26.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.26.0) | 2026-12-16 | Faster inventory and collection checks, safer version switches and interrupted batch recovery |
-| [0.25.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.25.0) | 2026-12-16 | Review and transfer one ordering rule to a disabled local ZIP replacement |
-| [0.24.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.24.0) | 2026-12-15 | Resumable collection updates, faster patch preparation and stricter publication checks |
-| [0.23.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.23.0) | 2026-12-15 | Tracked ZIP checks and side-by-side installation on Vortex 2.12, faster verification and recovery for large catalogs |
-| [0.22.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.22.0) | 2026-12-11 | Official Vortex 2.12.0 support and reliable early collection pauses |
-| [0.21.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.1) | 2026-12-10 | More reliable Vortex startup, private collection checks, and Nexus CLI installation verification |
-| [0.21.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.0) | 2026-12-09 | Guarded side-by-side installation, private collection recovery, and stronger runtime checks |
-| [0.20.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.20.0) | 2026-12-08 | Verify exact tracked Nexus originals and qualify disabled side-by-side installation in isolation |
-| [0.19.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.19.0) | 2026-12-05 | Recycle finished downloads, verify collection install specifications, and repair exact ordering rules |
-| [0.18.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.18.0) | 2026-12-04 | Profile cloning, reviewed variant migration, and clearer collection recovery |
-| [0.17.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.17.0) | 2026-12-04 | Resumable private collection installs, early patch checks, and native pause and retirement |
-| [0.16.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.16.0) | 2026-12-04 | Read-only host activity, stronger Vortex receipts, and safer recovery |
-| [0.15.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.15.0) | 2026-12-03 | Live mod-plan preflight and stalled collection diagnosis |
-| [0.14.2](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.2) | 2026-12-02 | Reliable collection completion, bounded diagnostics, and safer Windows adapter upgrades |
-| [0.14.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.1) | 2026-12-02 | More reliable MCP disconnect handling, collection recovery, and adapter builds |
-| [0.14.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.0) | 2026-12-01 | Verified private collection installation, deployment checkpoints, and safer recovery |
-| [0.13.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.13.0) | 2026-11-30 | Background collection wizard, private collection workflow, and refreshed dependencies |
-| [0.12.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.12.0) | 2026-11-28 | Scoped Vortex 2.11 collection wizard, stronger update and patch verification, and operation recovery fixes |
-| [0.11.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.11.0) | 2026-11-25 | Official Vortex 2.11.0 for scoped ZIP installation and native dialogs, with safer operation and recovery checks |
-| [0.10.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.10.1) | 2026-11-18 | Vortex operation receipts, MCP error handling and ZIP validation fixes |
-| [0.10.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.10.0) | 2026-11-16 | Official Vortex 2.10.1, local collection assessment and queued installation questions |
-| [0.9.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.9.0) | 2026-11-16 | Native installation prompts, mod fingerprints and safer installation and recovery |
-| [0.8.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.8.1) | 2026-11-04 | Fix bounded parsing of large immutable capture records |
-| [0.8.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.8.0) | 2026-11-03 | Guarded collection prompts, explicit capture profiles and settings comparison fixes |
-| [0.7.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.7.0) | 2026-11-03 | Own-ZIP installation plans, installed-candidate assessment and bounded install diagnostics |
-| [0.6.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.6.0) | 2026-11-03 | New own-local ZIP installation through official Vortex, source readiness and recovery checks |
-| [0.5.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.5.0) | 2026-10-31 | Process-check benchmarks, experimental Rust CLI and native install contracts |
-| [0.4.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.4.0) | 2026-10-30 | Interrupted-plan status, local helper binding, file proofs and API-cache checks |
-| [0.3.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.3.0) | 2026-10-29 | Tracked Nexus batch helpers, inventory repair, payload checks and setup guides |
-| [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
-| [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
-| [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+| [0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.27.0) | 2026-12-25 | [Install Nexus ZIPs and RAR5 files from Downloads, switch versions and recover interrupted batches](#0270--2026-12-25) |
+| [0.26.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.26.0) | 2026-12-16 | [Inspect large catalogs, review replacements and diagnose missing downloads](#0260--2026-12-16) |
+| [0.25.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.25.0) | 2026-12-16 | [Review and transfer one ordering rule to a disabled local ZIP replacement](#0250--2026-12-16) |
+| [0.24.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.24.0) | 2026-12-15 | [Resumable collection updates, faster patch preparation and stricter publication checks](#0240--2026-12-15) |
+| [0.23.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.23.0) | 2026-12-15 | [Tracked ZIP checks and side-by-side installation on Vortex 2.12, faster verification and recovery for large catalogs](#0230--2026-12-15) |
+| [0.22.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.22.0) | 2026-12-11 | [Official Vortex 2.12.0 support and reliable early collection pauses](#0220--2026-12-11) |
+| [0.21.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.1) | 2026-12-10 | [More reliable Vortex startup, private collection checks, and Nexus CLI installation verification](#0211--2026-12-10) |
+| [0.21.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.21.0) | 2026-12-09 | [Guarded side-by-side installation, private collection recovery, and stronger runtime checks](#0210--2026-12-09) |
+| [0.20.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.20.0) | 2026-12-08 | [Verify exact tracked Nexus originals and qualify disabled side-by-side installation in isolation](#0200--2026-12-08) |
+| [0.19.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.19.0) | 2026-12-05 | [Recycle finished downloads, verify collection install specifications, and repair exact ordering rules](#0190--2026-12-05) |
+| [0.18.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.18.0) | 2026-12-04 | [Profile cloning, reviewed variant migration, and clearer collection recovery](#0180--2026-12-04) |
+| [0.17.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.17.0) | 2026-12-04 | [Resumable private collection installs, early patch checks, and native pause and retirement](#0170--2026-12-04) |
+| [0.16.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.16.0) | 2026-12-04 | [Read-only host activity, stronger Vortex receipts, and safer recovery](#0160--2026-12-04) |
+| [0.15.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.15.0) | 2026-12-03 | [Live mod-plan preflight and stalled collection diagnosis](#0150--2026-12-03) |
+| [0.14.2](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.2) | 2026-12-02 | [Reliable collection completion, bounded diagnostics, and safer Windows adapter upgrades](#0142--2026-12-02) |
+| [0.14.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.1) | 2026-12-02 | [More reliable MCP disconnect handling, collection recovery, and adapter builds](#0141--2026-12-02) |
+| [0.14.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.14.0) | 2026-12-01 | [Verified private collection installation, deployment checkpoints, and safer recovery](#0140--2026-12-01) |
+| [0.13.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.13.0) | 2026-11-30 | [Background collection wizard, private collection workflow, and refreshed dependencies](#0130--2026-11-30) |
+| [0.12.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.12.0) | 2026-11-28 | [Scoped Vortex 2.11 collection wizard, stronger update and patch verification, and operation recovery fixes](#0120--2026-11-28) |
+| [0.11.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.11.0) | 2026-11-25 | [Official Vortex 2.11.0 for scoped ZIP installation and native dialogs, with safer operation and recovery checks](#0110--2026-11-25) |
+| [0.10.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.10.1) | 2026-11-18 | [Vortex operation receipts, MCP error handling and ZIP validation fixes](#0101--2026-11-18) |
+| [0.10.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.10.0) | 2026-11-16 | [Official Vortex 2.10.1, local collection assessment and queued installation questions](#0100--2026-11-16) |
+| [0.9.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.9.0) | 2026-11-16 | [Native installation prompts, mod fingerprints and safer installation and recovery](#090--2026-11-16) |
+| [0.8.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.8.1) | 2026-11-04 | [Fix bounded parsing of large immutable capture records](#081--2026-11-04) |
+| [0.8.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.8.0) | 2026-11-03 | [Guarded collection prompts, explicit capture profiles and settings comparison fixes](#080--2026-11-03) |
+| [0.7.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.7.0) | 2026-11-03 | [Own-ZIP installation plans, installed-candidate assessment and bounded install diagnostics](#070--2026-11-03) |
+| [0.6.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.6.0) | 2026-11-03 | [New own-local ZIP installation through official Vortex, source readiness and recovery checks](#060--2026-11-03) |
+| [0.5.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.5.0) | 2026-10-31 | [Process-check benchmarks, experimental Rust CLI and native install contracts](#050--2026-10-31) |
+| [0.4.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.4.0) | 2026-10-30 | [Interrupted-plan status, local helper binding, file proofs and API-cache checks](#040--2026-10-30) |
+| [0.3.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.3.0) | 2026-10-29 | [Tracked Nexus batch helpers, inventory repair, payload checks and setup guides](#030--2026-10-29) |
+| [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | [Offline helper preparation, installation diagnostics and development dependencies](#020--2026-10-29) |
+| [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | [Combined inspection, collection download reuse and coordinated plans](#010--2026-10-29) |
+| [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | [Pinned upstream Git bundles for source recovery](#recovery-sources--2026-10-25) |
 
 ## 0.27.0 — 2026-12-25
 
-### Install existing Nexus downloads
+On stock Vortex 2.12.0, you can now install a new Cyberpunk 2077 mod
+directly from its existing Nexus download. You can also review a batch
+of new mods or switch between versions that are already installed.
+Each workflow keeps deployment separate.
 
-- Install a new Cyberpunk 2077 mod from a verified ZIP or RAR5 already in Vortex Downloads. The mod starts disabled. Enabling and deploying remain separate decisions.
-- Review two to eight downloads together, including mixed formats. Check archive identity, file ownership and conflicts before installation. The ZIP reader now recognizes more ordinary FAT metadata and accompanying documentation.
+### Install from Downloads
+
+| Task | Review | Apply after approval |
+| --- | --- | --- |
+| One ZIP | `read_tracked_nexus_zip_plan` | `install_tracked_nexus_zip` |
+| One RAR5 | `read_tracked_nexus_rar5_plan` | `install_tracked_nexus_rar5` |
+| 2–8 new mods, including mixed formats | `read_tracked_nexus_batch_plan` and `preflight_mod_plan` | `run_mod_plan` with the reviewed version 2 plan |
+
+- Close the game and start from an idle Vortex session with no pending
+  deployment. Review the finished `downloadId` against fresh `health`
+  data, the Nexus mod and file IDs, size and SHA-256. For one archive,
+  submit the returned `modId` and `reviewSHA256` with the original inputs
+  and a fresh `requestId`. The MCP adapter uses the existing download
+  without importing it again, verifies the staged files and leaves the
+  new mod disabled.
+- Confirm the original request with `reconcile_operation` before activation.
+  Check the archive, installed owner and staged bytes. With automatic
+  deployment off, use separate requests for `set_mods_enabled` and
+  `deploy_mods` when authorized.
+- The [archive review](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.27.0/docs/TRACKED-NEXUS-HELPER-REVIEW.md#what-the-review-checks)
+  accepts common FAT ZIP flags and 0644 permissions. Up to eight supported
+  root documents such as `ReadMe.txt` stay in the archive. RAR5 support
+  covers single-volume, non-solid archives with verified member CRCs.
+  Interactive installers, native binaries and encrypted archives remain
+  outside this workflow.
+- Existing versions from the same Nexus page, archive use in another
+  game and paths claimed by other mods can block installation. The
+  [batch review](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.27.0/docs/TRACKED-NEXUS-HELPER-REVIEW.md#install-several-new-tracked-downloads)
+  also checks for collisions between new mods. The compressed size limits
+  are 64 MiB per archive and 256 MiB per batch.
 
 ### Switch versions and recover interrupted work
 
-- Compare installed versions and verify the active profile, staged files and rollback evidence before switching.
-- Reconcile interrupted registrations against the original requests. Review the completed items and the untouched remainder together, including large catalogs, without installing a confirmed item twice.
-- Wait for a recognized conflict scan after adding an ordering rule, then repeat the checks without adding the rule again.
+- [Review 1–10 installed pairs](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.27.0/docs/NO-RESTART-WORKFLOW.md#switch-installed-cyberpunk-versions)
+  with `read_installed_switch_plan`. With automatic deployment off, the
+  approved plan disables the previous versions, checks the receipt and
+  files, then enables the replacements. These are two separate writes.
+  Rollback checks both receipts and whether deployment has already run.
+- After a disconnect, inspect the original plan and reconcile uncertain
+  requests by ID. For a stopped batch, `inspect_mod_plan` with
+  `reviewRemaining: true` or `session.mjs plan-remaining` can propose
+  [only the untouched steps](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.27.0/docs/NO-RESTART-WORKFLOW.md#review-the-untouched-part-of-a-stopped-batch).
+  Completed installs stay in place. The new proposal needs its own review.
+- A [separate update workflow](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.27.0/docs/TRACKED-UPDATE-PLAN.md#one-registration-window)
+  can register up to eight compatible originals and patched variants in
+  one reviewed renderer session. If confirmation is lost, compare the
+  retained files and receipts before and after the return to stock Vortex.
+  [Review the recovered batch](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.27.0/docs/TRACKED-UPDATE-PLAN.md#review-a-recovered-batch)
+  together with the remaining registrations before switching. An unresolved
+  write blocks a retry.
+- To investigate changed local ZIP records, select `localDownloadIds`
+  before the update. The offline metadata review compares field hashes,
+  lookup events, archive proofs and original installation receipts. It can
+  identify an isolated lookup cache expiry change and keeps the original
+  refusal on record.
+- `add_reviewed_after_rule` now waits briefly for the conflict scan caused
+  by the new rule and repeats the checks without adding the rule twice.
+- Deploy rechecks enabled mods after recording the request. An overlapping
+  deployment from another profile of the same game leaves the result
+  unverified even if the original profile is active again.
 
-### Collection checks and compatibility
+### Collections and Nexus publishing
 
-- Check the collection baseline before changes and verify the installed root when collecting release evidence. Independent disk checks can run in parallel.
-- Update the pinned MCP SDK and build dependencies. Rebuild the adapter, restart Vortex and reconnect existing MCP clients to load both sides of the update.
-- The tracked install tools target Vortex 2.12.0. Replacing an existing owner or applying custom patches still requires a separately reviewed workflow.
+- Check the collection baseline before a new download and verify the same
+  installed root at deployment and final review. Independent disk checks
+  can run in parallel. Compare captures from the same adapter version
+  because downloads can now include `installedForOtherGame`.
+- `check_updates.py` retains valid projects when a GraphQL error identifies
+  the affected project. Ambiguous errors or incomplete responses still
+  block the batch. Exit code 2 means the result is partial.
+- The Nexus uploader verifies the project, file and complete version
+  history before uploading. It checks the reserved upload ID through
+  finalization and polling, then verifies the created version before
+  appending its changelog. A dry run performs offline checks only.
+
+### Dependencies
+
+- **MCP runtime** — `@modelcontextprotocol/node` 2.1.2 → 2.1.3 and
+  `@modelcontextprotocol/server` 2.5.0 → 2.6.0.
+- **HTTP overrides** — `hono` 4.13.27 → 4.13.28 and
+  `@hono/node-server` 2.1.13 → 2.2.0.
+- **Build and checks** — TypeScript 7.0.2 → 7.1.2, Vite 8.4.4 → 8.4.6,
+  Oxfmt 0.83.0 → 0.84.0 and Oxlint 1.98.0 → 1.99.0.
+
+### Upgrade and verification
+
+[Rebuild and upgrade the adapter](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.27.0/docs/RESTORE.md)
+using the existing runtime workspace. Restart Vortex and reconnect MCP
+clients. Check `tools/list` for the commands above. The embedded adapter
+still reports compatibility label 1.1.0. Older adapters may lack
+`requireUnclaimed` or the new install commands. The legacy
+`health.installSupported` flag describes the generic `install_download`
+route, which remains disabled.
+
+Isolated Vortex checks used synthetic downloads to exercise installation,
+interruption, version switching and rollback. They do not establish
+compatibility with every third-party archive or verify gameplay.
+
+[Changes since 0.26.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.26.0...v0.27.0).
 
 ## 0.26.0 — 2026-12-16
 
-### Updates and recovery
+Inspect large Vortex catalogs, compare replacement versions before changing
+a profile and check what actually finished after an interrupted operation.
 
-- Inspect large mod and download catalogs with fewer requests. Older adapters still use smaller pages.
-- Check staged replacements together before switching versions. The review identifies conflicting paths and protects disabled variants used by other profiles.
-- Compare receipts and files after an interrupted batch or a rollback. A late local ZIP response can be reconciled without repeating the installation.
-- Distinguish an idle Vortex session from changes waiting for manual deployment. Check missing download evidence separately from deployed files.
+### Inventory and download checks
 
-### Collections
+- The client checks that all `read_inventory_page` responses belong to the
+  same catalog. Compatible adapters can return up to 2,000 entries per
+  page and fall back to 500 to fit the reply. Older adapters can still
+  report partial results at 500 entries.
+- `check_updates.py` distinguishes a project's visibility from its file
+  listing. A hidden page can still list a MAIN file. The scanner reports
+  unverified projects and checks that every file belongs to its project.
+- The offline `missing-download` review compares two catalog and disk
+  captures. `missing-download-defender` can correlate the missing archive
+  with independently supplied quarantine evidence. Neither command
+  downloads or restores files.
 
-- Run independent collection checks in parallel and reuse rule lookups within a scan. Cancellation waits for outstanding checks to finish.
-- Check Nexus page visibility separately from file listings and verify the publication evidence against the selected revision.
+### Version changes and recovery
 
-### Compatibility
+- [Review installed versions offline](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.26.0/docs/NO-RESTART-WORKFLOW.md#review-owner-changes-offline)
+  against both staging trees, current and proposed file winners, disabled
+  variants sharing an archive and other profiles. Check cancellation
+  between flag changes separately from rollback after deployment.
+- Compare each interrupted registration with its download marker, receipts,
+  archive and staged files. A separate proposal can cover untouched ZIPs
+  once the earlier work has been verified. A matching folder alone cannot
+  establish that registration finished.
+- If an `install_local_archive` reply is lost, the bridge can spend up to
+  five seconds of the remaining timeout checking the same request. It
+  accepts a verified terminal result without submitting a second install.
+  Otherwise use `reconcile_operation` with the original ID.
+- `read_deployment_automation.pendingDeployment` reports changes waiting
+  for deployment. `read_native_host_activity.activity.deploymentPending`
+  reports session activity. An idle session can still have changes to deploy.
 
-- Targets Vortex 2.12.0. The suite version is 0.26.0. The embedded adapter retains its 1.1.0 compatibility label.
-- RAR5 readiness covers only the reviewed Jinguji archive. General archive installation and live mod removal remain unavailable. Offline recovery reviews never apply changes.
+### Collections and compatibility
+
+- Run independent collection checks in parallel, reuse rule lookups within
+  a scan and wait for outstanding checks to finish on cancellation.
+  Verify publication evidence against the selected revision.
+- The RAR5 readiness check on Vortex 2.12.0 covers only the reviewed
+  Jinguji archive. General RAR installation and live removal of installed
+  mods remain unavailable. File restoration and removal checks ran in
+  isolation.
+- [Update the adapter and reconnect clients](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.26.0/docs/RESTORE.md)
+  to use the new inventory capability. The adapter compatibility label
+  remains 1.1.0.
+
+[Changes since 0.25.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.25.0...v0.26.0).
 
 ## 0.25.0 — 2026-12-16
 
@@ -98,6 +221,8 @@ embedded Vortex adapter's compatibility label.
   The embedded adapter retains its 1.1.0 compatibility label.
 
 Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.25.0/docs/RESTORE.md) to update an installed adapter.
+
+[Changes since 0.24.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.24.0...v0.25.0).
 
 ## 0.24.0 — 2026-12-15
 
@@ -131,6 +256,8 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
 
 Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.24.0/docs/RESTORE.md) to update an installed adapter.
 
+[Changes since 0.23.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.23.0...v0.24.0).
+
 ## 0.23.0 — 2026-12-15
 
 ### Added
@@ -157,8 +284,14 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
 
 - Reduce repeated hashing when collecting release state and check Windows
   file identities in batches before and after staging verification.
-- Update the MCP server to 2.5.0, Vortex API types to 2.12.0 and compatible
-  build dependencies. Refresh the optional Rust process probe's locked crates.
+- **MCP runtime** — `@modelcontextprotocol/server` 2.4.0 → 2.5.0.
+  The HTTP overrides move from 4.13.23 to 4.13.27 for `hono` and from
+  2.1.11 to 2.1.13 for `@hono/node-server`.
+- **Build and checks** — pnpm 10.34.9 → 10.34.10,
+  `@nexusmods/vortex-api` 2.11.0 → 2.12.0, `@types/node` 24.19.4 → 24.19.5,
+  Oxfmt 0.81.0 → 0.83.0, Oxlint 1.96.0 → 1.98.0 and Vite 8.4.1 → 8.4.4.
+- **Optional Rust process probe** — `serde` 1.0.229 → 1.0.230,
+  `serde_json` 1.0.154 → 1.0.157 and `windows-sys` 0.61.2 → 0.101.0.
 
 ### Compatibility
 
@@ -166,6 +299,8 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
   native helper. General archive installation remains disabled.
 - The suite version is 0.23.0. The embedded adapter retains its 1.1.0
   compatibility label.
+
+[Changes since 0.22.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.22.0...v0.23.0).
 
 ## 0.22.0 — 2026-12-11
 
@@ -191,6 +326,8 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
   profile-aware renderer are specific to that version. On stock 2.12.0,
   automatic version selection still requires a verified target profile.
 
+[Changes since 0.21.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.21.1...v0.22.0).
+
 ## 0.21.1 — 2026-12-10
 
 ### Fixed
@@ -206,8 +343,10 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
 
 ### Maintenance
 
-- Update the development toolchain to Vite 8.4.1, Oxfmt 0.81.0 and Oxlint 1.96.0.
+- Update Vite 8.4.0 → 8.4.1, Oxfmt 0.80.0 → 0.81.0 and Oxlint 1.95.0 → 1.96.0.
   Production dependency versions are unchanged.
+
+[Changes since 0.21.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.21.0...v0.21.1).
 
 ## 0.21.0 — 2026-12-09
 
@@ -221,8 +360,9 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
 - Allow an explicitly reviewed early pause of the current private collection
   after native installation questions have been cancelled. The receipt records
   stock postprocessing and whether deployment changed.
-- Dismiss an exact terminal incomplete private collection session while
-  preserving its failed outcome and member history.
+- Use `dismiss_incomplete_private_collection` to close an incomplete private
+  collection session once it has stopped. The failed outcome and member
+  history stay on record.
 
 ### Fixed
 
@@ -239,6 +379,8 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
 - Recheck the installed adapter's physical generation around publication of the
   local upgrade receipt and report drift for reconciliation.
 
+[Changes since 0.20.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.20.0...v0.21.0).
+
 ## 0.20.0 — 2026-12-08
 
 ### Added
@@ -254,6 +396,7 @@ Follow the [build and upgrade instructions](https://github.com/Antrakt92/vortex-
 
 - Refuse mixed mod and collection metadata, conflicting file IDs and changed
   archive identities during tracked-original verification.
+- Accept regular FAT ZIP entries that carry only file permissions.
 - Preserve existing dependency selections in the prepared renderer patch,
   including when Vortex prioritizes an ID, MD5 or collection tag.
 
@@ -261,16 +404,21 @@ The resident adapter exposes the read-only original check. Side-by-side
 installation is qualified in the isolated fixture and requires a separate
 executor before it can be called through MCP.
 
+[Changes since 0.19.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.19.0...v0.20.0).
+
 ## 0.19.0 — 2026-12-05
 
 ### Added
 
-- Check whether a finished Nexus download is unused, then retire the exact
-  archive through the Windows Recycle Bin on supported Vortex 2.11.0 hosts.
-  Reconcile interrupted requests using the original receipt and archive identity.
-- Read Vortex's native install-spec matches for a reviewed private collection.
-- Rebind stale collection ordering references to the verified enabled variants,
-  with exact before/after checks and a specific reason when a guard fails.
+- Use `read_download_retirement_readiness` to check a finished Nexus download
+  for consumers. On supported Vortex 2.11.0 hosts, `retire_download` moves the
+  exact archive to the Windows Recycle Bin. Reconcile interrupted requests
+  with the original receipt and archive identity.
+- Use `read_private_collection_install_specs` to see which installed mods
+  Vortex selects for the reviewed collection's installation instructions.
+- Use `rebind_private_collection_ordering` to replace stale ordering references
+  with the verified enabled variants. The operation compares the original
+  and resulting rules and reports which check failed.
 
 ### Fixed
 
@@ -283,14 +431,22 @@ executor before it can be called through MCP.
 - Serialize adapter upgrades across workspaces that target the same Vortex
   installation.
 
+[Changes since 0.18.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.18.0...v0.19.0).
+
 ## 0.18.0 — 2026-12-04
+
+**Archive note.** The published ZIP and tag both contain `0.17.0` in
+`VERSION`. Use the `v0.18.0` tag, the dated changelog entry and the
+release checksum to identify this build.
 
 ### Added
 
-- Clone the active Cyberpunk 2077 profile through Vortex without switching
-  profiles or deploying. Verify the copied mod flags before returning success.
-- Read and change Vortex's automatic deployment setting with a guarded,
-  profile-bound request and a readback of the new setting.
+- Check `read_profile_clone_readiness` and use `clone_active_cyberpunk_profile`
+  to copy the active profile without switching profiles or deploying. The
+  tool verifies the copied mod flags before returning success.
+- Use `read_deployment_automation` and `set_deployment_automation` to inspect
+  and change Vortex's global automatic deployment setting. The request
+  checks the active profile and reads the new setting back.
 - Review exact same-archive variants before installing a private collection.
   Bind the old variants to a rollback profile and keep that profile intact.
 - Add profile-bound answers for Update current profile on the independently
@@ -309,6 +465,8 @@ executor before it can be called through MCP.
 - Record the previous adapter's exact retired path and file identities in the
   upgrade receipt. Verify the separate rollback copy before replacing it.
 
+[Changes since 0.17.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.17.0...v0.18.0).
+
 ## 0.17.0 — 2026-12-04
 
 ### Added
@@ -316,10 +474,12 @@ executor before it can be called through MCP.
 - Register a reviewed private collection workflow once and resume it by ID. The
   workflow keeps the original operation receipts, reconciles lost replies, and
   can use the same-renderer Install Now control when the stock binding is verified.
-- Check the SHA-256 of reused members' patched files before Start or a proposed
-  restart. Report the exact blocking owner, file, and canonical original archive.
-- Pause a settled private install on stock Vortex 2.11.0 and retire an exact
-  obsolete private collection root while preserving its mods and their downloads.
+- Use `read_private_collection_patch_readiness` to check the SHA-256 of
+  reused members' patched files before Start or a proposed restart.
+  The report identifies the blocking owner, file and original archive.
+- Use `pause_collection_install` to pause a settled private install on stock
+  Vortex 2.11.0. Use `retire_reviewed_collection` to remove an obsolete
+  private collection root while preserving member mods and their downloads.
 - Create and replay collection binary deltas offline with the stock 2.11.0 codec.
   Verify the original CRC, expected output SHA-256, and patch size limit.
 
@@ -330,6 +490,8 @@ executor before it can be called through MCP.
 - Keep private Update current profile questions pending when stock Vortex cannot
   prove the affected profile. Document the source and isolated-runtime checks.
 - Avoid repeatedly hashing patched files while waiting for the Start control.
+
+[Changes since 0.16.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.16.0...v0.17.0).
 
 ## 0.16.0 — 2026-12-04
 
@@ -358,6 +520,8 @@ executor before it can be called through MCP.
 - Publish bootstrap directories and recovery snapshots without replacing an
   existing destination. A failed snapshot write leaves the same label available.
 
+[Changes since 0.15.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.15.0...v0.16.0).
+
 ## 0.15.0 — 2026-12-03
 
 ### Added
@@ -384,8 +548,10 @@ executor before it can be called through MCP.
 ### Upgrade
 
 Build the adapter from the new source, update the local extension, and reconnect
-the MCP client using the [restoration guide](docs/RESTORE.md). The adapter
+the MCP client using the [restoration guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.15.0/docs/RESTORE.md). The adapter
 compatibility label remains 1.1.0.
+
+[Changes since 0.14.2](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.14.2...v0.15.0).
 
 ## 0.14.2 — 2026-12-02
 
@@ -404,8 +570,10 @@ compatibility label remains 1.1.0.
 ### Upgrade
 
 Build the adapter from the new source and reconnect the MCP client using the
-[restoration guide](docs/RESTORE.md). The adapter compatibility label remains
+[restoration guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.14.2/docs/RESTORE.md). The adapter compatibility label remains
 1.1.0.
+
+[Changes since 0.14.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.14.1...v0.14.2).
 
 ## 0.14.1 — 2026-12-02
 
@@ -429,17 +597,19 @@ Build the adapter from the new source and reconnect the MCP client using the
 ### Upgrade
 
 Build the adapter from the new source and reconnect the MCP client using the
-[restoration guide](docs/RESTORE.md). The adapter compatibility label remains
+[restoration guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.14.1/docs/RESTORE.md). The adapter compatibility label remains
 1.1.0.
+
+[Changes since 0.14.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.14.0...v0.14.1).
 
 ## 0.14.0 — 2026-12-01
 
 ### Added
 
-- Capture the current collection release state on stock Vortex 2.11.0 and run
-  reviewed private collection installation through deployment and conflict
-  refresh. Resume evidence capture using the original request IDs after a
-  disconnect.
+- Use `read_collection_release_state` to capture the current collection on
+  stock Vortex 2.11.0. Run a reviewed private collection installation through
+  deployment and conflict refresh. Resume evidence capture with the
+  original request IDs after a disconnect.
 - Save deployment checkpoints automatically and verify the current game and
   staging hardlinks before refreshing conflicts.
 
@@ -456,19 +626,24 @@ Build the adapter from the new source and reconnect the MCP client using the
 ### Upgrade
 
 Build the adapter from the new source and reload the MCP client using the
-[restoration guide](docs/RESTORE.md). The adapter compatibility label remains
+[restoration guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.14.0/docs/RESTORE.md). The adapter compatibility label remains
 1.1.0.
+
+[Changes since 0.13.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.13.0...v0.14.0).
 
 ## 0.13.0 — 2026-11-30
 
 ### Added
 
 - Follow Vortex collection progress, stalls, native questions and renderer
-  prompts with a cancellable MCP wait. Use `run_collection_wizard` to complete
-  Install Now and Done for an exact collection and profile, and resume using
-  the same request IDs after an interrupted response.
-- Stage, start and finish reviewed private collections on Vortex 2.11.0.
-  Refresh conflicts through the native workflow and verify its receipt.
+  prompts with the cancellable `wait_for_collection_activity` tool. Use
+  `run_collection_wizard` to complete Install Now and Done for an exact
+  collection and profile, and resume with the original request IDs after
+  an interrupted response.
+- On Vortex 2.11.0, use `stage_reviewed_collection`,
+  `start_reviewed_private_collection` and `finish_reviewed_private_collection`
+  for a reviewed private collection. Use `refresh_private_collection_conflicts`
+  to refresh conflicts and verify the resulting receipt.
 - Handle the stock Download Update prompt and reviewed exact tracked Nexus
   recipes. Download-request, installation and deployment evidence remain
   separate.
@@ -476,14 +651,19 @@ Build the adapter from the new source and reload the MCP client using the
 
 ### Dependencies
 
-- Update Hono to 4.13.23 and its Node HTTP adapter to 2.1.11.
-- Refresh Vortex and Node declarations, Oxfmt, Oxlint, Vite and Vitest.
+- **HTTP overrides** — `hono` 4.13.16 → 4.13.23 and
+  `@hono/node-server` 2.1.6 → 2.1.11.
+- **Build and checks** — `@nexusmods/vortex-api` 2.9.1 → 2.11.0,
+  `@types/node` 24.19.2 → 24.19.4, Oxfmt 0.78.0 → 0.80.0,
+  Oxlint 1.93.0 → 1.95.0, Vite 8.3.8 → 8.4.0 and Vitest 5.1.0 → 5.1.2.
 
 ### Upgrade
 
 Build the adapter and reload the MCP client from the new source using the
-[restoration guide](docs/RESTORE.md). The embedded adapter compatibility label
+[restoration guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.13.0/docs/RESTORE.md). The embedded adapter compatibility label
 remains 1.1.0.
+
+[Changes since 0.12.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.12.0...v0.13.0).
 
 ## 0.12.0 — 2026-11-28
 
@@ -512,8 +692,10 @@ remains 1.1.0.
 ### Upgrade
 
 Build the adapter from this source release and follow the pinned upgrade in
-[Restoration](docs/RESTORE.md#4-initialize-local-credentials-and-review-installation).
+[Restoration](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.12.0/docs/RESTORE.md#4-initialize-local-credentials-and-review-installation).
 The embedded adapter compatibility label remains 1.1.0.
+
+[Changes since 0.11.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.11.0...v0.12.0).
 
 ## 0.11.0 — 2026-11-25
 
@@ -557,7 +739,7 @@ upgrade and source recovery checks. Changes since
 
 - The suite version is 0.11.0. The embedded adapter keeps compatibility label
   1.1.0. Rebuild and upgrade the installed extension using
-  [Restore and build](docs/RESTORE.md).
+  [Restore and build](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.11.0/docs/RESTORE.md).
 - Isolated official Vortex 2.11.0 checks cover two ZIPs in a single plan, one
   deployment, restoration, duplicate refusal, supported test dialogs and clean
   shutdown. The full native collection wizard on stock Vortex 2.11.0 still
@@ -761,7 +943,7 @@ Changes since [0.7.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/comp
 - Install Now passed a real authorized collection test. Download Update,
   previous-version responses and Done through MCP still require live acceptance.
   Separate Windows UI Automation used to finish that test does not prove those
-  MCP actions. See [the scope and acceptance record](docs/BACKGROUND-COLLECTION-WIZARD.md).
+  MCP actions. See [the scope and acceptance record](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.8.0/docs/BACKGROUND-COLLECTION-WIZARD.md).
 - Source/model tests cover binding drift, appended questions, ambiguous records,
   source admission, receipts and uncertain outcomes. The updated adapter was
   loaded locally; ordinary ZIP readiness and collection inspection passed.
@@ -787,7 +969,7 @@ enable them and deploy once. Changes since
   collection requirements. Compare native file identity and installation choices,
   account for other profiles and ignored rules, and retain explicit conflict or
   insufficient-evidence results. This read does not authorize migration or prove
-  staged payload compatibility. See [candidate assessment](docs/INSTALLED-CANDIDATES.md).
+  staged payload compatibility. See [candidate assessment](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.7.0/docs/INSTALLED-CANDIDATES.md).
 - Report installation phases, elapsed checks and waiting reasons through live
   reconciliation and retained diagnostics. Bound host, metadata and callback waits
   by the shared work budget; a timeout does not cancel native work or permit retry.
@@ -834,7 +1016,7 @@ Changes since [0.5.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/comp
   Check ZIP CRCs, bounded paths/sizes and exact archive hashes; import once,
   install disabled, verify staged payload hashes and preserve existing mods
   and profile flags. Refuse existing owners/downloads, metadata matches and
-  native replacement attempts. See [scope and usage](docs/STOCK-LOCAL-INSTALL.md).
+  native replacement attempts. See [scope and usage](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.6.0/docs/STOCK-LOCAL-INSTALL.md).
 - Retain one durable operation intent across import and installation. A timeout
   or uncertain result blocks further writes and cannot be retried automatically.
   Reconciliation reports matching downloads and the expected installed record.
@@ -987,7 +1169,7 @@ Changes since [0.4.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/comp
 - In one local sequential 40-pair run, median full-call time was 296.86 ms for
   PowerShell and 49.96 ms for the static prototype. This measures one component,
   not complete installation or renderer responsiveness. See the
-  [method and results](docs/PROCESS-PROBE-EXPERIMENT.md).
+  [method and results](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.5.0/docs/PROCESS-PROBE-EXPERIMENT.md).
 
 ### Native installation preparation
 
@@ -1109,7 +1291,7 @@ Changes since [0.3.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/comp
 
 ### Verification and upgrading
 
-- Follow [Get started](docs/GETTING-STARTED.md) to build from source. Preserve the
+- Follow [Get started](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.4.0/docs/GETTING-STARTED.md) to build from source. Preserve the
   existing runtime workspace, credentials and receipts when updating. Reconnect
   an existing MCP client to load changed client-side tools and descriptions.
 - Exact production worker/coordinator components passed read-only probes inside
@@ -1169,7 +1351,7 @@ Changes since [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/comp
 - After upgrading the Vortex extension, all 433 mod records could be read.
   File, hardlink, preference and operation-record comparisons passed.
   See [the test report](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.3.0/docs/AUDIT-20261029.md#subsequent-live-upgrade-and-acceptance--2026-10-29).
-- Build the extension from source using [Get started](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/docs/GETTING-STARTED.md).
+- Build the extension from source using [Get started](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.3.0/docs/GETTING-STARTED.md).
   The MCP itself does not install mod archives. Existing installation scripts
   and operation records must be checked before retrying a failed operation.
 
@@ -1179,6 +1361,10 @@ Reusable native-helper preparation, clearer installation diagnostics and an
 updated development toolchain. This source release includes all changes since
 [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.1.0...v0.2.0).
 The embedded Vortex adapter label remains 1.0.4.
+
+**Archive note.** The published ZIP and tag both contain `0.1.0` in
+`VERSION`. Use the `v0.2.0` tag, the dated changelog entry and the
+release checksum to identify this build.
 
 ### Added
 
@@ -1258,9 +1444,9 @@ The embedded Vortex adapter label remains 1.0.4.
 - Publishing this source release does not install or activate a Vortex package,
   restart Vortex, reconnect clients or establish gameplay acceptance.
 
-See [helper preparation](docs/NATIVE-HELPER-PREPARATION.md),
-[dependency verification](docs/DEPENDENCY-AUDIT.md#29-october-toolchain-refresh)
-and [maintenance decisions](docs/MAINTENANCE.md) for detailed scope and evidence.
+See [helper preparation](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.2.0/docs/NATIVE-HELPER-PREPARATION.md),
+[dependency verification](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.2.0/docs/DEPENDENCY-AUDIT.md#29-october-toolchain-refresh)
+and [maintenance decisions](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.2.0/docs/MAINTENANCE.md) for detailed scope and evidence.
 
 ## 0.1.0 — 2026-10-29
 
@@ -1300,7 +1486,7 @@ SemVer series at 0.1.0. The embedded adapter label remains independently 1.0.4.
 - Settlement timers reset by unrelated catalog metadata.
 - Empty recovery manifests and truncated native-preservation snapshots accepted as verified.
 - Earlier integration, installer, source-recovery and publication-ledger defects documented
-  in the [25 October audit](docs/FULL-AUDIT-20261025.md).
+  in the [25 October audit](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.1.0/docs/FULL-AUDIT-20261025.md).
 
 ### Dependencies
 
@@ -1314,7 +1500,7 @@ Changes from the earlier `recovery-sources-20261025` snapshot:
 
 MCP server 2.4.0, MCP Node transport 2.1.2 and Zod 4.6.7 were already present in
 the recovery snapshot. The declaration update does not install or upgrade the
-Vortex application. See the [dependency audit](docs/DEPENDENCY-AUDIT.md) for the
+Vortex application. See the [dependency audit](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.1.0/docs/DEPENDENCY-AUDIT.md) for the
 earlier upstream-to-recovery changes, attribution and compatibility checks.
 
 ### Verification
@@ -1323,7 +1509,7 @@ earlier upstream-to-recovery changes, attribution and compatibility checks.
   typecheck/lint/format/build and source-integrity checks passed. Registry audits
   on 29 October 2026 reported zero known advisories across 7 production/168 total
   entries. These are dated audit results, not a current registry audit.
-- See the [29 October audit](docs/FULL-AUDIT-20261029.md) for exact scope and evidence.
+- See the [29 October audit](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.1.0/docs/FULL-AUDIT-20261029.md) for exact scope and evidence.
 
 ### Current limits
 
@@ -1349,9 +1535,29 @@ game files or mod downloads. See [source recovery](docs/RESTORE.md#2-recover-the
 
 ## Downloads and upgrades
 
-Versioned releases provide a source ZIP and `SHA256SUMS`. Verify the checksum and
-follow [Get started](docs/GETTING-STARTED.md) or the full [restore guide](docs/RESTORE.md).
-Preserve the existing runtime workspace, credentials and uncertain-operation
-records when upgrading. Publishing a source release does not install an adapter,
-restart Vortex or reconnect MCP clients. Native loading, deployed-file checks and
-gameplay acceptance remain separate from source and model tests.
+Download the source ZIP and its checksum from the same GitHub release.
+Use the named release asset when checking the published hash. GitHub's
+automatic source archives have a different layout.
+
+| Versions | Source archive | Checksum file |
+| --- | --- | --- |
+| 0.6.0–0.27.0 | `vortex-nexus-modding-mcp-<version>-source.zip` | Same filename with `.sha256` appended |
+| 0.5.0 | `vortex-nexus-modding-mcp-0.5.0-source.zip` | `SHA256SUMS` |
+| 0.1.0–0.4.0 | `Nexus-Modding-Tools-<version>-source.zip` | `SHA256SUMS` |
+
+For example, run this in the folder containing both 0.27.0 assets. Stop
+if the checksum differs.
+
+```powershell
+$zip = 'vortex-nexus-modding-mcp-0.27.0-source.zip'
+$expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
+$actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw 'Source archive checksum mismatch' }
+```
+
+Follow [Get started](docs/GETTING-STARTED.md) or the full
+[restore guide](docs/RESTORE.md). Preserve the existing runtime workspace,
+credentials and records of unresolved operations. A source release requires
+a separate build and local installation. Verify the loaded adapter and
+reconnect MCP clients before relying on new commands. Check deployed files
+and gameplay separately.
