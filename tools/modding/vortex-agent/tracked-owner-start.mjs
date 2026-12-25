@@ -11,6 +11,7 @@ import {isPatchedNG212} from './tracked-ng-212.mjs';
 import {isPatchedDDR212} from './tracked-ddr-212.mjs';
 import hosts from './official-vortex-hosts.cjs';
 import {assertUpdatePlan,updateSchema} from './tracked-update-212.mjs';
+import {isUpdateRenderer} from './tracked-update-renderers.mjs';
 import { supportsTrackedOwnerHostPlan } from './tracked-owner-host.mjs';
 
 const require=(condition,code)=>{if(!condition)throw Error(code);};
@@ -69,10 +70,10 @@ function isJingujiPlan(plan) {
 
 const stock211=hosts.officialLocalInstallHost('2.11.0');
 const stock212=hosts.officialLocalInstallHost('2.12.0');
-export const updateRenderer212='243ee53b762b8b372003561dd776c91b83d192aacc7060cc7eaa8f295cc86550';
+export {updateRenderer212} from './tracked-update-renderers.mjs';
 export function isTrackedOwnerCandidate(plan) {
   if(plan?.schema===updateSchema){
-    if(plan.appAsarSHA256!==updateRenderer212
+    if(!isUpdateRenderer(plan.appAsarSHA256)
       || plan.exeSHA256!==stock212.provenance.vortexExeSha256)return false;
     try{assertUpdatePlan(plan);return true;}catch{return false;}
   }

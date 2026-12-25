@@ -20,10 +20,18 @@ function need(ok, code) {
   if (!ok) throw Error(code);
 }
 
+// Recovery reconstructs the exact bytes that were published. Keep existing
+// receipts byte-for-byte, dropping indentation only for oversized catalogs.
+function receiptBytes(record) {
+  const pretty = JSON.stringify(record, null, 2) + '\n';
+  return Buffer.from(record.schema === 'collection-release-state-and-disk/1' && Buffer.byteLength(pretty) > receiptLimit
+    ? JSON.stringify(record) + '\n' : pretty);
+}
+
 function saveReceipt(file, record) {
   const dir = path.dirname(file), pins = receiptIO.ancestry(dir);
   need(pins, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
-  const data = Buffer.from(JSON.stringify(record, null, 2) + '\n');
+  const data = receiptBytes(record);
   const checkLocation = () => receiptIO.sameAncestry(dir, pins);
   try { receiptIO.readJSON(file, undefined, data); }
   catch (error) {
@@ -243,7 +251,7 @@ export async function recoverReleaseCapture({input, inputSHA256, output, candida
   const pins = receiptIO.ancestry(output);
   need(pins, 'RELEASE_CAPTURE_OUTPUT_REFUSED');
   const record = receiptIO.readJSON(file);
-  const bytes = Buffer.from(JSON.stringify(record,null,2) + '\n');
+  const bytes = receiptBytes(record);
   const sha256 = sha(bytes);
   const {snapshot,physical} = await validatedSnapshot({path:file,sha256});
   need(same(snapshot.candidate,candidate) && physical.sourceProof === path.resolve(input)

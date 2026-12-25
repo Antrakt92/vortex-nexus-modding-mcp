@@ -8,7 +8,8 @@ import {indexReleaseRows} from './release-inventory.mjs';
 import { validateContext } from './plan-contract.mjs';
 import { releaseRulesSHA256 as canonicalSHA256 } from './collection-release-state.cjs';
 import { assertUpdatePlan, updateSchema } from './tracked-update-212.mjs';
-import { hasUpdateFields, isTrackedOwnerCandidate, updateRenderer212 } from './tracked-owner-start.mjs';
+import { hasUpdateFields, isTrackedOwnerCandidate } from './tracked-owner-start.mjs';
+import {checkUpdateCapacity,isUpdateRenderer} from './tracked-update-renderers.mjs';
 
 const gameId = 'cyberpunk2077';
 const stateSchema = 'sorted-object-keys-arrays-ordered-Date-ISO-v1';
@@ -29,7 +30,7 @@ export function checkOwnerEvidencePlan(plan,code='TRACKED_READBACK_PLAN') {
     return;
   }
   need(['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan?.schema)
-    && (!updateRenderer212 || plan.appAsarSHA256!==updateRenderer212)
+    && !isUpdateRenderer(plan.appAsarSHA256)
     && !hasUpdateFields(plan)
     && (plan.schema!=='tracked-owner-launch/1' || (!Object.hasOwn(plan,'patchedPayloadFile')
       && !Object.hasOwn(plan,'patchedPayloadSHA256') && Array.isArray(plan.rows)
@@ -39,6 +40,7 @@ export function checkOwnerEvidencePlan(plan,code='TRACKED_READBACK_PLAN') {
 // The pinned baseline includes the selected local fingerprints only when the
 // renderer was asked to read that exact set of companion downloads.
 export function checkUpdateBaseline(plan,before) {
+  checkUpdateCapacity(plan.appAsarSHA256,before.state);
   const selected=before.state.localDownloadFingerprints;
   need(before.stateSHA256===plan.updateBaselineSHA256
     && same(plan.filesystemIds,before.context.filesystemIds)
@@ -141,7 +143,10 @@ function observations({plan,before,after}) {
 
   const initial = inspectObservation(before,plan.profileId);
   const persisted = inspectObservation(after,plan.profileId);
-  if(plan.schema===updateSchema)checkUpdateBaseline(plan,before);
+  if(plan.schema===updateSchema){
+    checkUpdateBaseline(plan,before);
+    checkUpdateCapacity(plan.appAsarSHA256,after.state);
+  }
   need(same(initial.context,persisted.context) && same(plan.game,initial.context.gamePath)
     && same(plan.stage,initial.context.stagingPath) && same(plan.downloads,initial.context.downloadPath),
     'TRACKED_READBACK_CONTEXT_CHANGED');

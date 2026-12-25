@@ -6,7 +6,8 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
 import {ownerKey,safeComponent,persistentSegment} from './owner-context.mjs';
 import {validateTrackedPackages,inspectTrackedPlanWindows} from './tracked-owner-preflight.mjs';
-import {plainRenderer212,reviewedPatchedRenderer212,updateRenderer212} from './tracked-owner-start.mjs';
+import {plainRenderer212,reviewedPatchedRenderer212} from './tracked-owner-start.mjs';
+import {updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {validatePatchedOwnerEvidence} from './tracked-owner-patched-payload.mjs';
 import {patchFitsNativeCap,reviewedCodec} from './collection-hdiff.mjs';
 import fs from 'node:fs/promises';
@@ -219,7 +220,8 @@ export function overlappingDestinations(rows){
 // candidates. One compiled patch group may be surrounded by plain groups.
 function singleWindow(input){
   const {profileId,sources}=input;
-  check(exact(input,'schema profileId sources') && input.schema==='tracked-single-window/1'
+  const candidateAsarSHA256=updateRendererForSchema(input.schema);
+  check(exact(input,'schema profileId sources') && candidateAsarSHA256
     && Array.isArray(sources) && sources.length>=1 && sources.length<=8,'UPDATE_SCOPE');
   const packages=[],rows=[],originals=[];
   let patched;
@@ -259,7 +261,6 @@ function singleWindow(input){
   assertUpdateTrees(rows);
   assertUpdateTrees(rows.map((r,i)=>({format:r.format,files:originals[i]})));
   const updateReviewSHA256=hash(JSON.stringify(input));
-  const candidateAsarSHA256=updateRenderer212;
   const window={kind:'reviewed-update',packages,rows,originals,patched,patches:patched?.patches??0,
     inputs:sources.map((_,i)=>i),payloadSHA256:updateReviewSHA256,candidateAsarSHA256};
   check(draftBytes(window,profileId,names)<=combinedRowsLimit,'DRAFT_LIMIT');

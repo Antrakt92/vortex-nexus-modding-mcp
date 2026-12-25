@@ -1,5 +1,19 @@
 import assert from 'node:assert/strict';
 import { stripTypeScriptTypes } from 'node:module';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+
+// The released renderer uses the original single-document reader. The
+// offline comparison client has a separate budget for joined snapshots.
+export function rendererStrictJSON(source) {
+  const hash=text=>createHash('sha256').update(text).digest('hex');
+  const patch=readFileSync(new URL('./native-patches/vortex-2.12.0/legacy-strict-json.patch',import.meta.url),'utf8');
+  assert.equal(hash(source),'50d9873721d1790e6872b6bf5b0e69f4a741c3b02337773fa0c83c9c0fe12157');
+  assert.equal(hash(patch),'80441e9ac247bbdf5e7187239cacaeabf77119efce16dedca9e5cbd58a2b53ee');
+  const original=applyExact(source,patch,'src/renderer/src/strict-json.cjs');
+  assert.equal(hash(original),'da505c1dab4681950fba5f0fa0324ac33ee92b79c90656a7ee872686de655922');
+  return original;
+}
 
 // Deliberately strict, single-file unified diff reader. No subprocess, fuzz,
 // filesystem output or relaxed input fingerprint is involved in applying it.

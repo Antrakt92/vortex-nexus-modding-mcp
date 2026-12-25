@@ -11,6 +11,7 @@ import { createToolCaller } from './session.mjs';
 import { remote, supportsUnclaimedOriginal } from './bridge.mjs';
 import { groupedReviewReads } from './plan-contract.mjs';
 import { assertTrackedArchiveGeneration, assertTrackedOwnerRoots } from './tracked-owner-host.mjs';
+import {checkUpdateGrowth} from './tracked-update-renderers.mjs';
 
 const require = (condition, code) => { if (!condition) throw Error(code); };
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -147,6 +148,27 @@ function checkAvailable(catalog,row,ownerId){
     && !target.recordKeys.includes('installed'),'TRACKED_WINDOW_ASSOCIATED');
   require(!catalog.busy && !catalog.claims.has(ownerKey(ownerId)) && !catalog.lower.has(ownerId.toLowerCase())
     && !catalog.digests.has(row.md5),'TRACKED_WINDOW_OWNER_CONFLICT');
+}
+
+// Persistence needs a positive marker witness for each selected archive.
+// Check the same view before registration, even in a marker-free catalog.
+// Receipt and original checks still prove uniqueness beyond a legacy prefix.
+function checkVisibleSelections(links,frames,gameId){
+  const byId=new Map(),pairs=new Map();
+  for(const link of links){
+    byId.set(link.id,link);
+    if(!link.identityVerified)continue;
+    const key=link.nexusModId+':'+link.nexusFileId;
+    pairs.set(key,(pairs.get(key)??0)+1);
+  }
+  for(const {packages} of frames)for(const {downloadId,modId,fileId,bytes} of packages){
+    const link=byId.get(downloadId);
+    require(link,'TRACKED_WINDOW_DOWNLOAD_NOT_VISIBLE');
+    require(link.gameId===gameId && link.identityVerified===true && link.identityAmbiguous===false
+      && link.nexusModId===modId && link.nexusFileId===fileId && link.size===bytes
+      && link.state==='finished' && link.installedModId===undefined,'TRACKED_WINDOW_DOWNLOAD_IDENTITY');
+    require(pairs.get(modId+':'+fileId)===1,'TRACKED_WINDOW_DOWNLOAD_DUPLICATE');
+  }
 }
 
 export function validateTrackedPackages(packages,profileId,reviewRoute=true) {
@@ -336,14 +358,15 @@ async function observeWindows(frames,profileId,reader,{includeBaseline,reviewRou
   let catalog;
   if(reviewRoute){
     catalog=indexOwnerCatalog(before.raw);
-    for(const {packages,ownerIds} of frames)
-      packages.forEach((row,i)=>checkAvailable(catalog,row,ownerIds[i]));
-    require(downloadIdentity.validInventoryCapabilities(health),'TRACKED_MARKER_INVENTORY_CAPABILITIES');
-    if(before.raw.downloads.some(row=>row.recordKeys?.includes('installed'))){
-      const links=await visibleDownloadLinks(call,scope.gameId,before.raw,
-        {version:health.inventoryPageVersion,maximum:health.inventoryMaxPageSize});
-      for(const id of owners)assertNoCompetingMarker(links,id);
+    for(const frame of frames){
+      frame.packages.forEach((row,i)=>checkAvailable(catalog,row,frame.ownerIds[i]));
+      if(frame.update)checkUpdateGrowth(frame,before);
     }
+    require(downloadIdentity.validInventoryCapabilities(health),'TRACKED_MARKER_INVENTORY_CAPABILITIES');
+    const links=await visibleDownloadLinks(call,scope.gameId,before.raw,
+      {version:health.inventoryPageVersion,maximum:health.inventoryMaxPageSize});
+    for(const id of owners)assertNoCompetingMarker(links,id);
+    checkVisibleSelections(links,frames,scope.gameId);
   }
   const compiled=[];
   async function reviewFrame({packages,ownerIds,route,zipRows,patched,update}){

@@ -5,6 +5,8 @@ import {readCollectionReleaseState} from './collection-release-state.cjs';
 import {readModLifecycle} from './lifecycle-inspection.cjs';
 import {previewOwnerUpdate} from './owner-update-plan.mjs';
 import {previewOwnerConflicts} from './owner-conflict-review.mjs';
+import {reviewOwnerInput} from './owner-review.mjs';
+import {parseStrictJSON,parseStrictSnapshotGroup} from './strict-json.cjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const gameId='cyberpunk2077', profileId='active';
@@ -13,7 +15,7 @@ const context={gameId,profileId,gamePath:'F:/Game',stagingPath:'F:/Mods',downloa
 const edge = (type,id) => ({type,reference:{id}});
 const overlap = {path:'r6/scripts/owner.reds',modIds:['next','left']};
 
-function fixture(rules={},conflicts=[]) {
+function fixture(rules={},conflicts=[],large=false) {
   const mods={}, files={}, modState={};
   for (const [i,id] of ['prior','next','left','right'].entries()) {
     const archiveId='download-'+i;
@@ -21,6 +23,10 @@ function fixture(rules={},conflicts=[]) {
     mods[id]={id,state:'installed',type:'',archiveId,rules:rules[id]??[],
       attributes:{modId:i<2 ? 1 : i,fileId:i+1,source:'nexus',downloadGame:gameId}};
     if (id!=='next') modState[id]={enabled:true};
+  }
+  if(large) {
+    const fields=Object.fromEntries([...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcde'].map(key=>[key,1]));
+    for(let i=4;i<12000;i++) files['x'+i]={game:[i<10000?gameId:'other'],state:'finished',...fields};
   }
   const profiles={active:{gameId,modState},rollback:{gameId,modState:structuredClone(modState)}};
   const state={persistent:{profiles,mods:{[gameId]:mods},downloads:{files}}, settings:{
@@ -42,6 +48,52 @@ function fixture(rules={},conflicts=[]) {
   return {...input,reviewed,after:snapshot(),completion:{status:'completed',planId:reviewed.planId,completed,diskDeploymentVerified:false},
     scan:{conflicts,entriesScanned:20,truncated:false,totalCount:conflicts.length,winnerVerified:false}};
 }
+
+test('joined owner reviews retain both full 12,000-row catalogs and verify the original input bytes',async()=>{
+  const packet=fixture({},[],true);
+  const {scan,...rollback}=packet;
+  for(const [mode,input] of [['rollback',rollback],['conflicts',packet]]) {
+    const bytes=Buffer.from(JSON.stringify(input));
+    const pin=createHash('sha256').update(bytes).digest('hex');
+    const result=await reviewOwnerInput([mode,pin],[bytes]);
+    assert.equal(result.status,'review_required');
+    assert.equal(result.nativeEffects,false);
+    await assert.rejects(reviewOwnerInput([mode,pin],[bytes,Buffer.from(' ')]),/OWNER_REVIEW_CHANGED/);
+  }
+});
+
+test('only actual nested snapshots share the larger total, still within one strict document',()=>{
+  const record={state:{rows:Array(20).fill(0)}};
+  const paths=['check.forward.before.state','check.forward.after.state','check.capture.snapshot.state'];
+  const packet={check:{forward:{before:record,after:record},capture:{snapshot:record}}};
+  const limits={maxTokens:60,maxDepth:64};
+  for(const sample of [packet,{...packet,capture:{snapshot:record}}]) {
+    const fields=sample.capture?[...paths,'capture.snapshot.state']:paths;
+    const bytes=Buffer.from(JSON.stringify(sample).replace('"before"','"be\\u0066ore"'));
+    assert.throws(()=>parseStrictJSON(bytes,limits),/STRICT_JSON_LIMIT/);
+    assert.deepEqual(parseStrictSnapshotGroup(bytes,limits,fields),sample);
+    for(const boundary of [{maxDepth:5},{maxBytes:bytes.length-1}])
+      assert.throws(()=>parseStrictSnapshotGroup(bytes,{...limits,...boundary},fields),/STRICT_JSON_LIMIT/);
+  }
+  const duplicate=Buffer.from('{"check":{"forward":{"before":{"state":{},"st\\u0061te":{}}}}}');
+  assert.throws(()=>parseStrictSnapshotGroup(duplicate,limits,paths),/STRICT_JSON_DUPLICATE_KEY/);
+  assert.throws(()=>parseStrictSnapshotGroup(duplicate,limits,paths.concat('a.state','b.state')),/STRICT_JSON_INVALID/);
+});
+
+test('one projection, unrelated fields and lookalike keys cannot borrow another snapshot budget',()=>{
+  const paths=['before.state','after.state'];
+  const ordinary={state:{rows:Array(20).fill(0)}};
+  const huge={state:{rows:Array(31).fill(0)}};
+  for(const doc of [
+    {before:huge,after:{state:{}}},
+    {before:ordinary,after:null,meta:[1,2,3,4]},
+    {before:{state:{}},after:{state:{}},scan:huge},
+    {'before.state':huge.state,after:{state:{}}},
+    {before:[huge],after:{state:{}}},
+  ]) assert.throws(()=>parseStrictSnapshotGroup(Buffer.from(JSON.stringify(doc)),{maxTokens:60},paths),
+    /STRICT_JSON_LIMIT/);
+  assert.throws(()=>parseStrictJSON(Buffer.from('{}'),{maxTokens:2000001}),/STRICT_JSON_LIMIT/);
+});
 
 test('even an empty post-switch scan does not authorize deployment or return a plan',()=>{
   const input=fixture({left:[edge('after','right')],right:[edge('before','left')]});

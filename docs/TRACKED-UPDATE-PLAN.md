@@ -53,8 +53,10 @@ controller still checks the exact launch bytes, including paths and pins.
 
 ## One registration window
 
-Use `schema: "tracked-single-window/1"` alongside `profileId` and `sources`
-in the same `batch-plan` command. It accepts up to eight tracked originals,
+Use `schema: "tracked-single-window/2"` alongside `profileId` and `sources`
+in the same `batch-plan` command for the expanded catalog reader. Existing
+`tracked-single-window/1` reviews still select their original renderer.
+Both formats accept up to eight tracked originals,
 one per Nexus project, for the reviewed Cyberpunk 2077 renderer on Vortex
 2.12.0. Preserve input order. The source kinds for this format are
 
@@ -88,7 +90,22 @@ Keep those pins through final readback. The draft always has `approved: false`.
 
 The separate authorized controller binds `LAUNCH.json` to
 `tracked-owner-update-launch/1` and the exact
-[renderer and stock pins](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/update.json).
+[stock and original renderer hashes](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/update.json).
+Version 2 applies the [catalog reader and renderer hashes](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/update-catalog.json)
+to that source list. Never edit a stored review to select a different renderer.
+The review digest and each request digest bind the format.
+
+Version 1 limits the entire release projection to 2 MiB. Version 2 budgets
+2 MiB for variable data, including download IDs, states and key lists, plus
+the fixed fields and digest of each download. A single-window preflight
+checks the projected final size including every new owner, tag row and
+installed marker. If it reports `TRACKED_UPDATE_LEGACY_CATALOG_LIMIT`,
+prepare a new version 2 review before any restart. If version 2 also refuses
+the catalog, keep the full records intact and stop. A fresh paged review
+can inspect at most 10,000 downloads for the current game and the release
+reader can cover at most 12,000 across all games. Each selected download
+must be visible even when the adapter only supports the legacy list.
+
 The guarded starter uses `tracked-owner-start.mjs --apply` after a verified
 ordinary close. Only `tracked-owner-window.mjs --apply-update` accepts this
 launch for registration. Preserve the [close and return protocol](AUTHORIZED-RESTART.md).
@@ -229,7 +246,7 @@ Do not rerun an install to reconstruct evidence.
 
 ### Review a recovered batch
 
-Use this variant for a single `tracked-single-window/1` batch interrupted
+Use this variant for a single `tracked-single-window/1` or `tracked-single-window/2` batch interrupted
 after the renderer registered an owner but before the controller received
 the acknowledgement. Keep the original batch and initial state. Never
 replace a missing completion with a synthetic success.
@@ -246,10 +263,15 @@ replace a missing completion with a synthetic success.
    const recovery = encodeSwitchRecovery({candidate: prior.capture, stock: current.capture})
    ```
 
-   Each document is checked independently within the same strict limit
-   of 2 million tokens and 64 levels. The entire stdin packet must still
-   fit in 48 MiB. The SDK also accepts the two objects directly. Large
-   combined objects on stdin can reach `TRACKED_SWITCH_LIMIT` in `verify`.
+   The reader checks the candidate and stock documents independently.
+   Each before and after state has a limit of 2 million JSON tokens.
+   The remaining fields share a separate 2 million token limit. The
+   complete document may use at most 4 million tokens when both states
+   are present. The same accounting applies to the current and pre-switch
+   states in `verify`. A single state still shares 2 million tokens with
+   its surrounding fields. The maximum depth is 64 and the entire stdin
+   packet must fit in 48 MiB. The SDK also accepts both objects directly.
+   Large unframed captures can reach `TRACKED_SWITCH_LIMIT` on stdin.
 2. Pass the original launch first. Use `launchSHA256`, `returnSHA256`,
    `bindingSHA256` and `settledSHA256` for `pins[0]` from the verified
    [two-lock settlement](TRACKED-NEXUS-HELPER-REVIEW.md#recover-both-locks-with-the-trusted-launcher).

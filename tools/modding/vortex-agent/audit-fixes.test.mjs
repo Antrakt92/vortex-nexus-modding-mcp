@@ -149,6 +149,123 @@ test('audit: target identity change during action cannot complete', async t => {
   await assert.rejects(f.ops.set_mods_enabled({ ...f.args, modIds: ['m'], enabled: true }), /MOD_RECORD_CHANGED/);
   await fs.access(path.join(f.dir, 'receipts/unresolved.json'));
 });
+function seedFlagBatch(f) {
+  f.state.app = {appVersion: '2.12.0'};
+  const {profiles, mods} = f.state.persistent;
+  profiles.p.modState = {m: {enabled: false, disabledTime: 123}, other: {enabled: true}};
+  profiles.dev = {gameId: f.args.gameId, modState: {m: {enabled: true}}};
+  profiles.foreign = {gameId: 'skyrimse', modState: {}};
+  mods.cyberpunk2077.m.rules = [{type: 'after', reference: {id: 'other'}}];
+  mods.cyberpunk2077.other = {id: 'other', state: 'installed'};
+  const native = f.actions.setModsEnabled;
+  f.actions.setModsEnabled = async (...args) => {
+    const before = profiles.p.modState.m;
+    await native(...args);
+    profiles.p.modState.m = {...before, enabled: true, enabledTime: Date.now()};
+  };
+}
+for (const [label, change, error] of [
+  ['selected flag', p => { p.profiles.p.modState.m.enabled = true; }, /FLAGS/],
+  ['absent to false', p => { p.profiles.p.modState.new = {enabled: false}; }, /FLAGS/],
+  ['unrelated flag', p => { p.profiles.p.modState.other.enabled = false; }, /FLAGS/],
+  ['inactive flag', p => { p.profiles.dev.modState.m.enabled = false; }, /FLAGS/],
+  ['another game', p => { delete p.profiles.foreign; }, /FLAGS/],
+  ['owner rule', p => { p.mods.cyberpunk2077.m.rules[0].reference.id = 'changed'; }, /MOD_RECORD_CHANGED/],
+]) test('ordinary flags: refuse pre-dispatch drift of ' + label, async t => {
+  for (const suffix of ['.attempt.json', 'unresolved.json']) {
+    const f = await fixture(t, async (file, state) => {
+      if (file.endsWith(suffix)) change(state.persistent);
+    });
+    seedFlagBatch(f);
+    const args = {...f.args, modIds: ['m'], enabled: true};
+    await assert.rejects(f.ops.set_mods_enabled(args), error);
+    assert.equal(f.calls(), 0);
+    const result = await f.ops.reconcile_operation({requestId: args.requestId});
+    assert.equal(result.completion, null);
+    assert.equal(result.failure.effectsMayHaveOccurred, false);
+    assert.equal(result.interlock, null);
+  }
+});
+test('ordinary flags: keep the original interlock on collateral changes during completion', async t => {
+  for (const change of [
+    p => { delete p.profiles.dev.modState.m; },
+    p => { p.profiles.p.modState.m.disabledTime++; },
+    p => { p.profiles.p.modState.m.enabledTime++; },
+    p => { p.profiles.p.modState.other.enabledTime = Date.now(); },
+    p => { p.mods.cyberpunk2077.m.rules = []; },
+  ]) {
+    const f = await fixture(t, async (file, state) => {
+      if (file.includes('.completion.json.pending-')) change(state.persistent);
+    });
+    seedFlagBatch(f);
+    const args = {...f.args, modIds: ['m', 'other'], enabled: true};
+    await assert.rejects(f.ops.set_mods_enabled(args), /FLAGS|MOD_RECORD_CHANGED/);
+    assert.equal(f.calls(), 1);
+    const result = await f.ops.reconcile_operation({requestId: args.requestId});
+    assert.equal(result.completion, null);
+    assert.equal(result.failure.effectsMayHaveOccurred, true);
+    assert.equal(result.interlock.requestId, args.requestId);
+  }
+});
+test('ordinary flags: refuse an inconsistent native owner or profile identity', async t => {
+  for (const target of ['mod', 'profile']) {
+    const f = await fixture(t);
+    const {profiles, mods} = f.state.persistent;
+    if (target === 'mod') mods.cyberpunk2077.m.id = 'other';
+    else profiles.p.id = 'other';
+    await assert.rejects(f.ops.set_mods_enabled({...f.args, modIds: ['m'], enabled: true}),
+      target === 'mod' ? /MOD_RECORD_CHANGED/ : /STALE_ACTIVE_CONTEXT/);
+    assert.equal(f.calls(), 0);
+    const receipt = await f.ops.reconcile_operation({requestId: f.args.requestId});
+    assert.equal(receipt.failure.effectsMayHaveOccurred, false);
+    assert.equal(receipt.interlock, null);
+  }
+});
+test('ordinary flags: a real enable preserves alternate timestamps, other profiles and explicit false entries', async t => {
+  const f = await fixture(t);
+  seedFlagBatch(f);
+  const {profiles} = f.state.persistent;
+  profiles.p.modState.untouched = {enabled: false};
+  profiles.dev.modState = profiles.p.modState;
+  const original = structuredClone(profiles);
+  f.actions.setModsEnabled = (_, profileId, changed, enabled) => {
+    assert.equal(profileId, 'p');
+    assert.deepEqual(changed, ['m']);
+    const {modState} = profiles.p;
+    profiles.p = {...profiles.p, modState: {...modState, m: {...modState.m, enabled, enabledTime: Date.now()}}};
+  };
+  const result = await f.ops.set_mods_enabled({...f.args, modIds: ['other', 'm'], enabled: true});
+  assert.equal(result.enabledFlagsVerified, true);
+  assert.deepEqual(profiles.dev, original.dev);
+  assert.equal(profiles.p.modState.m.disabledTime, 123);
+  assert.deepEqual(profiles.p.modState.untouched, {enabled: false});
+});
+test('ordinary flags: preserve missing no-ops and require a real disabled entry for a changed owner', async t => {
+  for (const mode of ['stock', 'removed', 'extra']) {
+    const f = await fixture(t);
+    seedFlagBatch(f);
+    const flags = f.state.persistent.profiles.p.modState;
+    delete flags.m;
+    let calls = 0;
+    f.actions.setModsEnabled = async (_, id, changed, enabled) => {
+      calls++;
+      assert.equal(id, 'p');
+      assert.deepEqual(changed, ['other']);
+      assert.equal(enabled, false);
+      flags.other = {enabled: false, disabledTime: Date.now()};
+      if (mode === 'removed') delete flags.other;
+      if (mode === 'extra') flags.m = {enabled: false};
+    };
+    const args = {...f.args, modIds: ['m', 'other'], enabled: false};
+    const request = f.ops.set_mods_enabled(args);
+    if (mode === 'stock') assert.equal((await request).enabledFlagsVerified, true);
+    else await assert.rejects(request, /FLAGS/);
+    assert.equal(calls, 1);
+    const result = await f.ops.reconcile_operation({requestId: args.requestId});
+    assert.equal(result.terminalOperationVerified, mode === 'stock');
+    assert.equal(result.interlock?.requestId, mode === 'stock' ? undefined : args.requestId);
+  }
+});
 test('audit: enable cannot publish success after the final flag changes during receipt sync', async t => {
   const f = await fixture(t, async (file, state) => {
     if (file.includes('.completion.json.pending-')) state.persistent.profiles.p.modState.m = { enabled: false };
@@ -696,14 +813,21 @@ test('audit: completion is published in the same renderer turn as the final flag
   });
   assert.equal(flags.m.enabled, false);
 });
-test('audit: a backwards wall-clock correction preserves the exact completion receipt', async t => {
+for (const timing of ['before', 'after']) test('ordinary flags: a backwards wall-clock correction ' + timing
+  + ' the stock stamp preserves the exact completion receipt', async t => {
   const f = await fixture(t);
+  seedFlagBatch(f);
   const attemptTime = Date.parse('2026-11-28T13:00:00.000Z');
   t.mock.timers.enable({ apis: ['Date'], now: attemptTime });
+  let monotonic = 100;
+  t.mock.method(performance, 'now', () => monotonic);
   const setModsEnabled = f.actions.setModsEnabled;
   f.actions.setModsEnabled = async (...args) => {
+    // Both samples lie on a boundary of the 1.2 ms operation, rounded up.
+    t.mock.timers.setTime(attemptTime + (timing === 'before' ? -1000 : 2));
     await setModsEnabled(...args);
-    t.mock.timers.setTime(attemptTime - 1000);
+    monotonic += 1.2;
+    t.mock.timers.setTime(attemptTime - 998);
   };
   const args = { ...f.args, modIds: ['m'], enabled: true };
   const result = await f.ops.set_mods_enabled(args);
@@ -717,6 +841,67 @@ test('audit: a backwards wall-clock correction preserves the exact completion re
   assert.equal(receipts.attempt.at, new Date(attemptTime).toISOString());
   assert.equal(receipts.completion.at, receipts.attempt.at);
   assert.deepEqual(receipts.receiptIssues, []);
+});
+for (const enabled of [true, false]) test('ordinary flags: require a current directional stamp on 2.12 for '
+  + (enabled ? 'enable' : 'disable'), async t => {
+  const start = Date.parse('2026-11-28T13:00:00.000Z');
+  const key = enabled ? 'enabledTime' : 'disabledTime';
+  const opposite = enabled ? 'disabledTime' : 'enabledTime';
+  t.mock.timers.enable({apis: ['Date'], now: start});
+  let monotonic = 100;
+  t.mock.method(performance, 'now', () => monotonic);
+  for (const [mode, endOffset, stampOffset, ok] of [
+    ['same millisecond', 0, 0, true], ['missing', 0, undefined, false], ['stale unchanged', 0, -60000, false],
+    ['before start', 2, -1, false], ['after end', 2, 3, false],
+    ['gap', -998, -500, false], ['outside start edge', -998, 3, false], ['outside end edge', -998, -1001, false],
+    ['forward gap', 10000, 5000, false], ['forward start', 10000, 1, true], ['forward end', 10000, 9999, true],
+  ]) {
+    const f = await fixture(t);
+    t.mock.timers.setTime(start);
+    f.state.app = {appVersion: '2.12.0'};
+    const flags = f.state.persistent.profiles.p.modState;
+    flags.m = {enabled: !enabled, [opposite]: start - 100};
+    if (mode === 'same millisecond' || mode === 'stale unchanged') flags.m[key] = start + stampOffset;
+    f.actions.setModsEnabled = async () => {
+      flags.m = {...flags.m, enabled};
+      if (stampOffset !== undefined) flags.m[key] = start + stampOffset;
+      monotonic += 1.2;
+      t.mock.timers.setTime(start + endOffset);
+    };
+    const args = {...f.args, modIds: ['m'], enabled};
+    const result = f.ops.set_mods_enabled(args);
+    if (ok) assert.equal((await result).enabledFlagsVerified, true, mode);
+    else await assert.rejects(result, /ENABLED_FLAGS_UNVERIFIED/, mode);
+    const receipts = await f.ops.reconcile_operation({requestId: args.requestId});
+    assert.equal(receipts.terminalOperationVerified, ok, mode);
+    assert.equal(receipts.interlock?.requestId, ok ? undefined : args.requestId, mode);
+    if (!ok) assert.equal(receipts.failure.effectsMayHaveOccurred, true, mode);
+  }
+});
+test('ordinary flags: preserve legacy writes without a stamp, refuse a live version change', async t => {
+  const legacy = await fixture(t);
+  legacy.state.app = {appVersion: '2.11.0'};
+  const result = await legacy.ops.set_mods_enabled({...legacy.args, modIds: ['m'], enabled: true});
+  assert.equal(result.enabledFlagsVerified, true);
+  const f = await fixture(t, async (file, state) => {
+    if (file.endsWith('unresolved.json')) state.app.appVersion = '2.11.0';
+  });
+  seedFlagBatch(f);
+  await assert.rejects(f.ops.set_mods_enabled({...f.args, modIds: ['m'], enabled: true}), /STALE_ACTIVE_CONTEXT/);
+  assert.equal(f.calls(), 0);
+});
+test('ordinary flags: mutating the caller list cannot redirect the receipt during the wait', async t => {
+  const f = await fixture(t);
+  const args = {...f.args, modIds: ['m'], enabled: true};
+  const pending = f.ops.set_mods_enabled(args);
+  args.modIds[0] = 'other';
+  const result = await pending;
+  assert.equal(f.state.persistent.profiles.p.modState.m.enabled, true);
+  assert.deepEqual(result.modIds, ['m']);
+  const receipt = await f.ops.reconcile_operation({requestId: f.args.requestId});
+  assert.equal(receipt.terminalOperationVerified, true);
+  assert.deepEqual(receipt.attempt.parameters.modIds, ['m']);
+  assert.deepEqual(receipt.completion.modIds, ['m']);
 });
 test('audit: repeated mod IDs produce one native enable while preserving the exact receipt', async t => {
   const f = await fixture(t), batches = [];

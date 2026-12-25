@@ -27,10 +27,12 @@ function synchronousJournal(value) {
   return value;
 }
 function recorded(value) {insist(synchronousJournal(value) === undefined, 'PLAN_JOURNAL_INVALID_WRITER');}
-function parseToolText(text) {
+function parseToolText(text, name) {
   insist(typeof text === 'string', 'INVALID_TOOL_RESPONSE');
-  // Large lifecycle projections can exceed the default JSON token budget.
-  try {return strictJSON.parseStrictJSON(Buffer.from(text), {maxBytes: MAX_RESPONSE_BYTES, maxTokens: 1_000_000});}
+  // A 12,000-row release catalog can contain over a million tokens in
+  // short record keys. Keep other tools, errors and the byte limit unchanged.
+  const maxTokens = name === 'read_collection_release_state' ? 2_000_000 : 1_000_000;
+  try {return strictJSON.parseStrictJSON(Buffer.from(text), {maxBytes: MAX_RESPONSE_BYTES, maxTokens});}
   catch {throw Error('INVALID_TOOL_RESPONSE');}
 }
 
@@ -56,7 +58,7 @@ export function createToolCaller(transport = remote) {
       insist(object(response.structuredContent), 'INVALID_TOOL_RESPONSE');
       if (texts?.length) {
         insist(texts.length === 1, 'INVALID_TOOL_RESPONSE');
-        const parsed = parseToolText(texts[0].text);
+        const parsed = parseToolText(texts[0].text, name);
         // Keep canonical JSON fallback for equivalent encodings (e.g. -0 and 0).
         insist(isDeepStrictEqual(response.structuredContent, parsed) || same(response.structuredContent, parsed),
           'CONTRADICTORY_TOOL_RESPONSE');
@@ -64,7 +66,7 @@ export function createToolCaller(transport = remote) {
       return response.structuredContent;
     }
     insist(texts?.length === 1, 'INVALID_TOOL_RESPONSE');
-    return parseToolText(texts[0].text);
+    return parseToolText(texts[0].text, name);
   };
 }
 

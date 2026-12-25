@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
-import {applyExact} from './native-patch-test-fixture.mjs';
+import {applyExact,rendererStrictJSON} from './native-patch-test-fixture.mjs';
 import {isTrackedOwnerLaunchable} from './tracked-owner-start.mjs';
 
 const read=file=>readFileSync(new URL(file,import.meta.url),'utf8');
@@ -85,6 +85,7 @@ test('exact DDR renderer closure matches reviewed startup and stock sources',{sk
     let src=file.endsWith('.ts')||file.endsWith('.tsx')
       ?execFileSync('git',['-C',repo,'show',base.upstreamCommit+':'+file],{encoding:'utf8'})
       :read('./'+(file.endsWith('/tracked-startup.mjs')?dir:'')+path.basename(file));
+    if(file==='src/renderer/src/strict-json.cjs')src=rendererStrictJSON(src);
     const first=base.files.find(x=>x.upstreamPath===file);
     if(first?.patch)src=apply(src,{...first,patch:'vortex-2.11.0/'+first.patch},file);
     if(startup.files[file]?.before){

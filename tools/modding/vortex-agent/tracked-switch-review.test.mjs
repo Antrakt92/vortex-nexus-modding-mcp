@@ -67,8 +67,9 @@ function disk(owners){
 
 // Model native release and lifecycle projections. Only test-owned temporary
 // ledgers are written. No Vortex process, active downloads or staging paths.
-async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=false,stop=0}={}){
-  const batch={...(update?{schema:'tracked-single-window/1'}:{}),profileId,sources};
+async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=false,stop=0,
+  schema='tracked-single-window/1'}={}){
+  const batch={...(update?{schema}:{}),profileId,sources};
   const {report,windows}=prepareTrackedUpdate(batch);
   const owners=[],pairs=[],files={},mods={},modState={},profiles={
     [profileId]:{id:profileId,gameId,modState},dev:{id:'dev',gameId,modState:{}}};
@@ -628,16 +629,21 @@ test('recovered switch requires both original inventories and every transition p
   await assert.rejects(inspect(x),/SWITCH_REMAINDER/);
 });
 
-test('recovered switch CLI checks both full inventories near the release reader limit',winRecovery,async t=>{
-  const x=await interrupted(t,4,{mutate({files},index){
+test('recovered switch CLI checks every row of both 9817-download inventories',winRecovery,async t=>{
+  // Two valid states together exceed the single-document token budget.
+  const keys=Object.fromEntries(Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn',k=>[k,false]));
+  const x=await interrupted(t,4,{schema:'tracked-single-window/2',mutate({files},index){
     if(index!==-1)return;
-    for(let n=0;n<9250;n++)files['extra-'+n]={game:[gameId],state:'finished',size:1,fileTime:1,
-      localPath:'M'+n+'.zip',fileMD5:hash('extra-'+n).slice(0,32),received:1,modInfo:{},urls:[]};
+    for(let n=0;n<9800;n++)files['x'+n]={...keys,game:[gameId],state:'finished',size:1};
   }});
   const scope=await inspect(x);
   const review=check(x,scope);
   const {candidate,stock}=x.input.recovery;
-  assert(candidate.packet.after.state.raw.downloads.length>9250);
+  for(const capture of [candidate,stock]){
+    assert.equal(capture.packet.after.state.raw.downloads.length,9817);
+    assert.equal(capture.packet.inventoryPageSet.rows.length,9817);
+    assert(Buffer.byteLength(JSON.stringify(capture.packet.after.state))>2*1024**2);
+  }
   const recovery=encodeSwitchRecovery({candidate,stock});
   assert(recovery.candidateParts.length>1 && recovery.stockParts.length>1);
   assert.deepEqual(JSON.parse(recovery.stockParts.join('')),stock);
@@ -645,6 +651,10 @@ test('recovered switch CLI checks both full inventories near the release reader 
   const verified=run(x,'verify',{...review,recovery});
   assert.equal(verified.status,'review_required');
   assert.equal(verified.files,9);
+  const stale=structuredClone(stock);
+  stale.packet.inventoryPageSet.rows.pop();
+  await assert.rejects(inspect(x,'scope',{...x.input,recovery:encodeSwitchRecovery({candidate,stock:stale})}),
+    /TRACKED_/);
   // A single unframed document still has the original token limit.
   const input=JSON.stringify(review);
   assert(Buffer.byteLength(input)<48*1024**2);

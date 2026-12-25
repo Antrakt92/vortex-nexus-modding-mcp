@@ -8,7 +8,19 @@ const ATTRIBUTES = ['modId', 'fileId', 'fileMD5', 'version', 'source', 'download
 const AUTOMATION = ['deploy', 'install', 'enable', 'start', 'minimized'];
 const ORDER_SELECTOR = new Set(['id', 'idHint', 'archiveId', 'fileMD5', 'tag']);
 const MAX_ROWS = 12000;
-const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
+const MAX_METADATA_BYTES = 2 * 1024 * 1024;
+// Every projected download has these keys and a fixed-width hex digest.
+// Charge all variable data, including the real IDs, key lists and states,
+// to the original budget. At 12,000 rows even a second JSON encoding fits
+// the 8 MiB bridge envelope. Keep the serialized projection byte-compatible.
+const DOWNLOAD_FRAME_BYTES = Buffer.byteLength(JSON.stringify({
+  id:'',recordKeys:[],recordSHA256:'0'.repeat(64),
+}));
+function fitsReleaseCapture(result) {
+  const rows = result.raw.downloads.length;
+  return rows <= MAX_ROWS
+    && Buffer.byteLength(JSON.stringify(result)) <= MAX_METADATA_BYTES + rows * DOWNLOAD_FRAME_BYTES;
+}
 const sha = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 const EMPTY_LIST_SHA256 = sha([]);
@@ -232,8 +244,8 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId, localDow
     nativeEffects:false, diskDeploymentVerified:false,
   };
   if (fingerprints) result.localDownloadFingerprints = {schema:LOCAL_DOWNLOAD.schema,rows:fingerprints};
-  requireData(Buffer.byteLength(JSON.stringify(result)) <= MAX_CAPTURE_BYTES, 'COLLECTION_RELEASE_STATE_LIMIT');
+  requireData(fitsReleaseCapture(result), 'COLLECTION_RELEASE_STATE_LIMIT');
   return result;
 }
 
-module.exports = {readCollectionReleaseState, releaseRulesSHA256, LOCAL_DOWNLOAD, localBinding};
+module.exports = {readCollectionReleaseState, fitsReleaseCapture, releaseRulesSHA256, LOCAL_DOWNLOAD, localBinding};

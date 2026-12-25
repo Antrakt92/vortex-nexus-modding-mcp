@@ -328,6 +328,25 @@ test('text fallback accepts a large supported lifecycle projection', async () =>
   assert.deepEqual(await call('read_mod_lifecycle'), expected);
 });
 
+test('only release catalogs can use the larger JSON token budget, with the same byte limit', async () => {
+  const release = 'read_collection_release_state';
+  const response = {content:[{type:'text', text:''}]};
+  const call = createToolCaller(async () => response);
+  const text = response.content[0];
+  // An array of n numbers has exactly 2n+1 tokens including commas and brackets.
+  text.text = '[' + '0,'.repeat(499998) + '0]';
+  assert.equal((await call('read_mod_lifecycle')).length, 499999);
+  text.text = '[' + '0,'.repeat(499999) + '0]';
+  await assert.rejects(call('read_mod_lifecycle'), /INVALID_TOOL_RESPONSE/);
+  assert.equal((await call(release)).length, 500000);
+  text.text = '[' + '0,'.repeat(999999) + '0]';
+  await assert.rejects(call(release), /INVALID_TOOL_RESPONSE/);
+  text.text = '{}'.padEnd(8 * 1024 ** 2);
+  assert.deepEqual(await call(release), {});
+  text.text += ' ';
+  await assert.rejects(call(release), /INVALID_TOOL_RESPONSE/);
+});
+
 test('contradictory structured and text tool results are refused before being trusted', async () => {
   const response = {structuredContent: {operationCompleted: true}, content: [{type: 'text', text: '{"operationCompleted":false}'}]};
   await assert.rejects(createToolCaller(async () => response)('set_mods_enabled'), /CONTRADICTORY_TOOL_RESPONSE/);

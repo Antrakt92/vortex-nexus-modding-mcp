@@ -5,8 +5,9 @@ import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
-import {applyExact, hunks} from './native-patch-test-fixture.mjs';
+import {applyExact, hunks, rendererStrictJSON} from './native-patch-test-fixture.mjs';
 import {updateRenderer212} from './tracked-owner-start.mjs';
+import {catalogRenderer212,checkUpdateCapacity,updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {updateCatalogSHA256} from './tracked-update-host.mjs';
 
@@ -15,6 +16,8 @@ const sha = data => createHash('sha256').update(data).digest('hex');
 const dir = './native-patches/vortex-2.12.0/';
 const root = 'src/renderer/src/';
 const pins = JSON.parse(read(dir+'update.json'));
+const catalog = JSON.parse(read(dir+'update-catalog.json'));
+const catalogFiles = pins.files.map(row=>row.path===catalog.reader.path?{...row,...catalog.reader}:row);
 const [plain,startup,ddr] = pins.base.map(name => JSON.parse(read(dir+name)));
 const repo = process.env.VORTEX_212_SOURCE_REPO;
 const front = root+'renderer.tsx';
@@ -30,12 +33,12 @@ function patchText(file,row) {
   return text;
 }
 
-function assemble(includeUpstream) {
+function assemble(includeUpstream,expanded) {
   const original = read(dir+'startup.patch');
   assert.equal(sha(original),startup.patchSHA256);
   const parts = original.split(/(?=^--- a\/)/m);
   const result = new Map();
-  for (const row of pins.files) {
+  for (const row of expanded?catalogFiles:pins.files) {
     const file = row.path;
     const base = ddr.files.find(p=>p.path===file);
     if (base) assert.equal(row.before,base.after,file);
@@ -47,6 +50,11 @@ function assemble(includeUpstream) {
         {encoding:'utf8',env:{...process.env,GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'}});
     } else {
       source = read((file===root+'tracked-startup.mjs'?dir:'./')+path.posix.basename(file));
+      if(file===root+'strict-json.cjs')source=rendererStrictJSON(source);
+      if(!expanded && file===catalog.reader.path){
+        assert.equal(sha(source),catalog.reader.before,file);
+        source=applyExact(source,patchText(file,catalog.legacy),file);
+      }
     }
     const first = plain.files.find(p=>p.upstreamPath===file);
     if (first?.patch) {
@@ -96,11 +104,25 @@ test('update review pins the stock host, DDR inputs and exact webpack source inv
   assert.equal(sha(JSON.stringify({files},null,2)+'\n'),pins.fixtureSourcesSHA256);
 });
 
+test('expanded review changes only the reader in the pinned source inventory',()=>{
+  assert.equal(sha(read(dir+'update.json')),catalog.parentSHA256);
+  assert.equal(catalog.reader.path,root+'collection-release-state.cjs');
+  assert.equal(updateRendererForSchema('tracked-single-window/1'),pins.candidateAsarSHA256);
+  assert.equal(catalog.reviewSchema,'tracked-single-window/2');
+  assert.equal(updateRendererForSchema(catalog.reviewSchema),catalog.candidateAsarSHA256);
+  assert.equal(catalogRenderer212,catalog.candidateAsarSHA256);
+  assert.equal(catalog.installationApproved,false);
+  assert.deepEqual(Object.keys(catalog.replacementSHA256).sort(),Object.keys(pins.replacementSHA256).sort());
+  for(const hash of Object.values(catalog.replacementSHA256))assert.match(hash,/^[a-f0-9]{64}$/);
+  const files=catalogFiles.map(({path:upstreamPath,after:outputSHA256})=>({upstreamPath,outputSHA256}));
+  assert.equal(sha(JSON.stringify({files},null,2)+'\n'),catalog.fixtureSourcesSHA256);
+});
+
 // Load the patched modules in memory. Loading the stock helper by relative
 // path here would silently test the old host and its unmodified dependencies.
-test('assembled update imports the pinned modules and preserves the local download proxy guard',async t=>{
-  const sources = assemble(false);
-  const base = new URL('./update-source-model/',import.meta.url).href;
+for(const expanded of [false,true])test('assembled update imports the pinned modules and preserves the local download proxy guard '+(expanded?'v2':'v1'),async t=>{
+  const sources = assemble(false,expanded);
+  const base = new URL('./update-source-model-'+Number(expanded)+'/',import.meta.url).href;
   const seen = new Set(), externals = new Set();
   const hooks = registerHooks({
     resolve(name,context,next) {
@@ -137,13 +159,27 @@ test('assembled update imports the pinned modules and preserves the local downlo
     mods:{[gameId]:{old:{state:'installed',archiveId:'local',attributes:{downloadGame:gameId,fileMD5}}}},
   }};
   assert.equal(built.updateCatalogSHA256(state,plan),updateCatalogSHA256(state,plan));
+  const files=state.persistent.downloads.files;
+  for(let n=1;n<9817;n++)files['extra-'+n]={game:[gameId],state:'finished',size:1,fileTime:1,
+    localPath:'M'+n+'.zip',fileMD5:sha('extra-'+n).slice(0,32),received:1,modInfo:{},urls:[]};
+  const {readCollectionReleaseState}=await import('./collection-release-state.cjs');
+  const projection=readCollectionReleaseState({getState:()=>state},{activeGameId:()=>gameId,activeProfileId:()=>profileId},
+    {gameId,profileId,localDownloadIds:['local']});
+  assert.equal(projection.raw.downloads.length,9817);
+  assert(Buffer.byteLength(JSON.stringify(projection))>2*1024**2);
+  assert.throws(()=>checkUpdateCapacity(updateRenderer212,projection),/LEGACY_CATALOG_LIMIT/);
+  checkUpdateCapacity(catalogRenderer212,projection);
+  if(expanded)assert.equal(built.updateCatalogSHA256(state,plan),updateCatalogSHA256(state,plan));
+  else assert.throws(()=>built.updateCatalogSHA256(state,plan),/COLLECTION_RELEASE_STATE_LIMIT/);
   item.modInfo = new Proxy({},{});
   for (const project of [built.updateCatalogSHA256,updateCatalogSHA256])
     assert.throws(()=>project(state,plan),/COLLECTION_RELEASE_LOCAL_DOWNLOAD_UNSUPPORTED/);
 });
 
 test('apply exact 2.12 stock, startup, DDR and update hunks through the final renderer',{skip:!repo},()=>{
-  const sources=assemble(true);
-  assert.equal(sources.size,pins.files.length);
-  assert.ok(sources.has(front));
+  for(const expanded of [false,true]){
+    const sources=assemble(true,expanded);
+    assert.equal(sources.size,pins.files.length);
+    assert.ok(sources.has(front));
+  }
 });

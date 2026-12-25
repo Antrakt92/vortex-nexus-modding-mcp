@@ -1,7 +1,7 @@
 // Offline only. No transport, filesystem path, journal writer or apply option.
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-import {parseStrictJSON} from './strict-json.cjs';
+import {parseStrictJSON,parseStrictSnapshotGroup} from './strict-json.cjs';
 import {prepareSwitchScope,previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from './owner-update-plan.mjs';
 import {reviewTrackedMetadata} from './tracked-metadata-review.mjs';
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
@@ -12,6 +12,7 @@ import {previewOwnerRemoval} from './owner-removal-review.mjs';
 
 import {reviewRecordInput,reviewRecordRoundtrip,reviewRecordReopen} from './owner-record-restore.mjs';
 import {diagnoseTrackedOwnerProgress} from './tracked-owner-persisted-readback.mjs';
+import {updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {diagnoseMissingDownload,correlateDefenderDetection} from './owner-missing-download.mjs';
 
 const modes = new Map([
@@ -44,6 +45,28 @@ const modes = new Map([
   ['drift',['plan','before','after','archiveProofText','archiveProofSHA256','rendererLog']],
 ]);
 const limit=48*1024*1024;
+const parseLimits={maxBytes:limit,maxTokens:2000000,maxDepth:64};
+
+// Only these modes carry several complete release projections. Plans, scans,
+// receipts and disk proofs share the ordinary envelope budget.
+const forward=['forward.before','forward.after'];
+const checked=['check.forward.before','check.forward.after'];
+const snapshots=new Map([
+  ...['rollback','conflicts','interrupted','batch-progress','drift','metadata',
+    'missing-download','missing-download-defender'].map(mode=>[mode,['before','after']]),
+  ['deployed',['before','after','deployed']],
+  ['restored',[...forward,'forward.deployed','restored']],
+  ['deployed-check',[...forward,'capture.snapshot']],
+  ['redeployed-check',[...checked,'check.capture.snapshot','capture.snapshot']],
+  ['parked-check',forward],
+  ['interrupted-check',forward],
+  ['parked-restored',[...checked,'restored']],
+  ['interrupted-restored',[...checked,'restored']],
+  ['undo-stopped',[...checked,'stopped']],
+  ['undo-recovered',['stop.check.forward.before','stop.check.forward.after','stop.stopped','restored']],
+  ['record-compare',['input.before','removed','restored']],
+  ['record-reopen',['input.before','removed','restored','reopened']],
+]);
 
 export async function reviewOwnerInput(argv,stream) {
   const [mode,pin]=argv;
@@ -56,8 +79,11 @@ export async function reviewOwnerInput(argv,stream) {
   }
   const bytes=Buffer.concat(chunks);
   if (createHash('sha256').update(bytes).digest('hex')!==pin) throw Error('OWNER_REVIEW_CHANGED');
-  const input=parseStrictJSON(bytes,{maxBytes:limit,maxTokens:2000000,maxDepth:64});
-  const fields=mode==='batch-plan' && input?.schema==='tracked-single-window/1'
+  const projections=snapshots.get(mode);
+  const input=projections
+    ? parseStrictSnapshotGroup(bytes,parseLimits,projections.map(key=>key+'.state'))
+    : parseStrictJSON(bytes,parseLimits);
+  const fields=mode==='batch-plan' && updateRendererForSchema(input?.schema)
     ? ['schema',...modes.get(mode)] : modes.get(mode);
   if (!input || Object.keys(input).length!==fields.length || !fields.every(k=>Object.hasOwn(input,k)))
     throw Error('OWNER_REVIEW_FIELDS');

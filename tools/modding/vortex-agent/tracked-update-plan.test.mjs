@@ -8,6 +8,25 @@ import {reviewOwnerInput} from './owner-review.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const profileId='profile';
 const makeInput=(...sources)=>({profileId,sources});
+test('single-window reviews bind the catalog budget to a specific renderer',async()=>{
+  const source={...zip([1]),kind:'original'};
+  const pins=[
+    ['tracked-single-window/1','243ee53b762b8b372003561dd776c91b83d192aacc7060cc7eaa8f295cc86550'],
+    ['tracked-single-window/2','0e6245b802a6610065b8b54c1943871ae7632ba30f7ddcb1b655a8b413d7a5ea'],
+  ];
+  const digests=new Set();
+  for(const [schema,pin] of pins){
+    const input={schema,...makeInput(source)},bytes=Buffer.from(JSON.stringify(input));
+    const {report,windows:[window]}=prepareTrackedUpdate(input);
+    assert.equal(window.candidateAsarSHA256,pin);
+    assert.equal(window.payloadSHA256,hash(bytes));
+    digests.add(window.payloadSHA256);
+    assert.deepEqual(await reviewOwnerInput(['batch-plan',hash(bytes)],[bytes]),report);
+  }
+  assert.equal(digests.size,2);
+  for(const schema of ['tracked-single-window/3','constructor',['tracked-single-window/2'],null])
+    assert.throws(()=>prepareTrackedUpdate({schema,...makeInput(source)}),/UPDATE_SCOPE/);
+});
 function zip(ids,destination){
   const payloads=ids.map(i=>({nexusModId:100+i,nexusFileId:200+i,archiveSHA256:hash('archive'+i),
     archiveBytes:1024,archiveMD5:hash('md5'+i).slice(0,32),version:'1',
