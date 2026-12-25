@@ -481,7 +481,9 @@ async function isolatedClient(root, endpoint, token) {
   // synthetic invalid scope before opening a ledger or observing a host.
   const smoke = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '--input-type=module', '--eval', `
     import assert from 'node:assert/strict';
-    import {reviewInterruptedSession} from './tracked-interrupted-update.mjs';
+    import {captureInterruptedCheckpoint,prepareInterruptedReturn,reviewInterruptedSession} from './tracked-interrupted-update.mjs';
+    await assert.rejects(captureInterruptedCheckpoint({approvedPlan:{}}, {}), {message:'TRACKED_INTERRUPTED_SCOPE'});
+    await assert.rejects(prepareInterruptedReturn({approvedPlan:{}}, '', {}), {message:'TRACKED_INTERRUPTED_SCOPE'});
     const denied = () => assert.fail('Unexpected stock observation');
     await assert.rejects(reviewInterruptedSession({approvedPlan:{}}, {transport:denied,observeHost:denied}),
       {message:'TRACKED_INTERRUPTED_SCOPE'});

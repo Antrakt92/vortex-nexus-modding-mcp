@@ -9,14 +9,15 @@ import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {isTrackedOwnerRuntime} from './tracked-owner-start.mjs';
 import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
-import {checkArchivedLanes} from './tracked-switch-review.mjs';
-import {checkTrackedSnapshots,checkTrackedDeployment} from './tracked-window-counts.mjs';
+import {checkArchivedLanes,checkIntentStartup} from './tracked-switch-review.mjs';
+import {checkCandidateSnapshot,checkTrackedSnapshots,checkTrackedDeployment} from './tracked-window-counts.mjs';
 import {retainedUtcNs,updateReviewLimit} from './tracked-prestart-review.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {verifyReviewedUpdateWindow} from './tracked-update-materials.mjs';
 import {prepareConfirmedRemainder} from './tracked-update-remainder.mjs';
 import {beginCompiledReview,inspectPreparedWindow,prepareTrackedUpdate} from './tracked-update-plan.mjs';
-import {captureSealedUpdatePrefix} from './tracked-remaining-review.mjs';
+import {bindRecoveryBaseline} from './tracked-recovery-capture.mjs';
+import {captureSealedUpdatePrefix,sealedObservation} from './tracked-remaining-review.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_INTERRUPTED_'+code);};
 const sha=x=>typeof x==='string' && /^[a-f0-9]{64}$/.test(x);
@@ -26,32 +27,28 @@ const fileTime=s=>(BigInt(s)-116444736000000000n)*100n;
 const limits={approved:false,nativeEffects:false,retryAllowed:false,settlementAllowed:false};
 const parse=(data,maxBytes)=>parseStrictJSON(data,{maxBytes,maxTokens:2000000,maxDepth:64});
 
-async function absent(file){
+async function absent(file,reason='ACTIVE_LANE'){
   try{await fs.lstat(file);}
   catch(error){if(error.code==='ENOENT')return;throw error;}
-  throw Error('TRACKED_INTERRUPTED_ACTIVE_LANE');
+  throw Error('TRACKED_INTERRUPTED_'+reason);
 }
 
 function checkReturn(plan,start,intent,proof,first){
   const {before,after,exit,stock,baseline,deployment}=proof;
-  const {report,heldReceipts}=first;
-  const count=heldReceipts.length;
+  const count=first.heldReceipts.length;
   const prior=before.comparison,current=after.comparison;
-  check(isTrackedOwnerRuntime(plan,start) && stock.stockExeSHA256===start.stockExeSHA256
+  check(stock.stockExeSHA256===start.stockExeSHA256
     && stock.stockAppAsarSHA256===start.stockAppAsarSHA256 && path.isAbsolute(stock.stockExecutable)
     && path.resolve(stock.stockExecutable)===stock.stockExecutable && path.relative(plan.exe,stock.stockExecutable)!==''
     && stock.previousMainPid===start.mainPid && stock.previousMainGeneration===start.mainGeneration,'HOST');
   checkTrackedSnapshots(plan,before,after,start,stock);
   check(exit.mainPid===start.mainPid && exit.mainGeneration===start.mainGeneration
     && exit.exitCode===0 && exit.exitSignal===null && exit.forceUsed===false && same(exit.remainingPids,[])
-    && fileTime(start.mainGeneration)<=fileTime(intent.rendererGeneration)
-    && fileTime(intent.rendererGeneration)/1000000n<=utc(intent.atUTC)/1000000n
     && utc(intent.atUTC)<=utc(exit.cleanEndUTC)
     && utc(exit.cleanEndUTC)<=utc(exit.databaseClosedUTC) && utc(exit.databaseClosedUTC)<=utc(exit.observedAtUTC)
     && utc(exit.observedAtUTC)<fileTime(stock.mainGeneration) && fileTime(stock.mainGeneration)<=BigInt(Date.now())*1000000n,
   'EXIT');
-  check(proof.custodyStopSHA256===report.custodyStopSHA256 && proof.ledgerSHA256===report.ledgerSHA256
-    && sha(prior.prefixSHA256) && sha(prior.diskGenerationSHA256) && sha(current.diskGenerationSHA256)
+  check(sha(prior.prefixSHA256) && sha(prior.diskGenerationSHA256) && sha(current.diskGenerationSHA256)
     && prior.priorMatched===false && same(current,{...prior,priorMatched:true,diskGenerationSHA256:current.diskGenerationSHA256})
     && prior.schema==='tracked-sealed-update-observation/1' && prior.status==='held' && prior.phase==='renderer_sealed'
     && prior.registeredDisabled===count && prior.released===count-1 && prior.unobserved===plan.rows.length-count
@@ -63,10 +60,11 @@ function checkReturn(plan,start,intent,proof,first){
   checkTrackedDeployment(plan,deployment,baseline);
 }
 
-async function evidence(input){
-  const {file,launchSHA256,approvedPlan:plan,returnSHA256,settledSHA256}=input;
-  const archived=settledSHA256!==undefined;
-  check(plan.schema===updateSchema && sha(returnSHA256) && (!archived||sha(settledSHA256)),'SCOPE');
+// Read only the original controller's fixed paths, including when a second
+// read sees a different intent. Never follow a lock path from that record.
+async function windowInputs(input,archived=false){
+  const {file,launchSHA256,approvedPlan:plan}=input;
+  check(plan.schema===updateSchema,'SCOPE');
   const first=await inspectTrackedBatchLedger(file,launchSHA256);
   const {report,heldReceipts}=first;
   const count=heldReceipts.length;
@@ -77,36 +75,126 @@ async function evidence(input){
     const data=await observeOrdinary(file,max);
     check(pin===undefined || (sha(pin) && data.sha256===pin),'PIN');
     seen.push([file,data.sha256,data.generation]);
-    return {row:parse(data.buffer,max),generation:data.generation};
+    return {row:parse(data.buffer,max),generation:data.generation,sha256:data.sha256};
   }
   check(same((await load(file,launchSHA256,16*1024**2)).row,plan),'PLAN');
   const {sessionId}=plan;
   const base=path.join(plan.runtimeWorkspace,'local-state','vortex-agent-build');
   const dir=path.join(base,'tracked-owners-interrupted-'+sessionId);
-  const {row:proof}=await load(path.join(dir,'RETURN.json'),returnSHA256,48*1024**2);
-  check(proof.schema==='tracked-interrupted-return/1' && proof.sessionId===sessionId && proof.launchSHA256===launchSHA256
-    && sha(proof.startSHA256) && sha(proof.windowIntentSHA256),'RETURN');
-  const {row:start}=await load(path.join(root,'start-observed.json'),proof.startSHA256);
-  const {row:intent}=await load(path.join(root,'window-intent.json'),proof.windowIntentSHA256);
-  checkReturn(plan,start,intent,proof,first);
-  const {stock,review,after,deployment}=proof;
-  const readbackSHA256=digest(after),deploymentSHA256=digest(deployment);
-  const window={retainedMutationLock:intent.ordinaryLock,retainedDialogLock:intent.dialogLock};
+  const settled=path.join(base,'tracked-owners-settled-'+sessionId);
+  const receipts=path.join(base,'receipts');
+  const startRecord=await load(path.join(root,'start-observed.json'));
+  const intentRecord=await load(path.join(root,'window-intent.json'));
+  const {row:start,sha256:startSHA256}=startRecord;
+  const {row:intent,sha256:windowIntentSHA256}=intentRecord;
+  check(intent.startSHA256===startSHA256 && intent.launchSHA256===launchSHA256 && start.launchSHA256===launchSHA256
+    && start.sessionId===sessionId && intent.sessionId===sessionId && isTrackedOwnerRuntime(plan,start),'HOST');
+  checkIntentStartup({start,intent,plan});
+  check(fileTime(start.mainGeneration)<=fileTime(intent.rendererGeneration)
+    && fileTime(intent.rendererGeneration)/1000000n<=utc(intent.atUTC)/1000000n,'RENDERER');
+  const window={retainedMutationLock:path.join(receipts,'mutation.lock'),
+    retainedDialogLock:path.join(receipts,'native-dialog-control','mutation.lock')};
+  check(intent.ordinaryLock===window.retainedMutationLock && intent.dialogLock===window.retainedDialogLock,'LANES');
+  const {row:original}=await load(path.join(root,'UPDATE-REVIEW.json'),undefined,updateReviewLimit);
+  check(same(original.sources.flatMap(s=>s.packages.map(p=>p.requestId)),input.requestIds),'REQUESTS');
+  const lockPins={},review={};
+  if(!archived)await absent(settled,'ARCHIVE_STARTED');
   for(const ordinary of [true,false]){
-    const target=ordinary?intent.ordinaryLock:intent.dialogLock;
-    const generation=ordinary?review.trackedOwnerOrdinaryLockGeneration:review.trackedOwnerDialogLockGeneration;
-    const pin=ordinary?stock.heldLockSHA256:stock.heldDialogLockSHA256;
-    check(sha(pin) && typeof generation==='string' && /^\d+:[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(generation),'LOCK_PIN');
+    const target=ordinary?window.retainedMutationLock:window.retainedDialogLock;
     await absent(path.join(path.dirname(target),'unresolved.json'));
     if(archived)await absent(target);
     else{
-      const lock=await load(target,pin);
-      check(lock.generation===generation && same(lock.row,{schema:'tracked-owner-window-lock/1',
-        sessionId,launchSHA256,ledger:root,lane:ordinary?'ordinary':'native-dialog'}),'LOCK');
+      const lock=await load(target);
+      check(same(lock.row,{schema:'tracked-owner-window-lock/1',sessionId,launchSHA256,
+        ledger:root,lane:ordinary?'ordinary':'native-dialog'}),'LOCK');
+      lockPins[ordinary?'heldLockSHA256':'heldDialogLockSHA256']=lock.sha256;
+      review[ordinary?'trackedOwnerOrdinaryLockGeneration':'trackedOwnerDialogLockGeneration']=lock.generation;
     }
   }
-  if(archived){
-    const settled=path.join(base,'tracked-owners-settled-'+sessionId);
+  const header={sessionId,launchSHA256,startSHA256,windowIntentSHA256,
+    custodyStopSHA256:report.custodyStopSHA256,ledgerSHA256:report.ledgerSHA256};
+  return {root,first,count,original,load,seen,start,intent,window,settled,header,review,lockPins,
+    returnFile:path.join(dir,'RETURN.json')};
+}
+
+function checkedCapture(plan,data,{snapshot,capture},prefix){
+  const {packet,report,observation}=capture;
+  const {header}=data;
+  check(same(packet.plan,plan) && report.ledgerSHA256===header.ledgerSHA256
+    && report.custodyStopSHA256===header.custodyStopSHA256 && report.launchSHA256===header.launchSHA256
+    && report.preflightSHA256===plan.preflightSHA256 && same(packet.before,data.baseline)
+    && same(snapshot.context,packet.after.context) && same(snapshot.context,packet.before.context)
+    && snapshot.inventoryCount===packet.after.state.raw.downloads.length
+    && same(sealedObservation(packet,report,prefix),observation),'CAPTURE');
+  return {snapshot,comparison:observation};
+}
+
+// Keep the full captures with the launcher. Only compact verified snapshots
+// go into RETURN.json. A digest alone is never permission to close a process.
+export async function captureInterruptedCheckpoint(input,prior){
+  const source=structuredClone(input),capture=structuredClone(prior);
+  return (await openCheckpoint(source,capture)).checkpoint;
+}
+
+async function openCheckpoint(source,prior){
+  check(Object.keys(source).every(k=>['approvedPlan','file','launchSHA256','requestIds'].includes(k)),'INPUT');
+  const data=await windowInputs(source);
+  const {start,header,count,root,seen}=data;
+  const plan=source.approvedPlan;
+  const file=path.join(root,'baseline.json');
+  const baseline=await observeOrdinary(file,64*1024**2);
+  data.baseline=bindRecoveryBaseline(plan,baseline.buffer,source.requestIds);
+  seen.push([file,baseline.sha256,baseline.generation]);
+  const before=checkedCapture(plan,data,prior);
+  checkCandidateSnapshot(plan,before,start);
+  check(before.comparison.phase==='renderer_sealed' && before.comparison.registeredDisabled===count,'BEFORE');
+  await absent(data.returnFile,'RETURN_EXISTS');
+  return {data,before,checkpoint:digest({header,seen,before})};
+}
+
+// The caller still owns the exit, stock binary and physical deployment
+// checks. Bind their results without authorizing a close, write or move.
+export async function prepareInterruptedReturn(input,checkpointSHA256,facts){
+  const source=structuredClone(input);
+  const {prior,current,exit,stockExeSHA256,stockAppAsarSHA256,baseline,deployment}=structuredClone(facts);
+  const {data,before,checkpoint}=await openCheckpoint(source,prior);
+  check(sha(checkpointSHA256) && checkpoint===checkpointSHA256,'CHECKPOINT');
+  const {header,start,intent,first,lockPins,review}=data;
+  const after=checkedCapture(source.approvedPlan,data,current,before.comparison.prefixSHA256);
+  const {main}=after.snapshot;
+  const stock={stockExecutable:main.exe,stockExeSHA256,stockAppAsarSHA256,
+    previousMainPid:start.mainPid,previousMainGeneration:start.mainGeneration,
+    mainPid:main.pid,mainGeneration:main.generation,mainCreationCim:main.creationCim,...lockPins};
+  const proof={schema:'tracked-interrupted-return/1',...header,before,after,exit,stock,review,baseline,deployment};
+  const bytes=Buffer.from(JSON.stringify(proof)+'\n');
+  check(same(parse(bytes,48*1024**2),proof),'SERIALIZATION');
+  checkReturn(source.approvedPlan,start,intent,proof,first);
+  check((await openCheckpoint(source,prior)).checkpoint===checkpointSHA256,'CHANGED');
+  return {status:'return_review_required',bytes,returnSHA256:createHash('sha256').update(bytes).digest('hex'),...limits};
+}
+
+async function evidence(input){
+  const {launchSHA256,approvedPlan:plan,returnSHA256,settledSHA256}=input;
+  const archived=settledSHA256!==undefined;
+  check(sha(returnSHA256) && (!archived||sha(settledSHA256)),'SCOPE');
+  const {sessionId}=plan;
+  const data=await windowInputs(input,archived);
+  const {root,first,count,original,load,seen,start,intent,window,settled,header}=data;
+  const {row:proof}=await load(data.returnFile,returnSHA256,48*1024**2);
+  check(proof.schema==='tracked-interrupted-return/1'
+    && Object.keys(header).every(key=>header[key]===proof[key]),'RETURN');
+  checkReturn(plan,start,intent,proof,first);
+  const {stock,review,after,deployment}=proof;
+  const readbackSHA256=digest(after),deploymentSHA256=digest(deployment);
+  for(const ordinary of [true,false]){
+    const generation=ordinary?review.trackedOwnerOrdinaryLockGeneration:review.trackedOwnerDialogLockGeneration;
+    const pin=ordinary?stock.heldLockSHA256:stock.heldDialogLockSHA256;
+    check(sha(pin) && typeof generation==='string' && /^\d+:[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(generation),'LOCK_PIN');
+  }
+  if(!archived){
+    check(same(data.review,review) && stock.heldLockSHA256===data.lockPins.heldLockSHA256
+      && stock.heldDialogLockSHA256===data.lockPins.heldDialogLockSHA256,'LOCK');
+  }else{
     const read=(name,pin)=>load(path.join(settled,name),pin);
     const {row:done}=await read('INTERRUPTED.json',settledSHA256);
     check(same(done,{schema:'tracked-interrupted-settlement/1',sessionId,launchSHA256,returnSHA256,
@@ -115,8 +203,6 @@ async function evidence(input){
     await absent(path.join(settled,'COMPLETE.json'));
     await checkArchivedLanes({root,settled,read,sessionId,stock,review,window,launchSHA256,readbackSHA256,deploymentSHA256});
   }
-  const {row:original}=await load(path.join(root,'UPDATE-REVIEW.json'),undefined,updateReviewLimit);
-  check(same(original.sources.flatMap(s=>s.packages.map(p=>p.requestId)),input.requestIds),'REQUESTS');
   return {original,after,count,archived,readbackSHA256,deploymentSHA256,stamp:digest(seen),first};
 }
 

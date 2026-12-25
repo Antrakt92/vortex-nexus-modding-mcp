@@ -59,17 +59,24 @@ export function checkTrackedDeployment(plan,disk,baseline){
     && Number.isSafeInteger(disk.bytes) && rows.reduce((n,r)=>n+r.bytes,0)===disk.bytes,'DEPLOYMENT_TOTALS');
 }
 
-export function checkTrackedSnapshots(plan,pre,post,start,stock){
+function checkSnapshot(plan,snapshot,source,exe,bundle,comparison){
+  checkProcess(snapshot.main,exe,source.mainPid,source.mainGeneration);
+  check(snapshot.main.creationCim===source.mainCreationCim
+    && snapshot.bundle===bundle && snapshot.stateSHA===comparison.afterStateSHA256
+    && snapshot.manifest===plan.deploymentManifestSHA256,'SNAPSHOT');
+}
+
+export function checkCandidateSnapshot(plan,pre,start){
   check(sha(start.retainedBundleSHA256) && Number.isSafeInteger(pre.snapshot.inventoryCount)
-    && pre.snapshot.inventoryCount>=plan.rows.length && pre.snapshot.inventoryCount===post.snapshot.inventoryCount,
-    'RESTART_DRIFT');
-  const {comparison}=post;
-  for(const [snapshot,source,exe] of [[pre.snapshot,start,plan.exe],[post.snapshot,stock,stock.stockExecutable]]){
-    checkProcess(snapshot.main,exe,source.mainPid,source.mainGeneration);
-    check(snapshot.main.creationCim===source.mainCreationCim
-      && snapshot.bundle===start.retainedBundleSHA256 && snapshot.stateSHA===comparison.afterStateSHA256
-      && snapshot.manifest===plan.deploymentManifestSHA256,'SNAPSHOT');
-  }
+    && pre.snapshot.inventoryCount>=plan.rows.length,'RESTART_DRIFT');
+  checkSnapshot(plan,pre.snapshot,start,plan.exe,start.retainedBundleSHA256,pre.comparison);
+}
+
+export function checkTrackedSnapshots(plan,pre,post,start,stock){
+  check(pre.snapshot.inventoryCount===post.snapshot.inventoryCount
+    && pre.comparison.afterStateSHA256===post.comparison.afterStateSHA256,'RESTART_DRIFT');
+  checkCandidateSnapshot(plan,pre,start);
+  checkSnapshot(plan,post.snapshot,stock,stock.stockExecutable,start.retainedBundleSHA256,post.comparison);
 }
 
 function countOwners(plan,held,original,pre,post,start,stock){

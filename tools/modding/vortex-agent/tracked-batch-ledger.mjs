@@ -167,7 +167,10 @@ function inspect(plan,launchSHA256,records,paths){
       const name=prefix+'custody-stop.json';
       if(records.has(name)){
         custodyStopSHA256=records.get(name).sha256;
-        check(plan.schema===updateSchema && matchesCustodyStop(take(name),expected,nativeReceiptSHA256),'CUSTODY_STOP');
+        // All three processes coexist at registration. A later stock restart can reuse a PID.
+        const stop=take(name);
+        check(plan.schema===updateSchema && matchesCustodyStop(stop,expected,nativeReceiptSHA256)
+          && stop.workerPid<=0xffffffff && stop.workerPid!==start.mainPid && stop.workerPid!==window.rendererPid,'CUSTODY_STOP');
       }
       return 'renderer_sealed';
     }

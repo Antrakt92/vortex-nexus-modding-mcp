@@ -508,7 +508,8 @@ async function settledDisk(t,{overlap=false,update=false,second=false}={}){
 test('only a stopped, persisted, separately archived update can propose the untouched suffix',
   {skip:process.platform!=='win32'||!process.env.VORTEX_NATIVE_DIALOG_2120_APP_ASAR},async t=>{
     const {captureSealedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
-    const {reviewInterruptedUpdate}=await import('./tracked-interrupted-update.mjs');
+    const {reviewInterruptedUpdate,captureInterruptedCheckpoint,prepareInterruptedReturn}=
+      await import('./tracked-interrupted-update.mjs');
     const {observeOrdinary}=await import('./tracked-owner-close-readiness.mjs');
     const requestIds=['previous-0','previous-1','previous-2'];
     const disk=await settledDisk(t,{update:true,second:true});
@@ -516,10 +517,17 @@ test('only a stopped, persisted, separately archived update can propose the unto
     const build=join(runtime,'local-state','vortex-agent-build');
     const dir=join(build,'tracked-owners-interrupted-'+sessionId);
     const settled=join(build,'tracked-owners-settled-'+sessionId);
+    const hostLogIdentity='42:9:138134143434234321';
+    const startup={mainPid:325,mainGeneration:'134410176000000000',hostLogIdentity,
+      queryReadyUTC:'2026-12-06T08:00:02.321Z',setupCompleteUTC:'2026-12-06T08:00:03.321Z',
+      persistenceVerified:false,bytes:3571,sha256:hash('startup')};
+    disk.patches['start-observed.json']={hostLogIdentity};
+    disk.patches['window-intent.json']={persistenceStartup:startup,atUTC:'2026-12-06T08:01:50.000Z'};
     const {file,launchSHA256,plan,emit,root}=await fixture(t,['released','renderer_sealed','no_intent_observed'],{
       patch:disk.patches,async prepare(p,write){
         const {update}=await disk.prepare(p,requestIds);
         p.runtimeWorkspace=runtime;
+        p.deadline=Date.parse('2026-12-06T08:02:00.000Z');
         p.userData=join(runtime,'test-data');
         await write('UPDATE-REVIEW.json',update.review);
         p.preflightSHA256=await write('baseline.json',update.observation);
@@ -536,34 +544,99 @@ test('only a stopped, persisted, separately archived update can propose the unto
     const custodyStopSHA256=await emit(base+'.custody-stop.json',{schema:'tracked-owner-custody-stop/1',sessionId:session,index,
       exitCode:73,exitSignal:null,workerPid,nativeReceiptSHA256:await pin(file(base+'.renderer.json')),
       frame:{phase:'custody_closed_after_eof',...binding,workerPid,closed:true,retainedHandles:0,poisoned:false,closeUncertain:false}});
-    const a=await captureSealedUpdatePrefix(disk.read,input);
-    const b=await captureSealedUpdatePrefix(disk.read,input,a.observation.prefixSHA256);
     const start=await read('start-observed.json'),intent=await read('window-intent.json');
-    const manifestSHA256=plan.deploymentManifestSHA256;
+    const originalIntent=await fs.readFile(file('window-intent.json'));
     const lock=async(lane,target)=>{
       await send(target,{schema:'tracked-owner-window-lock/1',lane,ledger:root,sessionId,launchSHA256});
       return observeOrdinary(target);
     };
     const dialog=await lock('native-dialog',intent.dialogLock),ordinary=await lock('ordinary',intent.ordinaryLock);
+    const snapshot=(host,exe,capture)=>({main:{name:'Vortex.exe',parent:520,pid:host.mainPid,generation:host.mainGeneration,
+      role:'main',creationCim:host.mainCreationCim,exe},bundle:start.retainedBundleSHA256,manifest:plan.deploymentManifestSHA256,
+      context:disk.context,stateSHA:capture.observation.afterStateSHA256,inventoryCount:capture.packet.after.state.raw.downloads.length});
+    for(const [delta,code] of [
+      [{persistenceStartup:undefined},/SWITCH_STARTUP/],
+      [{persistenceStartup:{...startup,mainPid:321}},/SWITCH_STARTUP/],
+      [{atUTC:new Date(plan.deadline).toISOString()},/SWITCH_STARTUP/],
+      [{rendererGeneration:String(BigInt(start.mainGeneration)-1n)},/INTERRUPTED_RENDERER/],
+      [{rendererGeneration:String(BigInt(start.mainGeneration)+1110000000n)},/INTERRUPTED_RENDERER/],
+    ]){
+      await fs.writeFile(file('window-intent.json'),JSON.stringify({...intent,...delta}));
+      const capture=await captureSealedUpdatePrefix(disk.read,input);
+      await assert.rejects(captureInterruptedCheckpoint(input,{snapshot:snapshot(start,plan.exe,capture),capture}),code);
+    }
+    await fs.writeFile(file('window-intent.json'),originalIntent);
+    const stale=await captureSealedUpdatePrefix(disk.read,input);
+    const heldFile=file('command-1.json');
+    await fs.writeFile(heldFile,await fs.readFile(heldFile));
+    const a=await captureSealedUpdatePrefix(disk.read,input);
+    const b=await captureSealedUpdatePrefix(disk.read,input,a.observation.prefixSHA256);
+    const manifestSHA256=plan.deploymentManifestSHA256;
     const generation=n=>String((BigInt(Date.parse(intent.atUTC))+11644473600000n)*10000n+BigInt(n)*10000000n);
     const stock={stockExecutable:win32.join(runtime,'official','Vortex.exe'),stockExeSHA256:start.stockExeSHA256,
       stockAppAsarSHA256:start.stockAppAsarSHA256,previousMainPid:start.mainPid,previousMainGeneration:start.mainGeneration,
       mainPid:521,mainGeneration:generation(5),mainCreationCim:creation(generation(5)),
       heldLockSHA256:ordinary.sha256,heldDialogLockSHA256:dialog.sha256};
-    const snapshot=(host,exe)=>({main:{name:'Vortex.exe',parent:520,pid:host.mainPid,generation:host.mainGeneration,
-      role:'main',creationCim:host.mainCreationCim,exe},bundle:start.retainedBundleSHA256,manifest:manifestSHA256,
-      context:disk.context,stateSHA:a.observation.afterStateSHA256,inventoryCount:a.packet.after.state.raw.downloads.length});
     const baseline={manifestSHA256,files:{'r6/old.reds':{device:1,fileIndex:7,owner:'existing',sha256:hash('old'),bytes:3}}};
     const deployment={schema:'tracked-owner-protected-deployment/1',manifestSHA256,profileId,hardlinkIdentityAndBytesMatch:true,
       newOwnersDeployed:false,nativeEffects:false,bytes:3,files:1,baselineSHA256:hash(JSON.stringify(baseline))};
-    const after={snapshot:snapshot(stock,stock.stockExecutable),comparison:b.observation};
+    const after={snapshot:snapshot(stock,stock.stockExecutable,b),comparison:b.observation};
     const proof={schema:'tracked-interrupted-return/1',sessionId,launchSHA256,custodyStopSHA256,ledgerSHA256:a.report.ledgerSHA256,
       startSHA256:await pin(file('start-observed.json')),windowIntentSHA256:await pin(file('window-intent.json')),
-      before:{snapshot:snapshot(start,plan.exe),comparison:a.observation},after,stock,baseline,deployment,
+      before:{snapshot:snapshot(start,plan.exe,a),comparison:a.observation},after,stock,baseline,deployment,
       exit:{mainPid:start.mainPid,mainGeneration:start.mainGeneration,forceUsed:false,exitCode:0,exitSignal:null,remainingPids:[],
         cleanEndUTC:creation(generation(1)),databaseClosedUTC:creation(generation(2)),observedAtUTC:creation(generation(3))},
       review:{trackedOwnerOrdinaryLockGeneration:ordinary.generation,trackedOwnerDialogLockGeneration:dialog.generation}};
     const packet=join(dir,'RETURN.json');
+    const prior={snapshot:proof.before.snapshot,capture:a},current={snapshot:after.snapshot,capture:b};
+    const facts={prior,current,exit:proof.exit,baseline,deployment,
+      stockExeSHA256:stock.stockExeSHA256,stockAppAsarSHA256:stock.stockAppAsarSHA256};
+    // The full inventory includes another game's download.
+    assert.equal(prior.snapshot.inventoryCount,a.observation.inventoryRows+1);
+    await assert.rejects(captureInterruptedCheckpoint(input,{...prior,capture:stale}),/INTERRUPTED_CAPTURE/);
+    const checkpoint=await captureInterruptedCheckpoint(input,prior);
+    const names=await fs.readdir(root);
+    const draft=await prepareInterruptedReturn(input,checkpoint,facts);
+    assert.deepEqual(JSON.parse(draft.bytes),proof);
+    assert.equal(draft.status,'return_review_required');
+    assert.equal(draft.returnSHA256,hash(draft.bytes));
+    assert.deepEqual(await fs.readdir(root),names);
+    assert.deepEqual(await fs.readdir(dir),[]);
+    for(const key of ['approved','settlementAllowed','retryAllowed','nativeEffects'])assert.equal(draft[key],false,key);
+    await assert.rejects(prepareInterruptedReturn(input,hash('other'),facts),/INTERRUPTED_CHECKPOINT/);
+    await assert.rejects(prepareInterruptedReturn({...input,apply:true},checkpoint,facts),/INTERRUPTED_INPUT/);
+    await assert.rejects(prepareInterruptedReturn(input,checkpoint,{...facts,stockExeSHA256:hash('other')}),/INTERRUPTED_HOST/);
+    await assert.rejects(prepareInterruptedReturn(input,checkpoint,{...facts,exit:{...proof.exit,forceUsed:true}}),
+      /INTERRUPTED_EXIT/);
+    for(const tamper of [
+      x=>x.snapshot.manifest=hash('other'),x=>x.snapshot.context.profileId='other',x=>x.snapshot.main.exe=stock.stockExecutable,
+      x=>x.snapshot.inventoryCount=a.observation.inventoryRows,x=>x.capture.observation.retryAllowed=true,
+      x=>x.capture.report.ledgerSHA256=hash('other'),x=>x.capture.report.custodyStopSHA256=hash('other'),
+      x=>x.capture.packet.after.state.raw.downloads.pop(),x=>x.capture.packet.plan.userData=runtime,
+    ]){
+      const changed=structuredClone(prior);
+      tamper(changed);
+      await assert.rejects(captureInterruptedCheckpoint(input,changed),/TRACKED_(INTERRUPTED|COUNTS|READBACK)/);
+    }
+    await assert.rejects(prepareInterruptedReturn(input,checkpoint,{...facts,current:prior}),/TRACKED_INTERRUPTED_CAPTURE/);
+    const baselineBytes=await fs.readFile(file('baseline.json'));
+    await fs.appendFile(file('baseline.json'),' ');
+    await assert.rejects(captureInterruptedCheckpoint(input,prior),/RECOVERY_BASELINE_PIN/);
+    await fs.writeFile(file('baseline.json'),baselineBytes);
+    await assert.rejects(prepareInterruptedReturn(input,checkpoint,facts),/INTERRUPTED_CHECKPOINT/);
+    const renewed=await captureInterruptedCheckpoint(input,prior);
+    const lockBytes=await fs.readFile(intent.dialogLock);
+    await fs.writeFile(intent.dialogLock,lockBytes);
+    await assert.rejects(prepareInterruptedReturn(input,renewed,facts),/INTERRUPTED_CHECKPOINT/);
+    // Refresh the separately produced test packet for all subsequent checks.
+    proof.review.trackedOwnerDialogLockGeneration=(await observeOrdinary(intent.dialogLock)).generation;
+    dialog.generation=proof.review.trackedOwnerDialogLockGeneration;
+    const rebound=await prepareInterruptedReturn(input,await captureInterruptedCheckpoint(input,prior),facts);
+    assert.deepEqual(JSON.parse(rebound.bytes),proof);
+    await fs.writeFile(packet,rebound.bytes,{flag:'wx'});
+    await assert.rejects(prepareInterruptedReturn(input,checkpoint,facts),/INTERRUPTED_RETURN_EXISTS/);
+    const withoutReplay=await reviewInterruptedUpdate(disk.read,{...input,returnSHA256:rebound.returnSHA256});
+    assert.equal(withoutReplay.status,'lock_review_required');
     for(const change of [
       d=>d.before.snapshot.context.profileId='other',d=>d.exit.forceUsed=true,d=>d.exit.remainingPids.push(325),
       d=>d.exit.cleanEndUTC=creation(generation(-1)),d=>d.exit.databaseClosedUTC=creation(generation(6)),d=>d.stock.stockAppAsarSHA256=hash('another'),
@@ -578,7 +651,28 @@ test('only a stopped, persisted, separately archived update can propose the unto
     }
     await fs.writeFile(packet,JSON.stringify(proof));
     const returnSHA256=input.returnSHA256=await pin(packet);
+    // A previous attempt can stop after its intent, before either lock moves.
+    // Do not mistake its journal (or a contradictory terminal) for a clean slate.
+    await fs.mkdir(settled);
+    for(const name of ['native-dialog.intent.json','INTERRUPTED.json','COMPLETE.json']){
+      await send(join(settled,name),{sessionId});
+      await assert.rejects(reviewInterruptedUpdate(()=>assert.fail(),input),/TRACKED_INTERRUPTED_ARCHIVE_STARTED/);
+      await fs.unlink(join(settled,name));
+    }
+    await fs.rmdir(settled);
     const pending=await reviewInterruptedUpdate(disk.read,input);
+    let checked=false;
+    await assert.rejects(reviewInterruptedUpdate(async(name,args)=>{
+      if(!checked){
+        await fs.mkdir(settled);
+        await send(join(settled,'native-dialog.intent.json'),{sessionId});
+        checked=true;
+      }
+      return disk.read(name,args);
+    },input),/TRACKED_INTERRUPTED_ARCHIVE_STARTED/);
+    assert.equal(checked,true);
+    await fs.unlink(join(settled,'native-dialog.intent.json'));
+    await fs.rmdir(settled);
     assert.equal(pending.status,'lock_review_required');
     assert.equal(pending.input,undefined);
     assert.equal(pending.settlementAllowed,false);
@@ -781,7 +875,8 @@ test('worker closure is independently pinned and never upgrades a sealed update 
     assert.equal(observation.released,1);
     assert.equal(observation.settlementAllowed,false);
     await assert.rejects(captureSealedUpdatePrefix(disk.read,input,initial.prefixSHA256),/PREFIX_CHANGED/);
-    for(const delta of [{sessionId:'1'.repeat(32)},{index:0},{workerPid:333},{exitCode:0},{exitSignal:'SIGTERM'},
+    for(const delta of [{sessionId:'1'.repeat(32)},{index:0},{workerPid:333},
+      ...[321,325,4294967296].map(workerPid=>({workerPid,frame:{...frame,workerPid}})),{exitCode:0},{exitSignal:'SIGTERM'},
       {nativeReceiptSHA256:hash('wrong')},{extra:true},...[{heldReceiptSHA256:hash('other')},{closed:false},
         {retainedHandles:1},{closeUncertain:true},{poisoned:true},{requestSHA256:hash('lost')}].map(x=>({frame:{...frame,...x}}))]){
       await fs.writeFile(file(name),JSON.stringify({...stop,...delta}));

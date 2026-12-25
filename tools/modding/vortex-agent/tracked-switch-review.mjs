@@ -46,14 +46,15 @@ function absolute(file){
   return native;
 }
 
-function checkStartup({start,intent,window,plan,review}){
-  const first=intent.persistenceStartup,last=window.lastPreDispatchStartup;
+// An interrupted window has the initial readiness sample only. Completed
+// windows also need the last sample, which must extend the same startup log.
+export function checkIntentStartup({start,intent,plan},...additionalSamples){
+  const first=intent.persistenceStartup;
   const {mainPid,mainGeneration,hostLogIdentity}=start;
   check(/^\d+:[1-9]\d*:[1-9]\d*$/.test(hostLogIdentity)
     && Number.isSafeInteger(plan.deadline) && Date.parse(intent.atUTC)<plan.deadline
-    && plan.deadline<=Number(createdMs(mainGeneration)/1000000n)+120000
-    && utcNs(review.issuedAtUTC)>=utcNs(intent.atUTC),'STARTUP');
-  for(const sample of [first,last]){
+    && plan.deadline<=Number(createdMs(mainGeneration)/1000000n)+120000,'STARTUP');
+  for(const sample of [first,...additionalSamples]){
     check(sample?.mainPid===mainPid && sample.mainGeneration===mainGeneration
       && sample.hostLogIdentity===hostLogIdentity && sample.persistenceVerified===false
       && Number.isSafeInteger(sample.bytes) && sample.bytes>0 && sample.bytes<=8*1024*1024 && pin(sample.sha256),
@@ -62,7 +63,14 @@ function checkStartup({start,intent,window,plan,review}){
       check(sample[key]===first[key] && utcNs(sample[key])>=createdMs(mainGeneration)
         && utcNs(sample[key])<=utcNs(intent.atUTC),'STARTUP');
   }
-  check(last.bytes>=first.bytes && (last.bytes!==first.bytes || last.sha256===first.sha256),'STARTUP');
+}
+
+function checkStartup(evidence){
+  const {intent,window,review}=evidence;
+  const first=intent.persistenceStartup,last=window.lastPreDispatchStartup;
+  checkIntentStartup(evidence,last);
+  check(utcNs(review.issuedAtUTC)>=utcNs(intent.atUTC) && last.bytes>=first.bytes
+    && (last.bytes!==first.bytes || last.sha256===first.sha256),'STARTUP');
 }
 
 // The original close and readback do not prove release of either lock.

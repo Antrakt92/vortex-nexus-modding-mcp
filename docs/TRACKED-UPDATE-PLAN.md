@@ -236,8 +236,11 @@ Do not rerun an install to reconstruct evidence.
   Keep the operation held. Never retry the command. Only an independently
   [verified worker exit, stock return and archived interruption](TRACKED-NEXUS-HELPER-REVIEW.md#review-an-interrupted-update-after-a-verified-worker-exit)
   can supply a fresh review for the untouched suffix after a sealed registration.
-  On the same stock host the trusted launcher can use `reviewInterruptedSession`
-  to repeat these checks. Keep its private window data separate from the
+  The trusted launcher calls `captureInterruptedCheckpoint` before normal
+  close and `prepareInterruptedReturn` after independently verified stock
+  startup. Keep the original locks in place. Save the verified return once.
+  On that stock host use `reviewInterruptedSession` before and after a
+  separately verified archive of both locks. Keep private data separate from the
   summary. A fresh draft still requires independent approval.
 * For a pre-dispatch interruption, after the [partial settlement checks](TRACKED-NEXUS-HELPER-REVIEW.md#prepare-a-new-review-after-partial-settlement),
   `reviewRemainingBatch` can prepare a fresh proposal for a legacy plain ZIP

@@ -74,6 +74,12 @@ function prefixEvidence(plan,count,beforeStateSHA256,afterStateSHA256,inventoryR
 export async function captureSealedUpdatePrefix(read,input,expectedPrefixSHA256,verifySession){
   check(expectedPrefixSHA256===undefined || sha(expectedPrefixSHA256),'PREFIX_PIN');
   const {packet,report}=await captureBatchRecovery(read,input,{sealedOnly:true,verifySession});
+  return {packet,report,observation:sealedObservation(packet,report,expectedPrefixSHA256)};
+}
+
+// Recompute the observation from a retained, complete capture. This does
+// not read the host or substitute for a fresh read of a returned session.
+export function sealedObservation(packet,report,expectedPrefixSHA256){
   const {plan}=packet;
   const stopped=report.items.findIndex(item=>item.phase!=='released');
   const phase=report.items[stopped].phase;
@@ -85,9 +91,9 @@ export async function captureSealedUpdatePrefix(read,input,expectedPrefixSHA256,
   check(sha(stable.protectedDiskSHA256),'CAPTURE');
   const prefixSHA256=digest(JSON.stringify(stable));
   check(expectedPrefixSHA256===undefined || prefixSHA256===expectedPrefixSHA256,'PREFIX_CHANGED');
-  return {packet,report,observation:{...evidence,schema:'tracked-sealed-update-observation/1',
+  return {...evidence,schema:'tracked-sealed-update-observation/1',
     phase,released:stopped,registeredDisabled:count,unobserved:plan.rows.length-count,
-    prefixSHA256,diskGenerationSHA256,priorMatched:expectedPrefixSHA256!==undefined}};
+    prefixSHA256,diskGenerationSHA256,priorMatched:expectedPrefixSHA256!==undefined};
 }
 
 // Compare a full inventory packet against the original ledger. Never trim a

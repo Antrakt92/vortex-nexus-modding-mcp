@@ -949,6 +949,42 @@ The full-window close controller still requires a complete dispatch chain.
 Do not pass it partial evidence or manufacture a dispatch, registration,
 release or completion. Historical holds without a stop receipt remain held.
 
+Use the original trusted launcher for both captures. Keep its approved
+plan, interpreter, paths and original request IDs in memory. An MCP request
+or a saved launch file alone cannot supply them. Capture the checkpoint
+while the original locks are still held, before the candidate closes.
+
+```js
+import {captureSealedUpdatePrefix} from './tools/modding/vortex-agent/tracked-remaining-review.mjs';
+import {
+  captureInterruptedCheckpoint, prepareInterruptedReturn, reviewInterruptedSession
+} from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
+
+const original = {file, approvedPlan, launchSHA256, requestIds};
+const prior = {snapshot: candidateSnapshot, capture: await captureSealedUpdatePrefix(candidateRead, original)};
+const checkpoint = await captureInterruptedCheckpoint(original, prior);
+// Retain the prior capture and digest. Independently verify normal exit,
+// stock startup, both binaries, deployment and the original physical files.
+const current = {snapshot: stockSnapshot, capture: await captureSealedUpdatePrefix(
+  stockRead, original, prior.capture.observation.prefixSHA256)};
+const draft = await prepareInterruptedReturn(original, checkpoint, {
+  prior, current, exit, stockExeSHA256, stockAppAsarSHA256, baseline, deployment
+});
+```
+
+Both snapshots include `main`, `bundle`, `manifest`, `stateSHA`, `context`
+and `inventoryCount`. Count all downloads across games. Retain the complete
+captures privately. The checkpoint binds the initial database startup sample,
+worker exit, immutable ledger, baseline and both lock generations. A missing
+startup sample, changed generation, existing return or started archive stops
+preparation. Reconcile any existing evidence before proceeding.
+
+`return_review_required` provides private `draft.bytes` and
+`draft.returnSHA256`. The two helpers only read. They cannot close a process,
+move a lock or approve recovery. Independently check the draft, keep the full
+observations and exclusively write and flush those exact bytes once. Verify
+the retained file against the digest before the authenticated read.
+
 Keep a private, independently checked `RETURN.json` under the runtime
 `local-state/vortex-agent-build/tracked-owners-interrupted-<sessionId>/`.
 Pin its exact bytes. The `tracked-interrupted-return/1` record includes
@@ -969,19 +1005,14 @@ Pin its exact bytes. The `tracked-interrupted-return/1` record includes
   physical observations with full file identities separately.
 
 ```js
-import {reviewInterruptedSession} from './tools/modding/vortex-agent/tracked-interrupted-update.mjs';
-
-const request = {file, approvedPlan, launchSHA256, requestIds, returnSHA256};
+const request = {...original, returnSHA256: draft.returnSHA256};
 const held = await reviewInterruptedSession(request, {signal});
 // Stop here for separate archival and verification of both original locks.
 // Only after that verification, in the same stock session, run the second read.
 const next = await reviewInterruptedSession({...request, settledSHA256}, {signal});
 ```
 
-Call this private SDK from the trusted launcher. Retain its independently
-approved plan, interpreter, paths and original request IDs. Never accept
-these inputs from an MCP request or a saved launch file alone. The reader
-uses the authenticated bridge and checks that the loopback listener belongs
+The reader uses the authenticated bridge and checks that the loopback listener belongs
 to the expected stock renderer. It rechecks adapter identity, source
 admission, profile, deployment state, native activity and dialogs. Both calls
 must match the stock main process and adapter hash in the return proof.
