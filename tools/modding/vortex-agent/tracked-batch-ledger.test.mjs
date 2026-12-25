@@ -768,6 +768,35 @@ test('candidate and stock readers assemble the interrupted workflow from the ori
     await assert.rejects(post(),/INTERRUPTED_LOG|INTERRUPTED_RETURN_EXISTS/);
   }}));
 
+test('recovered switch reads the exact candidate and stock captures after both archive moves',interruptionOptions,
+  t=>stoppedWindow(t,{paired:true,onReturn:async({original,records,services,intent,facts,candidate,appendExit,lines})=>{
+    const {captureInterruptedCandidate,captureInterruptedStock,inspectSettledPrefix}=
+      await import('./tracked-interrupted-update.mjs');
+    const {recoverInterruptedSession}=await import('./tracked-interrupted-archive.mjs');
+    const first=await captureInterruptedCandidate(original,records,candidate);
+    await appendExit(lines);
+    const {cleanEndUTC,databaseClosedUTC,...exit}=facts.exit;
+    const {pid:mainPid,generation:mainGeneration,creationCim:mainCreationCim}=facts.current.snapshot.main;
+    const {workflow}=await captureInterruptedStock(original,records,{handoff:first.handoff,
+      handoffSHA256:first.handoffSHA256,exit,stock:{mainPid,mainGeneration,mainCreationCim}},services);
+    const draft=await recoverInterruptedSession(workflow,records,services);
+    const review=await recoverInterruptedSession(workflow,records,{...services,returnApproval:draft.summary.returnApprovalSHA256});
+    const {bindingSHA256,archiveSHA256:approval,returnSHA256}=review.summary;
+    const done=await recoverInterruptedSession({...original,returnSHA256},records,{...services,approval,bindingSHA256});
+    const {settledSHA256}=done.summary;
+    const {prior,current}=workflow.returnReview.facts;
+    const captures=JSON.parse(JSON.stringify({candidate:prior.capture,stock:current.capture}));
+    const locations={file:original.file,runtime:original.approvedPlan.runtimeWorkspace,
+      launchSHA256:original.launchSHA256,bindingSHA256,settledSHA256,returnSHA256};
+    const proof=await inspectSettledPrefix(locations,captures);
+    assert.deepEqual(proof.afterState,done.nextWindow.observation.baseline);
+    assert.equal(proof.count,done.summary.registeredDisabled);
+    assert.equal(proof.first.heldReceipts.length,done.summary.released+1);
+    await proof.revalidate();
+    await fs.writeFile(intent.dialogLock,'another session',{flag:'wx'});
+    await assert.rejects(proof.revalidate(),/TRACKED_ARCHIVE_LOCATION/);
+  }}));
+
 test('review the stock return and publish it once before approving either lock',interruptionOptions,
   t=>stoppedWindow(t,{onReturn:async({original,records,services,settled,dir,packet,intent,pin,checkpointSHA256,facts,rebound})=>{
     const {recoverInterruptedSession}=await import('./tracked-interrupted-archive.mjs');

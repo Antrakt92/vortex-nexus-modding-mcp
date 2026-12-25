@@ -1137,6 +1137,9 @@ both patched payload fields when the suffix contains only unmodified
 archives. `recompile_required` needs a new compilation for a split patch
 group. `no_remaining_rows` means every owner was already observed. None
 of the draft statuses authorizes startup, installation, activation or deployment.
+For a [single switch review of all registered versions](TRACKED-UPDATE-PLAN.md#review-a-recovered-batch),
+keep both full captures, the original entry close records and the exact
+summary digests before starting any remaining work.
 
 ### Replay a patched package offline
 

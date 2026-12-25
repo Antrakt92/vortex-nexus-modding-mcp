@@ -79,10 +79,8 @@ export function checkTrackedSnapshots(plan,pre,post,start,stock){
   checkSnapshot(plan,post.snapshot,stock,stock.stockExecutable,start.retainedBundleSHA256,post.comparison);
 }
 
-function countOwners(plan,held,original,pre,post,start,stock){
-  const {comparison,staging}=post;
-  check(same(pre.comparison,comparison) && same(pre.staging,staging)
-    && same(pre.snapshot.context,post.snapshot.context),'RESTART_DRIFT');
+export function checkTrackedOrigin(plan,original,post,start){
+  const {comparison}=post;
   const {gameId,profileId,game,stage,downloads,filesystemIds}=plan;
   check(same(original.scope,{gameId,profileId}) && same(original.context,post.snapshot.context)
     && original.stateSHA===comparison.beforeStateSHA256 && original.bundle===start.retainedBundleSHA256
@@ -90,6 +88,14 @@ function countOwners(plan,held,original,pre,post,start,stock){
     && original.manifest===plan.deploymentManifestSHA256,'BASELINE');
   check(same(reviewContext(post.snapshot.context,'TRACKED_COUNTS_ROOTS'),
     {gameId,profileId,gamePath:game,stagingPath:stage,downloadPath:downloads,filesystemIds}),'ROOTS');
+}
+
+function countOwners(plan,held,original,pre,post,start,stock){
+  const {comparison,staging}=post;
+  check(same(pre.comparison,comparison) && same(pre.staging,staging)
+    && same(pre.snapshot.context,post.snapshot.context),'RESTART_DRIFT');
+  const {gameId,profileId}=plan;
+  checkTrackedOrigin(plan,original,post,start);
   check(comparison.schema==='tracked-owner-persisted-readback/1'
     && comparison.profileId===plan.profileId && comparison.gameId===plan.gameId
     && comparison.deploymentManifestSHA256===plan.deploymentManifestSHA256
@@ -116,6 +122,47 @@ function countOwners(plan,held,original,pre,post,start,stock){
       destinationIdentity:held[i].destination.directoryIdentity}),'STAGED');
   }
   return {installedDisabled:installed.length,stagedOwners:owners.length,stagedFiles:owners.reduce((n,x)=>n+x.files,0)};
+}
+
+// Both a complete registration and a settled interruption must originate
+// from the same authorized stock-to-candidate transition. Reads are confined
+// to the launcher's fixed siblings. Recheck their pins before returning.
+async function readClose(read,{plan,root,launchSHA256,start},link,returning=false){
+  const prefix=returning?'restore/':'',role=returning?'candidate-to-stock':'stock-to-candidate';
+  const intent=await read(prefix+'RESTART-CLOSE-INTENT.json',link.closeIntentSHA256);
+  const dispatch=await read(prefix+'RESTART-CLOSE-DISPATCH.json',link.closeDispatchSHA256);
+  const result=await read(prefix+'RESTART-CLOSE-RESULT.json',link.closeResultSHA256);
+  const review=await read(prefix+'ROOT-RESTART-REVIEW.json',result.rootReviewSHA256);
+  // Archived evidence only. Evaluate the original review at its recorded close,
+  // never use this time for a live admission, launch or retry.
+  const expected={sessionId:plan.sessionId,launchSHA256,role,ledger:root,runtimeWorkspace:plan.runtimeWorkspace,
+    startSHA256:returning?link.startSHA256:undefined,priorMainPid:start.mainPid,priorMainGeneration:start.mainGeneration,
+    priorExeSHA256:plan.exeSHA256,priorAppAsarSHA256:prefix?plan.appAsarSHA256:start.stockAppAsarSHA256};
+  validateTrackedOwnerClose({binding:link,intent,dispatch,result,review,expected,now:Date.parse(result.observedAtUTC)});
+  check(result.retainedBundleSHA256===start.retainedBundleSHA256
+    && utcNs(review.issuedAtUTC)<=utcNs(intent.atUTC)
+    && utcNs(intent.atUTC)<=utcNs(dispatch.atUTC) && utcNs(dispatch.atUTC)<=utcNs(result.observedAtUTC),'CLOSE');
+  return {intent,result,review};
+}
+
+export async function inspectTrackedEntry(read,scope){
+  const {plan,start,stock}=scope;
+  check((plan.schema===updateSchema || plan.rows.every(validRetainedMember))
+    && [r=>r.archiveSHA256,r=>r.archiveGenerationSHA256,r=>r.selection.md5]
+      .every(key=>new Set(plan.rows.map(key)).size===plan.rows.length),'MEMBER');
+  check(sha(start.closeBindingSHA256)
+    && plan.appVersion===official.vortexVersion && plan.exeSHA256===official.provenance.vortexExeSha256
+    && start.stockExeSHA256===plan.exeSHA256 && start.stockAppAsarSHA256===official.appAsarSha256
+    && sha(start.retainedBundleSHA256) && sha(plan.deploymentManifestSHA256),'SCOPE');
+  const initial=await read('close-binding.json',start.closeBindingSHA256);
+  check(initial.sessionId===plan.sessionId && initial.launchSHA256===scope.launchSHA256,'SCOPE');
+  const enter=await readClose(read,scope,initial);
+  const original=await read('before-native.json',enter.result.beforeNativeSHA256);
+  checkProcess(original.main,stock.stockExecutable,enter.result.priorMainPid,enter.result.priorMainCreationTime);
+  check(filetimeNs(original.main.generation)<=utcNs(enter.intent.atUTC)
+    && plan.rows.every(row=>utcNs(row.selection.installTime)<=utcNs(enter.intent.atUTC))
+    && utcNs(enter.result.observedAtUTC)<=filetimeNs(start.mainGeneration),'CHRONOLOGY');
+  return {enter,original};
 }
 
 export async function inspectTrackedWindowCounts(input){
@@ -145,43 +192,21 @@ export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA25
   check(report.windowPhase==='dispatched' && report.items.every(row=>row.phase==='released'),'PARTIAL');
   // The ledger has already validated the update candidate and rebuilt every
   // reviewed row against UPDATE-REVIEW.json under this exact launch pin.
-  check((plan.schema===updateSchema || plan.rows.every(validRetainedMember))
-    && [r=>r.archiveSHA256,r=>r.archiveGenerationSHA256,r=>r.selection.md5]
-      .every(key=>new Set(plan.rows.map(key)).size===plan.rows.length),'MEMBER');
   const bound=x=>x.sessionId===plan.sessionId && x.launchSHA256===launchSHA256;
   const stock=await read('restore/stock-start-observed.json',stockSHA256);
   const binding=await read('restore/close-binding.json',stock.closeBindingSHA256);
   const start=await read('start-observed.json',binding.startSHA256);
   const window=await read('window-dispatched.json',binding.windowSHA256);
-  const initial=await read('close-binding.json',start.closeBindingSHA256);
-  check([stock,start,binding,initial,window].every(bound)
+  check([stock,start,binding,window].every(bound)
     && Array.isArray(window.results) && window.results.length===plan.rows.length
     && window.results.every((r,i)=>r.operationId===heldReceipts[i].operationId && r.fileId===report.items[i].nexusFileId)
     && stock.schema==='tracked-owner-stock-start-observed/1'
     && stock.persistenceVerified===false && stock.approved===false
     && stock.heldLockSHA256===binding.lockSHA256 && stock.heldDialogLockSHA256===binding.dialogLockSHA256
-    && plan.appVersion===official.vortexVersion && plan.exeSHA256===official.provenance.vortexExeSha256
-    && start.stockExeSHA256===plan.exeSHA256 && start.stockAppAsarSHA256===official.appAsarSha256
-    && stock.previousMainPid===start.mainPid && stock.previousMainGeneration===start.mainGeneration
-    && sha(start.retainedBundleSHA256) && sha(plan.deploymentManifestSHA256),'SCOPE');
-  async function close(prefix,link,role){
-    const intent=await read(prefix+'RESTART-CLOSE-INTENT.json',link.closeIntentSHA256);
-    const dispatch=await read(prefix+'RESTART-CLOSE-DISPATCH.json',link.closeDispatchSHA256);
-    const result=await read(prefix+'RESTART-CLOSE-RESULT.json',link.closeResultSHA256);
-    const review=await read(prefix+'ROOT-RESTART-REVIEW.json',result.rootReviewSHA256);
-    // Archived evidence only. Evaluate the original review at its recorded close,
-    // never use this time for a live admission, launch or retry.
-    const expected={sessionId:plan.sessionId,launchSHA256,role,ledger:root,runtimeWorkspace:plan.runtimeWorkspace,
-      startSHA256:binding.startSHA256,priorMainPid:start.mainPid,priorMainGeneration:start.mainGeneration,
-      priorExeSHA256:plan.exeSHA256,priorAppAsarSHA256:prefix?plan.appAsarSHA256:start.stockAppAsarSHA256};
-    validateTrackedOwnerClose({binding:link,intent,dispatch,result,review,expected,now:Date.parse(result.observedAtUTC)});
-    check(result.retainedBundleSHA256===start.retainedBundleSHA256
-      && utcNs(review.issuedAtUTC)<=utcNs(intent.atUTC)
-      && utcNs(intent.atUTC)<=utcNs(dispatch.atUTC) && utcNs(dispatch.atUTC)<=utcNs(result.observedAtUTC),'CLOSE');
-    return {intent,result,review};
-  }
-  const enter=await close('',initial,'stock-to-candidate');
-  const exit=await close('restore/',binding,'candidate-to-stock');
+    && stock.previousMainPid===start.mainPid && stock.previousMainGeneration===start.mainGeneration,'SCOPE');
+  const scope={plan,root,launchSHA256,start,stock};
+  const {enter,original}=await inspectTrackedEntry(read,scope);
+  const exit=await readClose(read,scope,binding,true);
   const {review}=exit;
   const intent=await read('window-intent.json',review.trackedOwnerWindowIntentSHA256);
   const locks=[review.trackedOwnerOrdinaryLockGeneration,review.trackedOwnerDialogLockGeneration];
@@ -191,8 +216,6 @@ export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA25
     && locks.every(value=>typeof value==='string' && /^(?:0|[1-9]\d*):[1-9]\d*:\d+:\d+$/.test(value))
     && new Set(locks.map(value=>value.split(':',2).join(':'))).size===2
     && review.trackedOwnerWindowDispatchedSHA256===binding.windowSHA256 && bound(intent),'RESTORE');
-  const original=await read('before-native.json',enter.result.beforeNativeSHA256);
-  checkProcess(original.main,stock.stockExecutable,enter.result.priorMainPid,enter.result.priorMainCreationTime);
   const pre=await read('restore/before-native.json',exit.result.beforeNativeSHA256);
   const post=await read('restore/PERSISTED-READBACK.json',readbackSHA256);
   const disk=await read('restore/PROTECTED-DEPLOYMENT-READBACK.json',deploymentSHA256);
@@ -203,10 +226,7 @@ export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA25
   // Neither startup readiness nor registration duration can be inferred from it.
   const durationsMs=durations(enter.intent.atUTC,enter.result.observedAtUTC,intent.atUTC,
     exit.intent.atUTC,exit.result.observedAtUTC);
-  check(filetimeNs(original.main.generation)<=utcNs(enter.intent.atUTC)
-    && plan.rows.every(row=>utcNs(row.selection.installTime)<=utcNs(enter.intent.atUTC))
-    && utcNs(enter.result.observedAtUTC)<=filetimeNs(start.mainGeneration)
-    && BigInt(start.mainGeneration)<BigInt(intent.rendererGeneration)
+  check(BigInt(start.mainGeneration)<BigInt(intent.rendererGeneration)
     && filetimeNs(intent.rendererGeneration)<=utcNs(intent.atUTC??exit.intent.atUTC)
     && utcNs(exit.result.observedAtUTC)<=utcNs(stock.observedAtUTC)
     && utcNs(stock.observedAtUTC)<=filetimeNs(stock.mainGeneration)

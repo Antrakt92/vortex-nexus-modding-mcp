@@ -92,8 +92,8 @@ async function windowInputs(input,archived=false,transition=false){
   check(intent.startSHA256===startSHA256 && intent.launchSHA256===launchSHA256 && start.launchSHA256===launchSHA256
     && start.sessionId===sessionId && intent.sessionId===sessionId && isTrackedOwnerRuntime(plan,start),'HOST');
   checkIntentStartup({start,intent,plan});
-  check(fileTime(start.mainGeneration)<=fileTime(intent.rendererGeneration)
-    && fileTime(intent.rendererGeneration)/1000000n<=utc(intent.atUTC)/1000000n,'RENDERER');
+  check(fileTime(start.mainGeneration)<fileTime(intent.rendererGeneration)
+    && fileTime(intent.rendererGeneration)<=utc(intent.atUTC),'RENDERER');
   const window={retainedMutationLock:path.join(receipts,'mutation.lock'),
     retainedDialogLock:path.join(receipts,'native-dialog-control','mutation.lock')};
   check(intent.ordinaryLock===window.retainedMutationLock && intent.dialogLock===window.retainedDialogLock,'LANES');
@@ -259,7 +259,54 @@ export async function prepareInterruptedReturn(input,checkpointSHA256,facts){
   return {status:'return_review_required',bytes,returnSHA256:createHash('sha256').update(bytes).digest('hex'),...limits};
 }
 
-async function evidence(input,transition,draft){
+// Read only the original interrupted ledger and fixed siblings in the
+// operator-supplied runtime. The old host has gone and the remaining owners
+// may now exist. Recheck the retained inventories, never replay the window.
+export async function inspectSettledPrefix(locations,captures){
+  const {file,runtime,launchSHA256,returnSHA256,bindingSHA256,settledSHA256}=locations;
+  const retained=structuredClone(captures);
+  const plan=retained?.candidate?.packet?.plan;
+  check(process.platform==='win32' && [file,runtime].every(p=>typeof p==='string'
+    && path.isAbsolute(p) && path.resolve(p)===p) && /^launch\.json$/i.test(path.basename(file))
+    && plan?.runtimeWorkspace===runtime && plan.schema===updateSchema
+    && [launchSHA256,returnSHA256,bindingSHA256,settledSHA256].every(sha)
+    && same(Object.keys(retained).sort(),['candidate','stock']),'HISTORY_INPUT');
+  const root=path.dirname(file);
+  const review=await observeOrdinary(path.join(root,'UPDATE-REVIEW.json'),updateReviewLimit);
+  const requestIds=parse(review.buffer,updateReviewLimit).sources.flatMap(s=>s.packages.map(p=>p.requestId));
+  const source={file,launchSHA256,approvedPlan:plan,requestIds,returnSHA256};
+  const inspect=async()=>{
+    const result=await evidence(source,true,undefined,retained);
+    const {progress,history,first,original,after,count,stamp}=result;
+    const {binding}=progress;
+    check(progress.settledSHA256===settledSHA256 && binding && digest(binding)===bindingSHA256
+      && binding.sessionId===plan.sessionId && binding.launchSHA256===launchSHA256
+      && binding.returnSHA256===returnSHA256 && binding.originalSHA256===progress.originalSHA256
+      && sha(binding.controlsSHA256) && sha(binding.hostSHA256)
+      && sha(binding.physicalSHA256) && binding.physicalSHA256===progress.baseline.physicalSHA256,'HISTORY_BINDING');
+    return {...history,original,after,count,first,stamp,physicalSHA256:binding.physicalSHA256,
+      deployment:progress.baseline.files,archiveId:progress.directoryId};
+  };
+  const initial=await inspect();
+  return {...structuredClone(initial),plan:structuredClone(plan),afterState:structuredClone(retained.stock.packet.after),
+    async revalidate(){check(same(initial,await inspect()),'CHANGED');}};
+}
+
+async function checkHistory(plan,data,proof,retained,at){
+  const {root,seen,start,intent}=data;
+  const before=checkedCapture(plan,data,{snapshot:proof.before.snapshot,capture:retained.candidate});
+  const after=checkedCapture(plan,data,{snapshot:proof.after.snapshot,capture:retained.stock},before.comparison.prefixSHA256);
+  check(same(before,proof.before) && same(after,proof.after)
+    && same(retained.candidate.packet.after,retained.stock.packet.after),'HISTORY_CAPTURE');
+  const log=await observeOrdinary(path.join(root,'host-start.log'),8*1024**2);
+  check(log.generation.split(':',3).join(':')===start.hostLogIdentity,'LOG');
+  const {exit}=interruptedLog(log.buffer,intent.persistenceStartup,intent.atUTC,proof.exit);
+  check(same(exit,proof.exit),'LOG');
+  seen.push([path.join(root,'host-start.log'),log.sha256,log.generation]);
+  return {start,stock:proof.stock,at};
+}
+
+async function evidence(input,transition,draft,retained){
   const {launchSHA256,approvedPlan:plan,returnSHA256,settledSHA256}=input;
   let archived=settledSHA256!==undefined;
   check(sha(returnSHA256) && (!archived||sha(settledSHA256)),'SCOPE');
@@ -290,7 +337,7 @@ async function evidence(input,transition,draft){
     readbackSHA256,deploymentSHA256,ordinaryLockArchived:true,dialogLockArchived:true,
     installedDisabled:count,released:count-1,windowCompleted:false};
   const context={root,settled,sessionId,stock,review,window,launchSHA256,readbackSHA256,deploymentSHA256};
-  let progress;
+  let progress,history;
   if(transition){
     const {inspectArchiveProgress}=await import('./tracked-archive-observation.mjs');
     const {journal}=first;
@@ -302,6 +349,7 @@ async function evidence(input,transition,draft){
     const baseline=path.join(root,'baseline.json');
     const captured=await observeOrdinary(baseline,64*1024**2);
     check(captured.sha256===plan.preflightSHA256,'PIN');
+    if(retained)data.baseline=bindRecoveryBaseline(plan,captured.buffer,input.requestIds);
     seen.push([baseline,captured.sha256,captured.generation]);
     const originalSHA256=digest([journal.rootGeneration,seen]);
     progress=await inspectArchiveProgress(context,proof,load,terminal);
@@ -319,9 +367,10 @@ async function evidence(input,transition,draft){
     check(same(done,progress?.terminal??terminal),'SETTLEMENT');
     if(!transition)await absent(path.join(settled,'BINDING.json'),'ARCHIVE_STARTED');
     await absent(path.join(settled,'COMPLETE.json'));
-    await checkArchivedLanes({...context,read});
+    const at=await checkArchivedLanes({...context,read});
+    if(retained)history=await checkHistory(plan,data,proof,retained,at);
   }
-  return {original,after,count,archived,readbackSHA256,deploymentSHA256,stamp:digest(seen),first,progress};
+  return {original,after,count,archived,readbackSHA256,deploymentSHA256,stamp:digest(seen),first,progress,history};
 }
 
 // A matching worker exit by itself grants nothing. Re-open the full original

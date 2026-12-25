@@ -11,10 +11,11 @@ import {guardedPreview} from './owner-switch.cjs';
 import {previewSwitchConflicts} from './owner-conflict-review.mjs';
 import {jinguji,ddr} from './tracked-update-fixture.mjs';
 import {safe} from './serialization.cjs';
-import {fixture} from './tracked-window-fixture.mjs';
+import {fixture,generation} from './tracked-window-fixture.mjs';
+import {encodeSwitchRecovery} from './tracked-switch-review.mjs';
 import {row as loader,record,caches} from './tracked-input-loader-fixture.mjs';
 import {updateRequestSHA256,updateSchema} from './tracked-update-212.mjs';
-import {prepareTrackedUpdate} from './tracked-update-plan.mjs';
+import {prepareTrackedUpdate,prepareWindowRows} from './tracked-update-plan.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const digest=value=>hash(JSON.stringify(value));
@@ -66,7 +67,7 @@ function disk(owners){
 
 // Model native release and lifecycle projections. Only test-owned temporary
 // ledgers are written. No Vortex process, active downloads or staging paths.
-async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=false}={}){
+async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=false,stop=0}={}){
   const batch={...(update?{schema:'tracked-single-window/1'}:{}),profileId,sources};
   const {report,windows}=prepareTrackedUpdate(batch);
   const owners=[],pairs=[],files={},mods={},modState={},profiles={
@@ -91,9 +92,10 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=f
     const owner={id:nextId,archiveId:p.downloadId,state:'installed',type:'',installationPath:nextId,attributes};
     const payload=w.rows[i].files.map(({path,bytes,sha256})=>({path,bytes,sha256}));
     for(const [directory,links,shift] of [[priorId,2,3000],[nextId,1,0]]){
-      const base=index*10000+shift;
-      owners.push({directory,nodeId:'763:'+(base+100+i),files:payload.map(({path,bytes,sha256},j)=>{
-        const nodeId='763:'+(base+200+i*100+j);
+      const resumed=stop>0 && i>=stop;
+      const base=(resumed?1:index)*10000+shift,slot=resumed?i-stop:i;
+      owners.push({directory,nodeId:'763:'+(base+100+slot),files:payload.map(({path,bytes,sha256},j)=>{
+        const nodeId='763:'+(base+200+slot*100+j);
         return {relativePath:path,nodeId,bytes,links,sha256:links===1?sha256:hash('prior'+path),
           generation:[nodeId,bytes,links,2,3].join(':')};
       })});
@@ -109,6 +111,21 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=f
       archiveSHA256:p.sha256,archiveGenerationSHA256,manifestSHA256:p.manifestSHA256,
       occupied:false,expectedEnabled:false}};
   }));
+  const reviews=[batch];
+  if(stop && stop<entries[0].length){
+    // Each synthetic source contains one archive. A new review changes
+    // installation times, while keeping the original downloads and files.
+    const child={...batch,sources:sources.slice(stop)};
+    const next=prepareTrackedUpdate(child);
+    reviews.push(child);
+    windows.push(next.windows[0]);
+    report.windows.push(next.report.windows[0]);
+    const pending=structuredClone(entries[0].slice(stop));
+    for(const entry of pending){
+      entry.owner.attributes.installTime=entry.row.selection.installTime='2026-01-01T00:02:00.000Z';
+    }
+    entries.push(pending);
+  }
   const proof=disk(owners),manifest=proof.disk.manifestSHA256;
   if(local){
     mods.Dev={id:'Dev',type:'',archiveId:'dev-id',state:'installed',installationPath:'Dev',
@@ -134,7 +151,7 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=f
     if(update){
       const win=windows[index];
       Object.assign(routeReview,{patchesReviewed:w.patches,manifestSHA256:w.payloadSHA256,
-        compiledFilesVerified:win.patched.rows.reduce((n,x)=>n+x.files.length,0),
+        ...(win.patched?{compiledFilesVerified:win.patched.rows.reduce((n,x)=>n+x.files.length,0)}:{}),
         archives:win.originals.map((files,i)=>({index:i,archiveSHA256:rows[i].archiveSHA256,
           filesVerified:files.length,bytesVerified:files.reduce((n,f)=>n+f.bytes,0),
           managedFiles:rows[i].files.length,proofSHA256:hash('proof'+i),decoderSHA256}))});
@@ -158,7 +175,7 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=f
       context,planned:list.map(x=>x.planned),deploymentManifestSHA256:manifest,autoDeploy:false,deploymentPending:false,
       protectedStateSHA256:snapshot().stateSHA256,routeReview,baseline:snapshot()};
     if(update){
-      baseline.observedAtUTC=new Date(Date.parse(rows[0].selection.installTime)-1).toISOString();
+      if(!stop)baseline.observedAtUTC=new Date(Date.parse(rows[0].selection.installTime)-1).toISOString();
       for(const row of rows){
         delete row.requestSHA256;
         row.requestSHA256=updateRequestSHA256(row,w.payloadSHA256,baseline.protectedStateSHA256,manifest);
@@ -169,7 +186,8 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=f
         .filter(m=>m.attributes.modId===planned.nexusModId)
         .map(m=>({modId:m.id,ruleHash:m.ruleHash,recordSHA256:m.recordSHA256}));
     }
-    for(const {owner} of list){
+    const interrupted=Boolean(stop && !index);
+    for(const {owner} of interrupted?list.slice(0,stop):list){
       mods[owner.id]=owner;
       files[owner.archiveId].installed={gameId,modId:owner.id};
     }
@@ -180,20 +198,27 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=f
     ]));
     const chain={index,rows,projections,baseline,deployment,after:snapshot().stateSHA256,manifest,candidate:w.candidateAsarSHA256,
       inventoryCount:Object.keys(files).length};
+    if(interrupted)chain.interruption={count:stop,input:batch,after:snapshot(),records:proof.disk.records};
     const patched=w.kind==='patched';
     const result=await fixture(t,rows.length,{chain,patched,edit(name,r){
       if(patched && name==='LAUNCH.json')Object.assign(r,{patchedPayloadFile:windows[index].patchedPayloadFile,
         patchedPayloadSHA256:w.payloadSHA256});
       if(update && name==='LAUNCH.json')Object.assign(r,{schema:updateSchema,
         updateReviewSHA256:w.payloadSHA256,updateBaselineSHA256:baseline.protectedStateSHA256,
-        patchedPayloadFile:windows[index].patched.patchedPayloadFile,
-        patchedPayloadSHA256:windows[index].patched.payloadSHA256,...(local?{updateLocalDownloadIds:['dev-id']}:{})});
+        ...(windows[index].patched?{patchedPayloadFile:windows[index].patched.patchedPayloadFile,
+          patchedPayloadSHA256:windows[index].patched.payloadSHA256}:{}),...(local?{updateLocalDownloadIds:['dev-id']}:{})});
       if((patched||update) && r?.comparison)for(const item of r.comparison.installed){
         item.recordSHA256=snapshot().state.raw.mods.find(m=>m.id===item.ownerId).recordSHA256;
       }
       edit?.(name,r,index);
     }});
-    if(update)await fs.writeFile(join(result.file,'..','UPDATE-REVIEW.json'),JSON.stringify(batch),{flag:'wx'});
+    if(update && !interrupted)await fs.writeFile(join(result.file,'..','UPDATE-REVIEW.json'),JSON.stringify(reviews[index]),{flag:'wx'});
+    if(stop && index){
+      const draft=prepareWindowRows(windows[index],baseline);
+      if(local)draft.updateLocalDownloadIds=['dev-id'];
+      Object.assign(pins[0],{nextInputSHA256:digest(reviews[index]),
+        nextObservationSHA256:digest(baseline),nextDraftSHA256:digest(draft)});
+    }
     if(!index)locations.push(result.runtimeWorkspace);
     pins.push(result.pins);
     locations.push(result.file);
@@ -206,6 +231,7 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=f
   const packet={before,pairs,requestPrefix,proof};
   const batchText=JSON.stringify(batch);
   const input={batchText,batchSHA256:hash(batchText),requestPrefix,initialStateSHA256,pins,current};
+  if(stop)input.recovery=locationsRaw[0].recovery;
   return {input,locations,locationsRaw,packet};
 }
 
@@ -515,4 +541,167 @@ test('one reviewed ZIP, patch and RAR5 window joins the rollback plan and retain
   assert.equal(result.status,'review_required');
   review.packet.proof.trees.owners[3].files[0].sha256=hash('wrong owner');
   await assert.rejects(inspect(x,'verify',review),/TRACKED_SWITCH_FILE/);
+});
+
+function interrupted(t,stop=4,options={}){
+  const sources=Array.from({length:8},(_,i)=>{
+    if(i===2)return ddr();
+    const item=zip(i);
+    item.kind='original';
+    if(i%2){
+      item.packages[0].format='rar5';
+      item.packages[0].archiveFilename='Owner '+i+'.rar';
+    }
+    return item;
+  });
+  return model(t,{sources,update:true,local:true,stop,...options});
+}
+
+const winRecovery={skip:process.platform!=='win32'};
+test('recovered switch combines the sealed owner with the completed remainder once',winRecovery,async t=>{
+  const x=await interrupted(t);
+  const scope=await inspect(x);
+  assert.deepEqual(scope.pairs,x.packet.pairs);
+  assert.equal(scope.lifecycle.modIds.length,16);
+  assert.equal(scope.history.length,2);
+  assert.equal(scope.history[0].released,3);
+  assert.equal(scope.history[0].registeredDisabled,4);
+  assert.equal(scope.history[0].windowCompleted,false);
+  assert(!Object.hasOwn(scope.history[0],'completeSHA256'));
+  assert.equal(scope.history[1].completeSHA256,x.input.pins[1].completeSHA256);
+  const review=check(x,scope);
+  const result=await inspect(x,'verify',review);
+  assert.equal(result.status,'review_required');
+  assert.equal(result.files,9);
+  assert.deepEqual(result.plan.steps[1].modIds,scope.pairs.map(row=>row.nextId));
+  assert.equal(result.plan.deploy,null);
+  for(const field of ['flagsAuthorized','deploymentAuthorized','retryAllowed','nativeEffects'])assert.equal(result[field],false);
+  assert.deepEqual(run(x),scope);
+  assert.deepEqual(run(x,'verify',review),result);
+});
+for(const stop of [1,8])test('recovered switch handles acknowledgement loss at row '+stop,winRecovery,async t=>{
+  const x=await interrupted(t,stop,{local:false});
+  const scope=await inspect(x);
+  assert.deepEqual(scope.pairs,x.packet.pairs);
+  assert.equal(scope.history.length,stop===8?1:2);
+  assert.equal(scope.history[0].registeredDisabled,stop);
+  assert.equal(scope.history[0].released,stop-1);
+  assert.equal((await inspect(x,'verify',check(x,scope))).status,'review_required');
+  if(stop===8){
+    const changed=structuredClone(x.input);
+    changed.current.state.raw.mods[0].recordSHA256=hash('different');
+    changed.current.stateSHA256=digest(changed.current.state);
+    await assert.rejects(inspect(x,'scope',changed),/SWITCH_RESUMED_STATE/);
+  }
+});
+
+test('recovered switch requires both original inventories and every transition pin',winRecovery,async t=>{
+  const x=await interrupted(t);
+  for(const field of Object.keys(x.input.pins[0])){
+    const input=structuredClone(x.input);
+    input.pins[0][field]=hash('stale');
+    await assert.rejects(inspect(x,'scope',input),/TRACKED_/);
+  }
+  for(const change of [
+    i=>delete i.recovery.candidate,
+    i=>i.recovery.stock.packet.inventoryPageSet.rows.pop(),
+    i=>i.recovery.candidate.packet.after.state.raw.profiles.pop(),
+    i=>i.recovery.stock=i.recovery.candidate,
+    i=>i.recovery.candidate.packet.plan.rows.reverse(),
+    i=>i.pins[0].completeSHA256=i.pins[1].completeSHA256,
+    i=>i.initialStateSHA256=hash('wrong baseline'),
+    i=>i.pins[1].completeSHA256=hash('not settled'),
+  ]){
+    const input=structuredClone(x.input);
+    change(input);
+    await assert.rejects(inspect(x,'scope',input),/TRACKED_/);
+  }
+  const input=structuredClone(x.input);
+  input.pins.pop();
+  for(const key of Object.keys(input.pins[0]))if(key.startsWith('next'))delete input.pins[0][key];
+  await assert.rejects(inspect({...x,locations:x.locations.slice(0,2)},'scope',input),/SWITCH_INTERRUPTION/);
+  const review=join(x.locations[2],'..','UPDATE-REVIEW.json');
+  const reordered=JSON.parse(await fs.readFile(review,'utf8'));
+  reordered.sources.reverse();
+  await fs.writeFile(review,JSON.stringify(reordered));
+  x.input.pins[0].nextInputSHA256=digest(reordered);
+  await assert.rejects(inspect(x),/SWITCH_REMAINDER/);
+});
+
+test('recovered switch CLI checks both full inventories near the release reader limit',winRecovery,async t=>{
+  const x=await interrupted(t,4,{mutate({files},index){
+    if(index!==-1)return;
+    for(let n=0;n<9250;n++)files['extra-'+n]={game:[gameId],state:'finished',size:1,fileTime:1,
+      localPath:'M'+n+'.zip',fileMD5:hash('extra-'+n).slice(0,32),received:1,modInfo:{},urls:[]};
+  }});
+  const scope=await inspect(x);
+  const review=check(x,scope);
+  const {candidate,stock}=x.input.recovery;
+  assert(candidate.packet.after.state.raw.downloads.length>9250);
+  const recovery=encodeSwitchRecovery({candidate,stock});
+  assert(recovery.candidateParts.length>1 && recovery.stockParts.length>1);
+  assert.deepEqual(JSON.parse(recovery.stockParts.join('')),stock);
+  assert.deepEqual(run(x,'scope',{...x.input,recovery}),scope);
+  const verified=run(x,'verify',{...review,recovery});
+  assert.equal(verified.status,'review_required');
+  assert.equal(verified.files,9);
+  // A single unframed document still has the original token limit.
+  const input=JSON.stringify(review);
+  assert(Buffer.byteLength(input)<48*1024**2);
+  const held=spawnSync(process.execPath,[cli,'verify',hash(input),...x.locations],{input,encoding:'utf8'});
+  assert.equal(held.status,1);
+  assert.equal(JSON.parse(held.stdout).code,'TRACKED_SWITCH_LIMIT');
+});
+
+test('recovered switch parses both retained texts strictly and never mixes capture formats',winRecovery,async t=>{
+  const x=await interrupted(t,8);
+  const {candidate,stock}=x.input.recovery;
+  const valid=encodeSwitchRecovery({candidate,stock});
+  for(const recovery of [{...valid,stockParts:['{"a":1,','"a":2}']},{...valid,candidateParts:['[] null']},
+    {...valid,stockParts:stock},{...valid,candidate},{candidateParts:valid.candidateParts,stock},
+    {...valid,stockParts:[]},{...valid,stockParts:[,'{}']},{...valid,stockParts:['x'.repeat(512*1024+1)]},
+    {...valid,candidateParts:['\ud800']}]){
+    await assert.rejects(inspect(x,'scope',{...x.input,recovery}),/STRICT_JSON|SWITCH_CAPTURES|HISTORY_INPUT/);
+  }
+});
+
+test('switch capture fragments round-trip long strings and keep surrogate pairs together',()=>{
+  const text='a'.repeat(512*1024-2)+'\u{1f4e6}'+'x'.repeat(8*1024**2);
+  const {candidateParts}=encodeSwitchRecovery({candidate:text,stock:{}});
+  assert.equal(candidateParts[0].length,512*1024-1);
+  assert(candidateParts.every(part=>part.isWellFormed() && part.length<=512*1024));
+  assert.equal(JSON.parse(candidateParts.join('')),text);
+});
+
+test('recovered switch rejects a renderer born 100ns after its own intent',winRecovery,async t=>{
+  await assert.rejects(async()=>{
+    const x=await interrupted(t,8,{edit(name,r){
+      if(name==='window-intent.json')r.rendererGeneration=String(BigInt(generation(r.atUTC))+1n);
+    }});
+    await inspect(x);
+  },/INTERRUPTED_RENDERER/);
+});
+
+test('recovered switch cannot join a different stock session to the same files',winRecovery,async t=>{
+  const x=await interrupted(t,4,{edit(name,r,index){
+    if(index && name==='before-native.json')r.main.parent++;
+  }});
+  await assert.rejects(inspect(x),/SWITCH_STOCK_RETURN/);
+});
+
+test('recovered switch checks deployment identity and custody on both sides of the break',winRecovery,async t=>{
+  const x=await interrupted(t),scope=await inspect(x);
+  for(const index of [0,3,7]){
+    const review=structuredClone(check(x,scope));
+    const file=review.packet.proof.trees.owners[index*2+1].files[0];
+    file.sha256=hash('different owner');
+    await assert.rejects(inspect(x,'verify',review),/SWITCH_FILE/);
+  }
+  const proof=x.packet.proof;
+  for(const file of [proof.disk.records[0],proof.trees.owners[0].files[0]]){
+    file.nodeId='763:99009';
+    file.generation=[file.nodeId,file.bytes,file.links,2,3].join(':');
+  }
+  assert.equal(previewSwitchConflicts(x.packet).status,'review_required');
+  await assert.rejects(inspect(x,'verify',check(x,scope)),/SWITCH_PHYSICAL/);
 });

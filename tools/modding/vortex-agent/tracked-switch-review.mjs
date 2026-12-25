@@ -10,11 +10,12 @@ import {checkUpdateRoute} from './tracked-update-materials.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {prepareTrackedUpdate,prepareWindowRows} from './tracked-update-plan.mjs';
 import {checkTrackedObservation,matchesPlannedOwners,reviewDecoder212} from './tracked-owner-preflight.mjs';
-import {inspectTrackedWindowEvidence} from './tracked-window-counts.mjs';
+import {prepareConfirmedRemainder} from './tracked-update-remainder.mjs';
+import {checkTrackedOrigin,inspectTrackedEntry,inspectTrackedWindowEvidence} from './tracked-window-counts.mjs';
 import {inspectRecoveryBaseline} from './tracked-recovery-capture.mjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {checkRecordedRegistration,inspectObservation} from './tracked-owner-persisted-readback.mjs';
-import {retainedUtcNs} from './tracked-prestart-review.mjs';
+import {retainedUtcNs,updateReviewLimit} from './tracked-prestart-review.mjs';
 import {isTrackedOwnerLaunchable} from './tracked-owner-start.mjs';
 import {validSelection} from './owner-switch.cjs';
 import {prepareSwitchScope,previewOwnerUpdate} from './owner-update-plan.mjs';
@@ -266,6 +267,11 @@ function verifySwitch({packet,adapterPreview,scopeSHA256},scope,records,lastTime
   check(same(preview,adapterPreview) && preview.plan.steps.every(step=>step.switchGuard),'PREVIEW');
   const conflicts=previewSwitchConflicts(packet);
   checkPrior(deployment,proof);
+  const prior=scope.history[0];
+  if(prior.windowCompleted===false){
+    const records=proof.disk.records.map(({game,stage,nodeId,links,bytes,sha256})=>({game,stage,nodeId,links,bytes,sha256}));
+    check(digest(records)===prior.physicalSHA256,'PHYSICAL');
+  }
   const files=checkTrees(records,proof);
   const observed=captureNs(proof.disk.observedAtUTC), now=BigInt(Date.now())*1000000n;
   const diskEnd=captureNs(proof.disk.atUTC), treesEnd=captureNs(proof.trees.atUTC);
@@ -276,9 +282,108 @@ function verifySwitch({packet,adapterPreview,scopeSHA256},scope,records,lastTime
   return conflicts.status==='held'?result:{...result,planId,plan:preview.plan};
 }
 
+// A near-limit inventory appears twice per capture. Serialize each document
+// separately to keep its strict token budget. Bound each outer JSON string
+// too, since the V8 scanner cannot handle a multi-megabyte string reliably.
+const partUnits=512*1024;
+function splitCapture(value){
+  const text=JSON.stringify(value),parts=[];
+  check(typeof text==='string' && text.length>0,'CAPTURES');
+  for(let offset=0;offset<text.length;){
+    let end=Math.min(text.length,offset+partUnits);
+    if(end<text.length && text.charCodeAt(end-1)>=0xd800 && text.charCodeAt(end-1)<=0xdbff)end--;
+    parts.push(text.slice(offset,end));
+    offset=end;
+  }
+  return parts;
+}
+
+export function encodeSwitchRecovery(captures){
+  check(exact(captures,'candidate stock'),'CAPTURES');
+  const recovery={candidateParts:splitCapture(captures.candidate),stockParts:splitCapture(captures.stock)};
+  check(Buffer.byteLength(JSON.stringify(recovery))<=maxBytes,'LIMIT');
+  return recovery;
+}
+
+function decodeCaptures(value){
+  if(exact(value,'candidate stock'))return value;
+  check(exact(value,'candidateParts stockParts'),'CAPTURES');
+  let bytes=0;
+  function decode(parts){
+    check(Array.isArray(parts) && parts.length>0 && parts.length<=Math.ceil(maxBytes/(partUnits-1)),'CAPTURES');
+    for(const part of parts){
+      check(typeof part==='string' && part.length>0 && part.length<=partUnits && part.isWellFormed(),'CAPTURES');
+      check((bytes+=Buffer.byteLength(part))<=maxBytes,'LIMIT');
+    }
+    return parse(Buffer.from(parts.join('')));
+  }
+  return {candidate:decode(value.candidateParts),stock:decode(value.stockParts)};
+}
+
+// The last acknowledgement can be lost even after the renderer records
+// the owner. An interrupted ledger remains interrupted forever. Its separate
+// settlement and the two retained captures must account for exactly that
+// prefix before the normal completed-window reader can check the remainder.
+async function recoveredWindow(batch,paths,runtime,pins,captures,observe){
+  const item=pins[0],file=paths[0],root=path.dirname(file);
+  const fields='launchSHA256 returnSHA256 bindingSHA256 settledSHA256';
+  check(exact(item,fields+(paths.length===2?' nextInputSHA256 nextObservationSHA256 nextDraftSHA256':''))
+    && Object.values(item).every(pin),'PINS');
+  const {inspectSettledPrefix}=await import('./tracked-interrupted-update.mjs');
+  const prior=await inspectSettledPrefix({file,runtime,...item},decodeCaptures(captures));
+  const {plan,first,start,stock,after:post,count}=prior;
+  check(same(batch,prior.original) && digest(batch)===plan.updateReviewSHA256
+    && paths.length===(count===plan.rows.length?1:2),'INTERRUPTION');
+  const read=async(name,sha256)=>{
+    check(pin(sha256),'PIN');
+    return parse((await observe(path.join(root,name),sha256,2*1024**2)).buffer);
+  };
+  const {enter,original}=await inspectTrackedEntry(read,{plan,root,launchSHA256:item.launchSHA256,start,stock});
+  checkTrackedOrigin(plan,original,post,start);
+  const history={...item,registeredDisabled:count,released:count-1,windowCompleted:false,
+    ledgerSHA256:first.report.ledgerSHA256,archiveSHA256:prior.stamp,physicalSHA256:prior.physicalSHA256};
+  const evidence={plan,original,post,enterReview:enter.review,heldReceipts:first.heldReceipts,
+    deployment:prior.deployment,revalidate:prior.revalidate};
+  return {evidence,history,at:prior.at,afterState:prior.afterState};
+}
+
+async function remainderWindow(batch,first,file,observe){
+  const target=path.join(path.dirname(file),'UPDATE-REVIEW.json');
+  const child=parse((await observe(target,undefined,updateReviewLimit)).buffer);
+  const {registeredDisabled,nextInputSHA256}=first.history;
+  const ids=first.evidence.plan.rows.slice(0,registeredDisabled).map(row=>row.selection.downloadId);
+  let next=prepareConfirmedRemainder(batch,ids);
+  if(next.status==='recompile_required'){
+    const {evidenceText,payloadText,replayText}=child.sources[0];
+    next=prepareConfirmedRemainder(batch,ids,{evidenceText,payloadText,replayText});
+  }
+  check(next.status==='review_required' && same(next.input,child) && digest(child)===nextInputSHA256,'REMAINDER');
+  const {report,windows}=prepareTrackedUpdate(child);
+  check(report.status==='review_required' && windows.length===1,'WINDOWS');
+  return {window:windows[0],expected:report.windows[0]};
+}
+
+function checkContinuation(first,window,doc,plan,original){
+  const {registeredDisabled,nextObservationSHA256,nextDraftSHA256}=first.history;
+  const {plan:prior,post:{snapshot}}=first.evidence;
+  check(same(original.main,snapshot.main) && original.bundle===snapshot.bundle
+    && same(doc.baseline,first.afterState) && plan.userData===prior.userData
+    && same(plan.updateLocalDownloadIds,prior.updateLocalDownloadIds),'STOCK_RETURN');
+  const draft=prepareWindowRows(window,doc);
+  if(prior.updateLocalDownloadIds)draft.updateLocalDownloadIds=prior.updateLocalDownloadIds;
+  check(digest(doc)===nextObservationSHA256 && digest(draft)===nextDraftSHA256,'NEXT_PINS');
+  check(plan.rows.length===prior.rows.length-registeredDisabled && plan.rows.every((row,i)=>{
+    const previous=prior.rows[registeredDisabled+i];
+    const selection={...previous.selection,installTime:row.selection.installTime};
+    return !prior.rows.some(r=>r.requestSHA256===row.requestSHA256)
+      && same(row,{...previous,selection,requestSHA256:row.requestSHA256});
+  }),'REMAINDER');
+}
+
 export async function inspectTrackedSwitch(mode,input,locations){
   const verify=mode==='verify';
-  const fields='batchText batchSHA256 initialStateSHA256 requestPrefix pins current';
+  const recovering=input!=null && Object.hasOwn(input,'recovery');
+  const fields='batchText batchSHA256 initialStateSHA256 requestPrefix pins current'+(recovering?' recovery':'');
   check((verify||mode==='scope') && exact(input,fields+(verify?' scopeSHA256 packet adapterPreview':'')),'INPUT');
   input=structuredClone(input);
   const {batchText,batchSHA256,initialStateSHA256,requestPrefix,pins,current}=input;
@@ -288,7 +393,8 @@ export async function inspectTrackedSwitch(mode,input,locations){
   check(exact(batch,'profileId sources') || exact(batch,'schema profileId sources'),'BATCH');
   const {report,windows}=prepareTrackedUpdate(batch);
   check(report.status==='review_required' && report.archives<=10 && Array.isArray(pins)
-    && pins.length===windows.length && Array.isArray(locations) && locations.length===1+windows.length,'WINDOWS');
+    && (recovering?batch.schema==='tracked-single-window/1' && windows.length===1 && [1,2].includes(pins.length)
+      :pins.length===windows.length) && Array.isArray(locations) && locations.length===1+pins.length,'WINDOWS');
   const [runtime,...paths]=Array.from(locations,absolute);
   check(exact(current,'context state stateSHA256 deploymentManifestSHA256'),'CURRENT');
   const {context,mods}=inspectObservation(current,batch.profileId);
@@ -303,33 +409,45 @@ export async function inspectTrackedSwitch(mode,input,locations){
     });
     return data;
   }
+  const steps=windows.map((window,i)=>({window,expected:report.windows[i]}));
+  const first=recovering?await recoveredWindow(batch,paths,runtime,pins,input.recovery,observe):undefined;
+  if(first && paths.length===2)steps.push(await remainderWindow(batch,first,paths[1],observe));
   let previous,deployment,lastTime=0n;
-  for(const [i,window] of windows.entries()){
-    const item=pins[i];
-    check(exact(item,'launchSHA256 stockSHA256 readbackSHA256 deploymentSHA256 completeSHA256')
+  for(const [i,{window,expected}] of steps.entries()){
+    const item=pins[i],interrupted=first && i===0;
+    if(!interrupted)check(exact(item,'launchSHA256 stockSHA256 readbackSHA256 deploymentSHA256 completeSHA256')
       && Object.values(item).every(pin),'PINS');
-    const evidence=await inspectTrackedWindowEvidence({...item,file:paths[i]});
+    const evidence=interrupted?first.evidence:await inspectTrackedWindowEvidence({...item,file:paths[i]});
     const {plan,original,post,heldReceipts,counts}=evidence;
     check(plan.runtimeWorkspace===runtime && !sessions.has(plan.sessionId) && same(context,original.context)
       && plan.deploymentManifestSHA256===current.deploymentManifestSHA256 && pin(plan.preflightSHA256),'CONTEXT');
     sessions.add(plan.sessionId);
-    checkStartup(evidence);
+    if(!interrupted)checkStartup(evidence);
     const root=path.dirname(paths[i]);
     const baseline=await observe(path.join(root,'baseline.json'),plan.preflightSHA256,64*1024*1024);
     const doc=inspectRecoveryBaseline(plan,baseline.buffer,window.packages.map(p=>p.requestId));
-    await bindWindow(evidence,window,doc,report.windows[i],root,observe);
+    await bindWindow(evidence,window,doc,expected,root,observe);
     check(utcNs(doc.observedAtUTC)>=lastTime,'TIME');
     const deployed=deploymentRows(evidence.deployment);
-    if(previous){
+    if(i===0)check(initialStateSHA256===doc.protectedStateSHA256,'INITIAL');
+    else{
       check(same(deployment,deployed),'DEPLOYMENT');
-      check(same(previous.main,original.main) && previous.bundle===original.bundle,'STOCK_RETURN');
-      checkRecordedRegistration({...previous,after:doc.baseline},previous.comparison);
-    }else check(initialStateSHA256===doc.protectedStateSHA256,'INITIAL');
+      if(first)checkContinuation(first,window,doc,plan,original);
+      else{
+        check(same(previous.main,original.main) && previous.bundle===original.bundle,'STOCK_RETURN');
+        checkRecordedRegistration({...previous,after:doc.baseline},previous.comparison);
+      }
+    }
     deployment=deployed;
-    const archived=await checkArchive(runtime,root,item,evidence,observe);
-    lastTime=archived.at;
-    previous={plan,before:doc.baseline,comparison:post.comparison,main:post.snapshot.main,bundle:post.snapshot.bundle};
-    history.push({...item,ledgerSHA256:counts.ledgerSHA256,archiveSHA256:archived.archiveSHA256});
+    if(interrupted){
+      lastTime=first.at;
+      history.push(first.history);
+    }else{
+      const archived=await checkArchive(runtime,root,item,evidence,observe);
+      lastTime=archived.at;
+      previous={plan,before:doc.baseline,comparison:post.comparison,main:post.snapshot.main,bundle:post.snapshot.bundle};
+      history.push({...item,ledgerSHA256:counts.ledgerSHA256,archiveSHA256:archived.archiveSHA256});
+    }
     checks.push(evidence.revalidate);
     for(const [index,held] of heldReceipts.entries()){
       check(!ops.has(held.operationId),'OPERATION');
@@ -342,7 +460,8 @@ export async function inspectTrackedSwitch(mode,input,locations){
       pairs.push({priorId:active[0].id,nextId:ownerId});
     }
   }
-  checkRecordedRegistration({...previous,after:current},previous.comparison);
+  if(previous)checkRecordedRegistration({...previous,after:current},previous.comparison);
+  else check(first && same(first.afterState,current),'RESUMED_STATE');
   check(validSelection(pairs,requestPrefix) && !requestPrefix.endsWith('-undo'),'PAIRS');
   // Lifecycle on 2.12 always binds the standard release projection. Compare
   // the *entire* extended state above before deriving that separate digest.
@@ -374,7 +493,8 @@ async function main(){
     console.log(JSON.stringify(result));
     if(result.status==='held')process.exitCode=2;
   }catch(error){
-    const code=/^(TRACKED|OWNER)_[A-Z0-9_]{1,90}$/.test(error?.message)?error.message:'TRACKED_SWITCH_INVALID';
+    const reason=error?.message==='STRICT_JSON_LIMIT'?'TRACKED_SWITCH_LIMIT':error?.message;
+    const code=/^(TRACKED|OWNER)_[A-Z0-9_]{1,90}$/.test(reason)?reason:'TRACKED_SWITCH_INVALID';
     console.log(JSON.stringify({status:'held',code,...limits}));
     process.exitCode=1;
   }

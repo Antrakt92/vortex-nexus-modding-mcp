@@ -185,7 +185,7 @@ node tracked-switch-review.mjs scope INPUT_SHA256 RUNTIME LAUNCH_1 [LAUNCH_2 ...
 node tracked-switch-review.mjs verify REVIEW_SHA256 RUNTIME LAUNCH_1 [LAUNCH_2 ...]
 ```
 
-The `scope` packet has six fields.
+The standard `scope` packet has six fields.
 
 | Field | Source |
 | --- | --- |
@@ -209,7 +209,7 @@ count report alone cannot qualify a switch.
    fresh **standard** release read matching `lifecycle.expectedStateSHA256`.
 2. Follow the [independent switch and disk checks](NO-RESTART-WORKFLOW.md#switch-installed-cyberpunk-versions).
    Retain the `packet` and `priorProof` from `captureSwitchReview`. Build
-   the `verify` input from the six fields above, adding `scopeSHA256`,
+   the `verify` input from the complete scope packet, adding `scopeSHA256`,
    `packet` and `adapterPreview` (the entire native preview).
 3. Review only a `review_required` result. Compare `rollbackProofSHA256`
    with the digest of `priorProof` and retain it before using the separate
@@ -226,6 +226,51 @@ renderers require separate review. These are point-in-time comparisons.
 They cannot attest to the current absence of locks or authorize any write.
 Check current host health, receipts and file generations again at execution.
 Do not rerun an install to reconstruct evidence.
+
+### Review a recovered batch
+
+Use this variant for a single `tracked-single-window/1` batch interrupted
+after the renderer registered an owner but before the controller received
+the acknowledgement. Keep the original batch and initial state. Never
+replace a missing completion with a synthetic success.
+
+1. Preserve the private captures from
+   [the stock return](TRACKED-NEXUS-HELPER-REVIEW.md#review-an-interrupted-update-after-a-verified-worker-exit).
+   Add a seventh field, `recovery`, to both stdin packets. Use the helper
+   below to split each complete document into bounded JSON strings.
+   Keep the original key order and store the private data outside Git.
+
+   ```js
+   import {encodeSwitchRecovery} from './tracked-switch-review.mjs'
+   const {prior, current} = observed.workflow.returnReview.facts
+   const recovery = encodeSwitchRecovery({candidate: prior.capture, stock: current.capture})
+   ```
+
+   Each document is checked independently within the same strict limit
+   of 2 million tokens and 64 levels. The entire stdin packet must still
+   fit in 48 MiB. The SDK also accepts the two objects directly. Large
+   combined objects on stdin can reach `TRACKED_SWITCH_LIMIT` in `verify`.
+2. Pass the original launch first. Use `launchSHA256`, `returnSHA256`,
+   `bindingSHA256` and `settledSHA256` for `pins[0]` from the verified
+   [two-lock settlement](TRACKED-NEXUS-HELPER-REVIEW.md#recover-both-locks-with-the-trusted-launcher).
+   This requires version 2 of `INTERRUPTED.json`, the retained startup
+   and exit log, and the original stock-to-candidate close records.
+3. For `review_required`, retain `nextInputSHA256`, `nextObservationSHA256`
+   and `nextDraftSHA256` from that same `next.summary` in `pins[0]`. The
+   separately approved second launch must cover exactly the untouched
+   downloads. Keep its `UPDATE-REVIEW.json` and full observation. After
+   normal return and complete settlement, pass this second launch with
+   the five standard pins in `pins[1]`. For `no_remaining_rows`, omit
+   all three next-window hashes and the second launch and pins.
+4. Require the complete list of pairs. `history[0].windowCompleted`
+   stays false. `registeredDisabled` includes the owner confirmed from
+   both captures. `released` excludes the lost acknowledgement. The
+   independent disk check must still match the physical file IDs and
+   link counts recorded during recovery.
+
+An open lock, a changed profile, a different stock session between
+windows, a reordered remainder or an incomplete second window stops
+the review. Scope and verification never install, enable or deploy.
 
 ## Reconcile a hold
 
