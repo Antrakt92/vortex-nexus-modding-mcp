@@ -57,7 +57,8 @@ export async function reviewOwnerInput(argv,stream) {
   const bytes=Buffer.concat(chunks);
   if (createHash('sha256').update(bytes).digest('hex')!==pin) throw Error('OWNER_REVIEW_CHANGED');
   const input=parseStrictJSON(bytes,{maxBytes:limit,maxTokens:2000000,maxDepth:64});
-  const fields=modes.get(mode);
+  const fields=mode==='batch-plan' && input?.schema==='tracked-single-window/1'
+    ? ['schema',...modes.get(mode)] : modes.get(mode);
   if (!input || Object.keys(input).length!==fields.length || !fields.every(k=>Object.hasOwn(input,k)))
     throw Error('OWNER_REVIEW_FIELDS');
   if (mode==='batch-plan') {

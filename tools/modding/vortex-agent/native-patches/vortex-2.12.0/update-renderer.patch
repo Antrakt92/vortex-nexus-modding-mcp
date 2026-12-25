@@ -1,0 +1,75 @@
+--- a/src/renderer/src/renderer.tsx
++++ b/src/renderer/src/renderer.tsx
+@@ -156,7 +156,7 @@
+ import { log } from "./logging";
+ import { initApplicationMenu } from "./menu";
+ import reducer, { buildReducerTree, Decision, sanitizeHydrationState,
+-  registerTrackedNexusOwnerForCustody, readTrackedNexusOwnerForCustody,
++  registerTrackedNexusOwnerForCustody, readTrackedNexusOwnerForCustody, previewTrackedNexusOwner,
+   registerTrackedPatchedNexusOwnerForCustody, readTrackedPatchedNexusOwnerForCustody,
+ } from "./reducers/index";
+ import { installPathForGame as trackedStage } from "./extensions/mod_management/selectors";
+@@ -904,12 +904,10 @@
+ 
+   // Keep the command unavailable unless the reviewed controller has explicitly
+   // launched this exact host with a fresh digest-pinned plan.
+-  const trackedOwnerPlan = process.env.NEXUS_VORTEX_TRACKED_OWNER_PLAN;
+-  const trackedOwnerSHA256 = process.env.NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256;
+-  const patchedOwnerPlan = process.env.NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN;
+-  const patchedOwnerSHA256 = process.env.NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN_SHA256;
+-  const trackedOwnerRequested = trackedOwnerPlan !== undefined || trackedOwnerSHA256 !== undefined;
+-  const patchedOwnerRequested = patchedOwnerPlan !== undefined || patchedOwnerSHA256 !== undefined;
++  const updatePlan = process.env.NEXUS_VORTEX_TRACKED_UPDATE_PLAN;
++  const updateSHA256 = process.env.NEXUS_VORTEX_TRACKED_UPDATE_PLAN_SHA256;
++  const otherPlan = Object.keys(process.env).some(key =>
++    /^NEXUS_VORTEX_TRACKED_(?:PATCHED_)?OWNER_PLAN(?:_SHA256)?$/i.test(key));
+   const trackedOwnerContext = {
+     actual: () => {
+       const state = store.getState();
+@@ -931,31 +929,26 @@
+       code: /^TRACKED_[A-Z_]{1,100}$/.test(message) ? message : "TRACKED_OWNER_HOST_FAILURE",
+     });
+   };
+-  if (trackedOwnerRequested && patchedOwnerRequested) {
++  if (otherPlan) {
+     reportTrackedOwnerRefusal(new Error("TRACKED_OWNER_HOST_PLAN_CONFLICT"));
+-  } else if (patchedOwnerRequested) {
+-    if (!patchedOwnerPlan || !patchedOwnerSHA256 || !/^[a-f0-9]{64}$/.test(patchedOwnerSHA256)) {
+-      reportTrackedOwnerRefusal(new Error("TRACKED_PATCHED_OWNER_HOST_PLAN"));
++  } else if (updatePlan !== undefined || updateSHA256 !== undefined) {
++    if (!updatePlan || !updateSHA256 || !/^[a-f0-9]{64}$/.test(updateSHA256)) {
++      reportTrackedOwnerRefusal(new Error("TRACKED_UPDATE_HOST_PLAN"));
+     } else {
+-      void import(/* webpackMode: "eager" */ "./tracked-owner-patched-host.mjs")
+-        .then(({ runTrackedPatchedOwnerHost }) => runTrackedPatchedOwnerHost({
++      void import(/* webpackMode: "eager" */ "./tracked-update-host.mjs")
++        .then(({ runTrackedUpdateHost }) => runTrackedUpdateHost({
+           ...trackedOwnerContext,
+-          launchFile: patchedOwnerPlan,
+-          launchSHA256: patchedOwnerSHA256,
+-          register: (input, binding, spec) => registerTrackedPatchedNexusOwnerForCustody(store, input, binding, spec),
+-          readback: (input, spec) => readTrackedPatchedNexusOwnerForCustody(store.getState(), input, spec),
++          launchFile: updatePlan,
++          launchSHA256: updateSHA256,
++          preview: previewTrackedNexusOwner,
++          register: (input, binding, spec) => spec === undefined
++            ? registerTrackedNexusOwnerForCustody(store, input, binding)
++            : registerTrackedPatchedNexusOwnerForCustody(store, input, binding, spec),
++          readback: (input, spec) => spec === undefined
++            ? readTrackedNexusOwnerForCustody(store.getState(), input)
++            : readTrackedPatchedNexusOwnerForCustody(store.getState(), input, spec),
+         })).catch(reportTrackedOwnerRefusal);
+     }
+-  } else if (trackedOwnerPlan !== undefined) {
+-    void import(/* webpackMode: "eager" */ "./tracked-owner-host.mjs").then(({ runTrackedOwnerHost }) =>
+-      runTrackedOwnerHost({
+-        ...trackedOwnerContext,
+-        launchFile: trackedOwnerPlan,
+-        launchSHA256: trackedOwnerSHA256,
+-        register: (input, binding) => registerTrackedNexusOwnerForCustody(store, input, binding),
+-        readback: input => readTrackedNexusOwnerForCustody(store.getState(), input),
+-      }),
+-    ).catch(reportTrackedOwnerRefusal);
+   }
+ 
+   let lastUserId: number | undefined;

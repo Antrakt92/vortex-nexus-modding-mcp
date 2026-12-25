@@ -6,8 +6,10 @@ import {isDeepStrictEqual as same} from 'node:util';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON} from './strict-json.cjs';
+import {checkUpdateRoute} from './tracked-update-materials.mjs';
+import {updateSchema} from './tracked-update-212.mjs';
 import {prepareTrackedUpdate,prepareWindowRows} from './tracked-update-plan.mjs';
-import {checkTrackedObservation,reviewDecoder212} from './tracked-owner-preflight.mjs';
+import {checkTrackedObservation,matchesPlannedOwners,reviewDecoder212} from './tracked-owner-preflight.mjs';
 import {inspectTrackedWindowEvidence} from './tracked-window-counts.mjs';
 import {inspectRecoveryBaseline} from './tracked-recovery-capture.mjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
@@ -102,6 +104,7 @@ async function checkArchive(runtime,root,pins,evidence,observe){
 }
 
 async function checkPayload(route,window,expected,root,heldReceipts,observe){
+  if(window.kind==='reviewed-update')return checkUpdateRoute(route,window);
   const common='kind candidateAsarSHA256 requestIds inputSHA256 downloadReceiptsVerified payloadFilesVerified installationApproved nativeEffects';
   const fields={
     patched:'manifestSHA256 patchesReviewed compiledFilesVerified',
@@ -151,16 +154,19 @@ async function bindWindow(evidence,window,doc,expected,root,observe){
   checkTrackedObservation(doc.context,baseline.state,doc);
   check(doc.approved===false && doc.liveTransportVerified===false && plan.deploymentPending===false
     && doc.deploymentPending===false && doc.protectedStateSHA256===post.comparison.beforeStateSHA256
-    && doc.planned.every((r,i)=>r.manifestSHA256===window.packages[i].manifestSHA256
-      && same(r.oldOwners,baseline.state.raw.mods.filter(m=>Number(m.attributes?.modId)===r.nexusModId)
-        .map(m=>({modId:m.id,ruleHash:m.ruleHash,recordSHA256:m.recordSHA256}))))
+    && matchesPlannedOwners(doc,window.packages)
     && route?.inputSHA256===expected.requestSetSHA256 && route.kind===expected.kind
     && route.candidateAsarSHA256===expected.candidateAsarSHA256
     && route.downloadReceiptsVerified===true && route.installationApproved===false && route.nativeEffects===false
     && post.snapshot.inventoryCount===baseline.state.raw.downloads.length,
     'BASELINE');
   await checkPayload(route,window,expected,root,evidence.heldReceipts,observe);
-  const draft=prepareWindowRows(window,doc);
+  const draft=prepareWindowRows(window,window.kind==='reviewed-update'
+    ? {...doc,observedAtUTC:plan.rows[0].selection.installTime}:doc);
+  if(window.kind==='reviewed-update'){
+    check(plan.schema===updateSchema && plan.updateReviewSHA256===draft.updateReviewSHA256
+      && plan.updateBaselineSHA256===draft.updateBaselineSHA256 && same(plan.rows,draft.rows),'UPDATE');
+  }
   check(isTrackedOwnerLaunchable(plan) && plan.appAsarSHA256===expected.candidateAsarSHA256
     && plan.patchedPayloadSHA256===draft.patchedPayloadSHA256 && plan.patchedPayloadFile===draft.patchedPayloadFile
     && plan.rows.length===draft.rows.length,'LAUNCH');
@@ -253,7 +259,7 @@ export async function inspectTrackedSwitch(mode,input,locations){
   check(typeof batchText==='string' && batchText.isWellFormed() && Buffer.byteLength(batchText)<=maxBytes
     && sha(batchText)===batchSHA256 && pin(initialStateSHA256),'BATCH_PIN');
   const batch=parse(Buffer.from(batchText));
-  check(exact(batch,'profileId sources'),'BATCH');
+  check(exact(batch,'profileId sources') || exact(batch,'schema profileId sources'),'BATCH');
   const {report,windows}=prepareTrackedUpdate(batch);
   check(report.status==='review_required' && report.archives<=10 && Array.isArray(pins)
     && pins.length===windows.length && Array.isArray(locations) && locations.length===1+windows.length,'WINDOWS');

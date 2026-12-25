@@ -9,6 +9,8 @@ import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {parseTrackedStartupCensus,validateTrackedOwnerClose} from './tracked-owner-start.mjs';
 import {ownerKey,reviewContext,safeComponent} from './owner-context.mjs';
 import {retainedUtcNs,validRetainedMember} from './tracked-prestart-review.mjs';
+import {updateSchema} from './tracked-update-212.mjs';
+import {updateOwnerRecordSHA256} from './tracked-owner-persisted-readback.mjs';
 import hosts from './official-vortex-hosts.cjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_COUNTS_'+code);};
@@ -66,6 +68,7 @@ function countOwners(plan,held,original,pre,post,start,stock){
   const {gameId,profileId,game,stage,downloads,filesystemIds}=plan;
   check(same(original.scope,{gameId,profileId}) && same(original.context,post.snapshot.context)
     && original.stateSHA===comparison.beforeStateSHA256 && original.bundle===start.retainedBundleSHA256
+    && (plan.schema!==updateSchema || original.stateSHA===plan.updateBaselineSHA256)
     && original.manifest===plan.deploymentManifestSHA256,'BASELINE');
   check(same(reviewContext(post.snapshot.context,'TRACKED_COUNTS_ROOTS'),
     {gameId,profileId,gamePath:game,stagingPath:stage,downloadPath:downloads,filesystemIds}),'ROOTS');
@@ -89,7 +92,9 @@ function countOwners(plan,held,original,pre,post,start,stock){
   for(const [i,{selection,files}] of plan.rows.entries()){
     const {ownerId,downloadId,nexusModId,nexusFileId}=selection;
     const expected={ownerId,downloadId,nexusModId,nexusFileId,enabled:false};
-    if(plan.schema==='tracked-owner-patched-launch/1'){
+    if(plan.schema===updateSchema){
+      expected.recordSHA256=updateOwnerRecordSHA256(plan.rows[i]);
+    }else if(plan.schema==='tracked-owner-patched-launch/1'){
       check(sha(installed[i]?.recordSHA256),'FINGERPRINT');
       expected.recordSHA256=installed[i].recordSHA256;
     }
@@ -125,7 +130,9 @@ export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA25
   const first=await inspectTrackedBatchLedger(file,launchSHA256);
   const {report,heldReceipts}=first;
   check(report.windowPhase==='dispatched' && report.items.every(row=>row.phase==='released'),'PARTIAL');
-  check(plan.rows.every(validRetainedMember)
+  // The ledger has already validated the update candidate and rebuilt every
+  // reviewed row against UPDATE-REVIEW.json under this exact launch pin.
+  check((plan.schema===updateSchema || plan.rows.every(validRetainedMember))
     && [r=>r.archiveSHA256,r=>r.archiveGenerationSHA256,r=>r.selection.md5]
       .every(key=>new Set(plan.rows.map(key)).size===plan.rows.length),'MEMBER');
   const bound=x=>x.sessionId===plan.sessionId && x.launchSHA256===launchSHA256;

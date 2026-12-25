@@ -583,9 +583,13 @@ node --test --test-name-pattern 'tracked proposal catalog benchmark' tools/moddi
 
 Run `tracked-rar5.test.mjs` alongside `tracked-zip-install.test.mjs`.
 On Windows x64, set `VORTEX_TRACKED_RAR_DECODER_DIRECTORY` to the stock
-2.12 decoder directory for just these two test files. Unset the variable
-before running `native-tracked-rar-fixture.test.mjs`, which requires a
-different historical executable. This test switch cannot redirect the decoder. `VORTEX_JINGUJI_RAR5_FIXTURE` optionally names a
+2.12 decoder directory for those tests and `tracked-update-archive.test.mjs`.
+The separate `native-tracked-rar-fixture.test.mjs` requires the historical
+2.11 executable. Set `VORTEX_TRACKED_211_FIXTURE_DIRECTORY` to its pinned
+directory when both suites run. Otherwise unset the 2.12 variable for the
+historical suite. Only the historical test import redirects the directory.
+The production module uses its fixed path and verifies both binary hashes.
+`VORTEX_JINGUJI_RAR5_FIXTURE` optionally names a
 separate verified copy for compressed member checks. That evidence covers
 decoding, while the native installation probe uses a synthetic stored RAR5.
 
@@ -902,7 +906,12 @@ readback separately on an isolated stock host. Collection Start remains a
 separate check because Vortex can reinstall a patched member on its download
 path even when native install-spec metadata matches.
 
-The patched runtime entry uses `tracked-owner-patched-launch/1` and binds
+For [one reviewed registration window](TRACKED-UPDATE-PLAN.md#one-registration-window)
+the separate `--compile-update-212` mode admits reviewed ZIP and RAR5 originals
+through the pinned 2.12 decoder. Keep that compiler output and the new
+`tracked-owner-update-launch/1` contract together.
+
+The legacy patched runtime entry uses `tracked-owner-patched-launch/1` and binds
 `patchedPayloadFile`, `patchedPayloadSHA256` and each row's
 `collectionInstallSpec`. After a verified close, start the source-pinned
 patched renderer using the same guarded starter. Dispatch with

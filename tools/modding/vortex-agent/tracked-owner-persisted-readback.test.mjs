@@ -9,7 +9,9 @@ import {reviewTrackedMetadata} from './tracked-metadata-review.mjs';
 import {VERIFICATION} from './receipts.cjs';
 import { readTrackedOwnerMarkers, trackedSnapshotReader } from './tracked-owner-markers.mjs';
 import release from './collection-release-state.cjs';
-import { compareTrackedOwnerPersistedState, verifyTrackedOwnerPersistedStaging } from './tracked-owner-persisted-readback.mjs';
+import candidate from './native-patches/vortex-2.12.0/update.json' with {type:'json'};
+import {updateRequestSHA256,updateSchema} from './tracked-update-212.mjs';
+import { compareTrackedOwnerPersistedState, inspectHeldPrefix, verifyTrackedOwnerPersistedStaging } from './tracked-owner-persisted-readback.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const gameId = 'cyberpunk2077', profileId = 'live';
@@ -25,7 +27,7 @@ const plan = {schema:'tracked-owner-launch/1',gameId,profileId,rows,deploymentMa
   game:context.gamePath,stage:context.stagingPath,downloads:context.downloadPath};
 const profiles = [profileId,'dev','rollback'];
 
-function fixture(count=6,local=false) {
+function fixture(count=6,local=false,sources=rows) {
   const mod = {id:'Old Mod',state:'installed',type:'',installationPath:'Old Mod',
     attributes:{modId:100,fileId:150,fileMD5:'a'.repeat(32),version:'1.0.0',source:'nexus',downloadGame:gameId}};
   const collection = {id:'Collection',type:'collection',state:'installed',
@@ -35,7 +37,7 @@ function fixture(count=6,local=false) {
   persistent:{mods:{[gameId]:{'Old Mod':mod,Collection:collection},skyrim:{Other:{id:'Other'}}},
     profiles:{...Object.fromEntries(profiles.map(id=>[id,{id,gameId,settings:{value:id},modState:{'Old Mod':{enabled:true,enabledTime:17}}}])),
       skyrim:{id:'skyrim',gameId:'skyrim',modState:{Other:{enabled:true}}}},
-    downloads:{files:{unrelated:{state:'finished',game:['skyrim'],size:7},...Object.fromEntries(rows.map(({selection})=>
+    downloads:{files:{unrelated:{state:'finished',game:['skyrim'],size:7},...Object.fromEntries(sources.map(({selection})=>
       [selection.downloadId,{state:'finished',game:[gameId],size:selection.size,localPath:selection.fileName}]))}}}};
   const selectors = {activeGameId:()=>gameId,activeProfileId:()=>profileId};
   function observation(current) {
@@ -52,7 +54,7 @@ function fixture(count=6,local=false) {
   }
   const before = observation(native);
   if(local)native.persistent.downloads.files['dev-id'].modInfo.meta.expires=2;
-  const files = rows.map(({selection:s})=>{
+  const files = sources.map(({selection:s})=>{
     native.persistent.mods[gameId][s.ownerId] = {id:s.ownerId,state:'installed',archiveId:s.downloadId,type:'',
       installationPath:s.ownerId,attributes:{modId:s.nexusModId,fileId:s.nexusFileId,fileMD5:s.md5,
         version:s.version,source:'nexus',downloadGame:gameId}};
@@ -60,10 +62,78 @@ function fixture(count=6,local=false) {
     return {nexusModId:s.nexusModId,nexusFileId:s.nexusFileId,availability:'finished',duplicateCandidates:false,
       candidates:[{downloadId:s.downloadId,state:'finished',size:s.size,installedModId:s.ownerId}]};
   });
-  return {native,observation,input:{plan:structuredClone(plan),before,after:observation(native),downloadMarkers:{
+  return {native,observation,input:{plan:structuredClone({...plan,rows:sources}),before,after:observation(native),downloadMarkers:{
     status:'ok',observationComplete:true,context:structuredClone(context),gameId,files,errors:[],
   }}};
 }
+
+function updateFixture(local=false) {
+  const sources=rows.slice(0,2).map(({selection:s},i)=>{
+    const format=i?'rar5':'zip';
+    const selection={...s,fileName:s.ownerId+(i?'.rar':'.zip'),installTime:'2026-01-01T00:00:00.000Z'};
+    const files=[0,1].map(j=>({path:'r6/scripts/owner'+i+'/'+j+'.reds',bytes:5,sha256:digest([i,j])}));
+    return {selection,format,archiveSHA256:digest(['archive',i]),archiveGenerationSHA256:digest(['file',i]),files,
+      ...(i?{collectionInstallSpec:{patches:{[files[1].path]:'AABBCCDD'},
+        fileList:files.map(({path},j)=>({path,md5:digest(['original',j]).slice(0,32)}))}}:{})};
+  });
+  const {native,observation,input}=fixture(6,local,sources);
+  const p=input.plan;
+  if(local){
+    p.updateLocalDownloadIds=['dev-id'];
+    native.persistent.downloads.files['dev-id'].modInfo.meta.expires=1;
+  }
+  Object.assign(p,{schema:updateSchema,approved:true,exclusiveWindow:true,appVersion:'2.12.0',
+    exeSHA256:candidate.stockExeSHA256,appAsarSHA256:candidate.candidateAsarSHA256,
+    filesystemIds:context.filesystemIds,updateReviewSHA256:digest('review'),updateBaselineSHA256:input.before.stateSHA256,
+    patchedPayloadFile:path.resolve('PATCHED-PAYLOAD.json'),patchedPayloadSHA256:digest('compiled')});
+  const owners=p.rows.map(row=>{
+    row.requestSHA256=updateRequestSHA256(row,p.updateReviewSHA256,p.updateBaselineSHA256,deploymentManifestSHA256);
+    const {ownerId,fileName,size,installTime}=row.selection;
+    const owner=native.persistent.mods[gameId][ownerId];
+    Object.assign(owner.attributes,{name:ownerId,fileName,fileSize:size,installTime,...structuredClone(row.collectionInstallSpec)});
+    return owner;
+  });
+  input.after=observation(native);
+  return {input,owners,read:()=>compareTrackedOwnerPersistedState({...input,after:observation(native)})};
+}
+
+test('update readback binds the full renderer record for both originals and patched owners',()=>{
+  assert.equal(updateFixture(true).read().installed.length,2);
+  const {input,read}=updateFixture();
+  const {installed}=read();
+  assert.equal(installed.length,2);
+  for(const item of installed)
+    assert.equal(item.recordSHA256,input.after.state.raw.mods.find(mod=>mod.id===item.ownerId).recordSHA256);
+  for(const change of [
+    ([plain])=>plain.attributes.fileSize++,
+    ([plain])=>plain.attributes.fileList=[],
+    ([,patched])=>delete patched.attributes.patches,
+    ([,patched])=>patched.attributes.patches['r6/scripts/owner1/1.reds']='DDCCBBAA',
+    ([,patched])=>patched.attributes.fileList.reverse(),
+    ([,patched])=>patched.attributes.fileList[1].md5='d'.repeat(32),
+  ]){
+    const changed=updateFixture();
+    change(changed.owners);
+    assert.throws(changed.read,/DISABLED_OWNER_MISMATCH/,String(change));
+  }
+});
+
+test('update readback refuses relabelling, stale requests, before-state substitution and other renderers',()=>{
+  for(const change of [
+    ({plan})=>plan.schema='tracked-owner-launch/1',
+    ({plan})=>plan.schema='tracked-owner-patched-launch/1',
+    ({plan})=>plan.appAsarSHA256=digest('other'),
+    ({plan})=>plan.rows[0].files[0].sha256=digest('other'),
+    ({plan})=>plan.updateLocalDownloadIds=['unreviewed'],
+    ({before,after})=>{for(const snap of [before,after]){
+      snap.state.otherGames.skyrim=digest('other');snap.stateSHA256=digest(snap.state);
+    }},
+  ]){
+    const {input}=updateFixture();
+    change(input);
+    assert.throws(()=>compareTrackedOwnerPersistedState(input),/TRACKED_/,String(change));
+  }
+});
 
 test('joins five exact stock owner and marker pairs with unchanged protected state', () => {
   const {input} = fixture();
@@ -129,6 +199,42 @@ const hashBytes = value=>createHash('sha256').update(value).digest('hex');
 const pythonPins = 'import json,sys; from pathlib import Path; print(json.dumps('
   +'[{"schema":"win-file-id128/1","volumeSerialNumber":str(s.st_dev),"fileId":str(s.st_ino)}'
   +' for s in (Path(x).stat() for x in sys.argv[1:])]))';
+
+test('update readback authenticates a held prefix against the full plan and verifies patched postimages on disk',
+  {skip:process.platform!=='win32'},async t=>{
+    const {fixtureDirectory}=await import('./test-fixture-directory.cjs');
+    const stage=await fs.realpath(fixtureDirectory(t,os.tmpdir(),'update-staging-'));
+    const {input:{plan}}=updateFixture();
+    const python=execFileSync('python',['-I','-S','-B','-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim();
+    Object.assign(plan,{stage,python,pythonSHA256:hashBytes(await fs.readFile(python))});
+    const heldReceipts=[];
+    for(const [i,row] of plan.rows.entries()){
+      const leaf=row.selection.ownerId,folder=path.join(stage,leaf);
+      const targets=row.files.map(f=>path.join(folder,f.path));
+      for(const [j,target] of targets.entries()){
+        await fs.mkdir(path.dirname(target),{recursive:true});
+        await fs.writeFile(target,JSON.stringify([i,j]),{flag:'wx'});
+      }
+      const [parentIdentity,directoryIdentity,...ids]=JSON.parse(execFileSync(python,
+        ['-I','-S','-B','-c',pythonPins,stage,folder,...targets],{encoding:'utf8'}));
+      heldReceipts.push({phase:'held',operationId:'op_'+String(i+1).repeat(32),requestSHA256:row.requestSHA256,
+        destination:{parent:stage,leaf,parentIdentity,directoryIdentity},
+        files:row.files.map((file,j)=>({...file,destinationIdentity:ids[j]}))});
+      if(i===0){
+        const prefix=await inspectHeldPrefix({plan,heldReceipts});
+        assert.equal(prefix.owners.length,1);
+        assert.ok(!prefix.stagedPayloadsVerified);
+        await assert.rejects(verifyTrackedOwnerPersistedStaging({plan,heldReceipts}),/STAGE_PLAN/);
+        const stale=structuredClone(plan);
+        stale.rows[1].collectionInstallSpec.fileList.reverse();
+        await assert.rejects(inspectHeldPrefix({plan:stale,heldReceipts}),/TRACKED_UPDATE_REQUEST/);
+      }
+    }
+    const inspect=()=>verifyTrackedOwnerPersistedStaging({plan,heldReceipts});
+    assert.equal((await inspect()).owners.length,2);
+    await fs.writeFile(path.join(stage,plan.rows[1].selection.ownerId,plan.rows[1].files[1].path),'wrong');
+    await assert.rejects(inspect(),/STAGE_BYTES_CHANGED/);
+  });
 
 async function stagingFixture(t) {
   const siblings = [];

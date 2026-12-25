@@ -4,13 +4,14 @@ import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
-import {ownerKey} from './owner-context.mjs';
+import {ownerKey,safeComponent,persistentSegment} from './owner-context.mjs';
 import {validateTrackedPackages,inspectTrackedPlanWindows} from './tracked-owner-preflight.mjs';
-import {plainRenderer212,reviewedPatchedRenderer212} from './tracked-owner-start.mjs';
+import {plainRenderer212,reviewedPatchedRenderer212,updateRenderer212} from './tracked-owner-start.mjs';
 import {validatePatchedOwnerEvidence} from './tracked-owner-patched-payload.mjs';
 import {patchFitsNativeCap,reviewedCodec} from './collection-hdiff.mjs';
 import fs from 'node:fs/promises';
-import {inspectZipManifest} from './tracked-zip-review.mjs';
+import {assertUpdateTrees,updateRequestSHA256} from './tracked-update-212.mjs';
+import {inspectOriginalManifest,inspectZipManifest} from './tracked-zip-review.mjs';
 import {reviewedOwnerFiles} from './tracked-native-payload.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_BATCH_'+code);};
@@ -172,7 +173,7 @@ function draftRow(window,index,profileId,ownerId,installTime,archiveGenerationSH
   const selection={profileId,downloadId:p.downloadId,ownerId,fileName:p.archiveFilename,
     nexusModId:p.modId,nexusFileId:p.fileId,size:p.bytes,md5:p.md5,version:p.version,installTime};
   const row={selection,format:p.format,archiveSHA256:p.sha256,archiveGenerationSHA256};
-  if(window.kind==='patched')row.collectionInstallSpec=window.rows[index].collectionInstallSpec;
+  if(window.rows[index].collectionInstallSpec)row.collectionInstallSpec=window.rows[index].collectionInstallSpec;
   row.files=window.rows[index].files.map(({path,bytes,sha256})=>({path,bytes,sha256}));
   return row;
 }
@@ -214,7 +215,61 @@ export function overlappingDestinations(rows){
   return [...paths].filter(([key,n])=>n>1 || directories.has(key)).length;
 }
 
-export function prepareTrackedUpdate({profileId,sources}){
+// Explicit opt-in. The previous planner still selects only exact historical
+// candidates. One compiled patch group may be surrounded by plain groups.
+function singleWindow(input){
+  const {profileId,sources}=input;
+  check(exact(input,'schema profileId sources') && input.schema==='tracked-single-window/1'
+    && Array.isArray(sources) && sources.length>=1 && sources.length<=8,'UPDATE_SCOPE');
+  const packages=[],rows=[],originals=[];
+  let patched;
+  for(const source of sources){
+    const patch=source?.kind==='patched';
+    check((patch || source?.kind==='original') && exact(source,patch?
+      'kind packages payloadText evidenceText replayText':'kind packages payloadText'),'FIELDS');
+    const group=source.packages;
+    validateTrackedPackages(group,profileId);
+    check(group.every(p=>['zip','rar5'].includes(p.format) && p.bytes<=64*1024**2
+      && /^[a-z0-9.+_-]{1,64}$/i.test(p.version)),'UPDATE_FORMAT');
+    packages.push(...group);
+    if(patch){
+      check(!patched,'PATCH_GROUP');
+      patched=patchedWindow(source);
+      check(isPatchedTaskFile(patched.patchedPayloadFile),'PATCH_ROOT');
+      rows.push(...patched.rows);
+      for(const pkg of parse(source.evidenceText).packages){
+        originals.push(pkg.originalAndFinalFullTree.map(f=>({path:f.path,bytes:f.originalBytes,sha256:f.originalSHA256})));
+      }
+    }else{
+      check(typeof source.payloadText==='string' && source.payloadText.isWellFormed(),'DOCUMENT');
+      const manifest=inspectOriginalManifest(group,Buffer.from(source.payloadText));
+      for(const [i,row] of manifest.rows.entries()){
+        check(row.files.length===manifest.items[i].files.length,'UPDATE_PROJECTION');
+        rows.push(row);
+        originals.push(row.files);
+      }
+    }
+  }
+  const names=validateTrackedPackages(packages,profileId);
+  // The update renderer applies its component rules to persistent IDs too.
+  check([profileId,...names,...packages.map(p=>p.downloadId)].every(id=>
+    safeComponent(id) && persistentSegment(id) && !/^(?:com|lpt)0 *(?:\.|$)/i.test(id)
+    && !/^(?:fomod|vortex_override_instructions\.json|__folder_managed_by_vortex)$/i.test(id)),'UPDATE_NAME');
+  check(new Set(packages.map(p=>p.modId)).size===packages.length,'DUPLICATE');
+  assertUpdateTrees(rows);
+  assertUpdateTrees(rows.map((r,i)=>({format:r.format,files:originals[i]})));
+  const updateReviewSHA256=hash(JSON.stringify(input));
+  const candidateAsarSHA256=updateRenderer212;
+  const window={kind:'reviewed-update',packages,rows,originals,patched,patches:patched?.patches??0,
+    inputs:sources.map((_,i)=>i),payloadSHA256:updateReviewSHA256,candidateAsarSHA256};
+  check(draftBytes(window,profileId,names)<=combinedRowsLimit,'DRAFT_LIMIT');
+  return summarize(profileId,packages,sources,[window],0);
+}
+
+export function prepareTrackedUpdate(input){
+  if(Object.hasOwn(input,'schema'))return singleWindow(structuredClone(input));
+  const {profileId}=input;
+  let {sources}=input;
   check(Array.isArray(sources) && sources.length>0 && sources.length<=32,'SOURCES');
   sources=structuredClone(sources);
   const windows=[],owners=[],all=[],destinations=[];
@@ -270,7 +325,10 @@ export function prepareTrackedUpdate({profileId,sources}){
     && new Set(all.map(p=>ownerKey(p.requestId))).size===all.length
     && ['fileId','modId','md5','sha256']
     .every(k=>new Set(all.map(p=>p[k])).size===all.length),'DUPLICATE');
-  const conflicts=overlappingDestinations(destinations);
+  return summarize(profileId,all,sources,windows,overlappingDestinations(destinations));
+}
+
+function summarize(profileId,all,sources,windows,conflicts){
   const unknown=windows.filter(w=>!w.candidateAsarSHA256).length;
   const report={schema:'tracked-update-plan/1',status:unknown||conflicts?'held':'review_required',
     profileId,gameId:'cyberpunk2077',appVersion:'2.12.0',archives:all.length,
@@ -287,6 +345,7 @@ export function prepareTrackedUpdate({profileId,sources}){
 export async function inspectPreparedWindow(input,index,read,options={}){
   const started=performance.now();
   const {signal}=options;
+  options={...options,localDownloadIds:structuredClone(options.localDownloadIds)};
   signal?.throwIfAborted();
   const {report,first,window,observation,reviews,planned}=await inspectTrackedPlanWindows(input,index,read,options);
   const checks=reviews.map(({routeReview,planned,readAndVerifyMs},offset)=>{
@@ -298,6 +357,7 @@ export async function inspectPreparedWindow(input,index,read,options={}){
   signal?.throwIfAborted();
   const verified=performance.now();
   const draft=prepareWindowRows(window,observation);
+  if(window.kind==='reviewed-update' && options.localDownloadIds)draft.updateLocalDownloadIds=options.localDownloadIds;
   return {report,index:first,checks,observation,draft,durationsMs:{plan:planned-started,
     readAndVerify:verified-planned,assemble:performance.now()-verified}};
 }
@@ -309,10 +369,17 @@ export function prepareWindowRows(window,observation){
   const rows=window.packages.map((_,i)=>{
     const original=observation.planned[i];
     const row=draftRow(window,i,profileId,original.ownerId,observation.observedAtUTC,original.archiveGenerationSHA256);
-    return {...row,requestSHA256:hash(JSON.stringify(row))};
+    const requestSHA256=window.kind==='reviewed-update'
+      ? updateRequestSHA256(row,window.payloadSHA256,observation.protectedStateSHA256,observation.deploymentManifestSHA256)
+      : hash(JSON.stringify(row));
+    return {...row,requestSHA256};
   });
   check(jsonBytes(rows)<=launchLimit,'DRAFT_LIMIT');
   return {schema:'tracked-update-window-draft/1',packages:window.packages,rows,
+    ...(window.kind==='reviewed-update'?{updateReviewSHA256:window.payloadSHA256,
+      updateBaselineSHA256:observation.protectedStateSHA256,
+      ...(window.patched?{patchedPayloadFile:window.patched.patchedPayloadFile,
+        patchedPayloadSHA256:window.patched.payloadSHA256}:{})}:{}),
     ...(window.payloadText===undefined?{}:{payloadText:window.payloadText}),
     ...(window.kind==='patched'?{patchedPayloadFile:window.patchedPayloadFile,patchedPayloadSHA256:window.payloadSHA256}:{}),
     payloadSHA256:window.payloadSHA256,manifestSHA256:observation.deploymentManifestSHA256,
@@ -331,7 +398,7 @@ async function main(){
     const source=await observeOrdinary(file,maxBytes);
     check(source.sha256===sha,'INPUT_CHANGED');
     const input=parseStrictJSON(source.buffer,{maxBytes,maxTokens:2000000,maxDepth:64});
-    check(exact(input,'profileId sources'),'FIELDS');
+    check(exact(input,'profileId sources') || exact(input,'schema profileId sources'),'FIELDS');
     const result=await inspectPreparedWindow(input,index==='all'?index:Number(index),undefined,
       {signal:stop.signal,localDownloadIds:ids.length?ids:undefined});
     const final=await observeOrdinary(file,maxBytes);

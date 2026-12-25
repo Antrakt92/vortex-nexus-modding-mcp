@@ -7,13 +7,39 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { registerHooks } from 'node:module';
 import { crc32 } from 'node:zlib';
 
-const decoderDirectory = process.env.VORTEX_TRACKED_RAR_DECODER_DIRECTORY;
+const decoderDirectory = process.env.VORTEX_TRACKED_211_FIXTURE_DIRECTORY
+  ?? process.env.VORTEX_TRACKED_RAR_DECODER_DIRECTORY;
 const stockDecoder = {
   '7z.exe': '417b71232deb91a595f38e7044a366286440e6dac588828bc4d0286882ac5096',
   '7z.dll': 'bbd705e3b58ca7677c1e9e67473f166a6712da034dcb567d571fbb67507a443f',
 };
+async function verifyDecoder(){
+  assert.ok(path.isAbsolute(decoderDirectory));
+  for (const [name, expected] of Object.entries(stockDecoder)) {
+    const file = path.join(decoderDirectory, name);
+    assert.ok((await fs.lstat(file)).isFile());
+    assert.equal(createHash('sha256').update(await fs.readFile(file)).digest('hex'), expected, name);
+  }
+}
+
+// Only this fixture import uses the pinned historical decoder directory.
+// Retain the production hash and ordinary-file checks inside prepareDecoder.
+async function historicalPayload(){
+  await verifyDecoder();
+  const url=new URL('./tracked-native-payload.mjs?fixture-211',import.meta.url);
+  const marker="const stock = 'C:/Program Files/Vortex/resources/app.asar.unpacked/node_modules/7z-bin/win32';";
+  const code=await fs.readFile(url,'utf8');
+  assert.equal(code.split(marker).length,2);
+  const source=code.replace(marker,()=>'const stock = '+JSON.stringify(decoderDirectory)+';');
+  const hooks=registerHooks({load(name,context,next){
+    return name===url.href ? {format:'module',source,shortCircuit:true} : next(name,context);
+  }});
+  try {return await import(url.href);} finally {hooks.deregister();}
+}
+
 const member = 'r6/scripts/tracked_rar_fixture.reds';
 const contents = Buffer.from('// Synthetic archive fixture for Vortex MCP tests.\n');
 
@@ -84,12 +110,7 @@ test('pinned Vortex 2.11 Windows decoder lists, tests and extracts a stored RAR 
     ? 'requires VORTEX_TRACKED_RAR_DECODER_DIRECTORY pointing to the pinned Windows decoder'
     : false,
 }, async t => {
-  assert.ok(path.isAbsolute(decoderDirectory));
-  for (const [name, expected] of Object.entries(stockDecoder)) {
-    const file = path.join(decoderDirectory, name);
-    assert.ok((await fs.lstat(file)).isFile());
-    assert.equal(createHash('sha256').update(await fs.readFile(file)).digest('hex'), expected, name);
-  }
+  await verifyDecoder();
   const exe = path.join(decoderDirectory, '7z.exe');
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vortex-tracked-rar-'));
   const archive = path.join(directory, 'owned-fixture.rar');
@@ -130,7 +151,7 @@ test('pinned Vortex 2.11 Windows decoder lists, tests and extracts a stored RAR 
 test('pinned RAR5 decoder verifies a BLAKE2sp-only member with no CRC', {
   skip: process.platform !== 'win32' || !decoderDirectory,
 }, async t=>{
-  const {proveTrackedNativePayload}=await import('./tracked-native-payload.mjs');
+  const {proveTrackedNativePayload}=await historicalPayload();
   const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'vortex-tracked-blake-'));
   const file=path.join(cwd,'blake.rar');
   t.after(async()=>{
@@ -164,7 +185,7 @@ test('payload proof invokes the pinned decoder for ZIP, 7z, RAR4 and RAR5 with i
     ? 'requires VORTEX_TRACKED_RAR_DECODER_DIRECTORY pointing to the pinned Windows decoder'
     : false,
 }, async t=>{
-  const {proveTrackedNativePayload,withTrackedNativePayload}=await import('./tracked-native-payload.mjs');
+  const {proveTrackedNativePayload,withTrackedNativePayload}=await historicalPayload();
   const exe=path.join(decoderDirectory,'7z.exe');
   const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'vortex-tracked-manifest-'));
   const cleanup=[];
@@ -244,7 +265,7 @@ test('payload proof invokes the pinned decoder for ZIP, 7z, RAR4 and RAR5 with i
 test('pinned ZIP decoder proves FAT entries with external permission bits', {
   skip: process.platform !== 'win32' || !decoderDirectory,
 }, async t=>{
-  const {proveTrackedNativePayload,admittedTrackedDecoder}=await import('./tracked-native-payload.mjs');
+  const {proveTrackedNativePayload,admittedTrackedDecoder}=await historicalPayload();
   const pin=async name=>createHash('sha256').update(await fs.readFile(path.join(decoderDirectory,name))).digest('hex');
   assert.ok(path.isAbsolute(decoderDirectory));
   assert.ok(admittedTrackedDecoder('zip',await pin('7z.exe'),await pin('7z.dll')));

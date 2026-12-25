@@ -9,7 +9,9 @@ import hosts from './official-vortex-hosts.cjs';
 import {ownerKey,reviewContext,safeComponent} from './owner-context.mjs';
 import {parseStrictJSON} from './strict-json.cjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
-import {inspectObservation} from './tracked-owner-persisted-readback.mjs';
+import {checkOwnerEvidencePlan,checkUpdateBaseline,inspectObservation} from './tracked-owner-persisted-readback.mjs';
+import {updateSchema} from './tracked-update-212.mjs';
+import {matchUpdateReview} from './tracked-update-materials.mjs';
 import {inputLoaderProjection,reviewedOwnerFiles} from './tracked-native-payload.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_PRESTART_'+code);};
@@ -20,6 +22,16 @@ const positive=n=>Number.isSafeInteger(n) && n>0;
 const unique=(rows,key)=>new Set(rows.map(key)).size===rows.length;
 const toNs=ms=>BigInt(ms)*1000000n;
 const stock=hosts.officialLocalInstallHost('2.12.0');
+
+export const updateReviewLimit=48*1024**2;
+
+// The launch binds the strict JSON value, while the evidence reader observes
+// the bytes and generation of the original file across all other reads.
+export function verifyRetainedUpdateReview(plan,bytes){
+  const review=parseStrictJSON(bytes,{maxBytes:updateReviewLimit,maxTokens:2000000,maxDepth:64});
+  if(digest(review)!==plan.updateReviewSHA256)throw Error('TRACKED_UPDATE_REVIEW');
+  matchUpdateReview(plan,review);
+}
 
 // Stock close records use 3–7 fractional digits. Keep the sub-millisecond
 // part when comparing events with other records and Windows FILETIME.
@@ -69,7 +81,7 @@ async function census(root,restore=false){
     && path.relative(root,await fs.realpath(root))==='','DIRECTORY');
   const result=[stat.dev,stat.ino,stat.birthtimeNs,stat.ctimeNs];
   const allowed=restore?['archive-owned-locks.ps1','read-state.mjs']:[
-    'LAUNCH.json','baseline.json','before-native.json','ROOT-RESTART-REVIEW.json',
+    'LAUNCH.json','UPDATE-REVIEW.json','baseline.json','before-native.json','ROOT-RESTART-REVIEW.json',
     'RESTART-CLOSE-INTENT.json','RESTART-CLOSE-DISPATCH.json','close.ps1','read-state.mjs',
     'LAUNCH-CHECK.json','PACKAGES.json','PAYLOAD.json','PINS.json','PROTECTED-DEPLOY-BASELINE.json',
     'apply-window.ps1','restore-window.ps1','prepare-restore-close.py','verify-deployment.py',
@@ -89,6 +101,7 @@ export async function inspectTrackedPrestartReview({intent,hold,holdSHA256,recov
   check([holdSHA256,recoveredSHA256,nextReviewSHA256].every(sha)
     && path.basename(intent)==='RESTART-CLOSE-INTENT.json' && path.basename(nextReview)==='ROOT-RESTART-REVIEW.json','INPUT');
   const seen=[];
+  const missing=file=>fs.lstat(file).then(()=>false,error=>error.code==='ENOENT');
   async function read(file,pin,raw=false){
     check(sha(pin),'PIN');
     const data=await observeOrdinary(file,64*1024*1024);
@@ -113,7 +126,18 @@ export async function inspectTrackedPrestartReview({intent,hold,holdSHA256,recov
   async function window(file,pin){
     const r=await read(file,pin),dir=path.dirname(file);
     const sibling=(name,sha256,raw)=>read(path.join(dir,name),sha256,raw);
-    const {sessionId,deadline,rows,preflightSHA256,...plan}=await sibling('LAUNCH.json',r.trackedOwnerLaunchSHA256);
+    const launch=await sibling('LAUNCH.json',r.trackedOwnerLaunchSHA256);
+    checkOwnerEvidencePlan(launch,'TRACKED_PRESTART_REVIEW');
+    const {sessionId,deadline,rows,preflightSHA256,...plan}=launch;
+    const update=plan.schema===updateSchema,reviewFile=path.join(dir,'UPDATE-REVIEW.json');
+    if(update){
+      const data=await observeOrdinary(reviewFile,updateReviewLimit);
+      verifyRetainedUpdateReview(launch,data.buffer);
+      seen.push({file:reviewFile,pin:data.sha256,generation:data.generation});
+    }else{
+      check(await missing(reviewFile),'EXTRA_EVIDENCE');
+      seen.push({file:reviewFile,absent:true});
+    }
     const {observedAtUTC,...observation}=await sibling('baseline.json',preflightSHA256);
     const native=await sibling('before-native.json',r.beforeNativeSHA256);
     await sibling('close.ps1',r.hostSHA256,true);
@@ -126,7 +150,6 @@ export async function inspectTrackedPrestartReview({intent,hold,holdSHA256,recov
       && r.updaterUpgradeAuthorized===false && r.trackedOwnerLedger===path.resolve(dir)
       && r.runtimeWorkspace.replaceAll('/','\\')===plan.runtimeWorkspace
       && typeof sessionId==='string' && /^[a-f0-9]{32}$/.test(sessionId) && r.trackedOwnerSessionId===sessionId
-      && ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
       && plan.approved===true && plan.exclusiveWindow===true && plan.appVersion==='2.12.0'
       && gameId==='cyberpunk2077' && plan.exeSHA256===i.hostExeSHA256 && sha(plan.appAsarSHA256)
       && Array.isArray(rows) && rows.length>=1 && rows.length<=8,'REVIEW');
@@ -142,6 +165,7 @@ export async function inspectTrackedPrestartReview({intent,hold,holdSHA256,recov
     const {baseline,planned}=observation;
     reviewContext(context,'TRACKED_PRESTART_CONTEXT');
     const {state,profiles,mods,downloads}=inspectObservation(baseline,profileId);
+    if(update)checkUpdateBaseline(launch,baseline);
     const active=profiles.get(profileId).modState;
     check(same(context,{gameId,profileId,gamePath:plan.game,downloadPath:plan.downloads,
       stagingPath:plan.stage,filesystemIds:plan.filesystemIds}) && same(native.scope,{gameId,profileId})
@@ -162,7 +186,9 @@ export async function inspectTrackedPrestartReview({intent,hold,holdSHA256,recov
       && Array.isArray(planned) && planned.length===rows.length,'BASELINE');
     const members=rows.map(({requestSHA256,...row},index)=>{
       const {installTime,...selection}=row.selection,p=planned[index];
-      check(validRetainedMember(rows[index]),'MEMBER');
+      // The update request instead binds the whole review, baseline and
+      // deployment. Its exact row has already been reconstructed above.
+      if(!update)check(validRetainedMember(rows[index]),'MEMBER');
       const source=downloads.get(selection.downloadId);
       const installed=retainedUtcNs(installTime);
       check(installed>=observed && installed<=issued
@@ -199,7 +225,11 @@ export async function inspectTrackedPrestartReview({intent,hold,holdSHA256,recov
     && typeof envelope.content[0].text==='string','STOCK_CAPTURE');
   const state=parse(Buffer.from(envelope.content[0].text));
   check(same(state,prior.observation.baseline.state) && digest(state)===prior.observation.protectedStateSHA256,'STOCK_DRIFT');
-  for(const {file,pin,generation} of seen){
+  for(const {file,pin,generation,absent} of seen){
+    if(absent){
+      check(await missing(file),'CHANGED');
+      continue;
+    }
     const end=await observeOrdinary(file,64*1024*1024);
     check(end.sha256===pin && end.generation===generation,'CHANGED');
   }

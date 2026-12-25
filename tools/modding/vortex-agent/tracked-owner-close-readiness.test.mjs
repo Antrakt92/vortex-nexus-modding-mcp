@@ -21,7 +21,7 @@ const exe212='835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae';
 const asar212='3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a';
 const runtime212={appVersion:'2.12.0',exeSHA256:exe212,appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a'};
 const stock212={stockExeSHA256:exe212,stockAppAsarSHA256:asar212};
-async function fixture(t, runtime={}, stock={}) {
+async function fixture(t, runtime={}, stock={},rendererFields={}) {
   const task=await fs.mkdtemp(path.join(os.tmpdir(),'tracked-owner-close-test-'));
   t.after(()=>fs.rm(task,{recursive:true,force:true}));
   const root=path.join(task,'operation');
@@ -37,10 +37,10 @@ async function fixture(t, runtime={}, stock={}) {
   const operationId='op_'+'b'.repeat(32);
   const requestSHA256='c'.repeat(64);
   const plan={schema:'tracked-owner-launch/1',approved:true,exclusiveWindow:true,sessionId,runtimeWorkspace,
-    gameId:'cyberpunk2077',appVersion:'2.11.0',stage,
+    gameId:'cyberpunk2077',profileId:'fixture',appVersion:'2.11.0',stage,
     exeSHA256:'de0d6e37fed4ddf81f6e09090cc3e5cd30eb662a454e8a11cca9d85f7a567efb',
     appAsarSHA256:'3feccd1c0d9dc91e18e28ab5b9cb39abc0425a2430b3b7e7c678ff6df88d838f',
-    ...runtime,rows:[{format:'zip',requestSHA256,selection:{nexusFileId:73,downloadId:'dl',ownerId:'owner'}}]};
+    ...runtime,rows:[{format:'zip',requestSHA256,selection:{profileId:'fixture',nexusModId:55,nexusFileId:73,downloadId:'dl',ownerId:'owner'}}]};
   const launchSHA256=await write(launch,plan);
   const startSHA256=await write(path.join(root,'start-observed.json'),{
     sessionId,launchSHA256,mainPid:325,mainGeneration:'134410176000000000',
@@ -61,6 +61,7 @@ async function fixture(t, runtime={}, stock={}) {
   const nativeReceiptSHA256=await write(renderer,{
     schema:'tracked-owner-renderer-registration/1',operationId,requestSHA256,heldReceiptSHA256,ownerId:'owner',downloadId:'dl',nexusFileId:73,
     disabled:true,archiveMarkerMatched:true,protectedStateUnchanged:true,
+    nexusModId:55,profileId:'fixture',persistenceVerified:false,...rendererFields,
   });
   await fs.writeFile(renderer+'.ready','');
   const registrationReceiptSHA256=await write(path.join(root,operationId+'.registration.json'),{
@@ -188,5 +189,13 @@ test('2.12 close accepts only a reviewed plain launch bound to the corresponding
     [{...runtime212,schema:'tracked-owner-patched-launch/1'},stock212],
   ]){
     await assert.rejects(inspect(await fixture(t,plan,stock)),/TRACKED_CLOSE_(REVIEW|WINDOW)_SCOPE/);
+  }
+});
+
+test('a sealed registration must bind the expected profile, project and persistence phase',async t=>{
+  for(const delta of [{profileId:'unrelated'},{nexusModId:56},{nexusModId:undefined},
+    {persistenceVerified:true},{extra:'changed'}]){
+    const f=await fixture(t,runtime212,stock212,delta);
+    await assert.rejects(inspectTrackedOwnerCloseReadiness(f.launch,f.review,f.reviewSHA256),/TRACKED_CLOSE_RELEASE_CHAIN/);
   }
 });

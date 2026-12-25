@@ -7,8 +7,10 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON} from './strict-json.cjs';
-import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
-import {inspectRecoveryDisk,prepareStageTree,diagnoseTrackedOwnerProgress,verifyTrackedOwnerPersistedStaging} from './tracked-owner-persisted-readback.mjs';
+import {matchesRegistrationReceipt,observeOrdinary} from './tracked-owner-close-readiness.mjs';
+import {checkOwnerEvidencePlan,inspectRecoveryDisk,prepareStageTree,diagnoseTrackedOwnerProgress,inspectHeldPrefix} from './tracked-owner-persisted-readback.mjs';
+import {updateSchema} from './tracked-update-212.mjs';
+import {updateReviewLimit,verifyRetainedUpdateReview} from './tracked-prestart-review.mjs';
 import {inputLoaderProjection,verifyInputLoaderReceipt} from './tracked-native-payload.mjs';
 import {ownerKey} from './owner-context.mjs';
 
@@ -16,10 +18,10 @@ const check=(condition,reason='CHAIN')=>{if(!condition)throw Error('TRACKED_BATC
 const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const operation=id=>typeof id==='string' && /^op_[a-f0-9]{32}$/.test(id);
-const relevant=/^(op_|command-|window-|start-observed\.)/i;
+const relevant=/^(op_|command-|window-|start-observed\.|update-review\.)/i;
 const limit=2*1024*1024;
 
-async function capture(root) {
+async function capture(root,update) {
   const stat=await fs.lstat(root,{bigint:true});
   check(stat.isDirectory() && !stat.isSymbolicLink() && path.relative(await fs.realpath(root),root)==='','ROOT');
   const files=(await fs.readdir(root)).filter(name=>relevant.test(name)).sort();
@@ -27,6 +29,11 @@ async function capture(root) {
   const records=new Map();
   let total=0;
   for(const name of files){
+    if(name==='UPDATE-REVIEW.json'){
+      check(update,'UNEXPECTED');
+      records.set(name,await observeOrdinary(path.join(root,name),updateReviewLimit));
+      continue;
+    }
     check(/^(?:op_[a-f0-9]{32}\.(?:intent|held|dispatch-intent|renderer|registration|release-intent|released|archive-proof)|command-[0-7]|window-(?:intent|dispatched|lock-held)|start-observed)\.json(?:\.ready)?$/.test(name),'UNEXPECTED');
     const data=await observeOrdinary(path.join(root,name),name.endsWith('.ready')?0:limit);
     check((total+=data.buffer.length)<=32*1024*1024,'SIZE');
@@ -39,8 +46,13 @@ async function capture(root) {
 
 function inspect(plan,launchSHA256,records){
   const {sessionId,rows,profileId,stage}=plan;
-  check(['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan.schema)
-    && plan.approved===true && plan.exclusiveWindow===true && plan.gameId==='cyberpunk2077'
+  if(plan.schema===updateSchema){
+    const review=records.get('UPDATE-REVIEW.json');
+    check(review,'GAP');
+    verifyRetainedUpdateReview(plan,review.buffer);
+    records.delete('UPDATE-REVIEW.json');
+  }
+  check(plan.approved===true && plan.exclusiveWindow===true && plan.gameId==='cyberpunk2077'
     && [stage,plan.runtimeWorkspace].every(p=>typeof p==='string' && /^[a-z]:\\/i.test(p) && path.win32.normalize(p)===p)
     && plan.appVersion==='2.12.0' && typeof profileId==='string' && profileId.length>0
     && typeof sessionId==='string' && /^[a-f0-9]{32}$/.test(sessionId)
@@ -119,11 +131,9 @@ function inspect(plan,launchSHA256,records){
     check(same(take(prefix+'dispatch-intent.json'),expected));
     const nativeReceiptSHA256=records.get(prefix+'renderer.json')?.sha256;
     if(!nativeReceiptSHA256)return 'dispatch_intent';
-    const {ownerId,downloadId,nexusModId,nexusFileId}=s;
+    const {ownerId,nexusFileId}=s;
     const observed=take(prefix+'renderer.json');
-    check(same(observed,{schema:'tracked-owner-renderer-registration/1',...binding,heldReceiptSHA256,
-      ownerId,downloadId,nexusModId,nexusFileId,profileId,disabled:true,archiveMarkerMatched:true,
-      protectedStateUnchanged:true,persistenceVerified:false}));
+    check(matchesRegistrationReceipt(observed,s,profileId,operationId,requestSHA256,heldReceiptSHA256));
     if(!records.has(prefix+'renderer.json.ready'))return 'renderer_unsealed';
     take(prefix+'renderer.json.ready');
     const registrationReceiptSHA256=records.get(prefix+'registration.json')?.sha256;
@@ -179,9 +189,10 @@ async function readLedger(file,launchSHA256,packet) {
   check(launch.sha256===launchSHA256,'PIN');
   const plan=parseStrictJSON(launch.buffer,{maxBytes:16*1024*1024,maxTokens:1000000});
   const root=path.dirname(file);
-  const {records,stamp}=await capture(root);
+  checkOwnerEvidencePlan(plan,'TRACKED_BATCH_PLAN');
+  const {records,stamp}=await capture(root,plan.schema===updateSchema);
   const {heldReceipts,parentPins,items,windowPhase}=inspect(plan,launchSHA256,records);
-  const second=await capture(root);
+  const second=await capture(root,plan.schema===updateSchema);
   const end=await observeOrdinary(file,16*1024*1024);
   check(second.stamp===stamp && end.generation===launch.generation && end.sha256===launchSHA256,'CHANGED');
   let progress;
@@ -215,8 +226,7 @@ async function inspectDisk(file,launchSHA256,approvedPlan,packet,full){
   const {heldReceipts,report}=first;
   check(full || heldReceipts.length>0,'NO_HELD');
   if(full && packet)check(same(plan.filesystemIds,packet.after.context.filesystemIds),'ROOTS');
-  const observed=full?await inspectRecoveryDisk(plan,heldReceipts,first.parentPins):await verifyTrackedOwnerPersistedStaging({
-    plan:{...plan,rows:plan.rows.slice(0,heldReceipts.length)},heldReceipts});
+  const observed=full?await inspectRecoveryDisk(plan,heldReceipts,first.parentPins):await inspectHeldPrefix({plan,heldReceipts});
   const last=await readLedger(file,launchSHA256,packet);
   check(same(first,last),'CHANGED');
   if(full)await observed.recheck();

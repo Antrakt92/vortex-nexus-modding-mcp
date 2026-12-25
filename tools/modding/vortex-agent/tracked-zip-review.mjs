@@ -18,11 +18,15 @@ export function bindZipReview(packages,bytes){
 }
 
 export function inspectZipManifest(packages,bytes){
+  return inspectOriginalManifest(packages,bytes,['zip']);
+}
+
+export function inspectOriginalManifest(packages,bytes,formats=['zip','rar5']){
   check(Buffer.isBuffer(bytes) && bytes.length<=16*1024*1024 && Array.isArray(packages)
     && packages.length>=1 && packages.length<=8,'INPUT');
   requireDense(packages);
   const pin=hash(bytes);
-  check(packages.every(p=>p.format==='zip' && p.manifestSHA256===pin),'MANIFEST_PIN');
+  check(packages.every(p=>formats.includes(p.format) && p.manifestSHA256===pin),'MANIFEST_PIN');
   const doc=parseStrictJSON(bytes,{maxBytes:16*1024*1024,maxTokens:1000000});
   check(doc && same(Object.keys(doc),['packages']) && Array.isArray(doc.packages)
     && doc.packages.length===packages.length,'COUNT');
@@ -50,27 +54,31 @@ export async function inspectZipReview(downloadPath,planned,rows,signal){
   planned=structuredClone(planned);
   requireDense(rows);
   requireDense(planned);
+  return inspectArchivePairs(rows,'ZIP',async(row,index)=>{
+    const p=planned[index];
+    check(typeof p.archiveName==='string' && path.win32.basename(p.archiveName)===p.archiveName
+      && p.archiveSHA256===row.archiveSHA256 && p.nexusFileId===row.selection.nexusFileId
+      && p.nexusModId===row.selection.nexusModId && p.archiveBytes===row.selection.size,'BINDING');
+    const file=path.join(downloadPath,p.archiveName);
+    assertTrackedArchiveGeneration(file,p.archiveGenerationSHA256);
+    const {proof,verifiedOnly}=await proveTrackedOwnerZip(file,row,signal);
+    assertTrackedArchiveGeneration(file,p.archiveGenerationSHA256);
+    return {index,archiveSHA256:proof.archiveSHA256,filesVerified:proof.files.length,
+      bytesVerified:proof.total,managedFiles:row.files.length,verifiedOnly,
+      proofSHA256:hash(JSON.stringify(proof)),decoderSHA256:proof.decoderSHA256};
+  },signal);
+}
+
+export async function inspectArchivePairs(rows,scope,inspect,signal){
   const summaries=[];
   for(let offset=0;offset<rows.length;offset+=2){
-    const results=await Promise.allSettled(rows.slice(offset,offset+2).map(async(row,j)=>{
-      const index=offset+j,p=planned[index];
-      check(typeof p.archiveName==='string' && path.win32.basename(p.archiveName)===p.archiveName
-        && p.archiveSHA256===row.archiveSHA256 && p.nexusFileId===row.selection.nexusFileId
-        && p.nexusModId===row.selection.nexusModId && p.archiveBytes===row.selection.size,'BINDING');
-      const file=path.join(downloadPath,p.archiveName);
-      assertTrackedArchiveGeneration(file,p.archiveGenerationSHA256);
-      const {proof,verifiedOnly}=await proveTrackedOwnerZip(file,row,signal);
-      assertTrackedArchiveGeneration(file,p.archiveGenerationSHA256);
-      return {index,archiveSHA256:proof.archiveSHA256,filesVerified:proof.files.length,
-        bytesVerified:proof.total,managedFiles:row.files.length,verifiedOnly,
-        proofSHA256:hash(JSON.stringify(proof)),decoderSHA256:proof.decoderSHA256};
-    }));
+    const results=await Promise.allSettled(rows.slice(offset,offset+2).map(async(row,j)=>inspect(row,offset+j)));
     signal?.throwIfAborted();
     for(const [j,out] of results.entries()){
       if(out.status==='rejected'){
         const code=out.reason?.message;
         const reason=/^TRACKED_[A-Z0-9_]{1,72}$/.test(code)?code:'UNVERIFIED';
-        throw Error('TRACKED_ZIP_'+(offset+j)+'_'+reason);
+        throw Error('TRACKED_'+scope+'_'+(offset+j)+'_'+reason);
       }
       summaries.push(out.value);
     }

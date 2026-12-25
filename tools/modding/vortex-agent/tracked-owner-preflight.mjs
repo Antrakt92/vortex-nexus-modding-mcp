@@ -62,6 +62,14 @@ export function checkTrackedObservation(context,state,native){
     && native.activeCollection===false && activity.deploymentPending===false,'TRACKED_WINDOW_BUSY');
 }
 
+const ownerEvidence=owner=>({modId:owner.id,ruleHash:owner.ruleHash,recordSHA256:owner.recordSHA256});
+
+export function matchesPlannedOwners(doc,packages){
+  return doc.planned.length===packages.length && doc.planned.every((r,i)=>
+    r.manifestSHA256===packages[i].manifestSHA256 && isDeepStrictEqual(r.oldOwners,
+      doc.baseline.state.raw.mods.filter(m=>Number(m.attributes?.modId)===r.nexusModId).map(ownerEvidence)));
+}
+
 function checkRouteState(context,state,native,automation){
   checkTrackedObservation(context,state,native);
   require(automation.idle===true && typeof automation.pendingDeployment==='boolean'
@@ -176,6 +184,11 @@ function frameFor(window,profileId){
   const {kind,packages,candidateAsarSHA256,rows}=window;
   const ownerIds=validateTrackedPackages(packages,profileId);
   const route={kind,candidateAsarSHA256};
+  if(kind==='reviewed-update'){
+    route.manifestSHA256=window.payloadSHA256;
+    route.patchesReviewed=window.patches;
+    return {packages,ownerIds,route,update:window,patched:window.patched};
+  }
   if(kind==='patched'){
     route.manifestSHA256=window.payloadSHA256;
     route.patchesReviewed=window.patches;
@@ -328,7 +341,7 @@ async function observeWindows(frames,profileId,reader,{includeBaseline,reviewRou
     }
   }
   const compiled=[];
-  async function reviewFrame({packages,ownerIds,route,zipRows,patched}){
+  async function reviewFrame({packages,ownerIds,route,zipRows,patched,update}){
     const checkReceipt=row=>guarded(async()=>{
       if(route){
         const rec=await call('reconcile_operation',{requestId:row.requestId});
@@ -352,6 +365,8 @@ async function observeWindows(frames,profileId,reader,{includeBaseline,reviewRou
       if(route){
         require(!otherGames || proof.unclaimedAcrossGames===true,'TRACKED_WINDOW_OTHER_GAMES');
         checkOriginal(context,row,proof,catalog);
+        if(update?.rows[index].collectionInstallSpec)
+          require(proof.trackedMD5Verified===true,'TRACKED_WINDOW_UNVERIFIED_MD5');
       }
       const occupied=catalog?catalog.archives.has(ownerKey(row.downloadId))
         || oldOwners.some(mod=>Number(mod.attributes?.fileId)===row.fileId)
@@ -363,10 +378,15 @@ async function observeWindows(frames,profileId,reader,{includeBaseline,reviewRou
       return {ownerId,nexusModId:row.modId,nexusFileId:row.fileId,archiveName:row.archiveFilename,downloadId:row.downloadId,
         archiveSHA256:row.sha256,archiveBytes:row.bytes,archiveGenerationSHA256:proof.archiveGenerationSHA256,
         manifestSHA256:row.manifestSHA256,expectedEnabled:false,occupied:occupied||present.some(Boolean),
-        oldOwners:oldOwners.map(owner=>({modId:owner.id,ruleHash:owner.ruleHash,recordSHA256:owner.recordSHA256}))};
+        oldOwners:oldOwners.map(ownerEvidence)};
     }));
     if(route){
       require(planned.every(row=>!row.occupied),'TRACKED_WINDOW_OCCUPIED');
+      if(update){
+        const {inspectUpdateArchives}=await import('./tracked-update-materials.mjs');
+        route.archives=await inspectUpdateArchives(update,context.downloadPath,planned,signal);
+        route.decoderSHA256=route.archives[0].decoderSHA256;
+      }
       if(zipRows){
         const {inspectZipReview}=await import('./tracked-zip-review.mjs');
         route.archives=await inspectZipReview(context.downloadPath,planned,zipRows,signal);
@@ -429,7 +449,8 @@ async function observeWindows(frames,profileId,reader,{includeBaseline,reviewRou
   for(const {index,review} of compiled){
     const t=performance.now();
     const route=reviews[index].routeReview;
-    route.compiledFilesVerified=route.payloadFilesVerified=await review.finish();
+    route.compiledFilesVerified=await review.finish();
+    if(!route.archives)route.payloadFilesVerified=route.compiledFilesVerified;
     const elapsed=performance.now()-t;
     reviews[index].readAndVerifyMs+=elapsed;
     start+=elapsed;

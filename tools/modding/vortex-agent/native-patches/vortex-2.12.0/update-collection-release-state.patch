@@ -1,0 +1,11 @@
+--- a/src/renderer/src/collection-release-state.cjs
++++ b/src/renderer/src/collection-release-state.cjs
+@@ -1,7 +1,7 @@
+ 'use strict';
+ 
+ const crypto = require('node:crypto');
+-const {isProxy} = require('node:util/types');
++const {types:{isProxy}} = require('node:util');
+ 
+ const SCHEMA = 'sorted-object-keys-arrays-ordered-Date-ISO-v1';
+ const ATTRIBUTES = ['modId', 'fileId', 'fileMD5', 'version', 'source', 'downloadGame'];

@@ -6,10 +6,92 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {fixture,id,generation} from './tracked-window-fixture.mjs';
-import {inspectTrackedWindowCounts} from './tracked-window-counts.mjs';
+import {inspectTrackedWindowCounts,inspectTrackedWindowEvidence} from './tracked-window-counts.mjs';
+import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
+import {ddr} from './tracked-update-fixture.mjs';
+import {prepareTrackedUpdate,prepareWindowRows} from './tracked-update-plan.mjs';
+import {updateRequestSHA256,updateSchema} from './tracked-update-212.mjs';
+import candidate from './native-patches/vortex-2.12.0/update.json' with {type:'json'};
+import {releaseRulesSHA256} from './collection-release-state.cjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const cli=fileURLToPath(new URL('./tracked-window-counts.mjs',import.meta.url));
+
+async function updateLedger(t,edit=()=>{}){
+  const profileId='profile-test';
+  const pkg={nexusModId:100,nexusFileId:200,version:'1.0',archiveSHA256:hash('archive'),
+    archiveMD5:hash('archive').slice(0,32),archiveBytes:100,files:[{path:'r6/scripts/a.reds',bytes:7,sha256:hash('member')}]};
+  const payloadText=JSON.stringify({packages:[pkg]});
+  const review={schema:'tracked-single-window/1',profileId,sources:[{kind:'original',payloadText,
+    packages:[{format:'rar5',downloadId:'download-original',requestId:'download-request-original',archiveFilename:'owner.rar',
+      version:pkg.version,bytes:pkg.archiveBytes,md5:pkg.archiveMD5,sha256:pkg.archiveSHA256,modId:pkg.nexusModId,
+      fileId:pkg.nexusFileId,manifestSHA256:hash(payloadText)}]},ddr()]};
+  const {windows:[window]}=prepareTrackedUpdate(review);
+  const baseline={context:{profileId},observedAtUTC:'2026-01-01T00:00:00.000Z',
+    deploymentManifestSHA256:hash('manifest'),protectedStateSHA256:hash('before'),
+    planned:['owner','DDR'].map(ownerId=>({ownerId,archiveGenerationSHA256:hash(ownerId)}))};
+  const {rows,updateReviewSHA256,updateBaselineSHA256,patchedPayloadFile,patchedPayloadSHA256}=prepareWindowRows(window,baseline);
+  const {file,pins}=await fixture(t,2,{chain:{index:0,baseline,rows,candidate:candidate.candidateAsarSHA256},
+    edit(name,row){
+      if(name==='LAUNCH.json')Object.assign(row,{schema:updateSchema,updateReviewSHA256,updateBaselineSHA256,
+        patchedPayloadFile,patchedPayloadSHA256});
+      if(row?.comparison)row.comparison.installed.forEach((item,i)=>{
+        const {selection:s,collectionInstallSpec}=rows[i];
+        item.recordSHA256=releaseRulesSHA256({id:s.ownerId,state:'installed',type:'',installationPath:s.ownerId,
+          archiveId:s.downloadId,attributes:{source:'nexus',name:s.ownerId,version:s.version,downloadGame:'cyberpunk2077',
+            fileName:s.fileName,fileMD5:s.md5,fileSize:s.size,installTime:s.installTime,
+            modId:s.nexusModId,fileId:s.nexusFileId,...collectionInstallSpec}});
+      });
+      edit(name,row);
+    }});
+  const saved=join(file,'..','UPDATE-REVIEW.json');
+  await fs.writeFile(saved,JSON.stringify(review,null,2)+'\n',{flag:'wx'});
+  return {input:{file,...pins},saved,review,ledger:()=>inspectTrackedBatchLedger(file,pins.launchSHA256)};
+}
+
+test('update ledger observes the review generation and binds the exact strict document to a complete mixed window',async t=>{
+  const {input,saved,review,ledger}=await updateLedger(t);
+  const {counts,revalidate}=await inspectTrackedWindowEvidence(input);
+  assert.equal(counts.installedDisabled,2);
+  assert.equal(counts.stagedFiles,3);
+  await fs.writeFile(saved,JSON.stringify(review));
+  await assert.rejects(revalidate(),/TRACKED_COUNTS_CHANGED/);
+  assert.notEqual((await ledger()).report.ledgerSHA256,counts.ledgerSHA256);
+  await fs.writeFile(saved,'{"profileId":"duplicate",'+JSON.stringify(review).slice(1));
+  await assert.rejects(ledger());
+  review.sources[0].packages[0].requestId='substituted-request';
+  await fs.writeFile(saved,JSON.stringify(review));
+  await assert.rejects(ledger(),/REVIEW/);
+  await fs.unlink(saved);
+  await assert.rejects(ledger(),/GAP/);
+});
+
+for(const [label,edit] of [
+  ['missing plain fingerprint',row=>delete row[0].recordSHA256],
+  ['replaced plain fingerprint',row=>row[0].recordSHA256=hash('wrong owner')],
+  ['replaced patched fingerprint',row=>row[1].recordSHA256=hash('wrong patch')],
+])test('update counts reject two identical snapshots with '+label,async t=>{
+  const {input}=await updateLedger(t,(_,row)=>{if(row?.comparison)edit(row.comparison.installed);});
+  await assert.rejects(inspectTrackedWindowCounts(input),/TRACKED_COUNTS_(?:INSTALLED|FINGERPRINT)/);
+});
+
+test('legacy ledger cannot consume an update review',async t=>{
+  const input=await fixture(t,1);
+  await fs.writeFile(join(input.file,'..','UPDATE-REVIEW.json'),'{}',{flag:'wx'});
+  await assert.rejects(inspectTrackedWindowCounts(input),/TRACKED_BATCH_(?:UNCONSUMED|UNEXPECTED)/);
+});
+
+test('update ledger refuses a newly sealed patch selection outside the reviewed recipe',async t=>{
+  const {ledger}=await updateLedger(t,(name,plan)=>{
+    if(name!=='LAUNCH.json')return;
+    const {requestSHA256,...row}=plan.rows[1];
+    row.collectionInstallSpec.fileList.reverse();
+    plan.rows[1].requestSHA256=updateRequestSHA256(row,plan.updateReviewSHA256,plan.updateBaselineSHA256,
+      plan.deploymentManifestSHA256);
+  });
+  await assert.rejects(ledger(),/TRACKED_UPDATE_REVIEW/);
+});
+
 for(const count of [1,3,8])test('all released rows counted after stock readback: '+count,async t=>{
   const input=await fixture(t,count,{patched:count===3});
   const result=await inspectTrackedWindowCounts(input);

@@ -97,10 +97,12 @@ function member(fields,packed){
   return {path:name,dir,bytes:size,method,crc32:crc?.toString(16).padStart(8,'0')};
 }
 
-function inspectRar5Index(bytes){
+function inspectRar5Index(bytes,{includeRecordOrder=false}={}){
   need(Buffer.isBuffer(bytes) && bytes.length<=LIMITS.archiveBytes && bytes.subarray(0,8).equals(magic),'SIGNATURE_OR_SIZE');
   const input=new Cursor(bytes),headers=new Map(),names=new Map(),seen=new Set(),dirs=new Set(),entries=[];
-  const explicitDirs=[];
+  // Keep the resident index and its receipt shape unchanged. The update
+  // handoff also checks where directory records occur between files.
+  const explicitDirs=[],recordOrder=includeRecordOrder===true?[]:undefined;
   let total=0,quick,ended=false;
   input.take(magic.length);
   while(input.remaining){
@@ -121,6 +123,7 @@ function inspectRar5Index(bytes){
       const key=entry.path.toLowerCase(),parts=entry.path.split('/');
       need(!seen.has(key),'PATH_COLLISION');
       seen.add(key);
+      recordOrder?.push(entry.path);
       for(let i=1;i<=parts.length;i++){
         const prefix=parts.slice(0,i).join('/'),fold=prefix.toLowerCase();
         need(!names.has(fold) || names.get(fold)===prefix,'PATH_COLLISION');
@@ -153,7 +156,7 @@ function inspectRar5Index(bytes){
   need(ended && entries.length,'END_OR_MEMBERS_MISSING');
   need(!entries.some(entry=>dirs.has(entry.path)),'PATH_COLLISION');
   return {bytes:bytes.length,sha256:hash(bytes),md5:hash(bytes,'md5'),expectedUncompressedBytes:total,
-    payloadFiles:entries.length,payloadDirectories:[...dirs],entries,explicitDirs};
+    payloadFiles:entries.length,payloadDirectories:[...dirs],entries,explicitDirs,...(recordOrder?{recordOrder}:{})};
 }
 
 async function rar5Layout(source,index,signal){

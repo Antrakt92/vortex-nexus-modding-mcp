@@ -5,10 +5,12 @@ import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import {parseStrictJSON} from './strict-json.cjs';
 import {initialLogIdentity} from './tracked-persistence-ready.mjs';
 import {isPatchedNG212} from './tracked-ng-212.mjs';
 import {isPatchedDDR212} from './tracked-ddr-212.mjs';
 import hosts from './official-vortex-hosts.cjs';
+import {assertUpdatePlan,updateSchema} from './tracked-update-212.mjs';
 import { supportsTrackedOwnerHostPlan } from './tracked-owner-host.mjs';
 
 const require=(condition,code)=>{if(!condition)throw Error(code);};
@@ -67,7 +69,13 @@ function isJingujiPlan(plan) {
 
 const stock211=hosts.officialLocalInstallHost('2.11.0');
 const stock212=hosts.officialLocalInstallHost('2.12.0');
+export const updateRenderer212='243ee53b762b8b372003561dd776c91b83d192aacc7060cc7eaa8f295cc86550';
 export function isTrackedOwnerCandidate(plan) {
+  if(plan?.schema===updateSchema){
+    if(plan.appAsarSHA256!==updateRenderer212
+      || plan.exeSHA256!==stock212.provenance.vortexExeSha256)return false;
+    try{assertUpdatePlan(plan);return true;}catch{return false;}
+  }
   if(plan?.appAsarSHA256===jinguji212)
     return plan.exeSHA256===stock212.provenance.vortexExeSha256 && isJingujiPlan(plan);
   if(plan?.appAsarSHA256===patchedNG212)
@@ -86,7 +94,26 @@ export function isTrackedOwnerCandidate(plan) {
 // The old renderer remains identifiable for close and restore only. Its startup
 // snapshot can classify a newly held directory as a manual addition.
 export function isTrackedOwnerLaunchable(plan) {
-  return isTrackedOwnerCandidate(plan) && plan.appAsarSHA256!==legacy212;
+  if(!isTrackedOwnerCandidate(plan) || plan.appAsarSHA256===legacy212)return false;
+  if(plan.schema===updateSchema)return true;
+  if(hasUpdateFields(plan))return false;
+  // Renderer selection also runs on unapproved shapes. An approved legacy
+  // window must have its own row digests, even if all update keys were stripped.
+  return plan.appVersion!=='2.12.0' || plan.approved!==true || plan.rows.every(row=>{
+    if(!row || typeof row!=='object')return false;
+    const {requestSHA256,...input}=row;
+    return sha(requestSHA256) && requestSHA256===digest(JSON.stringify(input));
+  });
+}
+
+export function hasUpdateFields(plan){
+  return ['updateReviewSHA256','updateBaselineSHA256','updateLocalDownloadIds'].some(key=>Object.hasOwn(plan,key));
+}
+
+export async function assertReviewLayout(root,plan){
+  const files=(await fs.readdir(root)).filter(file=>/^update-review[.]/i.test(file));
+  require(plan.schema===updateSchema ? files.length===1 && files[0]==='UPDATE-REVIEW.json'
+    : files.length===0,'TRACKED_START_REVIEW_LAYOUT');
 }
 
 // Select only among previously qualified, matching 2.12 patched renderers.
@@ -258,6 +285,8 @@ const resultFields=['schema',...closeFields,'observedAtUTC','allVortexProcessesE
 const bindingFields=['schema','role','sessionId','launchSHA256','closeIntentSHA256','closeDispatchSHA256','closeResultSHA256'];
 const lifecyclePlan=(plan,launchSHA256,role,ledger)=>({
   sessionId:plan.sessionId,launchSHA256,role,ledger,runtimeWorkspace:plan.runtimeWorkspace,
+  ...(role==='stock-to-candidate' && plan.schema===updateSchema
+    ? {updateInstallTimes:plan.rows.map(r=>r.selection.installTime)}:{}),
 });
 
 export function validateTrackedOwnerClose({binding,intent,dispatch,result,review,expected,now=Date.now()}) {
@@ -301,6 +330,8 @@ export function validateTrackedOwnerClose({binding,intent,dispatch,result,review
     && exact(review.close,['mode','priorMainPid','priorMainCreationTime'])
     && Object.keys(review.close).every(key=>review.close[key]===intent[key])
     && utc(review.issuedAtUTC) && utc(review.expiresAtUTC)
+    && (expected.updateInstallTimes===undefined || expected.updateInstallTimes.every(time=>
+      utc(time) && Date.parse(time)<=Date.parse(review.issuedAtUTC)))
     && Date.parse(review.issuedAtUTC)<=Date.parse(intent.atUTC)
     && Date.parse(review.expiresAtUTC)>Date.parse(result.observedAtUTC)
     && Date.parse(review.expiresAtUTC)-Date.parse(review.issuedAtUTC)<=1800000,
@@ -311,7 +342,7 @@ export function validateTrackedOwnerClose({binding,intent,dispatch,result,review
 async function boundJSON(file,sha256,maxBytes=16384,pinnedGeneration) {
   const bytes=await observe(file,maxBytes,pinnedGeneration);
   require(sha(sha256)&&digest(bytes)===sha256,'TRACKED_START_PROOF_CHANGED');
-  return JSON.parse(bytes);
+  return parseStrictJSON(bytes,{maxBytes,maxTokens:500000});
 }
 
 async function readClose(root,binding,baseExpected) {
@@ -358,7 +389,9 @@ export function trackedOwnerHostEnv(inherited,runtimeWorkspace,candidate) {
   env.NEXUS_WORKSPACE=runtimeWorkspace;
   env.VORTEX_ENABLE_LOGGING='1';
   if(candidate){
-    const key=candidate.patched?'NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN':'NEXUS_VORTEX_TRACKED_OWNER_PLAN';
+    require(!candidate.update || !candidate.patched,'TRACKED_START_CONFLICT');
+    const key=candidate.update?'NEXUS_VORTEX_TRACKED_UPDATE_PLAN'
+      :candidate.patched?'NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN':'NEXUS_VORTEX_TRACKED_OWNER_PLAN';
     env[key]=candidate.launchFile;
     env[key+'_SHA256']=candidate.launchSHA256;
   }
@@ -437,6 +470,7 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
   const {plan,root,stock,receipts}=await readLaunch(launchFile,launchSHA256,closeBindingSHA256);
   const now=Date.now();
   require(isTrackedOwnerLaunchable(plan) && now<plan.deadline && plan.deadline-now<=120000,'TRACKED_START_NOT_APPROVED');
+  await assertReviewLayout(root,plan);
   const [exe,asar]=await Promise.all([observe(path.join(stock,'Vortex.exe'),512*1024*1024),
     observe(path.join(stock,'resources','app.asar'),512*1024*1024)]);
   const closeBinding=await boundJSON(path.join(root,'close-binding.json'),closeBindingSHA256);
@@ -447,6 +481,11 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
     ...lifecyclePlan(plan,launchSHA256,'stock-to-candidate',root),
     priorExeSHA256:stockExeSHA256,priorAppAsarSHA256:stockAppAsarSHA256,
   });
+  if(plan.schema===updateSchema){
+    const {verifyReviewedUpdateWindow}=await import('./tracked-update-materials.mjs');
+    await verifyReviewedUpdateWindow(plan,root,undefined,close.priorMainCreationTime);
+    require(Date.now()<plan.deadline,'TRACKED_START_EXPIRED');
+  }
   const lockNames=['unresolved.json','mutation.lock','native-dialog-control/unresolved.json','native-dialog-control/mutation.lock'];
   await assertReceiptPathsAbsent(receipts,lockNames);
   require(digest(await observe(plan.exe,512*1024*1024))===plan.exeSHA256
@@ -460,7 +499,7 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
   await writeOnce(path.join(root,'start-intent.json'),{launchSHA256,closeBindingSHA256,sessionId:plan.sessionId,
     previousMainPid:close.priorMainPid,previousMainGeneration:close.priorMainCreationTime});
   const env=trackedOwnerHostEnv(process.env,plan.runtimeWorkspace,{launchFile,launchSHA256,
-    patched:plan.schema==='tracked-owner-patched-launch/1'});
+    patched:plan.schema==='tracked-owner-patched-launch/1',update:plan.schema===updateSchema});
   const observeHost=await launchObservedHost(plan.exe,path.join(root,'host-start.log'),plan.deadline,env,async()=>{
     await assertAdapter(plan,close.retainedBundleSHA256);
     await assertReceiptPathsAbsent(receipts,lockNames);

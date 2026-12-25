@@ -6,7 +6,7 @@ import { reviewedCodec, runOfflineCollectionHdiff, verifiedHdiffReceiptSHA256 } 
 import { generation, identity } from './immutable-records.mjs';
 import ownZip from './own-zip.cjs';
 import strictJSON from './strict-json.cjs';
-import { withTrackedNativePayload } from './tracked-native-payload.mjs';
+import { withTrackedNativePayload, withReviewedArchive212 } from './tracked-native-payload.mjs';
 
 const SHA = /^[a-f0-9]{64}$/;
 const MD5 = /^[a-f0-9]{32}$/;
@@ -186,7 +186,9 @@ function archiveFormat(data) {
 }
 
 /** Compile complete payloads offline under one new ordinary local-state directory. */
-export async function compileTrackedPatchedPayload({evidencePath,evidenceSHA256,patchArchivePath,patchArchiveSHA256,output}) {
+export async function compileTrackedPatchedPayload({evidencePath,evidenceSHA256,patchArchivePath,patchArchiveSHA256,
+  output,update212=false}) {
+  need(typeof update212==='boolean','INPUT');
   need(pinned(SHA,evidenceSHA256) && pinned(SHA,patchArchiveSHA256) && absolute(output)
     && path.relative(localState,path.dirname(output)) === '','OUTPUT_SCOPE');
   const checkScratch = await guardDirectory(path.dirname(output));
@@ -234,7 +236,11 @@ export async function compileTrackedPatchedPayload({evidencePath,evidenceSHA256,
     const byPath = new Map(binaryPatches.map(delta => [delta.destination,delta]));
     const listMD5s = new Map(scope.collectionInstallSpec.fileList.map(row => [row.path,row.md5]));
     const entries = originalAndFinalFullTree.map(row => ({path:row.path,bytes:row.originalBytes,sha256:row.originalSHA256}));
-    await withTrackedNativePayload(canonicalArchive,{bytes:pkg.archiveBytes,sha256:pkg.archiveSHA256,format:archiveFormat(raw)},entries,
+    const format=archiveFormat(raw);
+    // The opt-in 2.12 route also compares RAR5 headers to the decoder's
+    // complete ordered inventory. Keep the 2.11 compiler contract intact.
+    const inspect=update212?withReviewedArchive212:withTrackedNativePayload;
+    await inspect(canonicalArchive,{bytes:pkg.archiveBytes,sha256:pkg.archiveSHA256,format},entries,
       async ({sourceRoot:decoded,files:members}) => {
         await checkOutput();
         for (const [position,member] of members.entries()) {
@@ -307,9 +313,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   try {
     const [mode,evidencePath,evidenceSHA256,patchArchivePath,patchArchiveSHA256,output,...extra] = process.argv.slice(2);
     const timed = extra.length === 1 && extra[0] === '--report';
-    need(mode === '--compile-offline' && (timed || !extra.length),'USAGE');
+    need(['--compile-offline','--compile-update-212'].includes(mode) && (timed || !extra.length),'USAGE');
     const started = performance.now();
-    const result = await compileTrackedPatchedPayload({evidencePath,evidenceSHA256,patchArchivePath,patchArchiveSHA256,output});
+    const result = await compileTrackedPatchedPayload({evidencePath,evidenceSHA256,patchArchivePath,patchArchiveSHA256,
+      output,update212:mode==='--compile-update-212'});
     console.log(JSON.stringify({packages:result.packages.map(row => ({nexusFileId:row.nexusFileId,files:row.files.length})),
       nativeReplaySHA256:result.nativeReplaySHA256,nativeEffects:false,
       ...(timed && {report:{elapsedMs:Math.round(performance.now()-started)}})}));

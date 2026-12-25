@@ -4,11 +4,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import {parseStrictJSON} from './strict-json.cjs';
+import {matchesRegistrationReceipt} from './tracked-owner-close-readiness.mjs';
 import { persistenceGuard } from './tracked-persistence-ready.mjs';
 import { inputLoaderProjection, withTrackedOwnerArchive } from './tracked-native-payload.mjs';
 import { assertTrackedOwnerRoots, assertTrackedArchiveGeneration } from './tracked-owner-host.mjs';
 import { withTrackedOwnerCustody } from './tracked-owner-custody.mjs';
-import { isTrackedOwnerLaunchable, isTrackedOwnerRuntime, readTrackedStartupProcesses } from './tracked-owner-start.mjs';
+import { assertReviewLayout, isTrackedOwnerLaunchable, isTrackedOwnerRuntime, readTrackedStartupProcesses } from './tracked-owner-start.mjs';
+import { updateSchema } from './tracked-update-212.mjs';
 import { bindTrackedPatchedPayload } from './tracked-owner-patched-bindings.mjs';
 
 const require=(condition,code)=>{if(!condition)throw Error(code);};
@@ -60,7 +63,7 @@ async function waitJSON(file, deadline, signal) {
       require((await plain(file+'.ready',0)).length===0,'TRACKED_WINDOW_UNSEALED');
       const bytes=await plain(file,8192);
       signal?.throwIfAborted();
-      return {value:JSON.parse(bytes),sha256:digest(bytes)};
+      return {value:parseStrictJSON(bytes,{maxBytes:8192}),sha256:digest(bytes)};
     }
     catch(error) { if(error.code!=='ENOENT')throw error; }
     await delay(50,undefined,{signal});
@@ -83,14 +86,15 @@ function assertProcess(plan,start,pid,rendererGeneration) {
 }
 
 /** Approved-launch driver. It always leaves the live lock for independent persisted-state reconciliation. */
-export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA256,{patched=false}={}) {
+export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA256,{patched=false,update=false}={}) {
   require(process.platform==='win32' && typeof launchFile==='string' && path.resolve(launchFile)===launchFile
     && sha(launchSHA256) && sha(startSHA256),'TRACKED_WINDOW_PLAN');
   const bytes=await plain(launchFile,2*1024*1024);
   require(digest(bytes)===launchSHA256,'TRACKED_WINDOW_PLAN_CHANGED');
-  const plan=JSON.parse(bytes);
+  const plan=parseStrictJSON(bytes,{maxBytes:2*1024*1024,maxTokens:500000});
   const root=path.dirname(launchFile);
-  const expectedSchema=patched?'tracked-owner-patched-launch/1':'tracked-owner-launch/1';
+  require(typeof update==='boolean' && typeof patched==='boolean' && !(patched && update),'TRACKED_WINDOW_MODE');
+  const expectedSchema=update?updateSchema:patched?'tracked-owner-patched-launch/1':'tracked-owner-launch/1';
   require(plan.approved===true && plan.exclusiveWindow===true && plan.schema===expectedSchema
     && isTrackedOwnerLaunchable(plan) && plan.gameId==='cyberpunk2077'
     && typeof plan.profileId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(plan.profileId)
@@ -115,11 +119,13 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
       && sha(row.requestSHA256) && sha(row.archiveSHA256) && sha(row.archiveGenerationSHA256)
       && Array.isArray(row.files) && row.files.length>0,
     'TRACKED_WINDOW_PACKAGE');
-    if(!patched)inputLoaderProjection(plan.appVersion,row);
+    if(!patched && !update)inputLoaderProjection(plan.appVersion,row);
     targets.add(ownerId.toLowerCase());
   }
   require(new Set(plan.rows.map(row=>row.requestSHA256)).size===plan.rows.length
     && new Set(plan.rows.map(row=>row.selection.downloadId)).size===plan.rows.length,'TRACKED_WINDOW_DUPLICATE_PACKAGE');
+  await assertReviewLayout(root,plan);
+  const stageUpdate=update?await (await import('./tracked-update-materials.mjs')).verifyReviewedUpdateWindow(plan,root):undefined;
   const patchedRows=patched?await bindTrackedPatchedPayload(plan,{localStateRoot:patchedLocalState(root)}):undefined;
   require(digest(await plain(plan.exe,512*1024*1024))===plan.exeSHA256
     && digest(await plain(path.join(plan.resources,'app.asar'),512*1024*1024))===plan.appAsarSHA256
@@ -136,7 +142,7 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
   }
   const started=await plain(path.join(root,'start-observed.json'),8192);
   require(digest(started)===startSHA256,'TRACKED_WINDOW_START_CHANGED');
-  const start=JSON.parse(started);
+  const start=parseStrictJSON(started);
   require(isTrackedOwnerRuntime(plan,start) && start.launchSHA256===launchSHA256 && start.sessionId===plan.sessionId
     && Number.isSafeInteger(start.mainPid) && start.mainPid>0 && /^\d{17,20}$/.test(start.mainGeneration),
   'TRACKED_WINDOW_START_SCOPE');
@@ -237,15 +243,14 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
         finally { await seal.close(); }
         const witnessPath=path.join(root,operationId+'.renderer.json');
         const {value:witness,sha256:nativeReceiptSHA256}=await waitJSON(witnessPath,plan.deadline,signal);
-        require(witness.schema==='tracked-owner-renderer-registration/1' && witness.operationId===operationId
-          && witness.requestSHA256===requestSHA256 && witness.heldReceiptSHA256===heldReceiptSHA256
-          && witness.downloadId===row.selection.downloadId && witness.nexusFileId===row.selection.nexusFileId
-          && witness.ownerId===row.selection.ownerId && witness.protectedStateUnchanged===true
-          && witness.disabled===true && witness.archiveMarkerMatched===true,'TRACKED_WINDOW_RENDERER_WITNESS');
+        require(matchesRegistrationReceipt(witness,row.selection,plan.profileId,operationId,requestSHA256,heldReceiptSHA256),
+          'TRACKED_WINDOW_RENDERER_WITNESS');
         return {...witness,nativeReceiptSHA256};
       },{deadline:plan.deadline});
     };
-    const result=patched?await stagePayload(patchedRows[index]):await withTrackedOwnerArchive(archive,plan.appVersion,row,stagePayload);
+    const result=update?await stageUpdate(index,stagePayload)
+      :patched?await stagePayload(patchedRows[index])
+        :await withTrackedOwnerArchive(archive,plan.appVersion,row,stagePayload);
     results.push({fileId:row.selection.nexusFileId,operationId,terminal:result.terminal});
   }
   const receipt={schema:'tracked-owner-window-dispatched/1',sessionId:plan.sessionId,launchSHA256,results,
@@ -258,8 +263,8 @@ export async function stageTrackedOwnerWindow(launchFile,launchSHA256,startSHA25
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [mode,file,launchSHA,startSHA,...extra]=process.argv.slice(2);
-    require(['--apply','--apply-patched'].includes(mode) && !extra.length,
-      'Usage: tracked-owner-window.mjs --apply|--apply-patched ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 START_SHA256');
-    console.log(JSON.stringify(await stageTrackedOwnerWindow(file,launchSHA,startSHA,{patched:mode==='--apply-patched'})));
+    require(['--apply','--apply-patched','--apply-update'].includes(mode) && !extra.length,
+      'Usage: tracked-owner-window.mjs --apply|--apply-patched|--apply-update ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 START_SHA256');
+    console.log(JSON.stringify(await stageTrackedOwnerWindow(file,launchSHA,startSHA,{patched:mode==='--apply-patched',update:mode==='--apply-update'})));
   } catch(error) { console.error(error.message); process.exitCode=1; }
 }

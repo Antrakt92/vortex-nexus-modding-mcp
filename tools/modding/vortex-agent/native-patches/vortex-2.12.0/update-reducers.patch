@@ -1,0 +1,21 @@
+--- a/src/renderer/src/reducers/index.ts
++++ b/src/renderer/src/reducers/index.ts
+@@ -632,6 +632,18 @@
+   state: IState, input: TrackedOwnerRegistration, installSpec: TrackedPatchedOwnerSpec,
+ ) {
+   return readTrackedOwnerVariant(state, input, checkedTrackedPatchSpec(installSpec));
++}
++
++// Check the complete, ordered batch before accepting any custody command.
++// No store, listener, action or environment object escapes this pure call.
++export function previewTrackedNexusOwner(
++  state: IState, input: TrackedOwnerRegistration, installSpec?: TrackedPatchedOwnerSpec,
++) {
++  const spec = installSpec === undefined ? undefined : checkedTrackedPatchSpec(installSpec);
++  const action = prepareTrackedNexusOwnerRegistrationAction(state, input);
++  const { selection } = trackedOwnerRegistrationActions.get(action);
++  trackedOwnerRegistrationActions.delete(action);
++  return applyTrackedNexusOwnerRegistration(state, state, selection, spec);
+ }
+ 
+ function trackedOwnerOnlyChange<T extends object>(

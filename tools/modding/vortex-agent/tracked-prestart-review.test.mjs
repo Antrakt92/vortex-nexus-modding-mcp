@@ -10,6 +10,9 @@ import fixtures from './test-fixture-directory.cjs';
 import hosts from './official-vortex-hosts.cjs';
 import {readCollectionReleaseState} from './collection-release-state.cjs';
 import {inspectTrackedPrestartReview as inspect} from './tracked-prestart-review.mjs';
+import {prepareTrackedUpdate,prepareWindowRows} from './tracked-update-plan.mjs';
+import {updateSchema} from './tracked-update-212.mjs';
+import candidate from './native-patches/vortex-2.12.0/update.json' with {type:'json'};
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const iso=s=>new Date(Date.UTC(2026,0,1,0,0,s)).toISOString();
@@ -97,6 +100,47 @@ async function fixture(t,edit=()=>{}){
   return {intent:path.join(root,'RESTART-CLOSE-INTENT.json'),hold:path.join(dir,'hold.json'),holdSHA256,
     recovered,recoveredSHA256,nextReview:path.join(second,'ROOT-RESTART-REVIEW.json'),nextReviewSHA256:next.rootReviewSHA256};
 }
+
+test('update prestart compares each independently pinned review with its complete baseline',async t=>{
+  const pkg={nexusModId:12,nexusFileId:34,version:'1.0',archiveSHA256:hash('one'),archiveMD5:'d'.repeat(32),
+    archiveBytes:20,files:[{path:'r6/scripts/test.reds',bytes:12,sha256:hash('member')}]};
+  const payloadText=JSON.stringify({packages:[pkg]});
+  const review={schema:'tracked-single-window/1',profileId:'profile',sources:[{kind:'original',payloadText,
+    packages:[{format:'zip',downloadId:'one',requestId:'download-request-one',archiveFilename:'owner.zip',
+      version:pkg.version,bytes:pkg.archiveBytes,md5:pkg.archiveMD5,sha256:pkg.archiveSHA256,modId:pkg.nexusModId,
+      fileId:pkg.nexusFileId,manifestSHA256:hash(payloadText)}]}]};
+  const {windows:[window]}=prepareTrackedUpdate(review);
+  let baseline;
+  const input=await fixture(t,(name,record)=>{
+    if(name==='members')Object.assign(record.planned[0],{ownerId:'owner',archiveName:'owner.zip'});
+    if(name.endsWith('/baseline.json'))baseline=record;
+    if(name.endsWith('/LAUNCH.json')){
+      const {rows,updateReviewSHA256,updateBaselineSHA256}=prepareWindowRows(window,baseline);
+      Object.assign(record,{schema:updateSchema,appAsarSHA256:candidate.candidateAsarSHA256,
+        rows,updateReviewSHA256,updateBaselineSHA256});
+    }
+  });
+  const files=[input.intent,input.nextReview].map(p=>path.join(path.dirname(p),'UPDATE-REVIEW.json'));
+  for(const file of files)await fs.writeFile(file,JSON.stringify(review,null,2),{flag:'wx'});
+  const report=await inspect(input);
+  assert.equal(report.planned,1);
+  assert.equal(report.retryAllowed,false);
+  for(const file of files){
+    await fs.writeFile(file,JSON.stringify({...review,profileId:'other'}));
+    await assert.rejects(inspect(input),/REVIEW|PIN/);
+    await fs.writeFile(file,JSON.stringify(review));
+  }
+});
+
+test('prestart refuses an unbound review in either legacy window',async t=>{
+  const input=await fixture(t);
+  for(const anchor of [input.intent,input.nextReview]){
+    const file=path.join(path.dirname(anchor),'UPDATE-REVIEW.json');
+    await fs.writeFile(file,'{}',{flag:'wx'});
+    await assert.rejects(inspect(input),/TRACKED_PRESTART_EXTRA_EVIDENCE/);
+    await fs.unlink(file);
+  }
+});
 
 test('a later stock match is evidence only and does not synthesize a close receipt',async t=>{
   const input=await fixture(t),root=path.dirname(input.intent);

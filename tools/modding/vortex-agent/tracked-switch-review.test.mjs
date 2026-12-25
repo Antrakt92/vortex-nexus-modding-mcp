@@ -13,6 +13,7 @@ import {jinguji,ddr} from './tracked-update-fixture.mjs';
 import {safe} from './serialization.cjs';
 import {fixture} from './tracked-window-fixture.mjs';
 import {row as loader,record,caches} from './tracked-input-loader-fixture.mjs';
+import {updateRequestSHA256,updateSchema} from './tracked-update-212.mjs';
 import {prepareTrackedUpdate} from './tracked-update-plan.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -65,8 +66,8 @@ function disk(owners){
 
 // Model native release and lifecycle projections. Only test-owned temporary
 // ledgers are written. No Vortex process, active downloads or staging paths.
-async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false}={}){
-  const batch={profileId,sources};
+async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=false}={}){
+  const batch={...(update?{schema:'tracked-single-window/1'}:{}),profileId,sources};
   const {report,windows}=prepareTrackedUpdate(batch);
   const owners=[],pairs=[],files={},mods={},modState={},profiles={
     [profileId]:{id:profileId,gameId,modState},dev:{id:'dev',gameId,modState:{}}};
@@ -85,7 +86,7 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false}={}){
     files[archiveId]=original();
     files[p.downloadId]=original();
     const attributes={...attrs,fileId:p.fileId,fileMD5:p.md5,version:p.version};
-    const spec=w.kind==='patched'?{collectionInstallSpec:w.rows[i].collectionInstallSpec}:{};
+    const spec=w.rows[i].collectionInstallSpec?{collectionInstallSpec:w.rows[i].collectionInstallSpec}:{};
     Object.assign(attributes,spec.collectionInstallSpec);
     const owner={id:nextId,archiveId:p.downloadId,state:'installed',type:'',installationPath:nextId,attributes};
     const payload=w.rows[i].files.map(({path,bytes,sha256})=>({path,bytes,sha256}));
@@ -100,6 +101,7 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false}={}){
     const installTime=new Date(Date.UTC(2026,0,1,0,2*index)).toISOString();
     const selection={profileId,downloadId:p.downloadId,ownerId:nextId,fileName:p.archiveFilename,
       nexusModId:p.modId,nexusFileId:p.fileId,size:p.bytes,md5:p.md5,version:p.version,installTime};
+    if(update)Object.assign(attributes,{name:nextId,fileName:p.archiveFilename,fileSize:p.bytes,installTime});
     const archiveGenerationSHA256=hash('generation'+p.fileId);
     const row={selection,format:p.format,archiveSHA256:p.sha256,archiveGenerationSHA256,...spec,files:payload};
     return {owner,row:{...row,requestSHA256:digest(row)},planned:{ownerId:nextId,downloadId:p.downloadId,
@@ -129,7 +131,14 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false}={}){
       downloadReceiptsVerified:true,payloadFilesVerified:w.stagedFiles,installationApproved:false,nativeEffects:false};
     const projections=rows.map(({archiveSHA256})=>archiveSHA256===loader.archiveSHA256?record:null);
     routeReview.decoderSHA256=decoderSHA256;
-    if(w.kind==='plain-zip'){
+    if(update){
+      const win=windows[index];
+      Object.assign(routeReview,{patchesReviewed:w.patches,manifestSHA256:w.payloadSHA256,
+        compiledFilesVerified:win.patched.rows.reduce((n,x)=>n+x.files.length,0),
+        archives:win.originals.map((files,i)=>({index:i,archiveSHA256:rows[i].archiveSHA256,
+          filesVerified:files.length,bytesVerified:files.reduce((n,f)=>n+f.bytes,0),
+          managedFiles:rows[i].files.length,proofSHA256:hash('proof'+i),decoderSHA256}))});
+    }else if(w.kind==='plain-zip'){
       routeReview.manifestSHA256=w.payloadSHA256;
       routeReview.archives=rows.map(({archiveSHA256,files},i)=>({
         index:i,archiveSHA256,filesVerified:files.length+(projections[i]?.verifiedOnly.length??0),
@@ -148,6 +157,13 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false}={}){
       appVersion:{available:true,value:'2.12.0'},updater:{available:true,state:'idle'},schema:'tracked-side-by-side-window-observation/1',observedAtUTC:rows[0].selection.installTime,
       context,planned:list.map(x=>x.planned),deploymentManifestSHA256:manifest,autoDeploy:false,deploymentPending:false,
       protectedStateSHA256:snapshot().stateSHA256,routeReview,baseline:snapshot()};
+    if(update){
+      baseline.observedAtUTC=new Date(Date.parse(rows[0].selection.installTime)-1).toISOString();
+      for(const row of rows){
+        delete row.requestSHA256;
+        row.requestSHA256=updateRequestSHA256(row,w.payloadSHA256,baseline.protectedStateSHA256,manifest);
+      }
+    }
     for(const planned of baseline.planned){
       planned.oldOwners=baseline.baseline.state.raw.mods
         .filter(m=>m.attributes.modId===planned.nexusModId)
@@ -168,11 +184,16 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false}={}){
     const result=await fixture(t,rows.length,{chain,patched,edit(name,r){
       if(patched && name==='LAUNCH.json')Object.assign(r,{patchedPayloadFile:windows[index].patchedPayloadFile,
         patchedPayloadSHA256:w.payloadSHA256});
-      if(patched && r?.comparison)for(const item of r.comparison.installed){
+      if(update && name==='LAUNCH.json')Object.assign(r,{schema:updateSchema,
+        updateReviewSHA256:w.payloadSHA256,updateBaselineSHA256:baseline.protectedStateSHA256,
+        patchedPayloadFile:windows[index].patched.patchedPayloadFile,
+        patchedPayloadSHA256:windows[index].patched.payloadSHA256,...(local?{updateLocalDownloadIds:['dev-id']}:{})});
+      if((patched||update) && r?.comparison)for(const item of r.comparison.installed){
         item.recordSHA256=snapshot().state.raw.mods.find(m=>m.id===item.ownerId).recordSHA256;
       }
       edit?.(name,r,index);
     }});
+    if(update)await fs.writeFile(join(result.file,'..','UPDATE-REVIEW.json'),JSON.stringify(batch),{flag:'wx'});
     if(!index)locations.push(result.runtimeWorkspace);
     pins.push(result.pins);
     locations.push(result.file);
@@ -475,4 +496,23 @@ test('same Nexus page cannot substitute a previously installed inactive version'
   const review=check(x,scope);
   review.packet.pairs[0].nextId='Archived';
   await assert.rejects(inspect(x,'verify',review),/SWITCH_SELECTION/);
+});
+
+test('one reviewed ZIP, patch and RAR5 window joins the rollback plan and retains the DEV baseline',async t=>{
+  const plain=zip(0),last=zip(1);
+  plain.kind=last.kind='original';
+  last.packages[0].format='rar5';
+  last.packages[0].archiveFilename='Owner 1.rar';
+  const x=await model(t,{sources:[plain,ddr(),last],local:true,update:true});
+  const scope=await inspect(x);
+  assert.equal(scope.history.length,1);
+  assert.deepEqual(scope.pairs,x.packet.pairs);
+  const review=check(x,scope);
+  const result=await inspect(x,'verify',review);
+  assert.equal(result.files,4);
+  assert.equal(result.flagsAuthorized,false);
+  assert.equal(result.deploymentAuthorized,false);
+  assert.equal(result.status,'review_required');
+  review.packet.proof.trees.owners[3].files[0].sha256=hash('wrong owner');
+  await assert.rejects(inspect(x,'verify',review),/TRACKED_SWITCH_FILE/);
 });

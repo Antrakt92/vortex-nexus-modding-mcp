@@ -5,6 +5,9 @@ import path from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import { ownerKey, reviewContext, persistentSegment, claimsName, discoveredLeaf, installedLinksCovered } from './owner-context.mjs';
 import { validateContext } from './plan-contract.mjs';
+import { releaseRulesSHA256 as canonicalSHA256 } from './collection-release-state.cjs';
+import { assertUpdatePlan, updateSchema } from './tracked-update-212.mjs';
+import { hasUpdateFields, isTrackedOwnerCandidate, updateRenderer212 } from './tracked-owner-start.mjs';
 
 const gameId = 'cyberpunk2077';
 const stateSchema = 'sorted-object-keys-arrays-ordered-Date-ISO-v1';
@@ -15,6 +18,43 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const name = value => typeof value === 'string' && value.length > 0 && value.length <= 204;
 const hashState = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const need = (condition, code) => { if (!condition) throw Error(code); };
+
+// Historical evidence has a different request hash and a different proof of
+// registration. Do not reinterpret a reviewed update as a legacy launch.
+export function checkOwnerEvidencePlan(plan,code='TRACKED_READBACK_PLAN') {
+  if(plan?.schema===updateSchema){
+    assertUpdatePlan(plan);
+    need(isTrackedOwnerCandidate(plan),code);
+    return;
+  }
+  need(['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan?.schema)
+    && (!updateRenderer212 || plan.appAsarSHA256!==updateRenderer212)
+    && !hasUpdateFields(plan)
+    && (plan.schema!=='tracked-owner-launch/1' || (!Object.hasOwn(plan,'patchedPayloadFile')
+      && !Object.hasOwn(plan,'patchedPayloadSHA256') && Array.isArray(plan.rows)
+      && plan.rows.every(row=>record(row) && !Object.hasOwn(row,'collectionInstallSpec')))),code);
+}
+
+// The pinned baseline includes the selected local fingerprints only when the
+// renderer was asked to read that exact set of companion downloads.
+export function checkUpdateBaseline(plan,before) {
+  const selected=before.state.localDownloadFingerprints;
+  need(before.stateSHA256===plan.updateBaselineSHA256
+    && same(plan.filesystemIds,before.context.filesystemIds)
+    && (plan.updateLocalDownloadIds ? Array.isArray(selected?.rows)
+      && same(selected.rows.map(row=>row.downloadId),[...plan.updateLocalDownloadIds].sort()) : selected===undefined),
+  'TRACKED_READBACK_UPDATE_BASELINE');
+}
+
+// The projection omits native patches, ordered fileList and some source
+// attributes. Reconstruct the pinned renderer's entire newOwner and hash it
+// with the same sorted-keys, arrays-in-order serializer as release state.
+export function updateOwnerRecordSHA256({selection,collectionInstallSpec}) {
+  const {ownerId,downloadId,fileName,md5,size,nexusModId,nexusFileId,version,installTime}=selection;
+  return canonicalSHA256({id:ownerId,archiveId:downloadId,type:'',installationPath:ownerId,state:'installed',
+    attributes:{name:ownerId,source:'nexus',downloadGame:gameId,fileName,fileMD5:md5,fileSize:size,
+      modId:nexusModId,fileId:nexusFileId,version,installTime,...collectionInstallSpec}});
+}
 
 function inventory(rows, key, valid) {
   need(Array.isArray(rows) && rows.length <= 12000 && rows.every(valid),
@@ -87,8 +127,8 @@ function requireOtherDownloadsUnchanged(before,after,targets) {
 }
 
 function observations({plan,before,after}) {
-  need(['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan?.schema)
-    && plan.gameId === gameId && name(plan.profileId)
+  checkOwnerEvidencePlan(plan);
+  need(plan.gameId === gameId && name(plan.profileId)
     && sha(plan.deploymentManifestSHA256) && Array.isArray(plan.rows) && plan.rows.length >= 1
     && plan.rows.length <= 8,'TRACKED_READBACK_PLAN');
   const rows = plan.rows.map(row=>row?.selection);
@@ -107,6 +147,7 @@ function observations({plan,before,after}) {
 
   const initial = inspectObservation(before,plan.profileId);
   const persisted = inspectObservation(after,plan.profileId);
+  if(plan.schema===updateSchema)checkUpdateBaseline(plan,before);
   need(same(initial.context,persisted.context) && same(plan.game,initial.context.gamePath)
     && same(plan.stage,initial.context.stagingPath) && same(plan.downloads,initial.context.downloadPath),
     'TRACKED_READBACK_CONTEXT_CHANGED');
@@ -129,12 +170,13 @@ function unclaimed(initial,persisted,{ownerId,downloadId,nexusModId,nexusFileId,
     && ![...initial.profiles.values()].some(profile=>Object.keys(profile.modState).some(id=>claimsName(id,ownerId)));
 }
 
-function disabledOwnerMatches(initial,persisted,row) {
+function disabledOwnerMatches(initial,persisted,row,plan,index) {
   const {ownerId,downloadId,nexusModId,nexusFileId,md5,version}=row;
   const owner=persisted.mods.get(ownerId), tag=persisted.tags.get(ownerId);
   return unclaimed(initial,persisted,row)
     && owner?.archiveId===downloadId && owner.state==='installed' && owner.type===''
     && owner.installationPath===ownerId && owner.enabled===false
+    && (plan.schema!==updateSchema || owner.recordSHA256===updateOwnerRecordSHA256(plan.rows[index]))
     && same(owner.attributes,{modId:nexusModId,fileId:nexusFileId,fileMD5:md5,version,source:'nexus',downloadGame:gameId})
     && same(owner.rules,[]) && owner.ruleHash===emptyRulesSHA256
     && same(owner.fileOverrides,[]) && owner.fileOverridesSHA256===emptyRulesSHA256
@@ -174,7 +216,7 @@ export function diagnoseTrackedOwnerProgress({plan,before,after,inventoryPageSet
       && item.identityVerified===true && item.identityAmbiguous===false
       && matches.length===1 && matches[0]===item,'TRACKED_READBACK_PROGRESS_TARGET');
     const hasOwner=persisted.mods.has(ownerId);
-    const exactOwner=hasOwner && disabledOwnerMatches(initial,persisted,row);
+    const exactOwner=hasOwner && disabledOwnerMatches(initial,persisted,row,plan,index);
     const hasMarker=settled.recordKeys.includes('installed');
     const exactMarker=hasMarker && settled.installedForOtherGame!==true && item.installedModId===ownerId
       && original.recordSHA256!==settled.recordSHA256
@@ -244,9 +286,9 @@ export function checkRecordedRegistration({plan,before,after},comparison) {
 
 function registeredOwners(plan,initial,persisted,rows) {
   const installed = [];
-  for (const row of rows) {
+  for (const [index,row] of rows.entries()) {
     const {ownerId,downloadId,nexusModId,nexusFileId} = row;
-    need(disabledOwnerMatches(initial,persisted,row),'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
+    need(disabledOwnerMatches(initial,persisted,row,plan,index),'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
     const original = initial.downloads.get(downloadId), settled = persisted.downloads.get(downloadId);
     need(original?.state === 'finished' && original.installedForOtherGame!==true && !original.recordKeys.includes('installed')
       && settled?.state === 'finished' && settled.installedForOtherGame!==true
@@ -254,7 +296,8 @@ function registeredOwners(plan,initial,persisted,rows) {
       && same(settled.recordKeys,[...original.recordKeys,'installed'].sort()),
     'TRACKED_READBACK_ARCHIVE_MARKER_MISMATCH');
     const installedOwner={ownerId,downloadId,nexusModId,nexusFileId,enabled:false};
-    if(plan.schema==='tracked-owner-patched-launch/1') installedOwner.recordSHA256=persisted.mods.get(ownerId).recordSHA256;
+    if(plan.schema==='tracked-owner-patched-launch/1' || plan.schema===updateSchema)
+      installedOwner.recordSHA256=persisted.mods.get(ownerId).recordSHA256;
     installed.push(installedOwner);
   }
   return installed;
@@ -363,6 +406,7 @@ export async function inspectStageNames(stage,ids,heldCount){
 // Trusted SDK only. The caller must independently verify the interpreter,
 // launch bytes and every root before calling. This never repairs a directory.
 export async function inspectRecoveryDisk(plan,heldReceipts,parentPins){
+  checkOwnerEvidencePlan(plan,'TRACKED_READBACK_DISK_PLAN');
   const {stage,downloads,game,profileId,filesystemIds,python,pythonSHA256,rows}=plan;
   need(process.platform==='win32' && plan.gameId===gameId && plan.approved===true && plan.exclusiveWindow===true
     && [stage,downloads,game,python].every(p=>typeof p==='string' && /^[a-z]:\\/i.test(p) && path.resolve(p)===p)
@@ -409,8 +453,7 @@ export async function inspectRecoveryDisk(plan,heldReceipts,parentPins){
       'TRACKED_READBACK_DISK_ARCHIVE');
   }
   const trees=[];
-  const {owners}=heldReceipts.length?await inspectStaging({
-    plan:{...plan,rows:rows.slice(0,heldReceipts.length)},heldReceipts},trees):{owners:[]};
+  const {owners}=heldReceipts.length?await inspectStaging({plan,heldReceipts},trees,true):{owners:[]};
   const last=await snapshot();
   const proof=({pins,stats})=>hashState([pins,stats.map(stamp)]);
   need(proof(first)===proof(last),'TRACKED_READBACK_DISK_CHANGED');
@@ -598,20 +641,28 @@ export async function verifyTrackedOwnerPersistedStaging(input) {
   return inspectStaging(input);
 }
 
-async function inspectStaging({plan,heldReceipts},retain) {
+// A mixed plan may have held only its plain prefix. Authenticate the whole
+// plan, including the outstanding patch group, without certifying a full run.
+export async function inspectHeldPrefix(input) {
+  const {owners}=await inspectStaging(input,undefined,true);
+  return {owners};
+}
+
+async function inspectStaging({plan,heldReceipts},retain,prefix=false) {
+  checkOwnerEvidencePlan(plan,'TRACKED_READBACK_STAGE_PLAN');
   const {stage,python,pythonSHA256} = plan ?? {};
   const absolute = value=>typeof value === 'string' && /^[a-z]:\\/i.test(value) && path.resolve(value) === value;
-  need(process.platform === 'win32' && ['tracked-owner-launch/1','tracked-owner-patched-launch/1'].includes(plan?.schema)
-    && plan.gameId === gameId
+  need(process.platform === 'win32' && plan.gameId === gameId
     && plan.approved === true && plan.exclusiveWindow === true && absolute(stage) && absolute(python)
     && sha(pythonSHA256) && Array.isArray(plan.rows) && plan.rows.length >= 1 && plan.rows.length <= 8
-    && Array.isArray(heldReceipts) && heldReceipts.length === plan.rows.length,
+    && Array.isArray(heldReceipts) && heldReceipts.length >= 1
+    && (prefix ? heldReceipts.length <= plan.rows.length : heldReceipts.length === plan.rows.length),
   'TRACKED_READBACK_STAGE_PLAN');
   const byRequest = inventory(heldReceipts,row=>row.requestSHA256,row=>sha(row?.requestSHA256));
-  const trees = plan.rows.map(row=>prepareStageTree(stage,row,byRequest.get(row?.requestSHA256)));
+  const trees = plan.rows.slice(0,heldReceipts.length).map(row=>prepareStageTree(stage,row,byRequest.get(row?.requestSHA256)));
   need(new Set(trees.map(tree=>tree.ownerId.toLowerCase())).size === trees.length
     && new Set(heldReceipts.map(row=>row.operationId)).size === trees.length
-    && new Set(plan.rows.map(row=>row.requestSHA256)).size === trees.length,'TRACKED_READBACK_STAGE_BINDING');
+    && new Set(plan.rows.map(row=>row.requestSHA256)).size === plan.rows.length,'TRACKED_READBACK_STAGE_BINDING');
   const stat = await ordinary(python,false);
   need(await hashOrdinaryFile(python,stat,64 * 1024 ** 2) === pythonSHA256,'TRACKED_READBACK_PYTHON_CHANGED');
   const pythonStamp = stamp(stat);
@@ -636,6 +687,7 @@ async function inspectStaging({plan,heldReceipts},retain) {
 // interpreter and recovery root, and authenticate the quarantine intent.
 export async function inspectRetainedPayload(approvedPlan,index,parent,approvedIntent){
   const plan=structuredClone(approvedPlan);
+  checkOwnerEvidencePlan(plan,'TRACKED_READBACK_RETAINED_SCOPE');
   const {python,pythonSHA256}=plan;
   const {destination,targetParentIdentity,tree,held}=structuredClone(approvedIntent);
   const absolute=p=>typeof p==='string' && /^[a-z]:\\/i.test(p) && path.resolve(p)===p;

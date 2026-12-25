@@ -20,6 +20,11 @@ test('ordinary restore does not inherit alternate renderer or Electron test over
   const candidate=trackedOwnerHostEnv(inherited,'runtime',{launchFile:'reviewed',launchSHA256:hash('b')});
   assert.deepEqual(candidate,{...ordinary,NEXUS_VORTEX_TRACKED_OWNER_PLAN:'reviewed',
     NEXUS_VORTEX_TRACKED_OWNER_PLAN_SHA256:hash('b')});
+  const updated=trackedOwnerHostEnv({...inherited,NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN:'stale'},'runtime',
+    {launchFile:'verified',launchSHA256:hash('e'),update:true});
+  assert.deepEqual(updated,{...ordinary,NEXUS_VORTEX_TRACKED_UPDATE_PLAN:'verified',
+    NEXUS_VORTEX_TRACKED_UPDATE_PLAN_SHA256:hash('e')});
+  assert.throws(()=>trackedOwnerHostEnv(inherited,'runtime',{update:true,patched:true}),/START_CONFLICT/);
   const patched=trackedOwnerHostEnv(inherited,'runtime',{launchFile:'reviewed-patched',launchSHA256:hash('a'),patched:true});
   assert.deepEqual(patched,{...ordinary,NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN:'reviewed-patched',
     NEXUS_VORTEX_TRACKED_PATCHED_OWNER_PLAN_SHA256:hash('a')});
@@ -353,6 +358,8 @@ test('2.12 dispatch rejects a mixed host or patched launch before package custod
       exeSHA256:'835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae',
       appAsarSHA256:'c3aa3e5a144d2dc61162ac435ab12131b732b0673f56f23cd4350a96d2f3c3e9',rows:[{format:'zip',selection:{profileId:'fixture',nexusFileId:73}}],
     };
+    const valid=createHash('sha256').update(JSON.stringify(plan.rows[0])).digest('hex');
+    plan.rows[0].requestSHA256=valid;
     async function check(delta,patched=false){
       const bytes=JSON.stringify({...plan,...delta});
       await fs.writeFile(file,bytes);
@@ -361,6 +368,7 @@ test('2.12 dispatch rejects a mixed host or patched launch before package custod
     await assert.rejects(check({appAsarSHA256:'56fa7d364b6f2811fde5809a792ab943af682c487659304335a3f1d80bb00e9a'}),/TRACKED_WINDOW_NOT_APPROVED/);
     await assert.rejects(check({appAsarSHA256:hash('e')}),/TRACKED_WINDOW_NOT_APPROVED/);
     await assert.rejects(check({schema:'tracked-owner-patched-launch/1'},true),/TRACKED_WINDOW_NOT_APPROVED/);
+    await assert.rejects(check({rows:[{...plan.rows[0],requestSHA256:hash('e')}]}),/TRACKED_WINDOW_NOT_APPROVED/);
     // A valid candidate reaches the separate path guard. No real paths or launch capability are supplied.
     await assert.rejects(check({}),/TRACKED_WINDOW_PATHS/);
     assert.deepEqual(await fs.readdir(root),['launch.json']);
@@ -416,4 +424,14 @@ test('pending restore binds the empty log handle, intent and absence of late rec
     await fs.writeFile(path.join(root,'stock-start-observed.json'),'');
     await assert.rejects(check(),/STOCK_RECONCILE/);
   } finally {await log.close();}
+});
+
+test('all reviewed install timestamps must predate or match the approval for entry',()=>{
+  const scoped=witnessedClose('stock-to-candidate');
+  scoped.expected.updateInstallTimes=['2026-12-08T13:59:49.192Z','2026-12-08T13:59:49.193Z'];
+  assert.equal(validateTrackedOwnerClose(scoped),scoped.result);
+  for(const bad of ['2026-12-08T13:59:49.194Z','invalid']){
+    scoped.expected.updateInstallTimes[1]=bad;
+    assert.throws(()=>validateTrackedOwnerClose(scoped),/TRACKED_START_CLOSE_REVIEW/);
+  }
 });

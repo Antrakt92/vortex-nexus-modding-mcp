@@ -1,0 +1,42 @@
+--- a/src/renderer/src/tracked-owner-host.mjs
++++ b/src/renderer/src/tracked-owner-host.mjs
+@@ -1,4 +1,5 @@
+-import {isPatchedDDR212} from './tracked-ddr-212.mjs';
++import {assertUpdatePlan,updateSchema} from './tracked-update-212.mjs';
++import {parseStrictJSON} from './strict-json.cjs';
+ import { trackedStartup } from './tracked-startup.mjs';
+ import fs from 'node:fs';
+ import path from 'node:path';
+@@ -65,21 +66,22 @@
+ }
+ 
+ export function supportsTrackedOwnerHostPlan(plan) {
+-  return isPatchedDDR212(plan);
++  assertUpdatePlan(plan);
++  return true;
+ }
+ 
+ async function runHost({launchFile,launchSHA256,actual,getState,register,readback},schema,bind) {
+   require(hash(launchSHA256)&&assertNativePath(launchFile,false).size<=2n*1024n*1024n,'TRACKED_HOST_LAUNCH_PLAN');
+   const bytes=fs.readFileSync(launchFile);
+   require(digest(bytes)===launchSHA256,'TRACKED_HOST_LAUNCH_PLAN_CHANGED');
+-  const plan=JSON.parse(bytes);
++  const plan=parseStrictJSON(bytes,{maxBytes:2*1024*1024,maxTokens:500000});
+   require(plan?.schema===schema && plan.approved === true && plan.gameId==='cyberpunk2077'
+     && supportsTrackedOwnerHostPlan(plan) && Array.isArray(plan.rows) && plan.rows.length>0 && plan.rows.length<=8
+     && hash(plan.deploymentManifestSHA256),
+   'TRACKED_HOST_LAUNCH_PLAN');
+   const root=path.dirname(launchFile);
+   assertNativePath(root,true);
+-  if (plan.appVersion!=='2.12.0' || plan.schema!=='tracked-owner-patched-launch/1')
++  if (plan.appVersion!=='2.12.0' || plan.schema!==updateSchema)
+     throw Error('TRACKED_STARTUP_HOST_VERSION');
+   await trackedStartup.wait(plan);
+   const verifyHost=()=>{
+@@ -115,5 +117,5 @@
+ /** Fixed patched scope used by the renderer's dedicated patched entry. */
+ export function runTrackedPatchedOwnerHostWindow(options,bind) {
+   require(typeof bind==='function','TRACKED_HOST_PATCHED_BINDER_REQUIRED');
+-  return runHost(options,'tracked-owner-patched-launch/1',bind);
++  return runHost(options,updateSchema,bind);
+ }

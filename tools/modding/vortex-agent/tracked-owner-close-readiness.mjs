@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import {parseStrictJSON} from './strict-json.cjs';
 import { safeComponent } from './owner-context.mjs';
 import { isTrackedOwnerCandidate, isTrackedOwnerRuntime } from './tracked-owner-start.mjs';
 
@@ -54,7 +55,7 @@ async function bindJSON(file,sha256,maxBytes) {
   need(sha(sha256),'TRACKED_CLOSE_INVALID_PIN');
   const observed=await observeOrdinary(file,maxBytes);
   need(observed.sha256===sha256,'TRACKED_CLOSE_DIGEST');
-  return {...observed,value:JSON.parse(observed.buffer)};
+  return {...observed,value:parseStrictJSON(observed.buffer,{maxBytes:maxBytes??16384,maxTokens:500000})};
 }
 
 async function ensureAbsent(file) {
@@ -87,7 +88,18 @@ async function validateLocks({review,root,receipts,plan,window,intent}) {
   }
 }
 
-async function proveReleased(root,stage,planned,observed) {
+// Apply the same complete renderer contract before releasing custody, at
+// candidate close and during offline reconciliation. Persistence is separate.
+export function matchesRegistrationReceipt(value,selection,profileId,operationId,requestSHA256,heldReceiptSHA256){
+  const {ownerId,downloadId,nexusModId,nexusFileId}=selection;
+  return typeof profileId==='string' && profileId===selection.profileId
+    && Number.isSafeInteger(nexusModId) && nexusModId>0 && Number.isSafeInteger(nexusFileId) && nexusFileId>0
+    && isDeepStrictEqual(value,{schema:'tracked-owner-renderer-registration/1',operationId,
+      requestSHA256,heldReceiptSHA256,ownerId,downloadId,nexusModId,nexusFileId,profileId,
+      disabled:true,archiveMarkerMatched:true,protectedStateUnchanged:true,persistenceVerified:false});
+}
+
+async function proveReleased(root,stage,profileId,planned,observed) {
   const id=observed.operationId;
   const terminal=observed.terminal;
   need(operation(id) && terminal?.phase==='released' && terminal.action==='release'
@@ -97,20 +109,16 @@ async function proveReleased(root,stage,planned,observed) {
   const receipt=await bindJSON(path.join(root,id+'.registration.json'),terminal.registrationReceiptSHA256);
   const registration=receipt.value;
   const native=await bindJSON(path.join(root,id+'.renderer.json'),registration.nativeReceiptSHA256);
-  const release=JSON.parse((await observeOrdinary(path.join(root,id+'.released.json'))).buffer);
+  const release=parseStrictJSON((await observeOrdinary(path.join(root,id+'.released.json'))).buffer);
   const {phase,...control}=release;
-  const releaseIntent=JSON.parse((await observeOrdinary(path.join(root,id+'.release-intent.json'))).buffer);
+  const releaseIntent=parseStrictJSON((await observeOrdinary(path.join(root,id+'.release-intent.json'))).buffer);
   const held=await bindJSON(path.join(root,id+'.held.json'),native.value.heldReceiptSHA256,2*1024*1024);
   const published=await observeOrdinary(path.join(root,id+'.renderer.json.ready'),0);
   need(isDeepStrictEqual(release,terminal) && isDeepStrictEqual(releaseIntent,control)
     && registration.operationId===id && registration.requestSHA256===planned.requestSHA256
     && registration.ownerId===planned.selection.ownerId
     && registration.disabled===true && registration.archiveMarkerMatched===true
-    && native.value.schema==='tracked-owner-renderer-registration/1'
-    && native.value.operationId===id && native.value.requestSHA256===planned.requestSHA256
-    && native.value.disabled===true && native.value.archiveMarkerMatched===true && native.value.protectedStateUnchanged===true
-    && native.value.ownerId===planned.selection.ownerId && native.value.downloadId===planned.selection.downloadId
-    && native.value.nexusFileId===planned.selection.nexusFileId
+    && matchesRegistrationReceipt(native.value,planned.selection,profileId,id,planned.requestSHA256,held.sha256)
     && held.value.phase==='held' && held.value.operationId===id && held.value.requestSHA256===planned.requestSHA256
     && held.value.destination?.leaf===planned.selection.ownerId && samePath(held.value.destination.parent,stage)
     && published.buffer.length===0
@@ -166,7 +174,7 @@ export async function inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,re
   'TRACKED_CLOSE_WINDOW_SCOPE');
   const input={review,root,receipts,plan,window,intent};
   await validateLocks(input);
-  for(const [index,row] of plan.rows.entries()) await proveReleased(root,plan.stage,row,window.results[index]);
+  for(const [index,row] of plan.rows.entries()) await proveReleased(root,plan.stage,plan.profileId,row,window.results[index]);
   // Repeat comparison after all witness reads so this observation never
   // blesses a changed physical lock or an unresolved file created mid-read.
   await validateLocks(input);

@@ -1,7 +1,9 @@
 # Check a tracked Cyberpunk update on Vortex 2.12.0
 
 Start in `tools/modding/vortex-agent`. Keep inputs, outputs, scoped logs and
-the baseline in a private task directory. All commands here are read-only.
+the baseline in a private task directory. Planning and review are read-only.
+The optional offline compiler writes new private outputs. Running a reviewed
+installation requires separate authority, a qualified host and a fresh plan.
 Use lowercase SHA-256 of exact file bytes. For stdin, use a binary pipe that
 preserves UTF-8 bytes and line endings. A successful command can report
 `held` or `evidence_only`. Inspect the result before proceeding.
@@ -13,7 +15,8 @@ node owner-review.mjs batch-plan INPUT_SHA256
 ```
 
 Pass a JSON object on stdin with `profileId` and an ordered `sources` array.
-Use 1–32 tracked downloads total. Keep local DEV builds, disabled versions
+The original two-field format supports 1–32 tracked downloads total.
+For mixed ZIP and RAR5 updates, see [One registration window](#one-registration-window). Keep local DEV builds, disabled versions
 and unavailable upstream files out of the installation list. Keep the
 original download request ID and never use a new ID to replay an attempt.
 Each source has `kind` and `packages`. Each package uses exactly these fields.
@@ -32,7 +35,8 @@ md5, modId, requestId, sha256, version
 See the [offline patch compiler](TRACKED-NEXUS-HELPER-REVIEW.md#replay-a-patched-package-offline)
 and [helper review](TRACKED-NEXUS-HELPER-REVIEW.md) for the input contracts.
 A compiled task lives directly under this checkout's ignored `local-state`.
-The maintained patched candidates are exact DDR and NG+ builds. Private
+For the original two-field format the maintained patched candidates are
+exact DDR and NG+ builds. Private
 one-off candidates, including NCTO, need their own qualification. The planner
 accepts no renderer path or executable hash from the input. Unknown candidates,
 overlapping destinations and file/directory collisions hold the batch.
@@ -46,6 +50,59 @@ ZIP grouping reserves 16 KiB of the 2 MiB launch limit for controller fields.
 An oversized group stays separate. An indivisible input that cannot fit even
 the minimum launch document stops with `TRACKED_BATCH_DRAFT_LIMIT`. The
 controller still checks the exact launch bytes, including paths and pins.
+
+## One registration window
+
+Use `schema: "tracked-single-window/1"` alongside `profileId` and `sources`
+in the same `batch-plan` command. It accepts up to eight tracked originals,
+one per Nexus project, for the reviewed Cyberpunk 2077 renderer on Vortex
+2.12.0. Preserve input order. The source kinds for this format are
+
+* `original` with `packages` and the complete original manifest as `payloadText`.
+  Each package declares `format` as `zip` or `rar5`.
+* `patched` with the same three document strings as in the table. Combine
+  all patched packages into one compilation. Place that group anywhere in
+  the list. Keep the exact original downloads and every replay input.
+
+To prepare that group use the [offline compiler](TRACKED-NEXUS-HELPER-REVIEW.md#replay-a-patched-package-offline)
+with `--compile-update-212` in place of `--compile-offline`. Use a fresh direct
+child of the checkout's ignored `local-state`. Review the original tree, patch
+assets, original CRC, file-list MD5, replay receipt and final member hashes.
+The launch review checks those against the pinned original archives and the
+compiled output on disk. A change to an archive's physical identity also
+requires a new review, even for an identical file.
+
+The [tree checks](../tools/modding/vortex-agent/tracked-update-212.mjs)
+require complete, disjoint runtime trees. Each archive and member is limited
+to 64 MiB. The batch allows 256 MiB for each of the original and final trees.
+Root documentation, generated caches, installer instructions, unknown formats,
+overlapping paths and a second patch group are outside this route. Keep the
+original archive intact. A held plan grants no fallback to another mode.
+
+For an authorized window, retain the exact input as `UPDATE-REVIEW.json` and
+the whole `observation` from the following `all` review as `baseline.json`
+in the launch directory. Bind `preflightSHA256` to those observation bytes.
+Start from the reviewed rows, `updateBaselineSHA256`, `updateReviewSHA256`,
+any `updateLocalDownloadIds` and both compiled payload fields when applicable.
+Keep those pins through final readback. The draft always has `approved: false`.
+
+The separate authorized controller binds `LAUNCH.json` to
+`tracked-owner-update-launch/1` and the exact
+[renderer and stock pins](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/update.json).
+The guarded starter uses `tracked-owner-start.mjs --apply` after a verified
+ordinary close. Only `tracked-owner-window.mjs --apply-update` accepts this
+launch for registration. Preserve the [close and return protocol](AUTHORIZED-RESTART.md).
+An approval for a legacy launch cannot be reused.
+
+Each registration runs separately with the previous results checked.
+A failure can leave a completed prefix. Stop there and reconcile the original
+requests and locks. Automatic continuation of a mixed remainder is unsupported.
+Require a fresh stock readback of owner records, file identities, profiles,
+archive markers and protected deployment before any version switch.
+The isolated 2.12.0 check registered a plain ZIP, plain RAR5, patched ZIP
+and patched RAR5 together. Stock reopened all four as disabled, preserving
+four pre-existing exact dependencies across three profiles. Activation,
+deployment and gameplay require their own checks.
 
 ## Read the running session before registration
 

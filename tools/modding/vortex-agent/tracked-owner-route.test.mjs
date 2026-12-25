@@ -1,3 +1,6 @@
+import hosts from './official-vortex-hosts.cjs';
+import {assertReviewLayout,isTrackedOwnerLaunchable,plainRenderer212,updateRenderer212} from './tracked-owner-start.mjs';
+import {verifyReviewedUpdateWindow} from './tracked-update-materials.mjs';
 import {inspectPreparedWindow} from './tracked-update-plan.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -532,4 +535,68 @@ test('hidden installed markers require native evidence of a different game', {sk
   assert(!calls.includes('read_tracked_nexus_original'));
   item.installed={gameId:'skyrim',modId:'other'};
   assert.equal((await review()).planned.length,1);
+});
+
+test('the single-window controller binds the full transport review before opening custody',batchOptions,async t=>{
+  const {input,read,gamePath:game,stagingPath:stage,downloadPath:downloads,context}=await windowBatch(t,2);
+  input.schema='tracked-single-window/1';
+  input.sources.forEach(source=>source.kind='original');
+  const root=path.dirname(game);
+  const review=path.join(root,'UPDATE-REVIEW.json'),baseline=path.join(root,'baseline.json');
+  const {observation,draft}=await inspectPreparedWindow(input,'all',read);
+  assert.equal(draft.approved,false);
+  const bytes=Buffer.from(JSON.stringify(observation));
+  await fs.writeFile(baseline,bytes,{flag:'wx'});
+  await fs.writeFile(review,JSON.stringify(input),{flag:'wx'});
+  const plan={schema:'tracked-owner-update-launch/1',approved:true,exclusiveWindow:true,
+    gameId,profileId,game,stage,downloads,filesystemIds:context.filesystemIds,appVersion:'2.12.0',
+    exeSHA256:hosts.officialLocalInstallHost('2.12.0').provenance.vortexExeSha256,
+    appAsarSHA256:updateRenderer212,deploymentPending:observation.deploymentPending,
+    deploymentManifestSHA256:draft.manifestSHA256,preflightSHA256:hash(bytes),
+    updateBaselineSHA256:draft.updateBaselineSHA256,updateReviewSHA256:draft.updateReviewSHA256,rows:draft.rows};
+  await assertReviewLayout(root,plan);
+  await assert.rejects(assertReviewLayout(root,{schema:'tracked-owner-launch/1'}),/REVIEW_LAYOUT/);
+  assert.ok(isTrackedOwnerLaunchable(plan));
+  const observed=116444736000000000n+BigInt(Date.parse(observation.observedAtUTC))*10000n;
+  const open=await verifyReviewedUpdateWindow(plan,root,undefined,String(observed));
+  await assert.rejects(verifyReviewedUpdateWindow(plan,root,undefined,String(observed+1n)),/UPDATE_BASELINE/);
+  for(const [i,row] of draft.rows.entries())await open(i,async ({files})=>{
+    assert.deepEqual(files.map(({path,sha256,bytes})=>({path,bytes,sha256})),row.files);
+  });
+  assert.deepEqual(await fs.readdir(stage),[]);
+  assert.equal(isTrackedOwnerLaunchable({...plan,approved:false}),false);
+  await assert.rejects(verifyReviewedUpdateWindow({...plan,preflightSHA256:hash('wrong')},root),/BASELINE_PIN/);
+  for(const mutate of [
+    doc=>delete doc.planned[0].oldOwners,
+    doc=>doc.planned[0].oldOwners[0].recordSHA256=hash('another owner'),
+    doc=>doc.planned[0].oldOwners[0].modId='other',
+    doc=>doc.observedAtUTC='January 1, 2001',
+    doc=>doc.observedAtUTC=doc.observedAtUTC.replace('Z','0001Z'),
+  ]){
+    const stale=structuredClone(observation);
+    mutate(stale);
+    const value=JSON.stringify(stale);
+    await fs.writeFile(baseline,value);
+    await assert.rejects(verifyReviewedUpdateWindow({...plan,preflightSHA256:hash(value)},root),/TRACKED_UPDATE_BASELINE/);
+  }
+  const changed=structuredClone(observation);
+  changed.routeReview.archives[0].proofSHA256=hash('another archive');
+  const replacement=JSON.stringify(changed);
+  await fs.writeFile(baseline,replacement);
+  await assert.rejects(verifyReviewedUpdateWindow({...plan,preflightSHA256:hash(replacement)},root),/UPDATE_BASELINE/);
+  await fs.writeFile(baseline,bytes);
+  await fs.writeFile(review,JSON.stringify({...input,sources:input.sources.slice(1)}));
+  await assert.rejects(verifyReviewedUpdateWindow(plan,root),/UPDATE_REVIEW/);
+  const original=path.join(downloads,draft.rows[0].selection.fileName);
+  await fs.rename(original,original+'.old');
+  await fs.copyFile(original+'.old',original);
+  await assert.rejects(async()=>open(0,()=>assert.fail('stale generation')),/GENERATION|ARCHIVE_CHANGED/);
+  const plain={...plan,schema:'tracked-owner-launch/1',appAsarSHA256:plainRenderer212(draft.packages).candidateAsarSHA256};
+  assert.equal(isTrackedOwnerLaunchable(plain),false);
+  delete plain.updateBaselineSHA256;
+  delete plain.updateReviewSHA256;
+  assert.equal(isTrackedOwnerLaunchable(plain),false);
+  plain.rows=plain.rows.map(({requestSHA256,...row})=>({...row,requestSHA256:hash(JSON.stringify(row))}));
+  assert.equal(isTrackedOwnerLaunchable(plain),true);
+  assert.equal(isTrackedOwnerLaunchable({...plain,updateLocalDownloadIds:['legacy']}),false);
 });

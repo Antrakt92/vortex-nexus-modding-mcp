@@ -1,0 +1,105 @@
+{
+  "base": [
+    "tracked-owner-plain.json",
+    "startup.json",
+    "ddr.json"
+  ],
+  "upstream": "a1de492abd5e1a6a93c3ff53fe042023e1537167",
+  "launchSchema": "tracked-owner-update-launch/1",
+  "stockExeSHA256": "835ece1604e9c1a69489e68016f40f6623d6ea99c53ab51c06724457844a35ae",
+  "originalAsarSHA256": "3d28030c189c8b2d25c51bd7878dd18dceb21bd2aff124a0e3053771d160f15a",
+  "candidateAsarSHA256": "243ee53b762b8b372003561dd776c91b83d192aacc7060cc7eaa8f295cc86550",
+  "replacementSHA256": {
+    "renderer.js": "9e5d394a0a776e198ee1a49a1c360b0b0939f89047da7bff75e6ad6308406255",
+    "renderer.js.map": "e220836b699a0649a1f8d7697ff9e5bd98ffbf26e292241ab3a0f138283c146c",
+    "renderer.js.LICENSE.txt": "f81a2aafbedf5da49d09bc3240b5191153519c2a2db39f269861ab1235c48763"
+  },
+  "fixtureSourcesSHA256": "4145b30744a6922600ab68a21592631f9fc96b17001fbee46dd306c0deff3c13",
+  "removed": [
+    "src/renderer/src/tracked-ddr-212.mjs"
+  ],
+  "files": [
+    {
+      "path": "src/renderer/src/collection-release-state.cjs",
+      "before": "5ad497c1797acb13f482abf3e3034e04ac62398f1dd00957b4068e164c6d9bf1",
+      "after": "4fe07286f956c7cf72fa0bb77addf92b97789f0e061a58b622bf6a97c01cdcea",
+      "patch": "vortex-2.12.0/update-collection-release-state.patch",
+      "offset": 0,
+      "patchSHA256": "65f19cf5c03f0568545c4cf4f38c7079fc72bf2da6e2a9a2d569aac77b95c546"
+    },
+    {
+      "path": "src/renderer/src/extensions/mod_management/eventHandlers.ts",
+      "before": "d807fddfb6b9b893dc85d9a80d4cec251abd0f6b7d30d1d1f88f53e4e3b1924f",
+      "after": "d807fddfb6b9b893dc85d9a80d4cec251abd0f6b7d30d1d1f88f53e4e3b1924f"
+    },
+    {
+      "path": "src/renderer/src/extensions/mod_management/util/refreshMods.ts",
+      "before": "6967ad209038f3f9079a6237c0132e17272ca7f2f21082bb78033095eff2e02a",
+      "after": "6967ad209038f3f9079a6237c0132e17272ca7f2f21082bb78033095eff2e02a"
+    },
+    {
+      "path": "src/renderer/src/immutable-records.mjs",
+      "before": "2ded0c033a09469a0eaf3a589e6f0b6c73899a9f3ffce3e030d61004eee15cbc",
+      "after": "2ded0c033a09469a0eaf3a589e6f0b6c73899a9f3ffce3e030d61004eee15cbc"
+    },
+    {
+      "path": "src/renderer/src/reducers/index.ts",
+      "before": "bed54bb9b03239ebc62fdf978abae7d9f055c5736becae5fbc530aa745a37e2a",
+      "after": "746cfea909e39ccc017dbf307017499d85d9137d1e675b219daf8bd30424fa55",
+      "patch": "vortex-2.12.0/update-reducers.patch",
+      "offset": 0,
+      "patchSHA256": "da6267e5efc9ad78bbe5252583c7393c6f524992467857833e71f4b381d159e2"
+    },
+    {
+      "path": "src/renderer/src/renderer.tsx",
+      "before": "9039ec8d97b51fa0ce818034d10fdabaa0add1b0190092ed83e78e637a3120a6",
+      "after": "aceb185b7d0ac7ac9bd06767bd9fe3f83e988877fffe9588b5d85696f41f6b35",
+      "patch": "vortex-2.12.0/update-renderer.patch",
+      "offset": 0,
+      "patchSHA256": "92cbf7ce3c3f3f7acfaf8bcdb928e08586c8c1d6b25cd7f858b6be20abb1bd85"
+    },
+    {
+      "path": "src/renderer/src/strict-json.cjs",
+      "before": "da505c1dab4681950fba5f0fa0324ac33ee92b79c90656a7ee872686de655922",
+      "after": "da505c1dab4681950fba5f0fa0324ac33ee92b79c90656a7ee872686de655922"
+    },
+    {
+      "path": "src/renderer/src/tracked-owner-host.mjs",
+      "before": "29147efe415ba3a3929850211c2a18c8b59ef50e80d93a53c879aee560cc27f7",
+      "after": "077184b8291f5195fa2bb756cfa94b298ec62a159e89748170b7079c86efb2d8",
+      "patch": "vortex-2.12.0/update-tracked-owner-host.patch",
+      "offset": 0,
+      "patchSHA256": "c27e940457b00163e31a64df4548e2ee943bdc93f35d8dcffe63c7e650fe9378"
+    },
+    {
+      "path": "src/renderer/src/tracked-owner-mailbox.mjs",
+      "before": "52b940a5865cbffebd1d62f84b3070a69e75bb3075453fdc1fb506053a94b0a2",
+      "after": "52b940a5865cbffebd1d62f84b3070a69e75bb3075453fdc1fb506053a94b0a2"
+    },
+    {
+      "path": "src/renderer/src/tracked-owner-patched-bindings.mjs",
+      "before": "c715687f15cafc7bd5fbd4e18e559646c474d4c178a29bdc3100c147a309652a",
+      "after": "c715687f15cafc7bd5fbd4e18e559646c474d4c178a29bdc3100c147a309652a"
+    },
+    {
+      "path": "src/renderer/src/tracked-owner-patched-host.mjs",
+      "before": "617feb89e0d627dba8bbcbee8d8b1dc1efabfb468597cd7839d2fa4a0bab0727",
+      "after": "617feb89e0d627dba8bbcbee8d8b1dc1efabfb468597cd7839d2fa4a0bab0727"
+    },
+    {
+      "path": "src/renderer/src/tracked-startup.mjs",
+      "before": "d8de964a605ce15333b306137f24654ea5d17514ac503e91b5c8a60d0d34858e",
+      "after": "d8de964a605ce15333b306137f24654ea5d17514ac503e91b5c8a60d0d34858e"
+    },
+    {
+      "path": "src/renderer/src/tracked-update-212.mjs",
+      "after": "44b09d3505ebc77cd7648d5a9665396196a74b2a28ba41f37ff5899c9d3ddbe5"
+    },
+    {
+      "path": "src/renderer/src/tracked-update-host.mjs",
+      "after": "f7532af2c1aa1110bb48cea9a718f38a61d7e2bc42df0bbcd5b18b5c2b6ab444"
+    }
+  ],
+  "nativeValidated": true,
+  "installationApproved": false
+}

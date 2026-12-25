@@ -62,7 +62,20 @@ export function parseTrackedPayloadListing(text, format, size, reviewed) {
   return inspectListing(text,format,size,reviewed,false);
 }
 
-function inspectListing(text, format, size, reviewed, indexedRar) {
+// 7z can report empty attributes for an unknown host. Only interpret them
+// on the reviewed hosts. Unix links and special mode bits are not files
+// in this route, even when the entry has a matching payload digest.
+function reviewedEntry212(row,format,fatZipEntry) {
+  const host=row.get('Host OS'),attrs=row.get('Attributes'),folder=row.get('Folder');
+  if(!['+','-'].includes(folder) || attrs===undefined)return false;
+  if(host==='Unix')return folder==='+' ? /^D d[rwx-]{9}$/.test(attrs) : /^ -[rwx-]{9}$/.test(attrs);
+  if(format==='rar5'?host!=='Windows':!['FAT','NTFS'].includes(host))return false;
+  if(fatZipEntry)return true;
+  if(folder==='+')return attrs==='D' || attrs==='DA';
+  return attrs==='' || attrs==='A' || (host==='FAT' && [' 81A40000','A 81A40000'].includes(attrs));
+}
+
+function inspectListing(text, format, size, reviewed, indexedRar, {review212=false,recordOrder}={}) {
   const contract = formats.get(format);
   require(contract && typeof text === 'string' && Buffer.byteLength(text) <= limits.listing,
     'TRACKED_PAYLOAD_LISTING_INVALID');
@@ -77,6 +90,8 @@ function inspectListing(text, format, size, reviewed, indexedRar) {
     && (archive.get('Encrypted') ?? '-') === '-', 'TRACKED_PAYLOAD_CONTAINER_REFUSED');
   const records = sections[1].replace(/\n+$/,'').split('\n\n');
   require(records.length > 0 && records.length <= limits.entries, 'TRACKED_PAYLOAD_ENTRY_LIMIT');
+  if(review212 && indexedRar)require(Array.isArray(recordOrder) && recordOrder.length===records.length,
+    'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
   const seen = new Map(), parents = new Map(), requiredDirectories = new Set(), files = [], directories = [];
   let total = 0;
   for (const block of records) {
@@ -88,6 +103,7 @@ function inspectListing(text, format, size, reviewed, indexedRar) {
       && ['Symbolic Link','Hard Link','Copy Link','NT Security'].every(key => (row.get(key) ?? '') === ''),
     'TRACKED_PAYLOAD_ENTRY_REFUSED');
     const name = relative(row.get('Path'));
+    if(recordOrder)require(recordOrder[seen.size]===name,'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
     const folder = row.get('Folder');
     const attributes = row.get('Attributes') ?? '';
     const attr = /^([ADHRS_]*)?(?: ([d-][rwxstST-]{9}))?$/.exec(attributes);
@@ -97,7 +113,8 @@ function inspectListing(text, format, size, reviewed, indexedRar) {
       || attributes === ' 01800000' || attributes === ' 01A40000');
     const fatZipDirectory = folder === '+' && attributes === 'DvXPUM 41A40000';
     const fatZipEntry = format === 'zip' && row.get('Host OS') === 'FAT' && (fatZipFile || fatZipDirectory);
-    require((attr || fatZipEntry) && [undefined, '+', '-'].includes(folder), 'TRACKED_PAYLOAD_ENTRY_REFUSED');
+    require(review212 ? reviewedEntry212(row,format,fatZipEntry)
+      : (attr || fatZipEntry) && [undefined, '+', '-'].includes(folder), 'TRACKED_PAYLOAD_ENTRY_REFUSED');
     const directory = attr?.[1]?.includes('D') === true || attr?.[2]?.startsWith('d') === true || folder === '+';
     require(folder !== '-' || !directory, 'TRACKED_PAYLOAD_ENTRY_REFUSED');
     const key = name.toLowerCase();
@@ -128,6 +145,7 @@ function inspectListing(text, format, size, reviewed, indexedRar) {
   }
   for (const [key,isDirectory] of seen) {
     if (!isDirectory) require(!requiredDirectories.has(key), 'TRACKED_PAYLOAD_PATH_COLLISION');
+    else if (review212) require(requiredDirectories.has(key), 'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
   }
   require(files.length > 0 && files.length === reviewed.size, 'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
   return indexedRar ? {files,total,directories} : {files,total};
@@ -237,7 +255,7 @@ async function prepareDecoder(workspace, format, archiveSHA256, indexedRar) {
   return {exe:files[0].target,decoderSHA256:files[0].digest,verify};
 }
 
-async function copyOriginal(source, target, expected, format, signal, workspace) {
+async function copyOriginal(source, target, expected, format, signal, workspace, capture) {
   signal?.throwIfAborted();
   const info = await ordinary(source);
   require(info.size === BigInt(expected.bytes), 'TRACKED_PAYLOAD_ORIGINAL_CHANGED');
@@ -255,6 +273,7 @@ async function copyOriginal(source, target, expected, format, signal, workspace)
       for await (const chunk of input.createReadStream({start:0,end:expected.bytes-1,autoClose:false})) {
         signal?.throwIfAborted();
         digest.update(chunk);
+        if(capture)chunk.copy(capture,copied);
         const result = await output.write(chunk);
         signal?.throwIfAborted();
         require(result.bytesWritten === chunk.length, 'TRACKED_PAYLOAD_PRIVATE_COPY_FAILED');
@@ -342,9 +361,9 @@ async function verifyStream(exe, archive, cwd, files, sink, signal, indexedRar) 
 }
 
 async function inspectPayload(source, expected, reviewedEntries, options={}) {
-  const {consume,inputLoader=false,requiredDecoder,signal,indexDirs}=options;
-  const indexedRar=indexDirs!==undefined;
-  if(indexedRar)require(!consume && !inputLoader && expected.format==='rar5' && requiredDecoder===decoder212,
+  const {consume,inputLoader=false,requiredDecoder,signal,review212=false}=options;
+  let {indexDirs}=options,recordOrder;
+  if(indexDirs!==undefined)require(!consume && !inputLoader && expected.format==='rar5' && requiredDecoder===decoder212,
     'TRACKED_PAYLOAD_INVALID_INPUT');
   signal?.throwIfAborted();
   const format=formats.get(expected?.format);
@@ -359,7 +378,7 @@ async function inspectPayload(source, expected, reviewedEntries, options={}) {
     const name=relative(entry?.path);
     require(name === entry.path && !reviewed.has(name) && Number.isSafeInteger(entry.bytes)
       && entry.bytes >= 0 && entry.bytes <= limits.unpacked
-      && (indexedRar ? /^[a-f0-9]{8}$/.test(entry.crc32) : isHash(entry.sha256)),'TRACKED_PAYLOAD_INVALID_INPUT');
+      && (indexDirs!==undefined ? /^[a-f0-9]{8}$/.test(entry.crc32) : isHash(entry.sha256)),'TRACKED_PAYLOAD_INVALID_INPUT');
     reviewed.set(name,{bytes:entry.bytes,sha256:entry.sha256,crc32:entry.crc32});
   }
   require(process.platform === 'win32' && process.arch === 'x64', 'TRACKED_PAYLOAD_DECODER_UNAVAILABLE');
@@ -368,9 +387,29 @@ async function inspectPayload(source, expected, reviewedEntries, options={}) {
   const memberFiles=[];
   let output,failed=false;
   try {
-    const originalStamp=await copyOriginal(source,archive,expected,format,signal,workspace);
+    // Index the same bounded stream that was hashed and copied to the private
+    // decoder. A caller-supplied index is only valid on the read-only path.
+    const raw=review212 && expected.format==='rar5' ? Buffer.allocUnsafe(expected.bytes) : undefined;
+    const originalStamp=await copyOriginal(source,archive,expected,format,signal,workspace,raw);
     signal?.throwIfAborted();
     const copyStamp=stamp(await ordinary(archive));
+    if(raw){
+      const {inspectRar5Index}=await import('./tracked-rar5.cjs');
+      signal?.throwIfAborted();
+      const index=inspectRar5Index(raw,{includeRecordOrder:true});
+      require(index.sha256===expected.sha256 && index.entries.length===reviewed.size,
+        'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
+      for(const entry of index.entries){
+        const pin=reviewed.get(entry.path);
+        require(pin && pin.bytes===entry.bytes && (entry.sha256===undefined || pin.sha256===entry.sha256),
+          'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
+        pin.crc32=entry.crc32;
+      }
+      reviewedEntries=index.entries;
+      indexDirs=index.explicitDirs;
+      recordOrder=index.recordOrder;
+    }
+    const indexedRar=indexDirs!==undefined;
     const {exe,verify,decoderSHA256}=await prepareDecoder(workspace,expected.format,expected.sha256,indexedRar);
     require(requiredDecoder===undefined || decoderSHA256===requiredDecoder,'TRACKED_PAYLOAD_DECODER_CHANGED');
     await verify();
@@ -386,7 +425,7 @@ async function inspectPayload(source, expected, reviewedEntries, options={}) {
     signal?.throwIfAborted();
     require(stderr.length === 0,'TRACKED_PAYLOAD_NATIVE_DECODER_FAILED');
     const manifest=inspectListing(new TextDecoder('utf-8',{fatal:true}).decode(stdout),
-      expected.format,expected.bytes,reviewed,indexedRar);
+      expected.format,expected.bytes,reviewed,indexedRar,{review212,recordOrder});
     if(indexedRar)require(manifest.files.every((row,i)=>row.path===reviewedEntries[i].path)
       && manifest.directories.length===indexDirs.length && manifest.directories.every((name,i)=>name===indexDirs[i]),
       'TRACKED_PAYLOAD_MANIFEST_MISMATCH');
@@ -471,6 +510,29 @@ export function withTrackedNativePayload(source, expected, reviewedEntries, cons
   return inspectPayload(source,expected,reviewedEntries,{consume});
 }
 
+// A reviewed update hands off the complete original, including documentation.
+// The consumer still has to claim the numbered files and verify their identity.
+export async function withReviewedArchive212(source,expected,files,consume,signal) {
+  signal?.throwIfAborted();
+  require(expected && typeof expected==='object' && !Array.isArray(expected)
+    && Object.keys(expected).length===3 && ['format','sha256','bytes'].every(k=>Object.hasOwn(expected,k))
+    && typeof consume==='function'
+    && Array.isArray(files) && files.length>0 && files.length<=limits.entries,'TRACKED_PAYLOAD_INVALID_INPUT');
+  expected={format:expected.format,bytes:expected.bytes,sha256:expected.sha256};
+  files=structuredClone(files);
+  const limit=64*1024**2;
+  require(['zip','rar5'].includes(expected.format) && Number.isSafeInteger(expected.bytes)
+    && expected.bytes>0 && expected.bytes<=limit && isHash(expected.sha256),'TRACKED_PAYLOAD_INVALID_INPUT');
+  validateReviewedFiles(files);
+  require(files.every(file=>file.bytes<=limit),'TRACKED_PAYLOAD_INVALID_INPUT');
+  return inspectPayload(source,expected,files,{
+    requiredDecoder:decoder212,review212:true,signal,
+    consume(payload){
+      signal?.throwIfAborted();
+      return consume(payload);
+    },
+  });
+}
 
 // Only this reviewed original separates archive verification from custody.
 // The two cache files are still decoded, hashed and CRC checked.
@@ -494,9 +556,7 @@ export function inputLoaderProjection(appVersion,row) {
   return true;
 }
 
-// PAYLOAD includes both game-generated caches. LAUNCH only contains the
-// five managed files. Never omit any member from the decoder's input.
-export function reviewedOwnerFiles(row,files){
+function validateReviewedFiles(files){
   require(Array.isArray(files) && files.length>0 && files.length<=limits.entries,'TRACKED_PAYLOAD_INVALID_INPUT');
   const seen=new Map();
   let total=0;
@@ -516,6 +576,12 @@ export function reviewedOwnerFiles(row,files){
     total+=entry.bytes;
     require(total<=256*1024**2,'TRACKED_PAYLOAD_TRANSFER_LIMIT');
   }
+}
+
+// PAYLOAD includes both game-generated caches. LAUNCH only contains the
+// five managed files. Never omit any member from the decoder's input.
+export function reviewedOwnerFiles(row,files){
+  validateReviewedFiles(files);
   if(row.archiveSHA256!==inputLoaderArchive && String(row.selection.nexusFileId)!=='191443')return files;
   const staged=files.filter(f=>!cacheMembers.some(cache=>cache.path===f.path));
   require(inputLoaderProjection('2.12.0',{...row,files:staged}) && files.length===7
