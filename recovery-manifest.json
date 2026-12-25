@@ -40,7 +40,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "f926209795573032031cc3518b2b25ab43c179b4652128c10eefdb083baa7e14"
+      "sha256_lf": "73719bcf032e61865a0c1fbe82e9f1ec34fff5862f0020f423fbedc4a22f329b"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -60,7 +60,7 @@
     },
     {
       "path": "VERSION",
-      "sha256_lf": "8cbb8cbe0eca7be97a239a2dd808c0b06f9f7b9bf40b38291bdd78eced81164b"
+      "sha256_lf": "8056838d30429d7dff5aab40c0cbae02afaa75c7016b6cc9cd586563d31bea17"
     },
     {
       "path": "dependencies/vortex-mcp/.gitattributes",
@@ -504,11 +504,11 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "d0d6260787848b7e8f6d28a5cb11dc7c2a1db26157c4c9bee37e2874b607a67f"
+      "sha256_lf": "ff454ad753c67af72b627fff90e695881bdec9497bdf6e77cf327846f9a28eac"
     },
     {
       "path": "docs/TRACKED-UPDATE-PLAN.md",
-      "sha256_lf": "73684121680c412cfe68b5b8c9df41973f220e85c07c0c587c7cb515e05c2aef"
+      "sha256_lf": "62570ed57cef5276f1bf6e69ac929251c3d42ab41eaa90590a01768c5148a83d"
     },
     {
       "path": "recovery/accepted-adapter/README.md",
@@ -3804,7 +3804,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-batch-ledger.test.mjs",
-      "sha256_lf": "7c6bcaaa354349170ae462f102c401454192b3f9c16a35179d7884a13d5f9afe"
+      "sha256_lf": "1120f0a45d62b70d042dc0a055e359290cac2c1d2cc16e13b7d7ba170a8603e4"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-batch.cjs",
@@ -3855,8 +3855,12 @@
       "sha256_lf": "25bf23e1d27e602a5e65cf47d0163715744f448b5a1d180183c9a4461cc695ca"
     },
     {
+      "path": "tools/modding/vortex-agent/tracked-interrupted-fixture.mjs",
+      "sha256_lf": "58eaf3aafafa1476607717a386110ce59a319791701136e1b61c45d6f2e27a2f"
+    },
+    {
       "path": "tools/modding/vortex-agent/tracked-interrupted-update.mjs",
-      "sha256_lf": "ded05239ceac687844b64e7032cf3656422c1a13febff24b9dc7afe4636fd78e"
+      "sha256_lf": "6d9d25a243c151cffbe4d977b69046cf660ae706ad7a0b64d65eea84a69ca628"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-jinguji.cjs",
@@ -4060,11 +4064,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-switch-review.mjs",
-      "sha256_lf": "3579dafa6bcc89b41ccbed230f13e54614b3cbdef0c6b814ad74b034cf5f72b9"
+      "sha256_lf": "e8f2411357b2cf3b703bee459b6a3f38bc60bd586368a8ee53c7cbaf987d483e"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-switch-review.test.mjs",
-      "sha256_lf": "932cb01a968fbedc9822ab963570974ea5a1dd7aa5d8833cf00017f2eae6578c"
+      "sha256_lf": "49ca233dddeb87f083aaeca0937e9ec1ae0adf2d1ba7549672242406e2aa432f"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-212.mjs",
@@ -4116,7 +4120,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-window-counts.mjs",
-      "sha256_lf": "db421d7f7d5bb9fd695e7955cd846adaf89823d13ec07314caccebd877ce2458"
+      "sha256_lf": "e6d66af47ed66d13057f4b793f77f772694613f006c45240a9cf0f87f9fc7357"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-window-counts.test.mjs",
@@ -4124,7 +4128,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-window-fixture.mjs",
-      "sha256_lf": "ee2fd1b6a8d0c2c466aa7b7ad160904f86eab6cff6c09618830776af5060ff40"
+      "sha256_lf": "f71c9d5d3d3dc6850c791d7458229353e0c43612a469d39cd0461825eb2ca1be"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-zip-install.cjs",

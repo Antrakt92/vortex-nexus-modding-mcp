@@ -21,7 +21,8 @@ function workspace(t){
 // Only sibling JSON records exist. No process, archive or installation is required.
 export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
   const root=fixtures.fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'count-');
-  await fs.mkdir(join(root,'restore'));
+  const interrupted=chain?.interruption && await import('./tracked-interrupted-fixture.mjs');
+  if(!interrupted)await fs.mkdir(join(root,'restore'));
   const write=async(file,bytes)=>{
     await fs.writeFile(file,bytes,{flag:'wx'});
     return hash(bytes);
@@ -92,7 +93,11 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
   const hostLogIdentity=chain?'1:10:11':undefined;
   const startup=chain?{mainPid,mainGeneration,hostLogIdentity,bytes:1024,sha256:hash('startup'),
     queryReadyUTC:time(8),setupCompleteUTC:time(7),persistenceVerified:false}:undefined;
-  const startSHA256=await emit('start-observed.json',{...scope,mainPid,mainGeneration,hostLogIdentity,retainedBundleSHA256:bundle,
+  if(interrupted){
+    await emit('UPDATE-REVIEW.json',chain.interruption.input);
+    Object.assign(startup,await interrupted.startupLog(root,time));
+  }
+  const startSHA256=await emit('start-observed.json',{...scope,mainPid,mainGeneration,hostLogIdentity:startup?.hostLogIdentity,retainedBundleSHA256:bundle,
     mainCreationCim:candidate.creationCim,stockExeSHA256:exeSHA256,stockAppAsarSHA256:official.appAsarSha256,
     closeBindingSHA256:await close('',original,initial)});
   const trackedOwnerWindowIntentSHA256=await emit('window-intent.json',{schema:'tracked-owner-window-intent/1',
@@ -123,6 +128,9 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
       schema:'tracked-owner-renderer-registration/1',downloadId,nexusModId,nexusFileId,profileId,
       protectedStateUnchanged:true,persistenceVerified:false});
     await emit(operationId+'.renderer.json.ready');
+    if(interrupted && index+1===chain.interruption.count)
+      return interrupted.finishInterruption({root,runtimeWorkspace,chain,launchSHA256,command,nativeReceiptSHA256,
+        candidate,restored,time,emit,edit,write});
     const registrationReceiptSHA256=await emit(operationId+'.registration.json',{...registration,nativeReceiptSHA256});
     const control={...binding,action:'release',registrationReceiptSHA256};
     await emit(operationId+'.release-intent.json',control);
@@ -132,6 +140,7 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
     installed.push({ownerId,downloadId,nexusModId,nexusFileId,enabled:false,...(patched?{recordSHA256:hash(ownerId)}:{})});
     owners.push({ownerId,files:files.length,bytes:files.reduce((sum,f)=>sum+f.bytes,0),destinationIdentity:directoryIdentity});
   }
+  if(interrupted)throw Error('Expected a nonempty prefix within the fixture window');
   const windowSHA256=await emit('window-dispatched.json',{schema:'tracked-owner-window-dispatched/1',...scope,
     lastPreDispatchStartup:startup,results,persistenceVerified:false,retainedMutationLock:ordinaryLock,retainedDialogLock:dialogLock});
   const capture=main=>({
