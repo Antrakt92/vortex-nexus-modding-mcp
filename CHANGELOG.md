@@ -8,6 +8,7 @@ embedded Vortex adapter's compatibility label.
 
 | Version | Published | Main changes |
 | --- | --- | --- |
+| [0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.27.0) | 2026-12-25 | Install existing Nexus ZIP and RAR5 downloads, review batches and recover interrupted updates |
 | [0.26.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.26.0) | 2026-12-16 | Faster inventory and collection checks, safer version switches and interrupted batch recovery |
 | [0.25.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.25.0) | 2026-12-16 | Review and transfer one ordering rule to a disabled local ZIP replacement |
 | [0.24.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.24.0) | 2026-12-15 | Resumable collection updates, faster patch preparation and stricter publication checks |
@@ -40,6 +41,25 @@ embedded Vortex adapter's compatibility label.
 | [0.2.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.2.0) | 2026-10-29 | Offline helper preparation, installation diagnostics and development dependencies |
 | [0.1.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.1.0) | 2026-10-29 | Combined inspection, collection download reuse and coordinated plans |
 | [Recovery sources](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/recovery-sources-20261025) | 2026-10-25 | Pinned upstream Git bundles for source recovery |
+
+## 0.27.0 — 2026-12-25
+
+### Install existing Nexus downloads
+
+- Install a new Cyberpunk 2077 mod from a verified ZIP or RAR5 already in Vortex Downloads. The mod starts disabled. Enabling and deploying remain separate decisions.
+- Review two to eight downloads together, including mixed formats. Check archive identity, file ownership and conflicts before installation. The ZIP reader now recognizes more ordinary FAT metadata and accompanying documentation.
+
+### Switch versions and recover interrupted work
+
+- Compare installed versions and verify the active profile, staged files and rollback evidence before switching.
+- Reconcile interrupted registrations against the original requests. Review the completed items and the untouched remainder together, including large catalogs, without installing a confirmed item twice.
+- Wait for a recognized conflict scan after adding an ordering rule, then repeat the checks without adding the rule again.
+
+### Collection checks and compatibility
+
+- Check the collection baseline before changes and verify the installed root when collecting release evidence. Independent disk checks can run in parallel.
+- Update the pinned MCP SDK and build dependencies. Rebuild the adapter, restart Vortex and reconnect existing MCP clients to load both sides of the update.
+- The tracked install tools target Vortex 2.12.0. Replacing an existing owner or applying custom patches still requires a separately reviewed workflow.
 
 ## 0.26.0 — 2026-12-16
 
