@@ -1,7 +1,8 @@
 # Get started on Windows
 
-Releases contain source code. To use the Vortex tools, build and install the
-extension, then connect it to your terminal or MCP client.
+The adapter runs inside Vortex. Build it from the release source and install it
+once. To connect a desktop client, choose the Windows MCPB or the manual stdio
+configuration. Terminal commands work without a desktop client.
 
 ## Choose your route
 
@@ -84,8 +85,25 @@ reached its limit. These commands do not change enabled mods or deploy them.
 
 ## Connect an MCP client
 
-After the terminal health check works, preview and write the configuration
-template. With `NEXUS_WORKSPACE` unset, the commands use the source directory.
+After the terminal health check works, choose one of the following options.
+
+### Import the Windows MCPB
+
+For version 0.28.0, download the matching `.mcpb` and `SHA256SUMS` from the
+[release](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.28.0).
+Compare `Get-FileHash -Algorithm SHA256` for the bundle with the matching line.
+You can also [verify it against the release source](DISTRIBUTION.md).
+Import it into a compatible client that can run Node.js 24. Choose the existing
+adapter workspace containing `local-state` when prompted. Keep Vortex running.
+
+Start by calling `health` with `{}`. Ask for `inspect_session` with
+`{"diagnostics": true}` for conflict and collection observations. Keep paths and
+profile details private. Review each write separately. Replacing the bridge alone
+does not upgrade the adapter or change an existing client process.
+
+### Configure stdio manually
+
+Preview and write the configuration template. With `NEXUS_WORKSPACE` unset, the commands use the source directory.
 
 ```powershell
 python scripts/recovery.py configure

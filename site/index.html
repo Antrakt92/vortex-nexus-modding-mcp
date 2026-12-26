@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Inspect Vortex mods, conflicts and downloads with a local MCP client. Review changes before installing or deploying on Windows.">
+  <meta name="theme-color" content="#111a24">
+  <title>Vortex Nexus Modding MCP for Windows</title>
+  <link rel="canonical" href="https://antrakt92.github.io/vortex-nexus-modding-mcp/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Vortex Nexus Modding MCP for Windows">
+  <meta property="og:description" content="Inspect Vortex mods, conflicts and downloads with a local MCP client. Review changes before installing or deploying on Windows.">
+  <meta property="og:url" content="https://antrakt92.github.io/vortex-nexus-modding-mcp/">
+  <link rel="icon" href="./icon.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">
+  {"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Vortex Nexus Modding MCP","codeRepository":"https://github.com/Antrakt92/vortex-nexus-modding-mcp","url":"https://antrakt92.github.io/vortex-nexus-modding-mcp/","description":"Inspect Vortex mods, conflicts and downloads with a local MCP client. Review changes before installing or deploying on Windows.","operatingSystem":"Windows","programmingLanguage":["JavaScript","Python"],"license":"https://spdx.org/licenses/GPL-3.0-only.html","downloadUrl":"https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest","author":{"@type":"Person","name":"Antrakt92","url":"https://github.com/Antrakt92"}}
+  </script>
+</head>
+<body>
+  <header class="wrap">
+    <a class="brand" href="./"><img width="34" height="34" src="./icon.svg" alt="">Vortex MCP</a>
+    <nav aria-label="Main"><a href="quickstart/">Quick start</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp">GitHub ↗</a></nav>
+  </header>
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <p class="label">Windows &nbsp;/&nbsp; Local stdio server</p>
+        <h1>Check your mods<br> <em>before you deploy.</em></h1>
+        <p class="lead">Connect your MCP client to Vortex. See which profile is active, find missing downloads and review conflicts before changing files.</p>
+        <div class="actions"><a class="button" href="quickstart/">Set up on Windows <span>→</span></a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest">Release files ↗</a></div>
+      </div>
+      <aside class="sample" aria-label="Example read-only request">
+        <div class="bar"><span>First request</span><strong>Read only</strong></div>
+        <div class="terminal">
+          <div class="line"><span>01</span> <b>health</b> {}</div>
+          <div class="line"><span>02</span> <b>inspect_session</b> <span class="args">{"diagnostics": true}</span></div>
+          <p>“Check the active profile and list conflicts. Tell me if the result is incomplete. Make no changes.”</p>
+        </div>
+        <div class="footnote">Example prompt · Requires a running adapter</div>
+      </aside>
+    </section>
+    <section class="use">
+      <h2>Three ways to use the bridge</h2>
+      <div class="cards">
+        <article><span>01 / Inspect</span><h3>Check a profile</h3><p>Confirm the game and profile, then review what Vortex reports about mods, conflicts and collections.</p><a href="quickstart/#first-read">Run a first check →</a></article>
+        <article><span>02 / Compare</span><h3>Reuse downloads</h3><p>Match a collection’s Nexus file IDs to archived downloads. Separate exact matches from missing files.</p><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/COLLECTION-DOWNLOADS.md">See the matching rules ↗</a></article>
+        <article><span>03 / Reconcile</span><h3>Check a timeout</h3><p>Look up the original request ID to see whether a change finished. Leave uncertain results for review.</p><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/NO-RESTART-WORKFLOW.md#inspect-a-plan-after-a-disconnect">Read the recovery guide ↗</a></article>
+      </div>
+    </section>
+    <section class="note">
+      <h2>What runs on your PC?</h2>
+      <p>The Windows bridge talks to a local Vortex extension. Install the extension separately. The MCPB contains the client bridge only. Review what your AI client sends to its model provider, including local paths and profile details.</p>
+      <p>Installation and deployment require separate approval. Supported actions vary by game, Vortex build and archive. Check the live tool list before planning changes.</p>
+      <div class="actions"><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/tools/modding/references/mcp-capabilities.md">Tool catalog ↗</a><a href="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest">MCP Registry JSON ↗</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/docs/LICENSES.md">Source credits ↗</a></div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <div>Community project · Independent of Nexus Mods and Vortex</div>
+    <nav aria-label="Project"><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/LICENSE">GPL-3.0-only</a><a href="./llms.txt">llms.txt</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/issues">Issues ↗</a></nav>
+  </footer>
+</body>
+</html>

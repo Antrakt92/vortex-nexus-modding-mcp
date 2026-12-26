@@ -1,0 +1,22 @@
+# Vortex Nexus Modding MCP
+
+> Local Windows MCP bridge for a running Vortex mod manager. The MCPB connects to a separately installed adapter. No cloud endpoint is provided.
+
+## Start here
+
+- [Windows quick start](https://antrakt92.github.io/vortex-nexus-modding-mcp/quickstart/): verify source and install the adapter, then connect a client.
+- [Current release](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest): obtain matching source, Windows bridge, SHA256SUMS and server.json.
+- [Adapter build and restore](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/RESTORE.md): Node.js 24, Git, Python 3.11+ and the pinned pnpm bootstrap.
+- [Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest): check the package URL and SHA-256.
+- [Tool catalog](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/tools/modding/references/mcp-capabilities.md): compare the source catalog with the running client's tools/list.
+
+## First read
+
+Use health with {}. Confirm the intended game and profile locally. Use inspect_session with {"diagnostics": true} for conflicts, downloads and collection state. Report partial responses explicitly. Keep local identifiers and paths private. Never ask for tokens.
+
+## Making changes
+
+- [Reviewed operations](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/NO-RESTART-WORKFLOW.md): require approval before making changes.
+- [Tracked archives](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/TRACKED-NEXUS-HELPER-REVIEW.md): installation depends on game, version and archive eligibility.
+
+Recover interrupted operations by inspecting the original request ID with reconcile_operation. Do not retry writes automatically. Game launches and gameplay verification are separate.
