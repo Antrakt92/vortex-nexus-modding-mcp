@@ -8,6 +8,7 @@
 - [Current release](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest): obtain matching source, Windows bridge, SHA256SUMS and server.json.
 - [Adapter build and restore](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/RESTORE.md): Node.js 24, Git, Python 3.11+ and the pinned pnpm bootstrap.
 - [Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest): check the package URL and SHA-256.
+- [Search tools](https://antrakt92.github.io/vortex-nexus-modding-mcp/tools/): browse inputs and prerequisites offline after loading the guide.
 - [Tool catalog](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/tools/modding/references/mcp-capabilities.md): compare the source catalog with the running client's tools/list.
 
 ## First read
