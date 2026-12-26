@@ -40,6 +40,86 @@ function twilight(doc, atlas, windows) {
   return night;
 }
 
+function pixelBrush(ctx) {
+  function rect(x, y, w, h, color, alpha = 1) {
+    ctx.fillStyle = color;
+    ctx.globalAlpha = alpha;
+    ctx.fillRect(round(x), round(y), w, h);
+    ctx.globalAlpha = 1;
+  }
+  function glow(x, y, r, rgb, intensity) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, rgb + 'ff');
+    g.addColorStop(.33, rgb + '60');
+    g.addColorStop(1, rgb + '00');
+    rect(x - r, y - r, r * 2, r * 2, g, intensity);
+  }
+  function disc(x, y, r, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.fill();
+  }
+  // The same hull crosses the seam between the skyline and the gorge.
+  function courier(t, e, x, y, scale, bank = 0, boost = 0, beam = 1) {
+    ctx.save();
+    ctx.translate(round(x), round(y));
+    ctx.rotate(bank);
+    ctx.scale(scale, Math.abs(scale));
+    const aim = -42 + 37 * sin(t * .82);
+    const light = ctx.createLinearGradient(-9, 6, aim, 102);
+    light.addColorStop(0, '#fffac087');
+    light.addColorStop(.38, '#ebffcd24');
+    light.addColorStop(1, '#e2ffdf00');
+    ctx.globalAlpha = beam;
+    ctx.fillStyle = light;
+    ctx.beginPath();
+    ctx.moveTo(-11, 6);
+    ctx.lineTo(-8, 6);
+    ctx.lineTo(aim + 17, 103);
+    ctx.lineTo(aim - 12, 103);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    const ink = '#0a2432';
+    const hull = [[-21, 14], [-18, 30], [-15, 34], [-10, 26], [-6, 14]];
+    hull.forEach(([left, w], i) => rect(left, 1 - i * 2, w, 2, ink));
+    rect(-18, 3, 25, 2, ink);
+    rect(-13, 5, 11, 2, ink);
+    rect(4, -6, 16, 3, ink);
+    for (let k = 0; k < 5; k++) rect(13 + k, -6 - k, 5, 1, ink);
+    rect(-6, -7, 11, 1, '#558284');
+    if (e) {
+      rect(-6, -7, 11, 1, '#ffcdac', e);
+      rect(-10, -5, 5, 1, '#de8ec5', e);
+      rect(-15, -3, 5, 1, '#f4a8cc', e);
+      rect(-18, -1, 3, 1, '#ffb8cb', e);
+      rect(6, -6, 8, 1, '#81a8f3', e);
+      rect(17, -10, 4, 1, '#ffd8a9', e);
+      rect(-16, 4, 20, 1, '#7b8fd1', e * .72);
+    }
+    rect(-16, -2, 5, 1, '#c6ffe2');
+    for (let i = 0; i < 4; i++) rect(i * 3 - 7, -2, 1, 1, '#93dacc');
+    rect(1, 0, 15, 4, '#183945');
+    rect(3, 1, 14, 2, ink);
+    if (boost) {
+      glow(26, 1, 20, '#67eeff', boost * .65);
+      rect(18, 0, round(7 + boost * 22), 3, '#4bd8fa', boost * .6);
+      rect(20, 1, round(10 + boost * 36), 1, '#aaffff', boost);
+    }
+    rect(17, 1, 3, 2, '#fff9ae', beam);
+    rect(20, 1, 5 + round(2 * sin(t * 17)), 1, '#fafe87', beam);
+    glow(21, 1, 9, '#ffb550', .72 * beam);
+    for (let i = 0; i < 12; i++) {
+      const travel = (t * 28 + i * 5) % 59;
+      rect(21 + travel, 2 + sin(i) * travel / 13, 2, 1, '#ffdd83', beam * .9 * (1 - travel / 59));
+    }
+    rect(-11, 6, 3, 1, '#ffffce');
+    glow(-10, 7, 6, '#ffee99', .6);
+    ctx.restore();
+  }
+  return {rect, glow, disc, courier};
+}
+
 function createValley(canvas, atlas) {
   const ctx = canvas.getContext('2d', {alpha: false});
   if (!ctx || atlas.naturalWidth !== WIDTH - LEFT || atlas.naturalHeight !== 7 * HEIGHT) return;
@@ -71,25 +151,7 @@ function createValley(canvas, atlas) {
     return [round(offset), -round(scatter(i * 83 + j, 11) * (1 - Math.abs(offset) / 54)),
       3 + round(scatter(i + j, 19)), .035 + scatter(35 * i + j, .17)];
   }));
-  function rect(x, y, w, h, color, alpha = 1) {
-    ctx.fillStyle = color;
-    ctx.globalAlpha = alpha;
-    ctx.fillRect(round(x), round(y), w, h);
-    ctx.globalAlpha = 1;
-  }
-  function glow(x, y, r, rgb, intensity) {
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, rgb + 'ff');
-    g.addColorStop(.33, rgb + '60');
-    g.addColorStop(1, rgb + '00');
-    rect(x - r, y - r, r * 2, r * 2, g, intensity);
-  }
-  function disc(x, y, r, color) {
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, TAU);
-    ctx.fill();
-  }
+  const {rect, glow, disc, courier} = pixelBrush(ctx);
   function plane(i, x, y, eclipse, from = 0, height = HEIGHT) {
     const draw = image => ctx.drawImage(image, 0, i * HEIGHT + from, WIDTH - LEFT, height,
       LEFT + round(x), round(y) + from, WIDTH - LEFT, height);
@@ -165,59 +227,16 @@ function createValley(canvas, atlas) {
       }
     });
   }
-  // Pixel courier. The hull, engine and searchlight move together behind the peaks.
-  function courier(t, e) {
+  function flyover(t, e, dive) {
     // Outbound at the near ridge, then a smaller eastbound pass in the distance.
     const phase = (t + 16) % 66;
     const inbound = phase > 43;
     const x = inbound ? 257 + (phase - 43) * 28 : 871 - phase * 13;
     const y = (inbound ? 53 : 93) + 6 * sin(t * .49) + 2 * cos(t * 1.24);
-    ctx.save();
-    ctx.translate(round(x), round(y));
-    if (inbound) ctx.scale(-.54, .54);
-    const aim = -42 + 37 * sin(t * .82);
-    const light = ctx.createLinearGradient(-9, 6, aim, 102);
-    light.addColorStop(0, '#fffac087');
-    light.addColorStop(.38, '#ebffcd24');
-    light.addColorStop(1, '#e2ffdf00');
-    ctx.fillStyle = light;
-    ctx.beginPath();
-    ctx.moveTo(-11, 6);
-    ctx.lineTo(-8, 6);
-    ctx.lineTo(aim + 17, 103);
-    ctx.lineTo(aim - 12, 103);
-    ctx.fill();
-    const ink = '#0a2432';
-    const hull = [[-21, 14], [-18, 30], [-15, 34], [-10, 26], [-6, 14]];
-    hull.forEach(([left, w], i) => rect(left, 1 - i * 2, w, 2, ink));
-    rect(-18, 3, 25, 2, ink);
-    rect(-13, 5, 11, 2, ink);
-    rect(4, -6, 16, 3, ink);
-    for (let k = 0; k < 5; k++) rect(13 + k, -6 - k, 5, 1, ink);
-    rect(-6, -7, 11, 1, '#558284');
-    if (e) {
-      rect(-6, -7, 11, 1, '#ffcdac', e);
-      rect(-10, -5, 5, 1, '#de8ec5', e);
-      rect(-15, -3, 5, 1, '#f4a8cc', e);
-      rect(-18, -1, 3, 1, '#ffb8cb', e);
-      rect(6, -6, 8, 1, '#81a8f3', e);
-      rect(17, -10, 4, 1, '#ffd8a9', e);
-      rect(-16, 4, 20, 1, '#7b8fd1', e * .72);
-    }
-    rect(-16, -2, 5, 1, '#c6ffe2');
-    for (let i = 0; i < 4; i++) rect(i * 3 - 7, -2, 1, 1, '#93dacc');
-    rect(1, 0, 15, 4, '#183945');
-    rect(3, 1, 14, 2, ink);
-    rect(17, 1, 3, 2, '#fff9ae');
-    rect(20, 1, 5 + round(2 * sin(t * 17)), 1, '#fafe87');
-    glow(21, 1, 9, '#ffb550', .72);
-    for (let i = 0; i < 12; i++) {
-      const travel = (t * 28 + i * 5) % 59;
-      rect(21 + travel, 2 + sin(i) * travel / 13, 2, 1, '#ffdd83', .9 * (1 - travel / 59));
-    }
-    rect(-11, 6, 3, 1, '#ffffce');
-    glow(-10, 7, 6, '#ffee99', .6);
-    ctx.restore();
+    const arc = sin(dive * Math.PI);
+    const scale = inbound && dive < .2 ? -.54 : 1 + .6 * arc;
+    courier(t, e, x + (592 - x) * dive + 34 * arc, y + (267 - y) * dive,
+      scale, -.46 * arc, arc);
   }
 
   function birds(t) {
@@ -277,13 +296,14 @@ function createValley(canvas, atlas) {
     rect(x - 6, y, 13, 1, '#f9ffd5', pulse);
   }
 
-  return function paint({time: t, mix, lookX, lookY, scroll}) {
+  return function paint({time: t, mix, lookX, lookY, scroll, entry = 0}) {
     const e = smooth(mix);
     const dx = depth => round((1 - lookX) * depth);
     const dy = depth => round(depth * (.6 * lookY - 1.7 * scroll));
     rect(0, 0, WIDTH, HEIGHT, '#080f15');
     heavens(t, e);
-    courier(t, e);
+    const dive = smooth(clamp(entry / .34));
+    if (dive < .12) flyover(t, e, dive);
     birds(t);
     plane(1, dx(1), dy(1), e);
     city(t, e, dx(2), dy(2));
@@ -300,20 +320,79 @@ function createValley(canvas, atlas) {
     }
     rect(0, 0, 498, HEIGHT, shadeLeft);
     rect(0, HEIGHT - 60, WIDTH, 60, shadeBottom);
+    if (dive >= .12 && dive < 1) flyover(t, e, dive);
   };
+}
+
+// Map the cropped poster's lake to the top of the sticky canvas. The poster
+// uses object-fit: cover with different object positions on phones and tablets.
+function joinFlight(view, doc, stage) {
+  const panel = doc.querySelector('.flight');
+  if (!panel || typeof createFlightRenderer !== 'function') return;
+  const route = panel.parentElement;
+  const vista = stage.querySelector('.vista');
+  const canvas = panel.querySelector('canvas');
+  const render = createFlightRenderer(canvas, pixelBrush);
+  if (!render) return;
+  panel.append(stage.querySelector('.vista-controls'));
+  panel.hidden = false;
+  route.classList.add('flying');
+  const origin = {};
+  function measure() {
+    const r = vista.getBoundingClientRect();
+    const scale = Math.max(r.width / WIDTH, r.height / HEIGHT);
+    const [ax, ay] = view.getComputedStyle(vista.querySelector('img')).objectPosition.split(' ');
+    const left = r.left + (r.width - WIDTH * scale) * parseFloat(ax) / 100;
+    const top = r.top + (r.height - HEIGHT * scale) * parseFloat(ay) / 100;
+    const overlap = round(stage.getBoundingClientRect().bottom - top - 241 * scale);
+    if (route.style.getPropertyValue('--join') !== overlap + 'px') {
+      route.style.setProperty('--join', overlap + 'px');
+    }
+    const box = panel.getBoundingClientRect();
+    const unit = canvas.width / Math.max(1, box.width);
+    const height = Math.min(680, Math.max(116, round(box.height * unit)));
+    if (canvas.height !== height) canvas.height = height;
+    origin.x = round((left + 592 * scale - box.left) * unit);
+    origin.y = round(26 * scale * height / Math.max(1, box.height));
+    origin.scale = unit * scale;
+    origin.wide = box.left > 1;
+    origin.fadeRight = box.right < doc.documentElement.clientWidth - 1;
+  }
+  function read() {
+    const {top, height} = route.getBoundingClientRect();
+    const {entry, travel} = routeProgress(top, height, view.scrollY, view.innerHeight);
+    panel.classList.toggle('away', entry > .54);
+    panel.classList.toggle('stuck', top <= 0);
+    return {entry, travel};
+  }
+  return {panel, route, measure, read, draw: state => render(state, origin)};
+}
+
+// On phones the sticky view only takes up part of the screen. Dock when
+// the last section is visible, even when the remaining footer is short.
+function routeProgress(top, height, scrollY, viewport) {
+  const start = Math.min(top + scrollY, viewport * .74);
+  const entry = clamp(1 - top / Math.max(1, start));
+  const travel = clamp(-top / Math.max(1, height - viewport));
+  return {entry, travel};
 }
 
 // The scene clock only advances while visible. A tab restore never jumps a flight
 // forward. Reduced motion starts still and a deliberate pause survives visibility changes.
-function animateValley(view, doc, stage, paint) {
+function animateValley(view, doc, stage, paint, flight) {
   const reduced = view.matchMedia('(prefers-reduced-motion: reduce)');
-  const controls = stage.querySelector('.vista-controls');
+  const controls = (flight?.panel || stage).querySelector('.vista-controls');
   const toggle = controls.querySelector('.playback');
   const eclipse = controls.querySelector('.eclipse');
-  const state = {time: 0, mix: 0, lookX: 0, lookY: 0, scroll: 0};
-  let paused = reduced.matches, visible = true, target = 0;
+  const state = {time: 0, mix: 0, lookX: 0, lookY: 0, scroll: 0, entry: 0, travel: 0, boost: 0};
+  let paused = reduced.matches, visible = true, inFlight = Boolean(flight), target = 0;
+  let entry = 0, travel = 0;
   let aimX = 0, aimY = 0, scroll = 0, frame = null, last = null;
-  const running = () => !paused && visible && !doc.hidden;
+  const running = () => !paused && (visible || inFlight) && !doc.hidden;
+  function draw() {
+    if (visible) paint(state);
+    if (inFlight) flight.draw(state);
+  }
   function tick(now) {
     frame = null;
     if (!running()) return;
@@ -328,7 +407,14 @@ function animateValley(view, doc, stage, paint) {
       state.lookX += (aimX - state.lookX) * ease;
       state.lookY += (aimY - state.lookY) * ease;
       state.scroll += (scroll - state.scroll) * ease;
-      paint(state);
+      // Scroll moves the camera. The independent clock keeps the water flowing
+      // when the reader stops and lets a burst decay instead of freezing it.
+      const chase = 1 - Math.exp(-dt * 13);
+      const speed = (travel - state.travel) * 14 + (entry - state.entry) * 2;
+      state.boost += (Math.max(-1, Math.min(1, speed)) - state.boost) * chase;
+      state.entry += (entry - state.entry) * chase;
+      state.travel += (travel - state.travel) * chase;
+      draw();
     }
     frame = view.requestAnimationFrame(tick);
   }
@@ -344,9 +430,20 @@ function animateValley(view, doc, stage, paint) {
     }
   }
   function updateScroll() {
-    if (!running()) return;
+    if (flight) ({entry, travel} = flight.read());
     const rect = stage.getBoundingClientRect();
     scroll = clamp(-rect.top / Math.max(1, rect.height));
+    // At the seam the still frame must match the poster, even if the user
+    // paused in the city. Restore it once without advancing the clock.
+    if (paused && entry < 1 && (state.travel || (entry === 0 && state.entry))) {
+      Object.assign(state, {entry: 0, travel: 0, boost: 0, scroll: 0});
+      draw();
+    }
+  }
+  function resize() {
+    flight.measure();
+    updateScroll();
+    draw();
   }
   stage.addEventListener('pointermove', event => {
     if (!running() || event.pointerType !== 'mouse') return;
@@ -356,6 +453,14 @@ function animateValley(view, doc, stage, paint) {
   });
   stage.addEventListener('pointerleave', () => { aimX = aimY = 0; });
   view.addEventListener('scroll', updateScroll, {passive: true});
+  if (flight) {
+    flight.measure();
+    view.addEventListener('resize', resize);
+    if (view.ResizeObserver) {
+      const sizes = new view.ResizeObserver(resize);
+      for (const element of [stage, flight.panel, flight.route]) sizes.observe(element);
+    }
+  }
   toggle.addEventListener('click', () => {
     paused = !paused;
     updateScroll();
@@ -366,28 +471,34 @@ function animateValley(view, doc, stage, paint) {
     eclipse.setAttribute('aria-pressed', String(Boolean(target)));
     if (!running()) {
       state.mix = target;
-      paint(state);
+      draw();
     }
   });
   reduced.addEventListener('change', () => {
     if (reduced.matches) {
       paused = true;
       state.mix = target;
-      paint(state);
+      draw();
       sync();
     }
   });
-  doc.addEventListener('visibilitychange', sync);
+  doc.addEventListener('visibilitychange', () => { updateScroll(); sync(); });
   if (view.IntersectionObserver) {
     const observer = new view.IntersectionObserver(entries => {
-      visible = entries[entries.length - 1].isIntersecting;
+      for (const item of entries) {
+        if (flight && item.target === flight.panel) inFlight = item.isIntersecting;
+        else visible = item.isIntersecting;
+      }
       updateScroll();
+      if (paused) draw();
       sync();
     });
     observer.observe(stage);
+    if (flight) observer.observe(flight.panel);
   }
   updateScroll();
-  paint(state);
+  if (!paused) Object.assign(state, {entry, travel});
+  draw();
   stage.querySelector('canvas').hidden = false;
   controls.hidden = false;
   sync();
@@ -400,10 +511,10 @@ function mountValley(view, doc) {
   const atlas = new view.Image();
   atlas.onload = () => {
     const paint = createValley(canvas, atlas);
-    if (paint) animateValley(view, doc, stage, paint);
+    if (paint) animateValley(view, doc, stage, paint, joinFlight(view, doc, stage));
   };
   atlas.src = 'planes.png';
 }
 
 if (typeof document !== 'undefined') mountValley(window, document);
-if (typeof module !== 'undefined') module.exports = {animateValley, createValley};
+if (typeof module !== 'undefined') module.exports = {animateValley, createValley, routeProgress};

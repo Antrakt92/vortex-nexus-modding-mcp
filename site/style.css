@@ -325,6 +325,114 @@ dd { margin: .25rem 0 0 }
   .output { padding: .98rem }
   .demo-label, .facts b, .facts code { font-size: .81rem }
 }
+/* Keep the document in normal reading order. Only the flight sticks to the
+   viewport. Its first transparent scanlines overlap the lake in the poster. */
+.journey.flying {
+  position: relative;
+  margin-top: calc(-1 * var(--join));
+  pointer-events: none;
+}
+.flight {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  height: 100svh;
+  z-index: 1;
+}
+.flight canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated }
+.flight .vista-controls {
+  top: clamp(.85rem, var(--join) - 4.25rem, 8rem);
+  right: max(6vw, (100% - 35rem));
+  bottom: auto;
+  pointer-events: auto;
+}
+.fly-hint {
+  position: absolute;
+  top: clamp(1.4rem, var(--join) - 3.65rem, 8.6rem);
+  left: 3%;
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  color: #ceebdd;
+  text-shadow: 0 1px 5px var(--bg);
+  font: 600 .75rem/1.3 var(--mono);
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.fly-hint svg { color: var(--lime) }
+.flight.away .fly-hint, .flight:has(.paused) .fly-hint { display: none }
+.flight.away .vista-controls { top: 1rem }
+.flying .chapters { pointer-events: auto }
+@media (min-width: 961px) {
+  .journey.flying { display: grid }
+  .flying .chapters, .flight { grid-area: 1 / 1 }
+  .flight {
+    width: min(49%, 882px);
+    justify-self: end;
+    margin-right: max(0px, (100% - 1800px) / 2);
+  }
+  /* The panorama lifts for the footer. Keep playback within reach. */
+  .flight canvas { position: absolute; inset: 0 }
+  .flight.away .vista-controls {
+    position: sticky;
+    width: max-content;
+    right: auto;
+    margin-left: auto;
+    margin-right: max(6vw, (100% - 35rem));
+  }
+  .flying .chapters {
+    width: min(45%, 38rem);
+    margin-left: max(6%, (100% - 74rem) / 2);
+    margin-top: var(--join);
+    --space: clamp(3.2rem, 4vw, 5rem);
+    min-width: 0;
+  }
+  .flying .wrap { width: auto }
+  .flying .section-head, .flying .faq { display: block }
+  .flying .section-head > p { max-width: none; margin-top: 1.05rem }
+  .flying .switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem }
+  .flying .switch button { padding: .67rem .3rem; gap: .4rem; font-size: .87rem; line-height: 1.25; height: 100% }
+  .flying .scene { grid-template-columns: 1fr; gap: 1.7rem; padding: 1.5rem }
+  .flying .ask { padding: .4rem }
+  .flying .output { padding: 1.2rem }
+  .flying .band { background: none }
+  .flying .features { grid-template-columns: 1fr; gap: 2rem; margin-top: 2rem }
+  .flying .features > div { padding-left: 3.4rem; position: relative }
+  .flying .features svg { position: absolute; left: 0; top: .1rem }
+  .flying .features h3 { margin: 0 0 .57rem }
+  .flying .guide-list { grid-template-columns: 1fr; gap: .85rem }
+  .flying .guide-list a { padding: 1.35rem 3.3rem 1.35rem 1.5rem }
+  .flying .guide-list h3 { font-size: 1.4rem; margin: .4rem 0 }
+  .flying .faq details:first-child { margin-top: 1.5rem }
+  .flying .finish { padding: 2rem; gap: 1.45rem }
+}
+@media (min-width: 961px) and (max-width: 1170px) {
+  .flying .switch button { flex-direction: column; font-size: .84rem }
+}
+@media (max-width: 960px) {
+  .journey.flying { --pano: min(32svh, 58vw, 19rem) }
+  .flight { height: var(--pano, 32vh); overflow: clip }
+  .flight.stuck { background: var(--bg); pointer-events: auto }
+  .flight .vista-controls { top: clamp(.55rem, var(--join) - 2.8rem, 6rem); right: 3.5% }
+  .flight.away .vista-controls { top: .55rem }
+  .flight .vista-controls button { min-height: 2.45rem; min-width: 2.45rem; font-size: .76rem }
+  .fly-hint { top: clamp(1.05rem, var(--join) - 2.3rem, 6.5rem); left: 5%; font-size: .67rem }
+  .flying .chapters { position: relative }
+  .flying .chapters :is(.switch, :target, a, button, summary) { scroll-margin-top: calc(var(--pano) + 1rem) }
+  .flying .demo { border-top: 0; padding-top: 2rem }
+}
+@media (min-width: 761px) and (max-width: 960px) {
+  .flight:not(.away) canvas { mask-image: radial-gradient(ellipse 75% var(--join) at top left, transparent 64%, black) }
+  .flight .fly-hint { top: auto; bottom: 1rem }
+}
+@media (max-width: 420px) {
+  .flight .vista-controls { gap: .3rem }
+  .flight .eclipse { padding-inline: .5rem .65rem; gap: .3rem }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .flight .vista-controls { transition: top .4s ease }
+}
 /* Motion never gates text or navigation. All final states work without scripts. */
 @keyframes lift {
   from { opacity: .35; transform: translateY(14px) }

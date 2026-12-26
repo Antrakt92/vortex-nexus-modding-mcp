@@ -592,7 +592,7 @@
     },
     {
       "path": "scripts/build_site.py",
-      "sha256_lf": "58d41481a1904d36e0cbd1d9cd189f21fa43017c44991ddceca5d200d0fbbfd0"
+      "sha256_lf": "63425dd56611ca86b73bf550aa5b6ed3f3110f84768c974ef2a92c1714907cc4"
     },
     {
       "path": "scripts/recovery.py",
@@ -621,6 +621,10 @@
     {
       "path": "site/compare/index.html",
       "sha256_lf": "fd4ccc3ab7dc87280c78e75176bbbd905ab8d3da6d1e7eca6a6bf047f77f53e6"
+    },
+    {
+      "path": "site/flight.js",
+      "sha256_lf": "cc008f63b4b6543c50453eabefd9f166481c100d71c1849d8d7a0cd1a8ad9739"
     },
     {
       "path": "site/guides/collection-downloads/index.html",
@@ -656,7 +660,7 @@
     },
     {
       "path": "site/index.html",
-      "sha256_lf": "3c9a17059c7e65e981c3e7a410877dc753bc9f2d5a7eac7d1a38e471d54a9c8a"
+      "sha256_lf": "e852ddc40480d17e73e01b80fac51ce2cb517c497423a9bbae571adcb85ce81a"
     },
     {
       "path": "site/llms.txt",
@@ -676,7 +680,7 @@
     },
     {
       "path": "site/style.css",
-      "sha256_lf": "516bbf6c5cc078d62439c7b21cb11faa06c0ae95a066cdc46d99088bdb8c60a3"
+      "sha256_lf": "415daef29a3b6d53bd43772442073b9f3b9bfa9a6e68780c8f4b2042d2818e22"
     },
     {
       "path": "site/template.html",
@@ -692,7 +696,7 @@
     },
     {
       "path": "site/valley.js",
-      "sha256_lf": "227b926ea6f2b204e544d5ca377c1b24c51ac8975e59165066846d55c3ee7938"
+      "sha256_lf": "6b4c3dc189ca0b12bf24221e1309dde3063b984bb43f022248ea12691879cf37"
     },
     {
       "path": "source-lock.json",
@@ -708,7 +712,7 @@
     },
     {
       "path": "tests/site-examples.test.cjs",
-      "sha256_lf": "7674c909fd2179ce5e2f7b3f82222659a6fb2cb0481a4055f51beab3ccf59daa"
+      "sha256_lf": "b560bc7e737d0fba5eea8e96f587cf1ab4f9f2208916571ef820e438436d78ae"
     },
     {
       "path": "tests/test_bootstrap.py",
@@ -716,7 +720,7 @@
     },
     {
       "path": "tests/test_distribution.py",
-      "sha256_lf": "8dc9c20b53471a1343ce3ec80dcb0a49c7d1239db3a7f8c13b2580aba9cd3b1d"
+      "sha256_lf": "b2364280e9963db94d06e96b534634c46ee09b6fcf4237e44ef20538e3736713"
     },
     {
       "path": "tests/test_native_runtime_work_products.py",
