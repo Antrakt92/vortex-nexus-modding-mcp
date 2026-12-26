@@ -111,6 +111,12 @@ archive still uses the original catalog limits.
 
 ### Verification and limits
 
+- **Rolling back to 0.27.0 restores its catalog limit.** In an isolated
+  Windows installer test, both versions returned the same eight-download
+  snapshot. Only the current build read the 9,817-download snapshot.
+  The 0.27.0 build returned `COLLECTION_RELEASE_STATE_LIMIT` before the
+  upgrade and again after rollback. The operation receipts and a separate
+  extension stayed intact. This test simulated the host API and process list.
 - An isolated Vortex 2.12.0 test with three profiles found eight selected
   archives across pages four and five of a 9,817-download catalog. The
   reviewed renderer registered four ZIP and four RAR5 downloads, two with
@@ -121,6 +127,15 @@ archive still uses the original catalog limits.
   The raw settings and inventory hash differed at the renderer handoff.
   The recorded projections matched, but they do not cover every setting.
   This test used synthetic data and did not launch the game.
+- A separate test with 9,817 downloads simulated a lost acknowledgment
+  after the fourth registration. Stock Vortex confirmed the first four,
+  so the next review covered only the remaining four. After recovery,
+  all eight new versions were disabled. The profiles and deployment
+  manifest were unchanged.
+- At the first restart in that recovery test, the order of the mod and
+  download records changed. Comparing records by key confirmed the same
+  values. Restoring their original order in memory reproduced the prior
+  hash.
 - Tests now distinguish an import timeout from an installation timeout.
   Both cases check that a second request cannot repeat the operation.
   Archive path and keeper tests also run with temporary files inside the
@@ -1686,8 +1701,11 @@ automatic source archives have a different layout.
 | 0.5.0 | `vortex-nexus-modding-mcp-0.5.0-source.zip` | `SHA256SUMS` |
 | 0.1.0–0.4.0 | `Nexus-Modding-Tools-<version>-source.zip` | `SHA256SUMS` |
 
-For example, run this in the folder containing both 0.27.0 assets. Stop
-if the checksum differs.
+For 0.27.0, download the
+[source ZIP](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.27.0/vortex-nexus-modding-mcp-0.27.0-source.zip)
+and its [SHA-256 file](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.27.0/vortex-nexus-modding-mcp-0.27.0-source.zip.sha256).
+Run this check in the folder containing both files. Stop if the checksum
+differs.
 
 ```powershell
 $zip = 'vortex-nexus-modding-mcp-0.27.0-source.zip'
