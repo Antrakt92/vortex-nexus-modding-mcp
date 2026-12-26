@@ -302,6 +302,16 @@ test('one approved dialog with a verified lost reply advances, then rechecks the
     throw Error('CONNECTION_LOST');
   };
   const options = {workflowId,workspace:f.workspace,call,run,inspect};
+  const deployment = f.plan.deployment.expected.path;
+  const bytes = fs.readFileSync(deployment);
+  let health = 0;
+  await assert.rejects(runCollectionWorkflow({...options,call:async (name,args) => {
+    if (name === 'health' && ++health === 2) fs.appendFileSync(deployment,' ');
+    return call(name,args);
+  }}),/RELEASE_CAPTURE_FILE_CHANGED/);
+  assert.equal(writes,0);
+  assert.deepEqual(fs.readdirSync(f.journal(workflowId)),[]);
+  fs.writeFileSync(deployment,bytes);
   assert.equal((await runCollectionWorkflow(options)).status,'native_chain_ready');
   assert.equal((await runCollectionWorkflow(options)).status,'native_chain_ready');
   assert.equal(writes,1);
@@ -379,11 +389,43 @@ test('a replaced expected deployment pin does not allocate or dispatch an approv
   const f = fixture(t);
   const {workflowId} = await f.registration({...f.plan,downloadApprovals:['tag']});
   fs.writeFileSync(f.plan.deployment.expected.path,'{"different":true}');
-  await assert.rejects(runCollectionWorkflow({workflowId,workspace:f.workspace,call:async () => {
+  const options = {workflowId,workspace:f.workspace,call:async () => {
     assert.fail('invalid deployment pin allowed a native call');
-  }}), /RELEASE_CAPTURE_FILE_CHANGED/);
+  }};
+  await assert.rejects(preflightCollectionWorkflow(options), /RELEASE_CAPTURE_FILE_CHANGED/);
+  await assert.rejects(runCollectionWorkflow(options), /RELEASE_CAPTURE_FILE_CHANGED/);
   assert.equal(fs.existsSync(path.join(f.journal(workflowId),'archive-0.intent.json')),false);
 });
+
+for (const mode of ['preflight','download']) for (const subject of ['review','before','ledger','expected']) {
+  test(mode+' refuses a changed '+subject+' during the final health read', async t => {
+    const f = fixture(t);
+    const {workflowId} = await f.registration({...f.plan,dialogApprovals:[],downloadApprovals:['tag']});
+    const file = {
+      review:path.join(f.workspace,'local-state','vortex-agent-build','collection-review',f.plan.root.trackedReviewSHA256+'.json'),
+      before:f.plan.before.path,
+      ledger:JSON.parse(fs.readFileSync(f.plan.before.path)).disk.path,
+      expected:f.plan.deployment.expected.path,
+    }[subject];
+    let health = 0, writes = 0;
+    const call = async name => {
+      if (name === 'health') {
+        if (++health === 2) fs.appendFileSync(file,' ');
+        return f.health;
+      }
+      if (name === 'list_downloads') return [];
+      if (name === 'reconcile_operation') return empty;
+      writes++;
+      assert.fail('unexpected dispatch '+name);
+    };
+    const run = mode === 'preflight' ? preflightCollectionWorkflow : runCollectionWorkflow;
+    await assert.rejects(run({workflowId,workspace:f.workspace,call}),
+      subject === 'review' ? /TRACKED_REVIEW_CHANGED/ : /RELEASE_CAPTURE_FILE_CHANGED/);
+    assert.equal(health,2);
+    assert.equal(writes,0);
+    assert.equal(fs.existsSync(path.join(f.journal(workflowId),'archive-0.intent.json')),false);
+  });
+}
 
 test('preflight overlaps at most two lifecycle reads and preserves order, partial errors and final context', async t => {
   const f = fixture(t);

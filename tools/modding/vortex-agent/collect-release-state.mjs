@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {lstatSync} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -102,14 +103,39 @@ async function verifyFile(file, expected, limit, retainBytes = false) {
     need(after.isFile() && fileGeneration(after) === generation
       && fileGeneration(await descriptor.stat({bigint:true})) === generation
       && bytes === size && hash.digest('hex') === expected, 'RELEASE_CAPTURE_FILE_CHANGED');
-    return retainBytes ? buffer : undefined;
+    return retainBytes ? buffer : generation;
   } finally { await descriptor.close(); }
+}
+
+// A host read can outlive any earlier file check. Hash the approved bytes
+// again after that read, then check the whole set together so a change to
+// the first file during a later read cannot qualify a receipt or intent.
+async function recheckInputs(pins) {
+  const checked = new Map();
+  for (const [{path:file,sha256},limit] of pins) {
+    const previous = checked.get(file);
+    if (previous && previous.sha256 === sha256 && previous.limit <= limit) continue;
+    const generation = await verifyFile(file,sha256,limit);
+    need(!previous || previous.generation === generation, 'RELEASE_CAPTURE_FILE_CHANGED');
+    checked.set(file,{generation,sha256,limit});
+  }
+  for (const [file,{generation}] of checked) {
+    const current = lstatSync(file,{bigint:true,throwIfNoEntry:false});
+    need(current?.isFile() && fileGeneration(current) === generation, 'RELEASE_CAPTURE_FILE_CHANGED');
+  }
+}
+
+function snapshotInputs(ref,snapshot,deployment) {
+  const pins = [[ref,receiptLimit],[snapshot.disk,64 * 1024 * 1024]];
+  if (deployment) pins.push([deployment.expected,receiptLimit]);
+  return pins;
 }
 
 export async function collectReleaseState({input, inputSHA256, output, candidate, call = createToolCaller(),
     capture = captureReleaseDiskBaseline}) {
   need(typeof candidate?.path === 'string' && path.isAbsolute(candidate.path)
     && digest(candidate.sha256), 'RELEASE_CAPTURE_CANDIDATE_REQUIRED');
+  candidate = structuredClone(candidate);
   await verifyFile(candidate.path, candidate.sha256, 512 * 1024 * 1024);
   const health = await call('health');
   const context = activeContext(health);
@@ -132,8 +158,8 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
     'RELEASE_CAPTURE_COLLECTION_BUSY');
   };
   await activity();
-  const before = await readMetadata();
-  const disk = await capture({input, inputSHA256, output, apply:true});
+  const before = JSON.stringify(await readMetadata());
+  const disk = structuredClone(await capture({input, inputSHA256, output, apply:true}));
   const diskContext = validateContext(disk.health);
   need(disk.status === 'captured' && disk.noManagedWrites === true && disk.manifestPairs > 0
     && same(diskContext, context) && digest(disk.sha256)
@@ -146,25 +172,28 @@ export async function collectReleaseState({input, inputSHA256, output, candidate
     && physical.sourceProof === path.resolve(input) && physical.sourceProofSHA256 === inputSHA256
     && digest(physical.manifestSHA256) && physical.records?.length === disk.manifestPairs,
   'RELEASE_CAPTURE_DISK_CONTEXT_DIFFERS');
-  await verifyFile(path.join(context.gamePath, 'vortex.deployment.json'), physical.manifestSHA256, LIMITS.manifestBytes);
-  await verifyFile(candidate.path, candidate.sha256, 512 * 1024 * 1024);
+  const manifest = {path:path.join(context.gamePath,'vortex.deployment.json'),sha256:physical.manifestSHA256};
+  await verifyFile(manifest.path,manifest.sha256,LIMITS.manifestBytes);
   const after = await readMetadata();
   await activity();
   const current = await call('health');
-  need(same(activeContext(current), context) && current.privateRootCheckVersion === version
-    && same(before, after), 'RELEASE_CAPTURE_NATIVE_STATE_CHANGED');
-  // Stage hashes the ordinary projection, even for enhanced release captures.
-  const {privateRootMatches,...state} = after;
-  await verifyFile(path.join(context.gamePath, 'vortex.deployment.json'), physical.manifestSHA256, LIMITS.manifestBytes);
-  const record = {
-    schema:'collection-release-state-and-disk/1', atUTC:new Date().toISOString(), context, candidate,
-    disk:{path:disk.file, sha256:disk.sha256, manifestSHA256:physical.manifestSHA256},
-    state, stateSHA256:sha(JSON.stringify(state)), nativeEffects:false,
-    ...(version && {privateRootMatches}),
-  };
+  need(same(activeContext(current), context) && current.privateRootCheckVersion === version,
+    'RELEASE_CAPTURE_NATIVE_STATE_CHANGED');
+  const atUTC = new Date().toISOString();
+  const ledger = {path:disk.file,sha256:disk.sha256,manifestSHA256:physical.manifestSHA256};
   const parent = await fs.lstat(output);
   need(parent.isDirectory() && !parent.isSymbolicLink(), 'RELEASE_CAPTURE_OUTPUT_REFUSED');
   const file = path.join(output, 'RELEASE-STATE-AND-DISK.json');
+  await recheckInputs([[candidate,512 * 1024 * 1024],[{path:input,sha256:inputSHA256},LIMITS.inputBytes],
+    [ledger,64 * 1024 * 1024],[manifest,LIMITS.manifestBytes]]);
+  need(before === JSON.stringify(after), 'RELEASE_CAPTURE_NATIVE_STATE_CHANGED');
+  // Stage hashes the ordinary projection, even for enhanced release captures.
+  const {privateRootMatches,...state} = after;
+  const record = {
+    schema:'collection-release-state-and-disk/1', atUTC, context, candidate, disk:ledger,
+    state, stateSHA256:sha(JSON.stringify(state)), nativeEffects:false,
+    ...(version && {privateRootMatches}),
+  };
   const written = saveReceipt(file, record);
   const afterParent = await fs.lstat(output);
   need(afterParent.isDirectory() && afterParent.dev === parent.dev && afterParent.ino === parent.ino,
@@ -236,14 +265,12 @@ async function checkReleaseHost(initial, call) {
 
 // Validate the full approved pair once per run. Later new requests must
 // still match both byte pins. Existing intents only need reconciliation.
-export async function validateDownloadBaseline(before, candidateSHA256, privateRootCheckVersion) {
+export async function validateDownloadBaseline(before, candidateSHA256, privateRootCheckVersion, deployment) {
   const {snapshot} = await validatedSnapshot(before);
   checkRootVersion(snapshot, privateRootCheckVersion);
   need(snapshot.candidate.sha256 === candidateSHA256, 'COLLECTION_WORKFLOW_CANDIDATE_DIFFERS');
-  return async () => {
-    await verifyFile(before.path,before.sha256,receiptLimit);
-    await verifyFile(snapshot.disk.path,snapshot.disk.sha256,64 * 1024 * 1024);
-  };
+  const pins = snapshotInputs(before,snapshot,deployment);
+  return () => recheckInputs(pins);
 }
 
 export async function recoverReleaseCapture({input, inputSHA256, output, candidate}) {
@@ -470,9 +497,11 @@ function unresolvedConflicts(observed) {
 }
 
 export async function inspectReleaseCapture({before, requests, finishRecovery, startFallback, call = createToolCaller()}) {
+  before = structuredClone(before);
   const {snapshot} = await validatedSnapshot(before);
   const {observed,next,finishRecovery:verifiedRecovery,startRefusal} =
     await observeReleaseChain(snapshot,requests,call,finishRecovery,startFallback);
+  await recheckInputs(snapshotInputs(before,snapshot));
   checkReleaseIntents(before,requests,observed,startRefusal,verifiedRecovery);
   const stage = observed.stage?.completion;
   const conflicts = unresolvedConflicts(observed);
@@ -563,9 +592,7 @@ async function captureDeploymentCheckpoint({before, initial, physical, phase, ca
   saveReceipt(checkpoint,{phase,before,snapshot});
   // Publication may race with changes. Reopen and hash both files again, but
   // reuse their parsed contents and the reviewed joins only within this call.
-  await verifyFile(snapshot.path,snapshot.sha256,receiptLimit);
-  const disk = verified.snapshot.disk;
-  await verifyFile(disk.path,disk.sha256,64 * 1024 * 1024);
+  await recheckInputs(snapshotInputs(snapshot,verified.snapshot));
   return {ref:snapshot,verified};
 }
 
@@ -625,6 +652,8 @@ function membersReadyForFinish(session) {
 export async function runReleaseInstallation({before, requests, root, deployment, after, reuseReviewSHA256, finishRecovery,
     startFallback, restartConfirmed = false,
     call = createToolCaller(), takeSnapshot = collectReleaseState}) {
+  before = structuredClone(before);
+  deployment = structuredClone(deployment);
   const {snapshot:initial,physical} = await validatedSnapshot(before);
   need(typeof root?.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(root.modId)
     && digest(root.trackedReviewSHA256), 'RELEASE_INSTALL_ROOT_REQUIRED');
@@ -640,6 +669,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
   const result = (status, observed, next) => ({status, completed:Object.keys(observed),
     next:next ? {step:next,requestId:requestForStep(requests,next,finishRecovery,startFallback)} : null, replayAllowed:false});
   const expected = await readExpectedReleaseDeployment(deployment,initial.candidate.sha256);
+  const inputs = snapshotInputs(before,initial,deployment);
   const capture = (phase, validate) => captureDeploymentCheckpoint({before,initial,physical,phase,call,takeSnapshot,validate});
 
   // A fresh invocation always starts with a complete read. The full
@@ -781,18 +811,23 @@ export async function runReleaseInstallation({before, requests, root, deployment
       if (verifiedRecovery) saveReceipt(path.join(dir,'RELEASE-FINISH-RECOVERY.json'), verifiedRecovery);
     }
     if (next === 'deploy') pins = {};
+    const required = inputs.slice();
     if (next === 'conflicts') {
       const validate = ref => checkReviewedDeployment(ref,initial,expected,Date.parse(observed.deploy.completion.at),storedRoot);
-      const {snapshot, physical:deployed} = deployment.snapshot == null
-        ? (await capture('DEPLOYED',validate)).verified : await validate(deployment.snapshot);
+      const {ref,verified:{snapshot,physical:deployed}} = deployment.snapshot == null
+        ? await capture('DEPLOYED',validate) : {ref:deployment.snapshot,verified:await validate(deployment.snapshot)};
       pins = {...pins,manifestSHA256:snapshot.disk.manifestSHA256};
       try { revalidateDeployment = proveCurrentDeployment(context, deployed.records); }
       catch { throw Error('RELEASE_INSTALL_DEPLOYMENT_FILE_CHANGED'); }
-      await verifyFile(path.join(context.gamePath,'vortex.deployment.json'),pins.manifestSHA256,LIMITS.manifestBytes);
-      try { revalidateDeployment(); }
-      catch { throw Error('RELEASE_INSTALL_DEPLOYMENT_FILE_CHANGED'); }
+      required.push(...snapshotInputs(ref,snapshot),
+        [{path:path.join(context.gamePath,'vortex.deployment.json'),sha256:pins.manifestSHA256},LIMITS.manifestBytes]);
       intent.manifestSHA256 = pins.manifestSHA256;
     }
+    // Existing intents are reconciled above. Only a new dispatch needs to
+    // revalidate local evidence after the last host query.
+    await recheckInputs(required);
+    try { revalidateDeployment?.(); }
+    catch { throw Error('RELEASE_INSTALL_DEPLOYMENT_FILE_CHANGED'); }
     const parameters={...context,requestId,...pins};
     const parametersSHA256=bindingDigest(parameters);
     if(next!=='stage') Object.assign(intent,{schema:'collection-release-install-intent/2',parametersSHA256,priorSHA256});
@@ -821,12 +856,15 @@ export async function runReleaseInstallation({before, requests, root, deployment
 }
 
 export async function finalizeReleaseCapture({before, after, requests, finishRecovery, startFallback, call = createToolCaller()}) {
+  ({before, after, requests, finishRecovery, startFallback} =
+    structuredClone({before, after, requests, finishRecovery, startFallback}));
   const {snapshot:initial} = await validatedSnapshot(before), {snapshot:final} = await validatedSnapshot(after);
   const context = initial.context;
   need(same(context, final.context) && same(initial.candidate, final.candidate)
     && Date.parse(initial.atUTC) < Date.parse(final.atUTC), 'RELEASE_CAPTURE_PAIR_DIFFERS');
   const {observed,next,time,finishRecovery:verifiedRecovery,startRefusal} =
     await observeReleaseChain(initial,requests,call,finishRecovery,startFallback,{finalizing:true});
+  await recheckInputs([...snapshotInputs(before,initial),...snapshotInputs(after,final)]);
   checkReleaseIntents(before,requests,observed,startRefusal,verifiedRecovery);
   need(next === null, 'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
   need(observed.conflicts.completion.manifestSHA256 === final.disk.manifestSHA256

@@ -297,6 +297,77 @@ for (const drift of ['state','manifest']) {
     await assert.rejects(recoverReleaseCapture(args), {code:'ENOENT'});
   });
 }
+for (const subject of ['candidate','ledger','input']) {
+  test('no first combined receipt when '+subject+' changes during the final health read', async t => {
+    const {args,output} = await fixture(t);
+    let reads = 0;
+    const file = {candidate:args.candidate.path,ledger:path.join(output,'ROOT-DISK-BEFORE.json'),input:args.input}[subject];
+    const call = async (name,params) => {
+      const response = await args.call(name,params);
+      if (name === 'health' && ++reads === 2) await fs.appendFile(file,' ');
+      return response;
+    };
+    await assert.rejects(collectReleaseState({...args,call}),/RELEASE_CAPTURE_FILE_CHANGED/);
+    assert.equal(reads,2);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-STATE-AND-DISK.json')),{code:'ENOENT'});
+  });
+}
+
+for (const subject of ['already hashed candidate','returned metadata']) {
+  test('no combined receipt when the '+subject+' changes during the last file read', async t => {
+    const {args,output} = await fixture(t);
+    let response, reads = 0;
+    const call = async (name,params) => {
+      const value = await args.call(name,params);
+      if (name === 'read_collection_release_state') response = value;
+      return value;
+    };
+    const open = fs.open;
+    t.mock.method(fs,'open',async (file,...rest) => {
+      if (path.basename(file) === 'vortex.deployment.json' && ++reads === 2) {
+        if (subject === 'returned metadata') response.raw.mods[0].enabled = !response.raw.mods[0].enabled;
+        else await fs.appendFile(args.candidate.path,' ');
+      }
+      return open(file,...rest);
+    });
+    await assert.rejects(collectReleaseState({...args,call}),
+      subject === 'returned metadata' ? /RELEASE_CAPTURE_NATIVE_STATE_CHANGED/ : /RELEASE_CAPTURE_FILE_CHANGED/);
+    assert.equal(reads,2);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-STATE-AND-DISK.json')),{code:'ENOENT'});
+  });
+}
+
+for (const subject of ['before','ledger','expected']) {
+  test('no Stage intent if '+subject+' changes during the last host check', async t => {
+    const {args,output} = await fixture(t);
+    const proof = await collectReleaseState(args);
+    const before = {path:proof.file,sha256:proof.sha256};
+    const root = {modId:'private',trackedReviewSHA256:'a'.repeat(64)};
+    const requests = {stage:'stage-123',start:'start-123',finish:'finish-123',deploy:'deploy-123',conflicts:'conflict-123'};
+    const data = JSON.stringify({schema:'collection-expected-deployment/1',candidateSHA256:args.candidate.sha256,
+      files:[{path:'managed',owner:'owner',bytes:1,sha256:sha('x')}]});
+    const expected = {path:path.join(output,'expected.json'),sha256:sha(data)};
+    await fs.writeFile(expected.path,data);
+    const file = {before:before.path,ledger:path.join(output,'ROOT-DISK-BEFORE.json'),expected:expected.path}[subject];
+    let writes = 0;
+    const call = async name => {
+      if (name === 'health') {
+        await fs.appendFile(file,' ');
+        return args.call(name);
+      }
+      if (name === 'reconcile_operation') return {protocol:'vortex-agent/1',attempt:null,completion:null,
+        failure:null,interlock:null,receiptIssues:[],incompleteCompletionObserved:false,
+        adapterTerminalReceiptObserved:false,terminalOperationVerified:false};
+      writes++;
+      assert.fail('unexpected dispatch '+name);
+    };
+    await assert.rejects(runReleaseInstallation({before,requests,root,deployment:{expected},call}),
+      /RELEASE_CAPTURE_FILE_CHANGED/);
+    assert.equal(writes,0);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-INTENT-'+requests.stage+'.json')),{code:'ENOENT'});
+  });
+}
+
 test('finalization requires the exact sequence and rejects mismatched conflict receipts', async t => {
   const {args,output} = await fixture(t);
   const proof = await collectReleaseState(args);
@@ -401,6 +472,32 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   delete incomplete.privateRootMatches;
   const legacy=await save('missing-origin.json',incomplete);
   await assert.rejects(finalizeReleaseCapture({before,after:legacy,requests,call}),/RELEASE_CAPTURE_ROOT_DIFFERS/);
+  // Changing even whitespace leaves the same parsed data but invalidates the pin.
+  const otherDisk = await save('after-ledger.json',JSON.parse(await fs.readFile(snapshot.disk.path)));
+  const distinct = await save('after-distinct.json',{...installedSnapshot(snapshot,root,time(12)),
+    disk:{...snapshot.disk,...otherDisk}});
+  const staleInspection = async (name,args) => {
+    const result = await call(name,args);
+    if (args.requestId === requests.conflicts) await fs.appendFile(before.path,' ');
+    return result;
+  };
+  const beforeBytes = await fs.readFile(before.path);
+  await assert.rejects(inspectReleaseCapture({before,requests,call:staleInspection}),/RELEASE_CAPTURE_FILE_CHANGED/);
+  await fs.writeFile(before.path,beforeBytes);
+  for (const target of [before,distinct,snapshot.disk,otherDisk]) {
+    const original = await fs.readFile(target.path);
+    let calls = 0;
+    const drift = async (name,args) => {
+      const result = await call(name,args);
+      if (++calls === 5) await fs.appendFile(target.path,' ');
+      return result;
+    };
+    await assert.rejects(finalizeReleaseCapture({before,after:distinct,requests,call:drift}),
+      /RELEASE_CAPTURE_FILE_CHANGED/,path.basename(target.path));
+    assert.equal(calls,5);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')),{code:'ENOENT'});
+    await fs.writeFile(target.path,original);
+  }
   const result = await finalizeReleaseCapture({before,after,requests,call});
   const chain = JSON.parse(await fs.readFile(result.file,'utf8'));
   assert.equal(chain.operations.conflicts.requestId,requests.conflicts);
@@ -898,6 +995,29 @@ for (const mode of ['changed stage receipt','foreign start parameters','manual c
       assert.deepEqual(writes,['stage','start','finish','deploy']);
       await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.conflicts}.json`)),{code:'ENOENT'});
       await fs.writeFile(game,'x');
+      // The final baseline read also yields. Neither the checkpoint nor the
+      // files independently observed for the conflict scan may change then.
+      const disk = await save('deployed-ledger.json',JSON.parse(await fs.readFile(snapshot.disk.path)));
+      const current = await save('current.json',{...observed(450),disk:{...snapshot.disk,...disk}});
+      const manifest = path.join(context.gamePath,'vortex.deployment.json');
+      for (const target of [current.path,disk.path,manifest,game]) {
+        const original = await fs.readFile(target), open = fs.open;
+        let reads = 0;
+        const hook = t.mock.method(fs,'open',async (file,...rest) => {
+          if (file === before.path && ++reads === 2) await fs.appendFile(target,' ');
+          return open(file,...rest);
+        });
+        try {
+          await assert.rejects(runReleaseInstallation({...options,deployment:{snapshot:current,expected:reviewed}}),
+            target === game ? /RELEASE_INSTALL_DEPLOYMENT_FILE_CHANGED/ : /RELEASE_CAPTURE_FILE_CHANGED/);
+          assert.equal(reads,2);
+          assert.deepEqual(writes,['stage','start','finish','deploy']);
+          await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.conflicts}.json`)),{code:'ENOENT'});
+        } finally {
+          hook.mock.restore();
+          await fs.writeFile(target,original);
+        }
+      }
     }
     if (mode === 'automatic checkpoints') {
       let captures = 0;

@@ -54,6 +54,23 @@ See [Unreleased](#unreleased) for changes since the last published version.
 The changes below require a build from source. The published 0.27.0
 archive still uses the original catalog limits.
 
+### Collection checks and release records
+
+- [Collection preflight](docs/COLLECTION-RELEASES.md) now checks the
+  expected deployment before querying Vortex. It rechecks the approved
+  review, baseline, disk inventory and expected deployment after the last
+  response. If one changes, the workflow stops before reporting readiness
+  or submitting a new download or dialog answer.
+- Before each new installation step, the controller checks the baseline
+  and any approved deployment again. Before refreshing conflicts it also
+  checks the deployed snapshot, manifest and actual files.
+- A change to the candidate archive or disk evidence during a Vortex
+  query could leave a release record with an outdated checksum. Capture
+  now checks the archive, disk inputs and manifest after the last query.
+  Finalization rechecks both snapshots and their disk inventories after
+  reading the operation receipts. Keep the original request IDs when
+  investigating a refusal. A failed check does not undo earlier steps.
+
 ### Large collections and downloads
 
 - Release captures now account separately for the fixed fields in every
