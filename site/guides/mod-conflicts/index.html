@@ -1,0 +1,15 @@
+<p class="lead">Two mods can provide the same file even when Vortex reports zero unresolved conflicts. One observation describes the files. The other describes what Vortex still needs you to decide.</p>
+<h2>Start with the active profile</h2>
+<p>Imagine that City Lights and Alpine Weather both supply <code>sky.archive</code>. Before changing a rule, confirm the active game and profile. An older copy might still be installed for another playthrough.</p>
+<blockquote>Check the active Vortex game and profile with health. Call inspect_session with {"diagnostics": true}. Report incomplete reads and unresolved conflicts. Do not refresh, deploy or change any settings.</blockquote>
+<p>The <a href="../../tools/#inspect_session">diagnostic inspection</a> reads the conflict and collection information already available to Vortex. It does not force a new scan. A status of <code>ok</code> confirms the read completed. If the count is unavailable, keep it unknown.</p>
+<h2>Check three different questions</h2>
+<ol>
+  <li><strong>Is a decision pending?</strong> <a href="../../tools/#list_unsolved_conflicts">list_unsolved_conflicts</a> reads Vortex’s current unresolved conflicts. A zero count can reflect the last calculation.</li>
+  <li><strong>Which files overlap?</strong> Use <a href="../../tools/#list_file_conflicts">list_file_conflicts</a> for staged paths. Narrow the request to the relevant game and names. If you hit the result limit, do not treat the list as exhaustive.</li>
+  <li><strong>Which rule applies?</strong> Check <a href="../../tools/#list_mod_rules">list_mod_rules</a> for the precise installed mod ID. Confirm which version is enabled. Two installed variants can share an archive.</li>
+</ol>
+<h2>How to read the result</h2>
+<p>If two enabled mods supply <code>sky.archive</code> and a rule already orders them, there may be no unresolved question. Check that the rule points to the intended versions. An overlap alone cannot identify the deployed file or prove the mods work together in-game.</p>
+<aside class="note"><strong>Stop on a partial read.</strong> If a profile changed during inspection, repeat only the read against the intended profile. Never invent a winner from a missing result.</aside>
+<p>See <a href="%%docs%%NO-RESTART-WORKFLOW.md#inspect">inspection limits and diagnostic fields</a> for the exact command-line behavior.</p>

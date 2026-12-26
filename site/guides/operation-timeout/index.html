@@ -1,0 +1,16 @@
+<p class="lead">An MCP client can stop waiting while Vortex finishes the work. Look up the original operation before you repeat an install, a rule change or a deployment.</p>
+<h2>Keep the original request ID</h2>
+<p>Stay in the same workspace and Windows account. Find the request ID from the attempted change. A Nexus file ID, a download ID and a new request ID all refer to something else.</p>
+<blockquote>Check the original request ID with reconcile_operation. Tell me whether the change completed, failed before taking effect or remains uncertain. Do not repeat the operation, remove locks or enable any mods.</blockquote>
+<p>For a single request, pass an object like this to <a href="../../tools/#reconcile_operation">reconcile_operation</a>. Replace the example with your original ID.</p>
+<pre><code>{"requestId": "install-example-01"}</code></pre>
+<h2>Read the evidence before deciding</h2>
+<dl>
+  <dt>Completion verified</dt><dd>Check the actual installed version and profile. If the request installed a mod disabled, the install can be complete even though nothing has been enabled or deployed.</dd>
+  <dt>Refused before any change</dt><dd>Identify what failed, such as a changed profile or archive. Recheck that condition and review the plan before any new action.</dd>
+  <dt>Still uncertain</dt><dd>Preserve the receipts and pause further changes. A failure after dispatch may still have installed files. A missing reply or a pending receipt cannot establish success or failure alone.</dd>
+</dl>
+<h2>What if it was a batch?</h2>
+<p>For a saved plan, use <a href="../../tools/#inspect_mod_plan">inspect_mod_plan</a> with its full plan ID. Eligible stopped batches can offer a new review for untouched steps. Check that review separately. Keep completed entries out of any follow-up request.</p>
+<aside class="note">Reading the receipt never retries a write or clears an interlock. Opening another client cannot resolve an uncertain operation.</aside>
+<p>See <a href="%%docs%%NO-RESTART-WORKFLOW.md#inspect-a-plan-after-a-disconnect">the plan recovery procedure</a> for details.</p>

@@ -1,0 +1,15 @@
+<p class="lead">Vortex can be idle and still need a deployment. After you change enabled versions with automatic deployment off, the profile may be ahead of the game directory.</p>
+<h2>Separate saved changes from current activity</h2>
+<p>On supported Cyberpunk 2077 profiles, ask for both observations. The tools use similar field names for different questions.</p>
+<blockquote>Confirm the active Cyberpunk 2077 profile with health. Use that same game and profile for read_deployment_automation and read_native_host_activity. Report saved deployment needs separately from session activity. Make no changes.</blockquote>
+<dl>
+  <dt><a href="../../tools/#read_deployment_automation">read_deployment_automation</a></dt>
+  <dd><code>pendingDeployment</code> describes whether Vortex has recorded changes that need deployment. <code>enabled</code> reports the automation setting.</dd>
+  <dt><a href="../../tools/#read_native_host_activity">read_native_host_activity</a></dt>
+  <dd><code>activity.deploymentPending</code> describes the session’s pending deployment activity. An idle session can still have saved changes.</dd>
+</dl>
+<h2>Example after switching versions</h2>
+<p>You disable an old version, enable its replacement and leave automatic deployment off. The automation read returns <code>pendingDeployment: true</code> and <code>idle: true</code>. The activity read returns <code>deploymentPending: false</code>. Those answers can all be correct.</p>
+<h2>Before authorizing a deployment</h2>
+<p>Check the selected profile, the enabled versions and any unresolved rules. Confirm that the game is closed and that you have a rollback plan. Deployment is a separate action. A read-only check never starts it.</p>
+<p>After an approved deployment, verify the receipt, check the pending flag again and verify the actual files if required. Launching the game and assessing compatibility are separate steps. See the <a href="%%docs%%NO-RESTART-WORKFLOW.md#switch-installed-cyberpunk-versions">version switch workflow</a>.</p>

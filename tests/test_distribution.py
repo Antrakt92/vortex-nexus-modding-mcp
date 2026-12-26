@@ -1,14 +1,18 @@
 """Offline distribution checks using a synthetic release of the reviewed client files."""
 import hashlib
+from html import unescape
 import io
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -112,9 +116,20 @@ class DistributionTests(unittest.TestCase):
             self.check_guides(site)
 
     def check_guides(self, site):
+        paths = {"", "quickstart/", "tools/", "compare/", "guides/", "guides/mod-conflicts/",
+                 "guides/collection-downloads/", "guides/operation-timeout/", "guides/deployment-pending/",
+                 "guides/tracked-zip/", "guides/mod-updates/"}
+        pages = {path + "index.html" for path in paths}
         self.assertEqual({p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_file()},
-                         {"icon.svg", "index.html", "llms.txt", "sitemap.xml", "style.css",
-                          "quickstart/index.html", "tools/index.html", "tools/search.js"})
+                         pages | {"icon.svg", "llms.txt", "sitemap.xml", "style.css", "site.js",
+                                  "tools/search.js", "preview.png", "landscape.png"})
+        sitemap = ElementTree.parse(site / "sitemap.xml")
+        urls = [e.text for e in sitemap.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
+        self.assertCountEqual(urls, [package.HOME + path for path in paths])
+        for path in paths - {""}:
+            self.assertIn(package.HOME + path + ")", (site / "llms.txt").read_text(encoding="utf-8"))
+        self.check_png(site / "landscape.png", 820, 340)
+        self.check_png(site / "preview.png", 1200, 630)
         catalog = (site / "tools/index.html").read_text(encoding="utf-8")
         tools = json.loads(build_site.CATALOG.read_bytes())["tools"]
         self.assertEqual(catalog.count("<details "), len(tools))
@@ -122,11 +137,55 @@ class DistributionTests(unittest.TestCase):
             mode = "read" if tool["annotations"]["readOnlyHint"] else "effect"
             self.assertIn(f'id="{tool["name"]}" data-mode="{mode}"', catalog)
             self.assertTrue((ROOT / tool["guide"]).is_file())
-        for page in [site / "index.html", site / "quickstart/index.html", site / "tools/index.html"]:
+        titles, descriptions, linked = set(), set(), set()
+        reads = {tool["name"] for tool in tools if tool["annotations"]["readOnlyHint"]}
+        for filename in sorted(pages):
+            page = site / filename
             html = page.read_text(encoding="utf-8")
-            self.assertIn(package.HOME, html)
-            if html != catalog:
+            self.assertNotIn("%%", html)
+            self.assertEqual(len(re.findall(r"<h1\b", html)), 1, filename)
+            self.assertIn('<html lang="en">', html)
+            self.assertNotIn("noindex", html.lower())
+            canonical = package.HOME + filename.removesuffix("index.html")
+            self.assertEqual(re.findall(r'<link rel="canonical" href="(.*?)">', html), [canonical])
+            self.assertIn(f'<meta property="og:url" content="{canonical}">', html)
+            self.assertIn(f'<meta property="og:image" content="{package.HOME}preview.png">', html)
+            title, = re.findall(r"<title>(.*?)</title>", html)
+            description, = re.findall(r'<meta name="description" content="(.+?)">', html)
+            self.assertTrue(title and description)
+            titles.add(title)
+            descriptions.add(description)
+            self.assertIn(f'<meta property="og:title" content="{title}">', html)
+            self.assertIn(f'<meta name="twitter:description" content="{description}">', html)
+            raw, = re.findall(r'<script type="application/ld\+json">(.+?)</script>', html)
+            graph = json.loads(raw)["@graph"]
+            self.assertEqual(graph[1]["url"], canonical)
+            self.assertEqual(graph[1]["name"], unescape(title))
+            self.assertEqual(graph[1]["description"], unescape(description))
+            if filename == "index.html":
+                self.assertEqual(graph[1]["mainEntity"]["codeRepository"], package.URL)
+                self.assertEqual(graph[1]["mainEntity"]["version"], package.VERSION)
+                self.assertIn(f"Explore {len(tools)} tools", html)
+            else:
+                trail = graph[2]["itemListElement"]
+                expected = [package.HOME]
+                if filename.count("/") == 2:
+                    expected.append(package.HOME + "guides/")
+                self.assertEqual([row["item"] for row in trail], expected + [canonical])
+                self.assertEqual([row["position"] for row in trail], list(range(1, len(trail) + 1)))
+            if filename in {"index.html", "quickstart/index.html"}:
                 self.assertIn('{"diagnostics": true}', html)
+            ids = re.findall(r'\bid="([^"]+)"', html)
+            self.assertEqual(len(ids), len(set(ids)), filename)
+            for ref in re.findall(r'aria-(?:controls|labelledby)="([^"]+)"', html):
+                self.assertIn(ref, ids)
+            for name in re.findall(r'href="[^"]*tools/#([a-z0-9_]+)"', html):
+                self.assertIn(name, reads, filename)
+            if filename.count("/") == 2:
+                prompt, = re.findall(r"<blockquote>(.+?)</blockquote>", html)
+                mentioned = set(re.findall(r"\b[a-z]+_[a-z_]+\b", prompt))
+                self.assertTrue(mentioned)
+                self.assertTrue(mentioned <= reads, mentioned - reads)
             for link in re.findall(r'(?:href|src)="([^"]+)"', html):
                 if link.startswith("https://"):
                     continue
@@ -136,10 +195,31 @@ class DistributionTests(unittest.TestCase):
                 if target.is_dir():
                     target /= "index.html"
                 self.assertTrue(target.is_file(), link)
+                if target != page.resolve():
+                    linked.add(target.relative_to(site.resolve()).as_posix())
                 if fragment:
                     self.assertIn(f'id="{fragment}"', target.read_text(encoding="utf-8"))
+        self.assertTrue(pages <= linked, pages - linked)
+        self.assertEqual(len(titles), len(pages))
+        self.assertEqual(len(descriptions), len(pages))
         self.assertIn(package.DOWNLOAD + package.BUNDLE,
                       (site / "quickstart/index.html").read_text(encoding="utf-8"))
+
+    def check_png(self, path, width, height):
+        data = path.read_bytes()
+        self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertLess(len(data), 160_000)
+        self.assertEqual(struct.unpack_from(">IIBB", data, 16), (width, height, 8, 2))
+        cursor, blocks = 8, []
+        while cursor < len(data):
+            size, tag = struct.unpack_from(">I4s", data, cursor)
+            end = cursor + 8 + size
+            self.assertEqual(zlib.crc32(data[cursor + 4:end]), struct.unpack_from(">I", data, end)[0])
+            if tag == b"IDAT":
+                blocks.append(data[cursor + 8:end])
+            cursor = end + 4
+        self.assertEqual(tag, b"IEND")
+        self.assertEqual(len(zlib.decompress(b"".join(blocks))), height * (1 + width * 3))
 
 
 if __name__ == "__main__":

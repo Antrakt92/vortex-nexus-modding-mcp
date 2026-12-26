@@ -1,63 +1,111 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Inspect Vortex mods, conflicts and downloads with a local MCP client. Review changes before installing or deploying on Windows.">
-  <meta name="theme-color" content="#111a24">
-  <title>Vortex Nexus Modding MCP for Windows</title>
-  <link rel="canonical" href="https://antrakt92.github.io/vortex-nexus-modding-mcp/">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="Vortex Nexus Modding MCP for Windows">
-  <meta property="og:description" content="Inspect Vortex mods, conflicts and downloads with a local MCP client. Review changes before installing or deploying on Windows.">
-  <meta property="og:url" content="https://antrakt92.github.io/vortex-nexus-modding-mcp/">
-  <link rel="icon" href="./icon.svg">
-  <link rel="stylesheet" href="./style.css">
-  <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Vortex Nexus Modding MCP","codeRepository":"https://github.com/Antrakt92/vortex-nexus-modding-mcp","url":"https://antrakt92.github.io/vortex-nexus-modding-mcp/","description":"Inspect Vortex mods, conflicts and downloads with a local MCP client. Review changes before installing or deploying on Windows.","operatingSystem":"Windows","programmingLanguage":["JavaScript","Python"],"license":"https://spdx.org/licenses/GPL-3.0-only.html","downloadUrl":"https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest","author":{"@type":"Person","name":"Antrakt92","url":"https://github.com/Antrakt92"}}
-  </script>
-</head>
-<body>
-  <header class="wrap">
-    <a class="brand" href="./"><img width="34" height="34" src="./icon.svg" alt="">Vortex MCP</a>
-    <nav aria-label="Main"><a href="tools/">Tools</a><a href="quickstart/">Quick start</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp">GitHub ↗</a></nav>
-  </header>
-  <main class="wrap">
-    <section class="hero">
-      <div>
-        <p class="label">Windows &nbsp;/&nbsp; Local stdio server</p>
-        <h1>Check your mods<br> <em>before you deploy.</em></h1>
-        <p class="lead">Connect your MCP client to Vortex. See which profile is active, find missing downloads and review conflicts before changing files.</p>
-        <div class="actions"><a class="button" href="quickstart/">Set up on Windows <span>→</span></a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest">Release files ↗</a></div>
+<section class="hero" aria-labelledby="headline">
+  <div class="wrap">
+    <div class="intro">
+      <div class="eyebrow"><a href="%%release%%">v%%version%%</a><span>Open source</span><span>Windows</span></div>
+      <h1 id="headline">Ask your AI about<br><em>your Vortex mods.</em></h1>
+      <p class="lead">Connect your AI assistant to Vortex Mod Manager. Find conflicts, reuse Nexus downloads and check what finished after an interrupted update.</p>
+      <div class="actions">
+        <a class="button" href="quickstart/">Get started %%icon-arrow%%</a>
+        <a class="button outline" href="tools/">%%icon-grid%% Explore %%count%% tools</a>
       </div>
-      <aside class="sample" aria-label="Example read-only request">
-        <div class="bar"><span>First request</span><strong>Read only</strong></div>
-        <div class="terminal">
-          <div class="line"><span>01</span> <b>health</b> {}</div>
-          <div class="line"><span>02</span> <b>inspect_session</b> <span class="args">{"diagnostics": true}</span></div>
-          <p>“Check the active profile and list conflicts. Tell me if the result is incomplete. Make no changes.”</p>
-        </div>
-        <div class="footnote">Example prompt · Requires a running adapter</div>
-      </aside>
-    </section>
-    <section class="use">
-      <h2>Three ways to use the bridge</h2>
-      <div class="cards">
-        <article><span>01 / Inspect</span><h3>Check a profile</h3><p>Confirm the game and profile, then review what Vortex reports about mods, conflicts and collections.</p><a href="quickstart/#first-read">Run a first check →</a></article>
-        <article><span>02 / Compare</span><h3>Reuse downloads</h3><p>Match a collection’s Nexus file IDs to archived downloads. Separate exact matches from missing files.</p><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/COLLECTION-DOWNLOADS.md">See the matching rules ↗</a></article>
-        <article><span>03 / Reconcile</span><h3>Check a timeout</h3><p>Look up the original request ID to see whether a change finished. Leave uncertain results for review.</p><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/NO-RESTART-WORKFLOW.md#inspect-a-plan-after-a-disconnect">Read the recovery guide ↗</a></article>
-      </div>
-    </section>
-    <section class="note">
-      <h2>What runs on your PC?</h2>
-      <p>The Windows bridge talks to a local Vortex extension. Install the extension separately. The MCPB contains the client bridge only. Review what your AI client sends to its model provider, including local paths and profile details.</p>
-      <p>Installation and deployment require separate approval. Supported actions vary by game, Vortex build and archive. Check the live tool list before planning changes.</p>
-      <div class="actions"><a href="tools/">Tool catalog →</a><a href="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest">MCP Registry JSON ↗</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/docs/LICENSES.md">Source credits ↗</a></div>
-    </section>
-  </main>
-  <footer class="wrap">
-    <div>Community project · Independent of Nexus Mods and Vortex</div>
-    <nav aria-label="Project"><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/LICENSE">GPL-3.0-only</a><a href="./llms.txt">llms.txt</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/issues">Issues ↗</a></nav>
-  </footer>
-</body>
-</html>
+      <p class="hint">Runs on your PC · Requires Vortex and Node.js 24</p>
+    </div>
+  </div>
+</section>
+<section class="wrap demo" id="examples" aria-labelledby="demo-heading">
+  <div class="section-head">
+    <div><p class="kicker">Interactive examples</p><h2 id="demo-heading">What can you ask?</h2></div>
+    <p>Pick a task to see how an assistant could answer. These examples use sample data and never connect to your PC.</p>
+  </div>
+  <div class="switch" hidden role="group" aria-label="Choose an example">
+    <button aria-pressed="true" aria-controls="downloads">%%icon-box%% Collection files</button>
+    <button aria-pressed="false" aria-controls="conflicts">%%icon-branch%% Mod conflicts</button>
+    <button aria-pressed="false" aria-controls="recovery">%%icon-clock%% Lost response</button>
+  </div>
+  <article class="scene" id="downloads">
+    <div class="ask">
+      <p class="mono">You ask</p>
+      <h3>“Which files in this collection do I already have?”</h3>
+      <p>Compare Nexus mod and file IDs against Vortex Downloads, even if an archive was renamed.</p>
+      <a href="guides/collection-downloads/">How file matching works %%icon-arrow%%</a>
+    </div>
+    <div class="output">
+      <div class="demo-label"><a href="tools/#find_collection_downloads">find_collection_downloads</a><span>Example</span></div>
+      <ul class="facts">
+        <li><span>Alpine Weather <small>File 456</small></span><b>Finished</b></li>
+        <li><span>City Lights <small>File 567</small></span><b class="warn">2 candidates</b></li>
+        <li><span>Midnight HUD <small>File 678</small></span><b class="dim">Not observed</b></li>
+      </ul>
+      <p>Verify the first archive, compare the duplicates and check the last ID before downloading.</p>
+    </div>
+  </article>
+  <article class="scene" id="conflicts">
+    <div class="ask">
+      <p class="mono">You ask</p>
+      <h3>“Do these two mods change the same file?”</h3>
+      <p>Start with the active profile and inspect the overlap. A shared path alone cannot tell you which version will win.</p>
+      <a href="guides/mod-conflicts/">Read a conflict report %%icon-arrow%%</a>
+    </div>
+    <div class="output">
+      <div class="demo-label"><a href="tools/#list_file_conflicts">list_file_conflicts</a><span>Example</span></div>
+      <ul class="facts">
+        <li><span>Active profile</span><b>Night run</b></li>
+        <li><span>Mods <small>Alpine Weather · City Lights</small></span><b class="warn">1 overlap</b></li>
+        <li><span>Shared file</span><code>sky.archive</code></li>
+      </ul>
+      <p>Review the ordering rules for both mods. No rules or files have changed.</p>
+    </div>
+  </article>
+  <article class="scene" id="recovery">
+    <div class="ask">
+      <p class="mono">You ask</p>
+      <h3>“My install timed out. Did it actually finish?”</h3>
+      <p>Look up the original request before trying again. Vortex can finish the install even if the reply never reaches your client.</p>
+      <a href="guides/operation-timeout/">Check a receipt %%icon-arrow%%</a>
+    </div>
+    <div class="output">
+      <div class="demo-label"><a href="tools/#reconcile_operation">reconcile_operation</a><span>Example</span></div>
+      <ul class="facts">
+        <li><span>Request ID</span><code>install-example-01</code></li>
+        <li><span>Operation</span><b>Verified complete</b></li>
+        <li><span>Activation</span><b class="dim">Still disabled</b></li>
+      </ul>
+      <p>No second install needed. Confirm the new version and profile before enabling the mod.</p>
+    </div>
+  </article>
+</section>
+<section class="band">
+  <div class="wrap">
+    <div class="section-head">
+      <div><p class="kicker">Inside the workflow</p><h2>Why connect your mod manager?</h2></div>
+      <p>Vortex Nexus Modding MCP reads your active profile directly. You can compare exact files, review a proposed change and check the result later by request ID.</p>
+    </div>
+    <div class="features">
+      <div>%%icon-scan%%<h3>Check the right profile</h3><p>Have the assistant verify the game and profile at the start. If the context changes or a list is incomplete, it can report the gap before you make a decision.</p></div>
+      <div>%%icon-box%%<h3>Review a batch</h3><p>Compare up to 100 Nexus file pairs in one request. An adapter with inventory paging can page through up to 10,000 downloads for one game.</p></div>
+      <div>%%icon-branch%%<h3>Separate each decision</h3><p>For eligible Cyberpunk 2077 ZIPs, install a new mod disabled. Check it, select the version to enable and deploy as a separate step.</p></div>
+    </div>
+    <a class="more" href="compare/">Compare the Vortex UI, Vortex MCP and other tools %%icon-arrow%%</a>
+  </div>
+</section>
+<section class="wrap block">
+  <div class="section-head">
+    <div><p class="kicker">Field guides</p><h2>Start with a problem.</h2></div>
+    <p>Each walkthrough includes a read-only request, an example and a decision you can make from the result.</p>
+  </div>
+  %%guide-list%%
+</section>
+<section class="wrap faq">
+  <div><p class="kicker">FAQ</p><h2>Before you connect</h2></div>
+  <div>
+    <details><summary>What is an MCP server for Vortex?</summary><p>The Model Context Protocol (MCP) gives AI clients a standard way to call tools. Here a local bridge sends those requests to an extension inside Vortex. You can also use its command line without an AI subscription.</p></details>
+    <details><summary>Can I try it without modifying any mods?</summary><p>Yes. Start with <a href="quickstart/#first-read">the profile check</a> and call <code>inspect_session</code> with <code>{"diagnostics": true}</code>. Of the %%count%% tools in this release, %%reads%% carry a read-only hint. Review the permissions in your client and approve changes separately.</p></details>
+    <details><summary>Which games does it support?</summary><p>Cyberpunk 2077 has the most documented installation checks. Specific process checks also cover Skyrim SE, Skyrim VR, Fallout 4 and Assassin’s Creed Unity. Confirm each operation on your own host in the <a href="tools/">tool catalog</a>.</p></details>
+    <details><summary>Does my mod list stay private?</summary><p>The bridge communicates with Vortex locally. Your AI client may send tool results to its model provider, including local paths and profile information. Review the client’s policy or use the terminal. Keep tokens out of prompts and client configuration.</p></details>
+    <details><summary>Does the MCPB include the Vortex extension?</summary><p>No. The Windows MCPB contains the client bridge. Build and install the adapter separately, then point the bridge to the adapter’s workspace. The <a href="quickstart/">Windows setup guide</a> covers both paths.</p></details>
+  </div>
+</section>
+<section class="wrap finish">
+  <h2>Start with one read-only check.</h2>
+  <a class="button" href="quickstart/">Set up on Windows %%icon-arrow%%</a>
+</section>

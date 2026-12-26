@@ -1,0 +1,19 @@
+<p class="lead">If Vortex already lists a finished Nexus ZIP, you may be able to install it directly by download ID. The supported route checks the original archive, installs the mod disabled and keeps the existing download record.</p>
+<h2>Does this work for my archive?</h2>
+<p>This guide covers a new, eligible Cyberpunk 2077 ZIP on official Vortex 2.12.0. It uses the running Vortex extension. A replacement, a custom installer, a patched version or another archive format has different requirements. Check <a href="../mod-updates/">existing versions</a> first.</p>
+<blockquote>Use health to check the active game and profile. Look for read_tracked_nexus_zip_plan and its matching installer in the loaded Vortex adapter’s tool list. Report whether both are available. Do not install, enable, deploy or download anything.</blockquote>
+<aside class="note"><strong>Why does health say installSupported is false?</strong>
+  <p>That field describes the older generic installer. Look for both <code>read_tracked_nexus_zip_plan</code> and <code>install_tracked_nexus_zip</code> on the running host. A client update alone cannot add them to an old adapter. If you built a ZIP yourself, use the separate <a href="../../tools/#read_local_install_readiness">local archive readiness check</a>.</p>
+</aside>
+<h2>Review the exact download</h2>
+<p>Close the game. Keep Vortex idle, with no pending deployment, other work or prompts. Use <a href="../../tools/#read_tracked_nexus_zip_plan">read_tracked_nexus_zip_plan</a> with two sets of inputs.</p>
+<dl>
+  <dt>Six values from a fresh health check</dt>
+  <dd>Use the game and profile IDs, game path, staging path, download path and the full filesystem IDs. Keep this data local.</dd>
+  <dt>Five values for the archive</dt>
+  <dd>Use the Vortex download ID, numeric Nexus mod and file IDs, byte count and independently verified lowercase SHA-256. A filename cannot identify a specific upload.</dd>
+</dl>
+<p>For example, a ZIP can contain a root readme alongside scripts. Check the planned mod ID and the document and staged file counts. If the plan rejects a member, keep the original archive intact and investigate the reason. Do not repack it to force the install.</p>
+<h2>What happens after approval?</h2>
+<p>The installer checks the same inputs, the planned mod ID and the review hash again. Give the approved attempt its own request ID. Before enabling the mod, <a href="../operation-timeout/">check that receipt</a> and require one verified owner, a verified archive, matching staged files and a disabled install.</p>
+<p>The expected outcome is one new disabled version. Enabling it and deploying files are separate decisions. See <a href="%%docs%%TRACKED-NEXUS-HELPER-REVIEW.md#install-a-new-tracked-zip">the exact steps and checks</a> before authorizing any changes.</p>

@@ -1,63 +1,36 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Install the local Vortex adapter, connect a Windows MCP client and check your first read without changing mods.">
-  <meta name="theme-color" content="#111a24">
-  <title>Windows quick start · Vortex Nexus Modding MCP</title>
-  <link rel="canonical" href="https://antrakt92.github.io/vortex-nexus-modding-mcp/quickstart/">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="Windows quick start · Vortex Nexus Modding MCP">
-  <meta property="og:description" content="Install the local Vortex adapter, connect a Windows MCP client and check your first read without changing mods.">
-  <meta property="og:url" content="https://antrakt92.github.io/vortex-nexus-modding-mcp/quickstart/">
-  <link rel="icon" href="../icon.svg">
-  <link rel="stylesheet" href="../style.css">
-</head>
-<body>
-  <header class="wrap">
-    <a class="brand" href="../"><img width="34" height="34" src="../icon.svg" alt="">Vortex MCP</a>
-    <nav aria-label="Main"><a href="../tools/">Tools</a><a href="./" aria-current="page">Quick start</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp">GitHub ↗</a></nav>
-  </header>
-  <main class="wrap">
-    <article class="guide">
-      <p class="label">Setup &nbsp;/&nbsp; Windows</p>
-      <h1>Make your first <em>read.</em></h1>
-      <p class="lead">Use Vortex on the same PC and Windows account as your MCP client. Already have a working adapter? Start at <a href="#client">step 2</a>.</p>
-      <h2>1. Prepare the Vortex adapter</h2>
-      <p>Install Vortex separately. You’ll need Git, Python 3.11 or newer and Node.js 24. Download the source ZIP and its matching checksum from <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.28.0">release 0.28.0</a>. Run this in the download folder.</p>
-      <pre><code>$zip = 'vortex-nexus-modding-mcp-0.28.0-source.zip'
+<article class="wrap guide">
+  <p class="kicker">Setup &nbsp;/&nbsp; Windows</p>
+  <h1>Connect Vortex MCP <em>on Windows.</em></h1>
+  <p class="lead">Build the adapter for Vortex, connect your MCP client and check your first result without changing any mods. Use the same Windows account on the same PC for both parts. Already have a working adapter? Start at <a href="#client">step 2</a>.</p>
+  <aside class="note"><strong>Two parts to install.</strong> The Vortex extension handles requests inside the mod manager. The Windows MCPB is the bridge for an AI client. Importing the MCPB alone will not install the extension.</aside>
+  <h2>1. Prepare the Vortex adapter</h2>
+  <p>Install Vortex separately. On a new PC, open Vortex once so it can initialize its folders, then close it normally. You’ll also need Git, Python 3.11 or newer and Node.js 24. Download the source ZIP and its matching checksum from <a href="%%github%%/releases/tag/v%%version%%">release %%version%%</a>. Choose the named source ZIP that has a matching <code>.sha256</code> file. Run this in PowerShell in the download folder.</p>
+  <pre><code>$zip = 'vortex-nexus-modding-mcp-%%version%%-source.zip'
 $expected = (Get-Content "$zip.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) {
   throw 'Check the release files before continuing'
 }</code></pre>
-      <p>Extract the verified ZIP. From the extracted project root, run <code>python scripts/recovery.py verify</code>. Follow the <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/RESTORE.md">pinned build and installation steps</a> to recover inputs, build the adapter and initialize its local workspace. Keep Vortex and your game closed during installation. Start Vortex normally afterward.</p>
-      <h2 id="client">2. Connect one client</h2>
-      <p>Choose either option. Keep the same Windows account and the same workspace you selected for the adapter. Keep credential files private.</p>
-      <h3>Option A · Import the MCPB</h3>
-      <p>Use a desktop client that supports MCPB and Node.js 24. Download the <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.28.0/vortex-nexus-modding-mcp-0.28.0-win32.mcpb">Windows bridge</a> and <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.28.0/SHA256SUMS">SHA256SUMS</a>. Compare the output below with the line for the same file before you open it.</p>
-      <pre><code>Get-FileHash .\vortex-nexus-modding-mcp-0.28.0-win32.mcpb -Algorithm SHA256</code></pre>
-      <p>Import the verified file into the desktop client. For <strong>Existing Vortex MCP workspace</strong>, select the adapter’s workspace containing <code>local-state</code>. Keep this folder separate from the game and downloads. Review the tools you allow. The bridge includes commands that can make changes.</p>
-      <h3>Option B · Connect over stdio</h3>
-      <p>From the source root, preview the client configuration. Replace the example path with your adapter workspace.</p>
-      <pre><code>python scripts/recovery.py configure --workspace 'C:/NexusWorkspace'</code></pre>
-      <p>Follow the <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/GETTING-STARTED.md#connect-an-mcp-client">client configuration guide</a> to generate the template and add its server entry. Avoid configuring both options at once.</p>
-      <h2 id="first-read">3. Check the connection</h2>
-      <p>Ask your client to run this read-only check.</p>
-      <blockquote>Call health with {}. Confirm the Vortex version and active game. Then call inspect_session with {"diagnostics": true} and summarize conflicts and incomplete reads. Keep file paths private and make no changes.</blockquote>
-      <p>Check <code>rendererAppVersion</code> for the running version. If inspection returns <code>partial</code>, review the failed or capped reads before drawing conclusions. A successful connection alone says nothing about gameplay compatibility.</p>
-      <h2>Connection failed?</h2>
-      <p>Start Vortex and confirm that the extension loaded. Check the selected workspace and Windows account. To isolate client issues, run these read-only commands in the source directory with your own workspace path.</p>
-      <pre><code>$env:NEXUS_WORKSPACE = 'C:/NexusWorkspace'
+  <p>Extract the verified ZIP. From the extracted project root, run <code>python scripts/recovery.py verify</code>. Follow the <a href="%%docs%%RESTORE.md">pinned build and installation steps</a> to recover inputs, build the adapter and initialize its local workspace. Keep Vortex and your game closed during installation. Start Vortex normally afterward.</p>
+  <h2 id="client">2. Connect one client</h2>
+  <p>Choose either option. Keep the same Windows account and the same workspace you selected for the adapter. Keep credential files private.</p>
+  <h3>Option A · Import the MCPB</h3>
+  <p>Use a desktop client that supports MCPB and Node.js 24. Download the <a href="%%github%%/releases/download/v%%version%%/vortex-nexus-modding-mcp-%%version%%-win32.mcpb">Windows bridge</a> and <a href="%%github%%/releases/download/v%%version%%/SHA256SUMS">SHA256SUMS</a>. Compare the output below with the line for the same file before you open it.</p>
+  <pre><code>Get-FileHash .\vortex-nexus-modding-mcp-%%version%%-win32.mcpb -Algorithm SHA256</code></pre>
+  <p>Import the verified file into the desktop client. For <strong>Existing Vortex MCP workspace</strong>, select the adapter’s workspace containing <code>local-state</code>. Keep this folder separate from the game and downloads. Review the tools you allow. The bridge includes commands that can make changes.</p>
+  <h3>Option B · Connect over stdio</h3>
+  <p>From the source root, preview the client configuration. Replace the example path with your adapter workspace.</p>
+  <pre><code>python scripts/recovery.py configure --workspace 'C:/NexusWorkspace'</code></pre>
+  <p>Follow the <a href="%%docs%%GETTING-STARTED.md#connect-an-mcp-client">client configuration guide</a> to generate the template and add its server entry. Avoid configuring both options at once.</p>
+  <h2 id="first-read">3. Check the connection</h2>
+  <p>Ask your client to run this read-only check.</p>
+  <blockquote>Call health with {}. Confirm the Vortex version and active game. Then call inspect_session with {"diagnostics": true} and summarize conflicts and incomplete reads. Keep file paths private and make no changes.</blockquote>
+  <p>Check <code>rendererAppVersion</code> for the running version. The <code>targetVortexVersion</code> field shows a historical target. If inspection returns <code>partial</code>, review the failed or capped reads before drawing conclusions. A successful connection alone says nothing about gameplay compatibility.</p>
+  <h2>Connection failed?</h2>
+  <p>Start Vortex and confirm that the extension loaded. Check the selected workspace and Windows account. To isolate client issues, run these read-only commands in the source directory with your own workspace path.</p>
+  <pre><code>$env:NEXUS_WORKSPACE = 'C:/NexusWorkspace'
 node tools/modding/vortex-agent/bridge.mjs --health
 node tools/modding/vortex-agent/session.mjs inspect --diagnostics</code></pre>
-      <p>Keep diagnostic output local. If a previous write timed out, check its receipt using <code>reconcile_operation</code> before considering another request.</p>
-      <div class="actions"><a href="../tools/">Browse the tools →</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/GETTING-STARTED.md">Full setup guide ↗</a></div>
-    </article>
-  </main>
-  <footer class="wrap">
-    <div>Community project · Independent of Nexus Mods and Vortex</div>
-    <nav aria-label="Project"><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/LICENSE">GPL-3.0-only</a><a href="../llms.txt">llms.txt</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/issues">Issues ↗</a></nav>
-  </footer>
-</body>
-</html>
+  <p>Keep diagnostic output local. If a previous write timed out, check its receipt using <a href="../guides/operation-timeout/">reconcile_operation</a> before considering another request.</p>
+  <p>Connected? Try <a href="../guides/mod-conflicts/">a read-only conflict check</a> or <a href="../guides/collection-downloads/">match a collection against existing downloads</a>.</p>
+  <div class="actions"><a href="../tools/">Browse the tools %%icon-arrow%%</a><a href="%%docs%%GETTING-STARTED.md">Full setup guide ↗</a></div>
+</article>

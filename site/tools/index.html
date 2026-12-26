@@ -1,63 +1,34 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Search the Vortex MCP tools by task, command or input. Review parameters and checks without connecting to Vortex.">
-  <meta name="theme-color" content="#111a24">
-  <title>Tool catalog · Vortex Nexus Modding MCP</title>
-  <link rel="canonical" href="https://antrakt92.github.io/vortex-nexus-modding-mcp/tools/">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="Tool catalog · Vortex Nexus Modding MCP">
-  <meta property="og:description" content="Search the Vortex MCP tools by task, command or input. Review parameters and checks without connecting to Vortex.">
-  <meta property="og:url" content="https://antrakt92.github.io/vortex-nexus-modding-mcp/tools/">
-  <link rel="icon" href="../icon.svg">
-  <link rel="stylesheet" href="../style.css">
-</head>
-<body>
-  <header class="wrap">
-    <a class="brand" href="../"><img width="34" height="34" src="../icon.svg" alt="">Vortex MCP</a>
-    <nav aria-label="Main"><a href="./" aria-current="page">Tools</a><a href="../quickstart/">Quick start</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp">GitHub ↗</a></nav>
-  </header>
-  <main class="wrap">
-    <section class="catalog">
-      <p class="label">Tool catalog &nbsp;/&nbsp; <!--release--></p>
-      <h1>Find a <em>Vortex tool.</em></h1>
-      <p class="lead"><!--overview--> Search runs in this page. Browsing the catalog never connects to Vortex.</p>
-      <p>Expand a tool to check its inputs and limits. Read-only labels come from the tool annotations. For changes, confirm the live schema, intended profile and approvals before acting.</p>
-      <div class="filters" role="search" hidden>
-        <label>Tool, task or input
-          <input type="search" id="query" placeholder="Try conflicts or downloadId" autocomplete="off" spellcheck="false">
-        </label>
-        <label>Mode
-          <select id="mode">
-            <option value="">All modes</option>
-            <option value="read">Read only</option>
-            <option value="effect">Possible changes</option>
-          </select>
-        </label>
-        <label>Task
-          <select id="topic">
-            <option value="">All tasks</option>
-            <!--topics-->
-          </select>
-        </label>
-        <button type="button" id="reset">Reset</button>
-      </div>
-      <div class="actions">
-        <a href="#health">Check the host</a>
-        <a href="#inspect_session">Review conflicts</a>
-        <a href="#reconcile_operation">Check a timeout</a>
-      </div>
-      <p role="status" id="results"></p>
-      <!--tools-->
-      <p>Need the complete schemas? See the <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/tools/modding/references/mcp-capabilities.json">source catalog ↗</a>. A listed operation can still be unavailable on your host.</p>
-    </section>
-    <script defer src="search.js"></script>
-  </main>
-  <footer class="wrap">
-    <div>Community project · Independent of Nexus Mods and Vortex</div>
-    <nav aria-label="Project"><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/LICENSE">GPL-3.0-only</a><a href="../llms.txt">llms.txt</a><a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/issues">Issues ↗</a></nav>
-  </footer>
-</body>
-</html>
+<section class="wrap catalog">
+  <p class="kicker">Tool catalog &nbsp;/&nbsp; <!--release--></p>
+  <h1>Vortex MCP <em>tools.</em></h1>
+  <p class="lead"><!--overview--> Search runs in this page. Browsing the catalog never connects to Vortex.</p>
+  <p>Expand a tool to check its inputs and limits. Read-only labels come from the tool annotations. For changes, confirm the live schema, intended profile and approvals before acting.</p>
+  <div class="filters" role="search" hidden>
+    <label>Tool, task or input
+      <input type="search" id="query" placeholder="Try conflicts or downloadId" autocomplete="off" spellcheck="false">
+    </label>
+    <label>Mode
+      <select id="mode">
+        <option value="">All modes</option>
+        <option value="read">Read only</option>
+        <option value="effect">Possible changes</option>
+      </select>
+    </label>
+    <label>Task
+      <select id="topic">
+        <option value="">All tasks</option>
+        <!--topics-->
+      </select>
+    </label>
+    <button type="button" id="reset">Reset</button>
+  </div>
+  <div class="actions">
+    <a href="#health">Check the host</a>
+    <a href="#inspect_session">Review conflicts</a>
+    <a href="#reconcile_operation">Check a timeout</a>
+  </div>
+  <p role="status" id="results"></p>
+  <!--tools-->
+  <p>Need the complete schemas? See the <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/tools/modding/references/mcp-capabilities.json">source catalog ↗</a>. Availability varies by host. See <a href="../guides/">examples by task</a> or <a href="../quickstart/">set up a local client</a>.</p>
+</section>
+<script defer src="search.js"></script>
