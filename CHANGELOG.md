@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.28.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.28.0) | 2026-12-26 | [Review large download catalogs, recover interrupted updates and detect changes during collection checks](#0280--2026-12-26) |
 | [0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.27.0) | 2026-12-25 | [Install Nexus ZIPs and RAR5 files from Downloads, switch versions and recover interrupted batches](#0270--2026-12-25) |
 | [0.26.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.26.0) | 2026-12-16 | [Inspect large catalogs, review replacements and diagnose missing downloads](#0260--2026-12-16) |
 | [0.25.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.25.0) | 2026-12-16 | [Review and transfer one ordering rule to a disabled local ZIP replacement](#0250--2026-12-16) |
@@ -50,13 +51,23 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.27.0...main).
-The changes below require a build from source. The published 0.27.0
-archive still uses the original catalog limits.
+[Compare the current source with 0.28.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.28.0...main).
+
+## 0.28.0 — 2026-12-26
+
+You can now review a tracked update across as many as 10,000 downloads
+for one game. Vortex MCP checks that every page belongs to the same
+catalog and stops if the approved files change during collection checks.
+
+Rebuild and [upgrade the adapter](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/RESTORE.md#4-initialize-local-credentials-and-review-installation)
+in the existing runtime workspace, then restart Vortex and reconnect the
+MCP client. The embedded adapter still reports compatibility label 1.1.0.
+Use a new `tracked-single-window/2` review for the larger catalog. Keep
+the original review and request IDs for any update already in progress.
 
 ### Collection checks and release records
 
-- [Collection preflight](docs/COLLECTION-RELEASES.md) now checks the
+- [Collection preflight](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/COLLECTION-RELEASES.md) now checks the
   expected deployment before querying Vortex. It rechecks the approved
   review, baseline, disk inventory and expected deployment after the last
   response. If one changes, the workflow stops before reporting readiness
@@ -84,7 +95,7 @@ archive still uses the original catalog limits.
   a changed catalog, a duplicate Nexus file or a download already in use
   stops the review. The paged inventory covers up to 10,000 downloads for
   the selected game. Older adapters must show every selected download.
-- [Single-window update reviews](docs/TRACKED-UPDATE-PLAN.md#one-registration-window)
+- [Single-window update reviews](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/TRACKED-UPDATE-PLAN.md#one-registration-window)
   support `tracked-single-window/2` for the larger catalog. The review
   includes the space needed by the new owners and download markers.
   Existing `/1` reviews retain the original renderer and size limit. Prepare
@@ -92,7 +103,7 @@ archive still uses the original catalog limits.
   original format when preparing the remaining downloads.
 - Offline owner and switch reviews now count the data in each named
   snapshot separately. A recovery check can compare large before and
-  after catalogs without dropping rows. The [recovery instructions](docs/TRACKED-UPDATE-PLAN.md#review-a-recovered-batch)
+  after catalogs without dropping rows. The [recovery instructions](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/TRACKED-UPDATE-PLAN.md#review-a-recovered-batch)
   explain how to supply both captures within the 48 MiB input limit.
 
 ### Profiles and file conflicts
@@ -113,7 +124,7 @@ archive still uses the original catalog limits.
 
 - **Rolling back to 0.27.0 restores its catalog limit.** In an isolated
   Windows installer test, both versions returned the same eight-download
-  snapshot. Only the current build read the 9,817-download snapshot.
+  snapshot. Only 0.28.0 read the 9,817-download snapshot.
   The 0.27.0 build returned `COLLECTION_RELEASE_STATE_LIMIT` before the
   upgrade and again after rollback. The operation receipts and a separate
   extension stayed intact. This test simulated the host API and process list.
@@ -140,6 +151,8 @@ archive still uses the original catalog limits.
   Both cases check that a second request cannot repeat the operation.
   Archive path and keeper tests also run with temporary files inside the
   project workspace or on a separate drive.
+
+[Changes since 0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.27.0...v0.28.0).
 
 ## 0.27.0 — 2026-12-25
 
@@ -1697,18 +1710,18 @@ automatic source archives have a different layout.
 
 | Versions | Source archive | Checksum file |
 | --- | --- | --- |
-| 0.6.0–0.27.0 | `vortex-nexus-modding-mcp-<version>-source.zip` | Same filename with `.sha256` appended |
+| 0.6.0–0.28.0 | `vortex-nexus-modding-mcp-<version>-source.zip` | Same filename with `.sha256` appended |
 | 0.5.0 | `vortex-nexus-modding-mcp-0.5.0-source.zip` | `SHA256SUMS` |
 | 0.1.0–0.4.0 | `Nexus-Modding-Tools-<version>-source.zip` | `SHA256SUMS` |
 
-For 0.27.0, download the
-[source ZIP](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.27.0/vortex-nexus-modding-mcp-0.27.0-source.zip)
-and its [SHA-256 file](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.27.0/vortex-nexus-modding-mcp-0.27.0-source.zip.sha256).
+For 0.28.0, download the
+[source ZIP](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.28.0/vortex-nexus-modding-mcp-0.28.0-source.zip)
+and its [SHA-256 file](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.28.0/vortex-nexus-modding-mcp-0.28.0-source.zip.sha256).
 Run this check in the folder containing both files. Stop if the checksum
 differs.
 
 ```powershell
-$zip = 'vortex-nexus-modding-mcp-0.27.0-source.zip'
+$zip = 'vortex-nexus-modding-mcp-0.28.0-source.zip'
 $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 if ($actual -ne $expected) { throw 'Source archive checksum mismatch' }

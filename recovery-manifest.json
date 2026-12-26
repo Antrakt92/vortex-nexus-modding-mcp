@@ -40,7 +40,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "14a0e1f06b9c18d366305ec35b223e7b691a0886719f4207f08d3ba4aee21908"
+      "sha256_lf": "6be4c773f86ba10d278b8121396cad99127000e9879abc6f0bedf9eecd6fd166"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -60,7 +60,7 @@
     },
     {
       "path": "VERSION",
-      "sha256_lf": "8056838d30429d7dff5aab40c0cbae02afaa75c7016b6cc9cd586563d31bea17"
+      "sha256_lf": "a80bff70756ff2e0f528e9b6844fcb5fe4baea4c6f257257c4aea3a38ab31222"
     },
     {
       "path": "dependencies/vortex-mcp/.gitattributes",
@@ -604,7 +604,7 @@
     },
     {
       "path": "tests/test_release_metadata.py",
-      "sha256_lf": "7dfd3b9cbd181816dded667eedb830ee708b1a493c848ce68daf8fd372a7e450"
+      "sha256_lf": "031e7ed9e58eee7b49ad8c9f34deb4918520a03ea7d51b83fe2f9df2e05789c9"
     },
     {
       "path": "tests/test_retire_rusty_hooks.py",
