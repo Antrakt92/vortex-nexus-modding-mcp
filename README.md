@@ -39,6 +39,8 @@ Try a read-only request first.
 > and any incomplete reads. Keep local paths private and make no changes.
 
 [Project site](https://antrakt92.github.io/vortex-nexus-modding-mcp/) ·
+[Compare workflows](https://antrakt92.github.io/vortex-nexus-modding-mcp/compare/) ·
+[Practical guides](https://antrakt92.github.io/vortex-nexus-modding-mcp/guides/) ·
 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest) ·
 [Search the tools](https://antrakt92.github.io/vortex-nexus-modding-mcp/tools/) ·
 [Verify the bundle](docs/DISTRIBUTION.md)

@@ -1,0 +1,22 @@
+<p class="lead">An old version can be disabled in your current profile and still be essential to another save or collection. Check which profiles and rules refer to it before replacing anything.</p>
+<h2>Identify the installed version</h2>
+<p>Suppose two Cyberpunk 2077 profiles use different versions of the same mod. A Nexus project ID identifies both of them. A Vortex installed mod ID points to the specific version or variant you want to inspect.</p>
+<blockquote>Confirm the active Vortex profile. Use list_mods to locate all installed versions of the mod I name, including disabled ones. Check their exact IDs with read_mod_lifecycle. Summarize profiles, collection requirements, unknowns and shared downloads. Make no changes.</blockquote>
+<p><a href="../../tools/#list_mods">list_mods</a> returns a bounded list. Narrow by name if necessary and check for truncated results. A profile’s mod count can include disabled or stale entries.</p>
+<h2>Check where the old version is used</h2>
+<p>Pass 1–20 exact installed IDs to <a href="../../tools/#read_mod_lifecycle">read_mod_lifecycle</a>. Replace the example with the ID from Vortex.</p>
+<pre><code>{
+  "gameId": "cyberpunk2077",
+  "modIds": ["EXACT_INSTALLED_MOD_ID"]
+}</code></pre>
+<dl>
+  <dt>Enabled in a second profile</dt>
+  <dd>Keep that profile’s version and rollback files. A proposal to replace the shared installation would affect another playthrough.</dd>
+  <dt>A collection requires the previous file</dt>
+  <dd>Read the matching rule and its version policy. A recorded file ID is a clue. Even a missing <code>exactFileId</code> can reflect a tagged rule. Do not assume it permits replacement.</dd>
+  <dt>Several mods reference the same archive</dt>
+  <dd>Check each owner. Two variants can have different staged files, even if they started from the same download.</dd>
+</dl>
+<h2>What still needs verification?</h2>
+<p>The lifecycle check reads Vortex records. It cannot verify the archive contents or deployed bytes. Before approving a change, review <a href="../mod-conflicts/">file conflicts</a> and decide how to preserve the old version. Recheck if the profile changes. An unknown flag is a reason to pause.</p>
+<p>See <a href="%%docs%%LIFECYCLE-PERFORMANCE.md#check-the-intended-mods-before-preparing-a-helper">the profile and dependency checks</a> for the fields and command-line example.</p>

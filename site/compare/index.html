@@ -1,0 +1,32 @@
+<article class="wrap guide comparison">
+  <p class="kicker">Choose a workflow</p>
+  <h1>Why choose <em>Vortex MCP?</em></h1>
+  <p class="lead">If you keep a large mod list or maintain a Nexus collection, the hard part of an update is often figuring out what you already have, which profile will change and what finished last time.</p>
+  <p>Vortex Nexus Modding MCP gives your assistant a way to ask the running mod manager those questions. It also lets you review supported changes and check the result later by request ID.</p>
+  <h2>Imagine updating a collection</h2>
+  <ol>
+    <li><strong>You already have most of the archives.</strong> Match up to 100 Nexus mod and file ID pairs per request. A renamed file can still match. <a href="../guides/collection-downloads/">Review duplicates</a> before you download anything.</li>
+    <li><strong>You want to keep a second playthrough intact.</strong> Check the current game, profile, versions and <a href="../guides/mod-conflicts/">ordering rules</a>. A <a href="../guides/tracked-zip/">supported ZIP install</a> leaves the new mod disabled until you decide to enable and <a href="../guides/deployment-pending/">deploy</a> it.</li>
+    <li><strong>The client disconnects halfway through.</strong> Look up the operation receipt. For an eligible stopped plan, inspect what actually finished and review only the untouched steps. <a href="../guides/operation-timeout/">See how to check the outcome</a>.</li>
+  </ol>
+  <aside class="note"><strong>What we tested</strong>
+    <p>In a <a href="%%github%%/blob/main/CHANGELOG.md#0280--2026-12-26">0.28.0 recovery test</a> with 9,817 synthetic downloads, we simulated a lost reply after the fourth of eight registrations. Vortex confirmed the first four, so only four remained for review. All eight finished disabled. The profiles and deployment manifest stayed unchanged. This test covered recovery. Game compatibility needs a separate check.</p>
+  </aside>
+  <h2>Which tool fits your task?</h2>
+  <dl class="choices">
+    <dt>One quick toggle or a visual installer</dt>
+    <dd>Use Vortex directly. For a single change that you can see and verify, opening the mod manager is usually simpler than building a local adapter.</dd>
+    <dt>Advice on a pasted error</dt>
+    <dd>A normal chat can explain a log excerpt. To check whether the active profile has changed since that error, use a fresh read from Vortex. Remove private details from anything you share.</dd>
+    <dt>Repeatable checks on your running Vortex</dt>
+    <dd>Choose <strong>Vortex Nexus Modding MCP</strong> for collection lookups, a change plan you can review, and a record of what happened. Use an MCP client or run the same checks from the terminal. The <a href="../tools/">tool catalog</a> lists the inputs, prerequisites and limits for each task.</dd>
+    <dt>Broad control of Vortex internals</dt>
+    <dd><a href="https://github.com/alandtse/vortex-mcp">Alan Tse’s vortex-mcp</a> documents profile switching, game launches and direct action dispatch. Our adapter builds on that project and exposes a narrower set of operations. It omits arbitrary dispatch and game launches. See the <a href="%%github%%/blob/main/docs/LICENSES.md">upstream credits and license</a>.</dd>
+    <dt>Developing or testing Vortex itself</dt>
+    <dd><a href="https://github.com/doodlum/vortex-doodlebot">Vortex Doodlebot</a> is a plugin for Claude Code or Codex that runs workflows in an isolated Vortex test copy. That is a good fit for reproducing a Vortex bug away from a personal profile.</dd>
+  </dl>
+  <h2>What does setup involve?</h2>
+  <p>You need Windows, a running Vortex installation and Node.js 24. Build the adapter from source first. The desktop bundle connects a client to that adapter. It cannot replace it. Some operations depend on a particular Vortex version, game or archive format, especially Cyberpunk 2077 installs.</p>
+  <p>The connection to Vortex stays local. Your AI client may still share tool results with a provider. Check its permissions and keep private paths and account details out of prompts.</p>
+  <div class="actions"><a class="button" href="../quickstart/">Start on Windows %%icon-arrow%%</a><a href="../#examples">Try the examples</a></div>
+</article>

@@ -1,0 +1,22 @@
+<p class="lead">Before downloading a collection again, compare its exact Nexus file IDs with the archives Vortex already tracks. This catches renamed files and makes duplicate downloads visible.</p>
+<h2>Match the exact upload</h2>
+<p>A mod page may offer multiple versions and optional files. A matching name can point to an older upload, while a renamed ZIP might be the one you need. Use the game ID, Nexus mod ID and file ID together.</p>
+<blockquote>Use health to confirm the active game. Compare the exact Nexus mod and file IDs I provided with find_collection_downloads. Group finished, duplicate, in-progress and unobserved files. Flag partial results. Do not download or install anything.</blockquote>
+<h2>Example request</h2>
+<p>Pass a batch to <a href="../../tools/#find_collection_downloads">find_collection_downloads</a>. The numbers below are illustrative. Replace them with verified collection entries for the active game.</p>
+<pre><code>{
+  "gameId": "cyberpunk2077",
+  "files": [
+    {"nexusModId": 123, "nexusFileId": 456},
+    {"nexusModId": 234, "nexusFileId": 567}
+  ]
+}</code></pre>
+<p>One request accepts 1–100 pairs. Repeated pairs are grouped. An adapter with inventory paging can check up to 10,000 rows for one game. An older adapter can hit a smaller ceiling.</p>
+<h2>Decide what to do next</h2>
+<dl>
+  <dt>One finished candidate</dt><dd>Verify the archive identity, expected size and SHA-256 before reuse. The lookup checks recorded metadata. It never opens the ZIP.</dd>
+  <dt>More than one candidate</dt><dd>Compare download IDs and the versions that depend on each archive. Keep both until ownership is clear.</dd>
+  <dt>Active, paused or redirected</dt><dd>Check the existing transfer before requesting another download.</dd>
+  <dt>Not observed or unknown</dt><dd>A local archive can lack verified Nexus IDs. Review unverified identities, list limits and errors. Missing metadata is insufficient evidence to download again.</dd>
+</dl>
+<p>See the <a href="%%docs%%COLLECTION-DOWNLOADS.md">download matching guide</a> for every state and its limits.</p>

@@ -11,6 +11,17 @@
 - [Search tools](https://antrakt92.github.io/vortex-nexus-modding-mcp/tools/): browse inputs and prerequisites offline after loading the guide.
 - [Tool catalog](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/main/tools/modding/references/mcp-capabilities.md): compare the source catalog with the running client's tools/list.
 
+## Tasks and trade-offs
+
+- [Choose a workflow](https://antrakt92.github.io/vortex-nexus-modding-mcp/compare/) — Vortex UI, chat, Vortex MCP and development tools.
+- [Field guides](https://antrakt92.github.io/vortex-nexus-modding-mcp/guides/) — distinguish Nexus project and file IDs from local download, mod and request IDs.
+- [Mod conflicts](https://antrakt92.github.io/vortex-nexus-modding-mcp/guides/mod-conflicts/) — distinguish file overlaps from unresolved rules.
+- [Collection downloads](https://antrakt92.github.io/vortex-nexus-modding-mcp/guides/collection-downloads/) — compare exact Nexus IDs and flag incomplete results.
+- [Pending deployment](https://antrakt92.github.io/vortex-nexus-modding-mcp/guides/deployment-pending/) — distinguish saved changes from current activity.
+- [Operation timeout](https://antrakt92.github.io/vortex-nexus-modding-mcp/guides/operation-timeout/) — check the original receipt before any further changes.
+- [Tracked ZIP installation](https://antrakt92.github.io/vortex-nexus-modding-mcp/guides/tracked-zip/) — check eligibility for a new disabled Cyberpunk 2077 install.
+- [Update checks](https://antrakt92.github.io/vortex-nexus-modding-mcp/guides/mod-updates/) — find affected profiles, collections and archives before changing versions.
+
 ## First read
 
 Use health with {}. Confirm the intended game and profile locally. Use inspect_session with {"diagnostics": true} for conflicts, downloads and collection state. Report partial responses explicitly. Keep local identifiers and paths private. Never ask for tokens.
