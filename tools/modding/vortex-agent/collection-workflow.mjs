@@ -207,9 +207,9 @@ async function observeLifecycle(call,context,oldIds) {
 
 export async function preflightCollectionWorkflow({workflowId, workspace = defaultWorkspace(), call = createToolCaller()}) {
   const workflow = openWorkflow(workflowId,workspace), {plan,verify} = workflow;
-  const {context,pageVersion,maximum,privateRootCheckVersion} = await readContextWithCapabilities(workflow,call);
+  const {context,pageVersion,maximum,privateRootCheckVersion} = await readContextWithCapabilities(workflow,call,true);
   const review = workflowReview(workspace,plan);
-  await validateDownloadBaseline(plan.before,review.candidateArchiveSHA256,privateRootCheckVersion);
+  const recheck = await validateDownloadBaseline(plan.before,review.candidateArchiveSHA256,privateRootCheckVersion,plan.deployment);
   need(downloadIdentity.validInventoryCapabilities({inventoryPageVersion:pageVersion,inventoryMaxPageSize:maximum}),
     'COLLECTION_WORKFLOW_INVENTORY_CAPABILITIES');
   const paged=pageVersion===1;
@@ -271,6 +271,8 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
   need(latest?.protocol === 'vortex-agent/1' && latest.inventoryPageVersion===pageVersion
     && latest.inventoryMaxPageSize===maximum && latest.privateRootCheckVersion===privateRootCheckVersion
     && same(canonical(scopeFrom(latest)),canonical(context)),'COLLECTION_WORKFLOW_CONTEXT_DIFFERS');
+  await recheck();
+  workflowReview(workspace,plan);
   verify();
   return {workflowId,status:'preflight',gameId:context.gameId,profileId:context.profileId,files,
     inventoryLimit,observedDownloadCount:inventory.length,unverifiedIdentityCount,
@@ -366,9 +368,11 @@ async function prepareDownloads({workflowId,workflow,workspace,directory,pins,co
     catch { return {held:args.requestId}; }
     if (intent === undefined) {
       if (!unused(response)) return {held:args.requestId};
-      if (recheckBaseline) await recheckBaseline();
-      else recheckBaseline = await validateDownloadBaseline(workflow.plan.before,candidateArchiveSHA256,privateRootCheckVersion);
+      recheckBaseline ??= await validateDownloadBaseline(workflow.plan.before,candidateArchiveSHA256,
+        privateRootCheckVersion,workflow.plan.deployment);
       await recheckBeforeIntent(call,context,privateRootCheckVersion);
+      await recheckBaseline();
+      workflowReview(workspace,workflow.plan);
       workflow.verify();
       try { io.publish(directory,intentName,bytes(args),pins,() => io.sameAncestry(directory,pins)); }
       catch (error) { if (error.code !== 'EEXIST') throw error; return {held:args.requestId}; }
@@ -538,7 +542,11 @@ export async function runCollectionWorkflow({workflowId, continuationId, restart
       return resultFor('dialog_needs_review',{release,observation:ready});
     if (!unused(await call('reconcile_operation',{requestId:args.requestId})))
       return resultFor('dialog_reconciliation_required',{requestId:args.requestId});
+    const recheck = await validateDownloadBaseline(before,workflowReview(workspace,plan).candidateArchiveSHA256,
+      privateRootCheckVersion,plan.deployment);
     await recheckBeforeIntent(call,context,privateRootCheckVersion);
+    await recheck();
+    workflowReview(workspace,plan);
     workflow.verify();
     const intent = bytes({schema:'collection-workflow-dialog-intent/1',slot:journal.slot,args});
     try { io.publish(directory,journalName(journal.slot,'intent'),intent,pins,() => io.sameAncestry(directory,pins)); }

@@ -124,6 +124,13 @@ rows that could not be tied to a verified Nexus file, including local mods.
 A `not_observed` result only means no verified listing matched. Use the
 original archive checks before deciding whether to download again.
 
+Preflight checks the expected deployment against the candidate digest
+before the first host query. After the last query it verifies the workflow,
+tracked review, baseline snapshot, disk ledger and expected deployment
+again. The controller also checks these inputs before recording a new
+download or dialog answer. A changed input stops that step. Keep the
+original workflow and request IDs for reconciliation.
+
 Lifecycle requests
 cover up to 20 owners each. As one finishes the next batch can start, and
 results retain the reviewed order. Check unavailable rows and the final
@@ -362,9 +369,17 @@ keeps the original order and rejects uncertain or out-of-order receipts.
 Recovery chains retain sequential reads. For an offline synthetic timing run,
 set `VORTEX_RELEASE_TIMING=1` for `collect-release-state.test.mjs`.
 
-Repeating finalization with the exact same plan rechecks the native receipts
-and returns the existing file only if its bytes match. A different chain cannot
-overwrite that file.
+Capture rechecks the candidate ZIP, disk input, physical ledger and manifest
+after the final host response. Finalization checks the approved before and
+after snapshots and both physical ledgers again after the last receipt read.
+Even an edit that only changes whitespace invalidates the file checksum.
+These checks use local files and add no host requests. They do not prove
+that a historical deployment still matches the current game files.
+
+Repeating finalization with the same plan returns the existing chain only
+if its bytes match and the evidence still verifies. If a check fails, keep
+the original inputs, receipts and any existing chain. Investigate the drift
+before proceeding. A new review cannot overwrite an existing chain.
 
 ## Keep the critical path short
 
