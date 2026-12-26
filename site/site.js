@@ -50,8 +50,23 @@ function attachCopy(doc, clipboard) {
   }
 }
 
+function revealSections(doc, view) {
+  if (!view.IntersectionObserver || !view.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) return;
+  const observer = new view.IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting) continue;
+      target.classList.add('arrived');
+      observer.unobserve(target);
+    }
+  });
+  for (const element of doc.querySelectorAll('.features, .guide-list, .finish, .section-head')) {
+    observer.observe(element);
+  }
+}
+
 if (typeof document !== 'undefined') {
   attachExamples(document, window);
   attachCopy(document, navigator.clipboard);
+  revealSections(document, window);
 }
 if (typeof module !== 'undefined') module.exports = {attachExamples, attachCopy};

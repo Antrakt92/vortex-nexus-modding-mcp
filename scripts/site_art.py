@@ -13,22 +13,45 @@ def mix(a, b, weight):
     return tuple(round(x + weight * (y - x)) for x, y in zip(a, b))
 
 
-def png(pixels):
+def png(pixels, *, alpha=False):
     def chunk(tag, data):
         return pack(">I", len(data)) + tag + data + pack(">I", crc32(tag + data))
 
-    size = pack(">IIBBBBB", len(pixels[0]), len(pixels), 8, 2, 0, 0, 0)
+    size = pack(">IIBBBBB", len(pixels[0]), len(pixels), 8, 6 if alpha else 2, 0, 0, 0)
     scan = b"".join(b"\0" + b"".join(map(bytes, row)) for row in pixels)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size) +
             chunk(b"IDAT", compress(scan, 9)) + chunk(b"IEND", b""))
 
 
-def landscape():
+def landscape(planes=None):
     rng = Random(1977)
     rand, pick = rng.randint, rng.choice
     w, h = WIDTH, HEIGHT
     sun, level, sea = 598, 121, 232
     image = [[SKY] * w for _ in range(h)]
+
+    # Keep the poster and the animation in the same coordinate system. The first
+    # 250 pixels are behind the copy and are fully masked in both renderings.
+    def capture(*, water=False):
+        if planes is not None:
+            for y, row in enumerate(image):
+                # Skip the lake behind the ridges, leaving room for camera drift.
+                if water and y >= sea:
+                    row = [None] * 430 + row[430:746] + [None] * (w - 746)
+                planes.append([(*pixel, 255) if pixel else (0, 0, 0, 0) for pixel in row[250:]])
+
+    def new_plane():
+        nonlocal image
+        previous = image
+        image = [[None] * w for _ in range(h)]
+        return previous
+
+    def flatten(previous, *, water=False):
+        capture(water=water)
+        for row, under in zip(image, previous):
+            for i, pixel in enumerate(row):
+                if pixel is None:
+                    row[i] = under[i]
 
     def box(x, y, wide, high, color):
         start, end = max(x, 0), min(w, x + wide)
@@ -68,6 +91,7 @@ def landscape():
     for x, y in [(373, 88), (512, 38), (694, 64), (771, 25), (461, 131)]:
         line(x, y - 2, 0, 4, (142, 216, 184))
         line(x - 1, y, 2, 0, (204, 245, 219))
+    capture()  # Sky. The animation supplies its own clouds, trails and birds.
     for x, y, n in [(466, 67, 57), (730, 49, 23), (494, 72, 10)]:
         for i in range(n):
             box(x + i, y - i // 2, 1, 1, mix((181, 244, 215), image[y - i // 2][x + i], i / n))
@@ -80,6 +104,7 @@ def landscape():
             box(xx, yy, rand(3, 21), pick([1, 1, 1, 2]), color)
 
     # Mountain folds. Give each peak a jagged, sun-facing edge.
+    previous = new_plane()
     for keys, base, rim in [
         ([(0, 191), (342, 121), (403, 161), (477, 99), (527, 169), (560, 144),
           (605, 188), (631, 169), (681, 108), (706, 147), (791, 90), (w, 126)],
@@ -103,7 +128,10 @@ def landscape():
                     if 0 < xx < w and edge[xx] <= edge[x] + j:
                         box(xx, edge[x] + j, rand(1, 2), 1, mix(rim, base, j / depth))
 
+    flatten(previous)
+
     # Fictional city lights and their broken reflections.
+    previous = new_plane()
     for layer, ink in enumerate([(32, 87, 91), (15, 53, 65), (9, 35, 49)]):
         for i in range(86):
             x = rand(430, 728)
@@ -124,7 +152,8 @@ def landscape():
         box(x, sea - 1, 1, 1, pick([(96, 188, 148), (174, 218, 112), (11, 40, 53)]))
     for y in range(sea, h):
         for x in range(300, w):
-            reflected = image[2 * sea - y - 1][min(w - 1, x + rand(-4, 4))]
+            sy, sx = 2 * sea - y - 1, min(w - 1, x + rand(-4, 4))
+            reflected = image[sy][sx] or previous[sy][sx]
             water = mix((31, 98, 97), SKY, (y - sea) / 82)
             image[y][x] = mix(water, reflected, .34)
     for i in range(1150):
@@ -132,6 +161,8 @@ def landscape():
         lit = abs(x - sun) < rand(10, 54)
         box(x, y, rand(1, 11), 1, mix(image[y][x], (187, 241, 114) if lit else (60, 170, 171),
                                         rng.uniform(.12, .88 if lit else .45)))
+    flatten(previous, water=True)
+
     def fir(x, y, height, ink):
         box(x, y - height, 1, height, ink)
         for j in range(3, height - 1):
@@ -146,13 +177,16 @@ def landscape():
           (685, 231), (728, 219), (789, 172), (w, 160)], (7, 27, 38), 34),
         ([(0, 181), (295, 182), (386, 240), (469, 255), (590, 322),
           (693, 262), (747, 258), (w, 212)], (5, 16, 24), 56)]:
+        previous = new_plane()
         edge = ridge(keys, 1.3)
         for x, y in enumerate(edge):
             box(x, y, 1, h - y, ink)
             if rand(0, 4) and abs(x - sun) > 46:
                 fir(x, y + 3, rand(6, max(7, round(size * min(1, abs(x - sun) / 154)))), ink)
+        flatten(previous)
 
     # Radio relay on the near ridge, with crossed supports and a beacon.
+    previous = new_plane()
     ink, glow, lamp = (5, 21, 28), (106, 170, 102), (234, 255, 158)
     x, y = 714, 224
     for j in range(8):
@@ -172,6 +206,7 @@ def landscape():
     box(x - 1, 86, 3, 29, ink)
     line(x, 68, 0, 26, ink)
     line(x, 112, 59, 96, (15, 54, 57))
+    flatten(previous)
     for j in range(52, 83):
         for i in range(x - 15, x + 16):
             image[j][i] = mix(image[j][i], lamp, max(0, 1 - hypot(i - x, j - 67) / 16) ** 3)
