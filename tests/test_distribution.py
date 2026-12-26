@@ -13,6 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_mcpb as package
+import build_site
 import registry_check
 import verify_mcpb
 
@@ -91,15 +92,41 @@ class DistributionTests(unittest.TestCase):
             self.assertFalse(registry_check.matching(
                 {"server": {**approved, **drift}, "_meta": status}, approved))
 
+    def test_catalog_escapes_text_and_rejects_bad_rows(self):
+        tool = json.loads(build_site.CATALOG.read_bytes())["tools"][0]
+        template = (ROOT / "site/tools/index.html").read_text(encoding="utf-8")
+        row = dict(tool, purpose="Test <markup>", topic='A "quoted" task')
+        html = build_site.render(template, [row], "1.0")
+        self.assertIn("Test &lt;markup&gt;", html)
+        self.assertIn('data-topic="A &quot;quoted&quot; task"', html)
+        for rows in ([], [tool, tool], [dict(tool, name="bad name")], [dict(tool, guide="../bad")]):
+            with self.assertRaises(ValueError):
+                build_site.render(template, rows, "1.0")
+
     def test_public_guides_and_local_links(self):
-        site = ROOT / "site"
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp) / "rendered"
+            build_site.build(site)
+            with self.assertRaises(FileExistsError):
+                build_site.build(site)
+            self.check_guides(site)
+
+    def check_guides(self, site):
         self.assertEqual({p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_file()},
                          {"icon.svg", "index.html", "llms.txt", "sitemap.xml", "style.css",
-                          "quickstart/index.html"})
-        for page in [site / "index.html", site / "quickstart/index.html"]:
+                          "quickstart/index.html", "tools/index.html", "tools/search.js"})
+        catalog = (site / "tools/index.html").read_text(encoding="utf-8")
+        tools = json.loads(build_site.CATALOG.read_bytes())["tools"]
+        self.assertEqual(catalog.count("<details "), len(tools))
+        for tool in tools:
+            mode = "read" if tool["annotations"]["readOnlyHint"] else "effect"
+            self.assertIn(f'id="{tool["name"]}" data-mode="{mode}"', catalog)
+            self.assertTrue((ROOT / tool["guide"]).is_file())
+        for page in [site / "index.html", site / "quickstart/index.html", site / "tools/index.html"]:
             html = page.read_text(encoding="utf-8")
             self.assertIn(package.HOME, html)
-            self.assertIn('{"diagnostics": true}', html)
+            if html != catalog:
+                self.assertIn('{"diagnostics": true}', html)
             for link in re.findall(r'(?:href|src)="([^"]+)"', html):
                 if link.startswith("https://"):
                     continue

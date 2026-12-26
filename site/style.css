@@ -64,3 +64,32 @@ footer { border-top:1px solid var(--line); padding:1.7rem 0 2.8rem; font-size:.9
   .terminal,.bar,.footnote,.guide pre { padding:1rem }
   .actions { gap:1.1rem }
 }
+.catalog { max-width:900px; margin:4rem auto }
+.catalog h1 { font-size:clamp(2rem,7vw,3.8rem) }
+.catalog .lead { max-width:42rem }
+.filters:not([hidden]) { display:flex; flex-wrap:wrap; align-items:flex-end; gap:.9rem; margin-top:2rem }
+.filters label { display:grid; gap:.4rem; flex:1 1 11rem; min-width:0; color:var(--muted); font-size:.9rem }
+.filters label:first-child { flex-basis:15rem }
+.filters label:last-of-type { flex-basis:14rem }
+.filters input,.filters select,.filters button { width:100%; min-width:0; font:inherit; font-size:1rem; height:3rem; padding:.5rem; border:1px solid #61768a; border-radius:.45rem; color:white; background:#0b131b }
+.filters button { width:auto; padding:0 1.1rem; background:var(--lime); color:#172212; font-weight:650; cursor:pointer }
+.filters :focus-visible,summary:focus-visible { outline:3px solid var(--lime); outline-offset:3px }
+#results { font-size:.94rem }
+.tool { border-top:1px solid var(--line); padding:0 .4rem; scroll-margin-top:1rem; overflow-wrap:anywhere }
+.tool[open] { background:#172330; padding-bottom:1rem }
+.tool summary { cursor:pointer; padding:1.05rem .7rem }
+.tool summary:hover { background:#1b2b39 }
+.tool summary code { font-weight:600; color:var(--sky) }
+.tool summary small { margin-left:.9rem; color:var(--lime); white-space:nowrap }
+.tool[data-mode="effect"] summary small { color:#ffd28a }
+.tool summary span { display:block; color:var(--muted); margin:.28rem 0 0 1.35rem }
+.tool dl,.tool p { margin:0 1rem 1rem 2rem; font-size:1rem }
+.tool dt { font-weight:600 }
+.tool dd { margin:0 0 .7rem; color:var(--muted) }
+.tool:target { border-color:var(--sky) }
+@media (max-width:560px) {
+  .tool summary small { display:block; margin:.2rem 0 0 }
+  .tool summary span,.tool dl,.tool p { margin-left:0 }
+  header { gap:.7rem }
+  header nav { gap:.8rem }
+}

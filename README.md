@@ -40,7 +40,7 @@ Try a read-only request first.
 
 [Project site](https://antrakt92.github.io/vortex-nexus-modding-mcp/) ·
 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest) ·
-[Tool catalog](tools/modding/references/mcp-capabilities.md) ·
+[Search the tools](https://antrakt92.github.io/vortex-nexus-modding-mcp/tools/) ·
 [Verify the bundle](docs/DISTRIBUTION.md)
 
 ## What you can do

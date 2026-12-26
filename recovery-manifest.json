@@ -32,7 +32,7 @@
     },
     {
       "path": ".github/workflows/publish-pages.yml",
-      "sha256_lf": "b9efa24bcb65f4345668b6ddb1b37d5751db91b7edf0a64307368fed1f78051e"
+      "sha256_lf": "7a0a287cd7be59947d23b6a789793367171da6040cd0ea7598f29f56eaeafeab"
     },
     {
       "path": ".github/workflows/publish-registry.yml",
@@ -60,7 +60,7 @@
     },
     {
       "path": "README.md",
-      "sha256_lf": "0e7038162a7428923b52f2ea9742377a7482e6c7047918d12a0b573e2ad8c2e6"
+      "sha256_lf": "50084161da8e5ddeec3757994540a7cac7f6c37a4a11d7a164777b0020c79668"
     },
     {
       "path": "SUPPORT.md",
@@ -248,7 +248,7 @@
     },
     {
       "path": "docs/DISTRIBUTION.md",
-      "sha256_lf": "50db39e199cae0d3ebe09e0f79e2fcaa8dc380bf069efc5653ee266c7408686c"
+      "sha256_lf": "8c2eb25f280ec99b696bb80d25f5715799b024cb1a80d8a0091995c196a10389"
     },
     {
       "path": "docs/FILE-PROOF-WORKER.md",
@@ -591,6 +591,10 @@
       "sha256_lf": "eb62fb0c23ba584ef3bc67bcf5d84deb0fb3ee6cd3ccd8a9f5fe4fa99d1a8851"
     },
     {
+      "path": "scripts/build_site.py",
+      "sha256_lf": "2764b064f6a20d066773d88bfb6b619e88c493a9962907963570281777aae934"
+    },
+    {
       "path": "scripts/recovery.py",
       "sha256_lf": "38b1b5ccf6ee1b692cbc32946798dd7c9ef0294a826992b9aab7546beadcdd99"
     },
@@ -616,27 +620,39 @@
     },
     {
       "path": "site/index.html",
-      "sha256_lf": "e38a02f0c35a2262105e523dc193543f3f7666deebcf9dfd859fb996f469090e"
+      "sha256_lf": "09430731eba4037b5edeb19a751e3177bd38d5902438802e431bf249f26b76b1"
     },
     {
       "path": "site/llms.txt",
-      "sha256_lf": "392ee96588ad3317d9bd56c4f4f1ef258f29a013d3a4e7cac42a28731cc52dc9"
+      "sha256_lf": "2d11e59ffa2278663e1536cb6b0f40dae52151d1c8477283d136003c16f8817a"
     },
     {
       "path": "site/quickstart/index.html",
-      "sha256_lf": "09e9429a10baed891770d1891b8ee54a83931ef0d01a107fbd7d157271812473"
+      "sha256_lf": "ae129bc6687021d04b32a37ab16ef4142901fa333d07fa3c927ccaa7c63cc511"
     },
     {
       "path": "site/sitemap.xml",
-      "sha256_lf": "8c3f8be7665322445def50c23dbe4f1dfe0f68dfd3adfeeee059314076f2f6a5"
+      "sha256_lf": "608ca9a0fbc034c09cf2533c81a3916c72a2ef397e781f0b65209a0fb0141b3b"
     },
     {
       "path": "site/style.css",
-      "sha256_lf": "1920267da839210dc7c454b608d75f46dedbc4603dc37de388616cae474006c9"
+      "sha256_lf": "80bfedb9cedf4d5c71be494fac2b67ab7f67ec228e9e7040f22cd8a15eb255a4"
+    },
+    {
+      "path": "site/tools/index.html",
+      "sha256_lf": "a1f946a628793b6ae3dfe09073342ebd610c3b15b4983534ff04bd5092eb49f5"
+    },
+    {
+      "path": "site/tools/search.js",
+      "sha256_lf": "6d63e3fb9d7fb0d5e9acbfd3183348cff8143d6e057af014e7fecb5a0897213d"
     },
     {
       "path": "source-lock.json",
       "sha256_lf": "2bf8a477a919a10663b5a054af6f39f7b9ddb37805380d30691fe68b7bab0d27"
+    },
+    {
+      "path": "tests/catalog-search.test.cjs",
+      "sha256_lf": "47e49fbf1f03201a0a2b9764c6399a429c86255355b6ac7850e520d4bda4ddd2"
     },
     {
       "path": "tests/fixtures/native-runtime-work-products.py",
@@ -648,7 +664,7 @@
     },
     {
       "path": "tests/test_distribution.py",
-      "sha256_lf": "d3d7f0eb4d42c8b9088d527fb3cf53e506e725ad04bf2446aafb7d792aacbf62"
+      "sha256_lf": "0a998b25b58b4a8b1693eb10d36baa3322209cd2fd45a3e2f0b26a3823beaf48"
     },
     {
       "path": "tests/test_native_runtime_work_products.py",
