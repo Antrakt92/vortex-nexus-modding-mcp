@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "tools/modding/references/mcp-capabilities.json"
 SOURCE = URL + "/blob/main/"
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest"
-STATIC = ("icon.svg", "style.css", "site.js", "tools/search.js")
+STATIC = ("icon.svg", "style.css", "site.js", "valley.js", "tools/search.js")
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,7 @@ class Page:
     description: str
 
 
-# Only these paths, STATIC and the four named outputs in assets() are published.
+# Only these paths, STATIC and the named outputs in assets() are published.
 PAGES = {
     "": Page("Home", "Vortex Nexus Modding MCP | Manage Vortex mods with AI",
              "Connect an AI assistant to Vortex Mod Manager. Check mod conflicts, find existing Nexus downloads and review changes before deploying on Windows."),
@@ -215,7 +215,9 @@ def assets():
         files[path + "index.html"] = page_html(template, path, page, tools, version).encode()
     files["sitemap.xml"] = fill(read("sitemap.xml").decode(), {"urls": "\n".join(urls)}).encode()
     files["llms.txt"] = read("llms.txt")
-    landscape = site_art.landscape()
+    planes = []
+    landscape = site_art.landscape(planes)
+    files["planes.png"] = site_art.png(planes, alpha=True)
     files["landscape.png"] = site_art.png(landscape)
     files["preview.png"] = site_art.social_card(landscape)
     return files

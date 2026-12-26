@@ -122,7 +122,8 @@ class DistributionTests(unittest.TestCase):
         pages = {path + "index.html" for path in paths}
         self.assertEqual({p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_file()},
                          pages | {"icon.svg", "llms.txt", "sitemap.xml", "style.css", "site.js",
-                                  "tools/search.js", "preview.png", "landscape.png"})
+                                  "tools/search.js", "preview.png", "landscape.png", "planes.png",
+                                  "valley.js"})
         sitemap = ElementTree.parse(site / "sitemap.xml")
         urls = [e.text for e in sitemap.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
         self.assertCountEqual(urls, [package.HOME + path for path in paths])
@@ -130,6 +131,12 @@ class DistributionTests(unittest.TestCase):
             self.assertIn(package.HOME + path + ")", (site / "llms.txt").read_text(encoding="utf-8"))
         self.check_png(site / "landscape.png", 820, 340)
         self.check_png(site / "preview.png", 1200, 630)
+        strips = self.check_png(site / "planes.png", 570, 7 * 340, alpha=True)
+        # Each unfiltered scanline starts with a filter byte, followed by RGBA.
+        stride = 1 + 4 * 570
+        for i in range(7):
+            rows = strips[i * 340 * stride:(i + 1) * 340 * stride]
+            self.assertTrue(any(255 in rows[y * stride + 4:(y + 1) * stride:4] for y in range(340)))
         catalog = (site / "tools/index.html").read_text(encoding="utf-8")
         tools = json.loads(build_site.CATALOG.read_bytes())["tools"]
         self.assertEqual(catalog.count("<details "), len(tools))
@@ -162,7 +169,11 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(graph[1]["url"], canonical)
             self.assertEqual(graph[1]["name"], unescape(title))
             self.assertEqual(graph[1]["description"], unescape(description))
+            self.assertEqual(html.count('src="valley.js"'), int(filename == "index.html"))
             if filename == "index.html":
+                self.assertIn('<img src="landscape.png"', html)
+                self.assertIn('<canvas width="820" height="340" hidden>', html)
+                self.assertIn('role="group" aria-label="Landscape" hidden', html)
                 self.assertEqual(graph[1]["mainEntity"]["codeRepository"], package.URL)
                 self.assertEqual(graph[1]["mainEntity"]["version"], package.VERSION)
                 self.assertIn(f"Explore {len(tools)} tools", html)
@@ -205,11 +216,11 @@ class DistributionTests(unittest.TestCase):
         self.assertIn(package.DOWNLOAD + package.BUNDLE,
                       (site / "quickstart/index.html").read_text(encoding="utf-8"))
 
-    def check_png(self, path, width, height):
+    def check_png(self, path, width, height, *, alpha=False):
         data = path.read_bytes()
         self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertLess(len(data), 160_000)
-        self.assertEqual(struct.unpack_from(">IIBB", data, 16), (width, height, 8, 2))
+        self.assertEqual(struct.unpack_from(">IIBB", data, 16), (width, height, 8, 6 if alpha else 2))
         cursor, blocks = 8, []
         while cursor < len(data):
             size, tag = struct.unpack_from(">I4s", data, cursor)
@@ -219,7 +230,9 @@ class DistributionTests(unittest.TestCase):
                 blocks.append(data[cursor + 8:end])
             cursor = end + 4
         self.assertEqual(tag, b"IEND")
-        self.assertEqual(len(zlib.decompress(b"".join(blocks))), height * (1 + width * 3))
+        strips = zlib.decompress(b"".join(blocks))
+        self.assertEqual(len(strips), height * (1 + width * (4 if alpha else 3)))
+        return strips
 
 
 if __name__ == "__main__":

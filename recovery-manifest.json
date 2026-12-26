@@ -592,7 +592,7 @@
     },
     {
       "path": "scripts/build_site.py",
-      "sha256_lf": "7d0eb43e4728165cb70e6eec10d8c505720c2f54812cfd96f6fda6af1d062846"
+      "sha256_lf": "58d41481a1904d36e0cbd1d9cd189f21fa43017c44991ddceca5d200d0fbbfd0"
     },
     {
       "path": "scripts/recovery.py",
@@ -604,7 +604,7 @@
     },
     {
       "path": "scripts/site_art.py",
-      "sha256_lf": "b5849d77330197905856d3c209b0871107fee8afc28ac18a6a79d97111f7ada4"
+      "sha256_lf": "40fe5393fd71fe280e4908029b3f082f775795e91e930268bfadf0c3f5e08237"
     },
     {
       "path": "scripts/update_manifest.py",
@@ -656,7 +656,7 @@
     },
     {
       "path": "site/index.html",
-      "sha256_lf": "bb344bd07be1729fef5ea8742afe98f3f7dc3c5fe9f5435cb5aa013c5394b029"
+      "sha256_lf": "3c9a17059c7e65e981c3e7a410877dc753bc9f2d5a7eac7d1a38e471d54a9c8a"
     },
     {
       "path": "site/llms.txt",
@@ -668,7 +668,7 @@
     },
     {
       "path": "site/site.js",
-      "sha256_lf": "9209cc2d58b7e255a39197719489f4575c5bf1338fa85508a3b9bd7f9412d818"
+      "sha256_lf": "3c6e034fcac4be5ea7a4217250ab1e8e0e7a790bcbc5b2a227ee92166223bb57"
     },
     {
       "path": "site/sitemap.xml",
@@ -676,7 +676,7 @@
     },
     {
       "path": "site/style.css",
-      "sha256_lf": "851c7769c9be4eec3ea3abc3e81de88af62e6e7cd1d2f654152beaa32880968f"
+      "sha256_lf": "516bbf6c5cc078d62439c7b21cb11faa06c0ae95a066cdc46d99088bdb8c60a3"
     },
     {
       "path": "site/template.html",
@@ -689,6 +689,10 @@
     {
       "path": "site/tools/search.js",
       "sha256_lf": "6d63e3fb9d7fb0d5e9acbfd3183348cff8143d6e057af014e7fecb5a0897213d"
+    },
+    {
+      "path": "site/valley.js",
+      "sha256_lf": "227b926ea6f2b204e544d5ca377c1b24c51ac8975e59165066846d55c3ee7938"
     },
     {
       "path": "source-lock.json",
@@ -704,7 +708,7 @@
     },
     {
       "path": "tests/site-examples.test.cjs",
-      "sha256_lf": "e47cbf1f4bd9b7fc2e48b72490bb6514811fffc9bd6d4be93f9f1425d56c065f"
+      "sha256_lf": "7674c909fd2179ce5e2f7b3f82222659a6fb2cb0481a4055f51beab3ccf59daa"
     },
     {
       "path": "tests/test_bootstrap.py",
@@ -712,7 +716,7 @@
     },
     {
       "path": "tests/test_distribution.py",
-      "sha256_lf": "ad2cc1ca819d7643de3a0a4cca7e7e50836b162fcc25897c21704c7cedc287b8"
+      "sha256_lf": "8dc9c20b53471a1343ce3ec80dcb0a49c7d1239db3a7f8c13b2580aba9cd3b1d"
     },
     {
       "path": "tests/test_native_runtime_work_products.py",
