@@ -1,0 +1,56 @@
+name: Publish verified MCPB to the MCP Registry
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Latest stable release, including the leading v
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: mcp-registry-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Antrakt92/vortex-nexus-modding-mcp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match the public assets to reviewed source and registry metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          tag="v$(jq -er '.version' server.json)"
+          [[ "$RELEASE_TAG" == "$tag" && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$tag" ]]
+          gh release download "$tag" --dir "$RUNNER_TEMP/assets" \
+            -p '*-source.zip' -p '*-source.zip.sha256' -p '*.mcpb' -p server.json -p SHA256SUMS
+          python3 -B scripts/verify_mcpb.py "$RUNNER_TEMP/assets"
+      - name: Fetch the pinned official publisher
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --max-time 60 https://github.com/modelcontextprotocol/registry/releases/download/v1.8.9/mcp-publisher_linux_amd64.tar.gz -o publisher.tar.gz
+          echo '4d527ca8f1ced0394c962dc925c2a4a4addef441cbefd62501c875e9481823a8  publisher.tar.gz' | sha256sum --check
+          tar -xzf publisher.tar.gz mcp-publisher
+      - name: Publish with GitHub OIDC and verify the version and latest
+        run: |
+          set -euo pipefail
+          publisher="$RUNNER_TEMP/mcp-publisher"
+          "$publisher" validate server.json
+          if [[ "$(python3 -B scripts/registry_check.py --before)" == "missing" ]]; then
+            "$publisher" login github-oidc
+            trap '"$publisher" logout' EXIT
+            "$publisher" publish server.json || echo 'Publisher returned an error. Checking the exact public result before any retry.'
+          fi
+          python3 -B scripts/registry_check.py --wait

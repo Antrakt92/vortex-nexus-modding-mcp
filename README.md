@@ -3,14 +3,15 @@
 <p align="center">Connect AI agents to Vortex and Nexus Mods through MCP and the command line.</p>
 
 <p align="center">
-  <a href="docs/GETTING-STARTED.md"><strong>Get started</strong></a>
-  · <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest"><strong>Download source</strong></a>
+  <a href="https://antrakt92.github.io/vortex-nexus-modding-mcp/quickstart/"><strong>Windows quick start</strong></a>
+  · <a href="docs/GETTING-STARTED.md">Setup guide</a>
+  · <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest"><strong>Source &amp; MCPB</strong></a>
   · <a href="CHANGELOG.md">Changelog</a>
   · <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/issues/new/choose">Report a problem</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest"><img src="https://img.shields.io/github/v/release/Antrakt92/vortex-nexus-modding-mcp?label=source%20release&amp;color=0f766e" alt="Latest source release"></a>
+  <a href="https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest"><img src="https://img.shields.io/github/v/release/Antrakt92/vortex-nexus-modding-mcp?label=release&amp;color=0f766e" alt="Latest release"></a>
   <a href="docs/GETTING-STARTED.md"><img src="https://img.shields.io/badge/platform-Windows-0078D4" alt="Windows"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-2563EB" alt="GPL-3.0-only license"></a>
 </p>
@@ -24,6 +25,23 @@ Mods metadata searches and uploads.
 to install the Vortex extension. Inspection, downloads, enabling mods and deployment
 use the running Vortex process. New own-local Cyberpunk ZIPs can also be installed
 disabled through MCP on the reviewed official Vortex 2.9.1, 2.10.1, 2.11.0 and 2.12.0 hosts.
+
+**Already running the adapter?** Import the [Windows MCPB](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/latest)
+in a compatible desktop client with Node.js 24 and select the existing adapter
+workspace. You can also use [stdio configuration](docs/GETTING-STARTED.md#connect-an-mcp-client).
+The bundle contains the bridge only. Keep the same Windows account and leave
+credentials out of client settings.
+
+Try a read-only request first.
+
+> Run `health` and confirm the Vortex version and active game. Use
+> `inspect_session` with `{"diagnostics": true}` to summarize conflicts
+> and any incomplete reads. Keep local paths private and make no changes.
+
+[Project site](https://antrakt92.github.io/vortex-nexus-modding-mcp/) ·
+[MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest) ·
+[Tool catalog](tools/modding/references/mcp-capabilities.md) ·
+[Verify the bundle](docs/DISTRIBUTION.md)
 
 ## What you can do
 

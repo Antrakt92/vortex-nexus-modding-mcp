@@ -31,6 +31,14 @@
       "sha256_lf": "52caa5f45b10fedec731c4945be708e908cf222bde5f3c93673a4e7d6888cd94"
     },
     {
+      "path": ".github/workflows/publish-pages.yml",
+      "sha256_lf": "b9efa24bcb65f4345668b6ddb1b37d5751db91b7edf0a64307368fed1f78051e"
+    },
+    {
+      "path": ".github/workflows/publish-registry.yml",
+      "sha256_lf": "0af01c5eb760014b9d30884da2a9e6d99abe9e60f0661b9a06967ccb69f7918a"
+    },
+    {
       "path": ".gitignore",
       "sha256_lf": "3c1ece9a2d7a4d08ad89ab44e7530cc7f4bba9dcf7b556f120e4bf3203c95d1a"
     },
@@ -52,7 +60,7 @@
     },
     {
       "path": "README.md",
-      "sha256_lf": "813148227fe89050318aae41e8aecaaa3e3d9824395b68ebf4a08bf8554ec2c3"
+      "sha256_lf": "0e7038162a7428923b52f2ea9742377a7482e6c7047918d12a0b573e2ad8c2e6"
     },
     {
       "path": "SUPPORT.md",
@@ -239,6 +247,10 @@
       "sha256_lf": "8da6938914b9f258c86fc2bd506e77337a9f5139de2ae78203c14a5d7fc3f38c"
     },
     {
+      "path": "docs/DISTRIBUTION.md",
+      "sha256_lf": "50db39e199cae0d3ebe09e0f79e2fcaa8dc380bf069efc5653ee266c7408686c"
+    },
+    {
       "path": "docs/FILE-PROOF-WORKER.md",
       "sha256_lf": "30c10074c1578cc6f414f46f7cb26a2cccb0781163f7e6e89d7fae6199aff38f"
     },
@@ -252,7 +264,7 @@
     },
     {
       "path": "docs/GETTING-STARTED.md",
-      "sha256_lf": "40a363d127d8cd769208983d39977e11a31d61fad43d8a4b2751fcf077f3ce47"
+      "sha256_lf": "06be14a1f570317394bec0af6a96b553c26f75b07d6217a7740f56d414e1c226"
     },
     {
       "path": "docs/INSTALL-WORKFLOW-PLAN.md",
@@ -511,6 +523,10 @@
       "sha256_lf": "e3dadf3663793241dcbb47bcef2b444653cdb09425d3accbc98a05c912c3cac0"
     },
     {
+      "path": "glama.json",
+      "sha256_lf": "d16a1eb7f77808100f2d9d7ab42849600281aa67f7509ea058272b99567656f2"
+    },
+    {
       "path": "recovery/accepted-adapter/README.md",
       "sha256_lf": "fb84d18e383d2ccfa35a021c1f500cde48727af8dccadb61b65a89a8a2a7358e"
     },
@@ -571,12 +587,52 @@
       "sha256_lf": "b97284c3688e703b478bdbd268e5c2d8e9d572f08c8fcedf91f59aea6d2fa30f"
     },
     {
+      "path": "scripts/build_mcpb.py",
+      "sha256_lf": "eb62fb0c23ba584ef3bc67bcf5d84deb0fb3ee6cd3ccd8a9f5fe4fa99d1a8851"
+    },
+    {
       "path": "scripts/recovery.py",
       "sha256_lf": "38b1b5ccf6ee1b692cbc32946798dd7c9ef0294a826992b9aab7546beadcdd99"
     },
     {
+      "path": "scripts/registry_check.py",
+      "sha256_lf": "9a3ae79d3b6218ce83bb54440d3878d61e44ddad1ad955d0ea5256897d94e10e"
+    },
+    {
       "path": "scripts/update_manifest.py",
       "sha256_lf": "308bddd0a7d70ae0e05afa0a6857c9cb4c9371dcaa57f16a9a587e14588d555d"
+    },
+    {
+      "path": "scripts/verify_mcpb.py",
+      "sha256_lf": "68427dda595c755027742210e6b9c75271cea347c75e0df348f7ea1ddac56dab"
+    },
+    {
+      "path": "server.json",
+      "sha256_lf": "a4ef52e54287787bbc83a4ff75bbf2fc47e116ab44f76e51aa30e0968d3ef079"
+    },
+    {
+      "path": "site/icon.svg",
+      "sha256_lf": "3f4d423a13db9168107e87b772541e18d5252a701f3a153c176bb28d917dccca"
+    },
+    {
+      "path": "site/index.html",
+      "sha256_lf": "e38a02f0c35a2262105e523dc193543f3f7666deebcf9dfd859fb996f469090e"
+    },
+    {
+      "path": "site/llms.txt",
+      "sha256_lf": "392ee96588ad3317d9bd56c4f4f1ef258f29a013d3a4e7cac42a28731cc52dc9"
+    },
+    {
+      "path": "site/quickstart/index.html",
+      "sha256_lf": "09e9429a10baed891770d1891b8ee54a83931ef0d01a107fbd7d157271812473"
+    },
+    {
+      "path": "site/sitemap.xml",
+      "sha256_lf": "8c3f8be7665322445def50c23dbe4f1dfe0f68dfd3adfeeee059314076f2f6a5"
+    },
+    {
+      "path": "site/style.css",
+      "sha256_lf": "1920267da839210dc7c454b608d75f46dedbc4603dc37de388616cae474006c9"
     },
     {
       "path": "source-lock.json",
@@ -589,6 +645,10 @@
     {
       "path": "tests/test_bootstrap.py",
       "sha256_lf": "c84af61d2059011f9ea00d71b228224115bf95a5f4f75e554be4e7df2f380705"
+    },
+    {
+      "path": "tests/test_distribution.py",
+      "sha256_lf": "d3d7f0eb4d42c8b9088d527fb3cf53e506e725ad04bf2446aafb7d792aacbf62"
     },
     {
       "path": "tests/test_native_runtime_work_products.py",
