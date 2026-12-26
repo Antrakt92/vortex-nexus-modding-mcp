@@ -123,7 +123,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual({p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_file()},
                          pages | {"icon.svg", "llms.txt", "sitemap.xml", "style.css", "site.js",
                                   "tools/search.js", "preview.png", "landscape.png", "planes.png",
-                                  "valley.js"})
+                                  "valley.js", "flight.js"})
         sitemap = ElementTree.parse(site / "sitemap.xml")
         urls = [e.text for e in sitemap.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
         self.assertCountEqual(urls, [package.HOME + path for path in paths])
@@ -170,7 +170,10 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(graph[1]["name"], unescape(title))
             self.assertEqual(graph[1]["description"], unescape(description))
             self.assertEqual(html.count('src="valley.js"'), int(filename == "index.html"))
+            self.assertEqual(html.count('src="flight.js"'), int(filename == "index.html"))
             if filename == "index.html":
+                self.assertLess(html.index('src="flight.js"'), html.index('src="valley.js"'))
+                self.assertIn('<div class="flight" hidden>', html)
                 self.assertIn('<img src="landscape.png"', html)
                 self.assertIn('<canvas width="820" height="340" hidden>', html)
                 self.assertIn('role="group" aria-label="Landscape" hidden', html)

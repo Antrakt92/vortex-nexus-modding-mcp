@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "tools/modding/references/mcp-capabilities.json"
 SOURCE = URL + "/blob/main/"
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest"
-STATIC = ("icon.svg", "style.css", "site.js", "valley.js", "tools/search.js")
+STATIC = ("icon.svg", "style.css", "site.js", "valley.js", "flight.js", "tools/search.js")
 
 
 @dataclass(frozen=True)

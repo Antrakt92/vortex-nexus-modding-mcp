@@ -31,7 +31,19 @@
     </button>
   </div>
 </section>
+<script defer src="flight.js"></script>
 <script defer src="valley.js"></script>
+<div class="journey">
+<div class="flight" hidden>
+  <canvas width="400" height="400" aria-hidden="true"></canvas>
+  <span class="fly-hint" aria-hidden="true">
+    <svg viewBox="0 0 16 22" width="16" height="22" fill="none" stroke="currentColor" stroke-width="1.5">
+      <rect x="2" y="1" width="12" height="19" rx="6"/><path d="M8 5v5"/>
+    </svg>
+    Scroll to fly
+  </span>
+</div>
+<div class="chapters">
 <section class="wrap demo" id="examples" aria-labelledby="demo-heading">
   <div class="section-head">
     <div><p class="kicker">Interactive examples</p><h2 id="demo-heading">What can you ask?</h2></div>
@@ -129,3 +141,5 @@
   <h2>Start with one read-only check.</h2>
   <a class="button" href="quickstart/">Set up on Windows %%icon-arrow%%</a>
 </section>
+</div>
+</div>

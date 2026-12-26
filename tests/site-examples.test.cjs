@@ -2,7 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {attachExamples, attachCopy} = require('../site/site.js');
-const {animateValley, createValley} = require('../site/valley.js');
+const {animateValley, createValley, routeProgress} = require('../site/valley.js');
+const {createFlightRenderer, flightPosition} = require('../site/flight.js');
 
 function target() {
   return {
@@ -71,7 +72,7 @@ test('only an explicit click copies the public prompt and permission denial has 
   assert.equal(quote.textContent.trim(), 'Check conflicts.');
 });
 
-function landscape(prefersStill = false) {
+function landscape(prefersStill = false, descent = false, startY = 0) {
   const reduced = {...target(), matches: prefersStill};
   const calls = new Map(), frames = [];
   let serial = 0, intersect;
@@ -94,7 +95,14 @@ function landscape(prefersStill = false) {
     querySelector: key => key === 'canvas' ? canvas : controls,
     getBoundingClientRect: () => ({width: 900, height: 525, left: 0, top: -110})
   };
-  animateValley(view, doc, stage, state => frames.push({...state}));
+  const shots = [];
+  let distance = startY;
+  const flight = {
+    panel: {querySelector: () => controls}, route: {}, measure() {},
+    read: () => routeProgress(480 - distance, 3720, distance, 720),
+    draw: state => shots.push({...state})
+  };
+  animateValley(view, doc, stage, state => frames.push({...state}), descent ? flight : undefined);
   assert.equal(controls.hidden || canvas.hidden, false);
   function step(now) {
     assert.equal(calls.size, 1);
@@ -102,8 +110,10 @@ function landscape(prefersStill = false) {
     calls.delete(id);
     fn(now);
   }
-  return {reduced, view, doc, button, mode, calls, step, frames, stage,
-    visible: on => intersect([{isIntersecting: on}])};
+  return {reduced, view, doc, button, mode, calls, step, frames, stage, shots,
+    move(y) { distance = y; view.scroll(); },
+    visible: on => intersect([{target: stage, isIntersecting: on}]),
+    panelVisible: on => intersect([{target: flight.panel, isIntersecting: on}])};
 }
 
 test('reduced motion is static and can still switch between both palettes', () => {
@@ -175,4 +185,103 @@ test('unavailable canvas, invalid strips or blocked pixel reads leave the poster
   const canvas = {getContext: () => context, ownerDocument: {createElement: () => canvas}};
   assert.equal(createValley(canvas, {}), undefined);
   assert.equal(createValley(canvas, atlas), undefined);
+  assert.equal(createFlightRenderer({getContext: () => null}), undefined);
+});
+
+test('the full route fits before the footer on both tall phones and wide displays', () => {
+  for (const [top, height, viewport] of [[658, 5015, 844], [459, 4160, 720], [754, 5400, 1080]]) {
+    const at = distance => routeProgress(top - distance, height, distance, viewport);
+    assert.deepEqual(at(0), {entry: 0, travel: 0});
+    assert.deepEqual(at(top), {entry: 1, travel: 0});
+    assert.deepEqual(at(top + height - viewport), {entry: 1, travel: 1});
+    assert.deepEqual(at(top + height), {entry: 1, travel: 1});
+    assert.ok(at(top / 2).entry > 0 && at(top / 2).entry < 1);
+    assert.equal(at(top + (height - viewport) / 2).travel, .5);
+  }
+});
+
+test('the courier follows the lake, stays in shot and comes to rest on the pad', () => {
+  for (const height of [116, 196, 464, 680]) {
+    const origin = {x: 154, y: 28, scale: .8};
+    const at = (entry, travel, time = 0) => flightPosition({entry, travel, time, boost: .6}, height, origin);
+    const join = at(.34, 0);
+    assert.deepEqual([join.x, join.y, join.scale, join.camera], [origin.x, origin.y, origin.scale, 0]);
+    let previous = join;
+    for (let i = 0; i <= 500; i++) {
+      const step = at(1, i / 500, i * .02);
+      assert.ok(step.depth >= previous.depth && step.camera >= previous.camera);
+      assert.ok(step.y - step.camera > 10 && step.y - step.camera < height - 10);
+      assert.ok(step.x > 40 && step.x < 360);
+      previous = step;
+    }
+    assert.notEqual(at(1, .6).y, at(1, .6, 1).y);
+    assert.deepEqual(at(1, 1), at(1, 1, 800));
+    assert.equal(previous.docked, 1);
+    assert.equal(previous.bank, 0);
+  }
+});
+
+test('scrolling advances and reverses the flight while only the visible clock keeps running', () => {
+  const {move, visible, panelVisible, frames, shots, step, calls, doc, button} = landscape(false, true);
+  step(0);
+  move(210);
+  step(50);
+  assert.ok(shots.at(-1).entry > 0 && shots.at(-1).entry < 1);
+  assert.equal(shots.at(-1).entry, frames.at(-1).entry);
+  const lastHero = frames.length;
+  visible(false);
+  move(1980);
+  for (let t = 100; t <= 1600; t += 50) step(t);
+  const idle = shots.at(-1);
+  assert.ok(Math.abs(idle.travel - .5) < .001 && Math.abs(idle.boost) < .001);
+  assert.equal(frames.length, lastHero);
+  step(1650);
+  assert.ok(shots.at(-1).time > idle.time);
+  move(850);
+  step(1700);
+  assert.ok(shots.at(-1).boost < 0 && shots.at(-1).travel < idle.travel);
+  panelVisible(false);
+  assert.equal(calls.size, 0);
+  panelVisible(true);
+  assert.equal(calls.size, 1);
+  doc.hidden = true;
+  doc.visibilitychange();
+  assert.equal(calls.size, 0);
+  doc.hidden = false;
+  doc.visibilitychange();
+  button.click();
+  move(0);
+  visible(true);
+  assert.equal(calls.size, 0);
+});
+
+test('reduced motion never starts a chase on scroll or after a resize', () => {
+  const {move, view, mode, button, shots, calls} = landscape(true, true);
+  move(2930);
+  view.resize();
+  mode.click();
+  assert.ok(shots.every(s => s.time === 0 && !s.travel && !s.entry && !s.boost));
+  assert.equal(shots.at(-1).mix, 1);
+  assert.equal(calls.size, 0);
+  button.click();
+  assert.equal(calls.size, 1);
+});
+
+test('a paused flight joins the lake on a restored page and after scrolling back up', () => {
+  const {move, button, shots, calls, step} = landscape(true, true, 1970);
+  assert.equal(shots[0].travel, 0);
+  assert.equal(shots[0].entry, 0);
+  button.click();
+  step(0);
+  step(100);
+  assert.ok(shots.at(-1).travel > 0);
+  button.click();
+  const frozen = shots.at(-1);
+  move(1090);
+  assert.equal(shots.at(-1), frozen);
+  move(0);
+  const lake = shots.at(-1);
+  assert.equal(lake.time, frozen.time);
+  assert.deepEqual([lake.entry, lake.travel, lake.boost], [0, 0, 0]);
+  assert.equal(calls.size, 0);
 });
