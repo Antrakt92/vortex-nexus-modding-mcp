@@ -8,6 +8,7 @@ Command paths below are relative to this directory.
 | --- | --- | --- |
 | Cyberpunk update scan | [Batch metadata](nexus-cli/README.md#scan-a-cyberpunk-collection-for-later-uploads) `nexus-cli/check_updates.py` | Offline plan by default. Later uploads need separate dependency and branch checks. |
 | Public Nexus metadata | [CLI wrapper](nexus-cli/README.md) `nexus-cli/nexusmods.ps1` | Check status, errors and pagination. Partial JSON results may exit 0. |
+| Find an MCP operation and skill | [Capability guide](references/mcp-capabilities.md) and `node mcp-capabilities.mjs --show NAME` | Offline lookup. Check loaded tools and exact readiness separately. |
 | Running Vortex inspection | `inspect_session` or `node vortex-agent/session.mjs inspect` | Curated authenticated reads without a restart. |
 | Reviewed private collection | [Workflow CLI](../../docs/COLLECTION-RELEASES.md#register-and-resume-by-workflow-id) `vortex-agent/collection-workflow.mjs` | Compare plans with `--changes`, inspect interruptions with `--status` and append `--report` for timing. Only apply an authorized plan. |
 | Inherit a local ZIP ordering rule | [Review and apply one after rule](../../docs/STOCK-LOCAL-INSTALL.md#inherit-one-ordering-rule) | Stock 2.12.0 only. Requires the prior winner still deployed and an installed, disabled replacement. No activation or deployment. |

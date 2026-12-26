@@ -196,7 +196,7 @@
     },
     {
       "path": "docs/AGENT-WORKFLOW.md",
-      "sha256_lf": "0cec627202198c06198fa5c65a1ffb35f3fdf6f2a93b618fa8f0c0e945c1b1ca"
+      "sha256_lf": "b311f717883ae82c49ed2f5b95f62cb37a7052d74f6a1a1dda9aec231f6cef67"
     },
     {
       "path": "docs/ARCHIVE-TEMP-CUSTODY.md",
@@ -616,11 +616,19 @@
     },
     {
       "path": "tools/modding/AGENT-TOOLS.md",
-      "sha256_lf": "a1a8788787a6d7876722e37a153533059a3594bf01df471d6bdf3aec138666c8"
+      "sha256_lf": "29a2e30814cb6c3af2a90acf4211051952e54e3e18a6459f1ae3b6f5b00d5655"
     },
     {
       "path": "tools/modding/decompile_pristine.py",
       "sha256_lf": "a687f9ae147b76aab7bdbf2354cdb8ed104cd302fd3d8f1c64598ff2d78c9631"
+    },
+    {
+      "path": "tools/modding/mcp-capabilities.mjs",
+      "sha256_lf": "5e78a35795e05c88c4ad99fc45079acdea2fa4174abde91d6813be3318a44c6a"
+    },
+    {
+      "path": "tools/modding/mcp-capabilities.test.mjs",
+      "sha256_lf": "027d695d8e7bf9fa27a25c2903dad0cb577c197155158533b130dd51a2b59154"
     },
     {
       "path": "tools/modding/native-process-probe/Cargo.lock",
@@ -761,6 +769,14 @@
     {
       "path": "tools/modding/nexus-publish/windows-credential.py",
       "sha256_lf": "0c043386d747fd0af075c6890f85bca628898f1197f35b9ff6d488e7a467f429"
+    },
+    {
+      "path": "tools/modding/references/mcp-capabilities.json",
+      "sha256_lf": "fb87892c3975b3a371d35db696f92529195e6d3d59df0e1fa32b5af79141e03f"
+    },
+    {
+      "path": "tools/modding/references/mcp-capabilities.md",
+      "sha256_lf": "f08a3f2de1375154cfc6aa50113172b6ef9217382d7de9682c163c4621cb2c9f"
     },
     {
       "path": "tools/modding/retire-rusty-hooks.py",

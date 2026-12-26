@@ -8,6 +8,12 @@ receipts and unresolved-operation state when changing source entrypoints.
 
 ## Choose the task route
 
+Use the [MCP operation index](../tools/modding/references/mcp-capabilities.md)
+to select the owning workflow, check the exact inputs and distinguish read-only
+tools from possible effects. The configured bridge exposes the actual session.
+For a new adapter compare the offline registry with `tools/list` before using
+a changed route. Resolve unknown, missing or altered tools before dependent work.
+
 Use the matching installed skill when available. These names refer to workflow
 skills, not extra authority or packages that must be installed to read this repo.
 Without a matching skill, follow the linked maintained documentation and report
@@ -16,10 +22,10 @@ missing capabilities rather than inventing another implementation.
 | Requested work | Skill | Maintained route |
 | --- | --- | --- |
 | Read Vortex profiles, mods, downloads, conflicts or dialogs | `vortex-nexus-api-audit` | Native curated MCP tools; bridge fallback; [adapter](../tools/modding/vortex-agent/README.md) |
-| Inspect or advance a newly observed collection wizard | `vortex-mod-lifecycle` | [Background wizard](BACKGROUND-COLLECTION-WIZARD.md): fixed readiness and guarded Install Now/Done transitions; no OS input; preserve uncertain-operation receipts and the separate live acceptance gate |
-| Install a reviewed staged private Cyberpunk collection on stock Vortex 2.11.0 or 2.12.0 | `vortex-mod-lifecycle` | [Private MCP workflow](BACKGROUND-COLLECTION-WIZARD.md#run-the-private-workflow-through-mcp): exact review and archive pins, native dialogs, same-session Done, reconciliation and independent deployment proof |
-| Diagnose stalled collection progress | `vortex-nexus-api-audit` | `diagnose_collection_install` shows native member failures, disabled required owners, front dialog and the next read. [Progress guide](BACKGROUND-COLLECTION-WIZARD.md#follow-installation-progress-without-polling) |
-| Observe or answer the stock collection changelog | `vortex-mod-lifecycle` | [Download Update](BACKGROUND-COLLECTION-WIZARD.md#stock-download-update-prompt): read the event-bound prompt, then advance only that exact collection and target revision. Check the transfer and installation separately. |
+| Inspect or advance a newly observed collection wizard | `vortex-collection-management` | [Background wizard](BACKGROUND-COLLECTION-WIZARD.md): fixed readiness and guarded Install Now/Done transitions; no OS input; preserve uncertain-operation receipts and the separate live acceptance gate |
+| Install a reviewed staged private Cyberpunk collection on stock Vortex 2.11.0 or 2.12.0 | `vortex-collection-management` | [Private MCP workflow](BACKGROUND-COLLECTION-WIZARD.md#run-the-private-workflow-through-mcp): exact review and archive pins, native dialogs, same-session Done, reconciliation and independent deployment proof |
+| Diagnose stalled collection progress | `vortex-collection-management` with `vortex-nexus-api-audit` | `diagnose_collection_install` shows native member failures, disabled required owners, front dialog and the next read. [Progress guide](BACKGROUND-COLLECTION-WIZARD.md#follow-installation-progress-without-polling) |
+| Observe or answer the stock collection changelog | `vortex-collection-management` | [Download Update](BACKGROUND-COLLECTION-WIZARD.md#stock-download-update-prompt): read the event-bound prompt, then advance only that exact collection and target revision. Check the transfer and installation separately. |
 | Answer a queued stock installation question | `vortex-mod-lifecycle` | [Native questions](NATIVE-DIALOGS.md): fresh front-dialog fingerprint, typed Cancel/Ignore/Update current profile, remember=false and independent control receipts; Cancel preserves any failed global operation |
 | Read actual deployment targets, application version or updater state | `vortex-nexus-api-audit` | [Resident native preflight](NATIVE-PREFLIGHT.md); fixed read-only getters, context/map drift detection and explicit unavailable values; no lifecycle permit |
 | Authorized host restart or retirement of a reconciled temporary helper | `vortex-mod-lifecycle` | [Native close procedure](AUTHORIZED-RESTART.md); exact main PID/generation, ordinary close of owned hidden windows, all-process exit and fresh readback; no force or generic shutdown endpoint |
@@ -49,7 +55,9 @@ missing capabilities rather than inventing another implementation.
 | Check later uploads for a Cyberpunk collection | `nexus-research` | [Batch public metadata](../tools/modding/nexus-cli/README.md#scan-a-cyberpunk-collection-for-later-uploads) before targeted dependency checks. Treat partial results as unresolved. |
 | Public Nexus search, metadata or requirements | `nexus-research` | [CLI wrapper](../tools/modding/nexus-cli/README.md); inspect JSON status/errors/pagination |
 | Nexus upload preparation or authorized publication | `nexus-publication` | [Guarded publisher](../tools/modding/nexus-publish/README.md); offline by default |
-| Release a collection revision | `nexus-collection-release`, `nexus-publication` | [Collection workflow](COLLECTION-RELEASES.md); owning collection's frozen plan and guard, early preflight, separate publication and post-release work |
+| Release a collection revision | `nexus-collection-release`, `nexus-publication` | [Collection workflow](COLLECTION-RELEASES.md); owning collection's frozen plan and guard, early preflight, separate publication and post-release work. A completed installation grants no publication authority. |
+| Investigate interacting Cyberpunk mods | `cyberpunk-mod-compatibility` | Establish active owners, affected event order, isolated comparisons and cumulative patch coverage. Check [conflict evidence](LIFECYCLE-PERFORMANCE.md) independently. |
+| Verify a deployed Cyberpunk build or support report | `cyberpunk-runtime-qa` | Bind the installed owner and deployed bytes to one session. Keep compile, deployment and observed behavior separate. |
 | Original game-mod implementation | `nexus-mod-workflow`, then the matching engine skill | Follow the owning mod project's source/provenance handoff; this tools repo is not mod source |
 | Inspect or generate a pristine Cyberpunk API reference | `redengine-mod-development` | [Cache status](PRISTINE-API-CACHE.md); default read-only, independently established input pin required for explicit generation; no older-cache fallback |
 | Build or restore the tools | `project-intake`, `verification-matrix` | [Restore](RESTORE.md), [configuration](CONFIGURATION.md), source/package pins and local checks |
