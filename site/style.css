@@ -14,6 +14,8 @@
 * { box-sizing: border-box }
 body {
   margin: 0;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   background: var(--bg);
   color: var(--text);
   font: 1rem/1.6 "Segoe UI", system-ui, sans-serif;
@@ -33,7 +35,7 @@ button, summary { cursor: pointer }
 button, input, select { font: inherit }
 svg, img { display: block; flex-shrink: 0 }
 h1, h2, h3, p, ul, dl, ol, blockquote, pre { margin: 0 }
-h1, h2, h3 { font-weight: 720; line-height: 1.12; color: var(--text); text-wrap: balance }
+h1, h2, h3 { font-weight: 700; line-height: 1.12; color: var(--text); text-wrap: balance }
 h1 { font-size: clamp(2.45rem, 5vw, 4rem); letter-spacing: -.052em }
 h2 { font-size: clamp(2rem, 3.2vw, 2.85rem); letter-spacing: -.045em }
 h3 { font-size: 1.35rem; letter-spacing: -.025em }
@@ -60,8 +62,9 @@ code { color: #b0f3e7; font-size: .94em; overflow-wrap: anywhere }
 }
 .bar, .tail, .legal { justify-content: space-between; gap: 1.2rem }
 .bar { min-height: 4.65rem }
+.menu { display: none }
 .brand, .git, nav a, .button, .more, .ask a, .guide-list a { text-decoration: none }
-.brand { color: var(--text); font-weight: 740; gap: .68rem; font-size: 1.25rem; letter-spacing: -.04em }
+.brand { color: var(--text); font-weight: 700; gap: .68rem; font-size: 1.25rem; letter-spacing: -.04em }
 nav { gap: clamp(1.25rem, 2.5vw, 2.5rem); flex-wrap: wrap }
 nav a, .git { color: #c2cfd6; font-size: .96rem; font-weight: 550 }
 nav [aria-current] { color: var(--lime) }
@@ -147,7 +150,10 @@ nav [aria-current] { color: var(--lime) }
 .switch button[aria-pressed=true] { border-color: #7aa352; background: #1b2b1d; color: var(--lime) }
 .scene { display: grid; grid-template-columns: 1fr 1.12fr; align-items: center; gap: 5%; border: 1px solid #2b3d48; border-radius: 1rem; padding: clamp(1.35rem, 3.5vw, 3rem); background: linear-gradient(115deg,#112129,#0d181f) }
 .scene:not([hidden]) + .scene { margin-top: 1.1rem }
-.switch:not([hidden]) ~ .scene:target { scroll-margin-top: calc(var(--pano, 0px) + 6.5rem) }
+/* The browser can scroll to the article after the example switch is set up.
+   Leave room for both the switch and its in-flow diagram on a direct link. */
+.switch:not([hidden]) ~ .scene:target { scroll-margin-top: calc(7.5rem + min(42vw, 13rem)) }
+.flying .switch:not([hidden]) ~ .scene:target { scroll-margin-top: 6.5rem }
 .ask h3 { margin: 1rem 0; font-size: clamp(1.65rem, 2.4vw, 2.15rem); line-height: 1.22; text-wrap: pretty }
 .ask p:not(.mono), .features p { color: #b2c4cd; font-size: 1.04rem }
 .ask a, .more { width: fit-content; color: var(--lime); font-weight: 620; gap: .55rem; margin-top: 1.65rem }
@@ -169,7 +175,8 @@ nav [aria-current] { color: var(--lime) }
 .features h3 { margin: 1.3rem 0 .72rem }
 .band .more { margin-top: 2.5rem }
 .guide-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.1rem }
-.guide-list a { display: block; position: relative; border: 1px solid var(--line); border-radius: .7rem; background: var(--paper); padding: 1.9rem; transition: border-color .15s }
+.guide-list a { display: block; min-width: 0; position: relative; border: 1px solid var(--line); border-radius: .7rem; background: var(--paper); padding: 1.9rem; transition: border-color .15s }
+.guide-list .kicker { padding-right: 1.65rem }
 .guide-list svg { position: absolute; right: 1.5rem; top: 1.65rem; color: var(--muted) }
 .guide-list h3 { margin: .75rem 0; font-size: clamp(1.24rem, 2vw, 1.65rem); line-height: 1.24 }
 .guide-list .previewing { border-color: #709862; box-shadow: inset 3px 0 var(--lime) }
@@ -221,16 +228,25 @@ dd { margin: .25rem 0 0 }
 .intro-page .note h2 { margin-top: 0 }
 .guide-heading { margin: 2rem 0 1.4rem; font-size: 1.7rem }
 .choices dt { border-top: 1px solid var(--line); padding-top: 1.1rem; font-size: 1.22rem }
-.catalog { max-width: 62rem }
+.catalog { max-width: 62rem; container-type: inline-size }
 .catalog > p { max-width: 50rem }
 .catalog .actions { margin-block: 1rem }
-.filters:not([hidden]) { display:flex; flex-wrap:wrap; align-items:flex-end; gap:.9rem; margin-top:2rem }
-.filters label { display:grid; gap:.4rem; flex:1 1 11rem; min-width:0; color:var(--muted); font-size:.9rem }
-.filters label:first-child { flex-basis:15rem }
-.filters label:last-of-type { flex-basis:14rem }
+.filters:not([hidden]) { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); align-items:end; gap:.65rem; margin-top:1.3rem }
+.filters label { display:grid; grid-column:1 / -1; gap:.4rem; min-width:0; color:var(--muted); font-size:.9rem }
 .filters input,.filters select,.filters button { width:100%; min-width:0; font:inherit; font-size:1rem; height:3rem; padding:.5rem; border:1px solid #61768a; border-radius:.45rem; color:white; background:#0b131b }
-.filters button { width:auto; padding:0 1.1rem; background:var(--lime); color:#172212; font-weight:650; cursor:pointer }
+.filters button { width:auto; padding:0 1.1rem; background:var(--paper); color:var(--sky); font-weight:650 }
+.filters button:hover { color:var(--lime); border-color:currentColor }
+.filters .button { padding: .5rem .85rem; height: 3rem }
+.filters .button svg { rotate: 90deg }
 .filters :focus-visible,summary:focus-visible { outline:3px solid var(--lime); outline-offset:3px }
+/* The catalog can be narrower beside the illustration than on a tablet. */
+@container (min-width: 28rem) {
+  .filters:not([hidden]) { grid-template-columns: 1fr 1.5fr }
+  .filters label:not(:first-child) { grid-column: auto }
+}
+@container (min-width: 42rem) {
+  .filters:not([hidden]) { grid-template-columns: 1fr 1.5fr auto auto }
+}
 #results { font-size:.94rem }
 .tool { border-top:1px solid var(--line); padding:0 .4rem; scroll-margin-top:1rem; overflow-wrap:anywhere }
 .tool[open] { background:#172330; padding-bottom:1rem }
@@ -277,54 +293,120 @@ dd { margin: .25rem 0 0 }
   .tail nav { width: 100% }
   .legal { gap: .6rem }
   .hero h1 { font-size: 5.3vw }
-  .vista { margin-block: auto }
+  .vista { margin-block: auto; mask-image: linear-gradient(transparent, black 12%, black 70%, transparent) }
   .vista img, .vista canvas { object-position: 92% center }
   .vista-controls { right: 5%; bottom: 1.25rem }
 }
 @media (max-width: 760px) {
-  .bar { flex-wrap: wrap; gap: .95rem; padding: 1rem 0 .9rem }
-  .bar nav { order: 1; width: 100%; justify-content: space-between; gap: .45rem }
-  .bar nav a { font-size: .92rem }
+  :root { --space: clamp(2.85rem, 9vw, 4rem) }
+  .bar { flex-wrap: wrap; gap: .3rem .6rem; padding-block: .48rem; min-height: 3.75rem }
+  .bar .brand { margin-right: auto }
+  .git { width: 2.75rem; min-height: 2.75rem; justify-content: center; gap: 0; font-size: 0 }
+  .git svg:first-child { width: 22px; height: 22px }
+  .git svg:last-child, .menu[aria-expanded=false] path:last-child, .menu[aria-expanded=true] path:first-child { display: none }
+  .menu {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.75rem;
+    gap: .46rem;
+    padding: .5rem;
+    background: transparent;
+    border: 0;
+    color: var(--text);
+    font-weight: 600;
+    font-size: .94rem;
+  }
+  .menu[aria-expanded=true] { color: var(--lime) }
+  .menu:not([hidden])[aria-expanded=false] + nav { display: none }
+  .bar nav { order: 1; width: 100%; justify-content: space-between; gap: .2rem .45rem; border-top: 1px solid var(--line) }
+  .bar nav a { display: grid; align-items: center; min-height: 2.75rem; font-size: .9rem }
   .brand { font-size: 1.13rem; gap: .53rem }
   .brand img { width: 29px; height: auto }
-  .hero { display: block; padding-block: 2.55rem 3rem }
-  .vista { inset: auto 0 0; height: min(92vw, 31rem); mask-image: linear-gradient(transparent, black 18%) }
-  .vista img, .vista canvas { object-position: 79% bottom }
+  .hero {
+    --valley: min(73vw, 24rem);
+    display: block;
+    padding-block: clamp(1.65rem, 6vw, 2.6rem) calc(var(--valley) - 1rem);
+  }
+  .vista { inset: auto 0 0; height: var(--valley); mask-image: linear-gradient(transparent, black 20%, black 80%, transparent) }
+  .vista img, .vista canvas { object-position: right center }
   .vista::after, .hero::after { display: none }
-  .vista-controls { bottom: .8rem }
-  .vista-controls button { min-width: 2.75rem; min-height: 2.75rem }
+  .vista-controls { bottom: .65rem }
   .intro { max-width: none }
-  .hero .lead { max-width: 29rem }
-  .hero h1 { margin: 1.2rem 0 1rem; font-size: clamp(2.05rem, 9.7vw, 4rem) }
-  .hero .actions { margin-top: 1.4rem }
+  .lead { font-size: 1.03rem; line-height: 1.5 }
+  .hero .lead { max-width: 32rem; text-wrap: pretty }
+  .hero h1 { margin: 1rem 0 .9rem; font-size: clamp(2rem, 10.1vw, 3.65rem); line-height: 1.06 }
+  .hero .actions { margin-top: 1.22rem }
   .eyebrow { font-size: .715rem; gap: .7rem }
-  .hint { margin-top: .85rem; font-size: .82rem }
+  .hint { margin-top: .75rem; font-size: .81rem }
+  .demo { border-top: none; padding-top: 1.65rem }
+  .section-head { margin-bottom: 1.35rem }
+  .section-head > p { margin-top: .72rem }
+  h2 { font-size: clamp(1.8rem, 7.3vw, 2.2rem) }
   .features, .guide-list { grid-template-columns: 1fr }
-  .features { margin-top: 2rem; gap: 2.1rem }
-  .features h3 { margin: .85rem 0 .5rem }
+  .features { margin-top: 2rem; gap: 1.6rem }
+  .features > div { position: relative; padding-left: 2.6rem }
+  .features svg { position: absolute; left: 0; top: .1rem; width: 1.55rem; height: 1.55rem }
+  .features h3 { margin: 0 0 .45rem }
+  .features p, .ask p:not(.mono) { font-size: 1rem }
   .guide-list a { padding: 1.35rem }
-  .switch button { padding: .62rem .72rem; gap: .4rem; font-size: .88rem }
-  .guide, .catalog, .intro-page { padding-top: 2rem }
+  .switch button { padding: .62rem .72rem; gap: .4rem; font-size: .88rem; min-height: 2.75rem }
+  .guide, .catalog, .intro-page { padding-top: 1.55rem; min-width: 0 }
+  .guide h1, .intro-page h1, .catalog h1 { font-size: clamp(1.95rem, 9.2vw, 3.2rem); line-height: 1.08 }
+  .guide .lead, .catalog .lead, .intro-page .lead { margin-block: 1.1rem 1.25rem }
   .guide { font-size: 1.02rem }
   .guide pre, blockquote, .note { padding: 1.05rem }
   .guide .actions, .catalog .actions { gap: 1rem }
   .crumbs { font-size: .84rem; padding-top: 1.3rem }
   .finish { gap: 1.2rem }
   footer { padding-block: 2rem }
-  .tail nav { gap: .9rem 1.45rem }
+  .tail nav { gap: .45rem 1.4rem }
+  .tail nav a { padding-block: .4rem }
   .legal { margin-top: 1.55rem }
 }
 @media (max-width: 520px) {
+  .hero .actions { gap: .6rem }
   .hero .button { flex: 1 1 auto; font-size: .89rem; gap: .42rem; padding: .83rem .55rem }
   .hero .button svg { width: 17px }
-  .switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: .35rem; margin-bottom: .7rem }
-  .switch button { display: grid; grid-template-rows: auto 1fr; justify-items: center; font-size: .83rem; line-height: 1.23; height: 100%; padding-inline: .5rem }
-  .scene { padding: 1.2rem .9rem .9rem; border-radius: .8rem }
+  .switch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35rem; margin-bottom: .7rem }
+  .switch button { display: grid; grid-template-rows: auto 1fr; justify-items: center; font-size: .83rem; line-height: 1.23; height: 100%; padding-inline: .25rem; text-wrap: balance }
+  .scene { padding: 1.2rem .9rem .9rem; border-radius: .8rem; gap: 1.35rem }
   .ask { padding-inline: .25rem }
+  .ask h3 { font-size: 1.45rem; margin-block: .65rem }
+  .ask a { margin-top: 1rem }
+  .faq summary { font-size: 1.04rem }
   .facts small { display: block; margin-left: 0 }
   .facts li, .output p { font-size: .9rem }
   .output { padding: .98rem }
   .demo-label, .facts b, .facts code { font-size: .81rem }
+  .filters button, .filters .button { height: 2.75rem; padding-inline: .5rem; gap: .4rem }
+}
+@media (max-width: 370px) {
+  .bar { column-gap: .3rem }
+  .bar nav { display: grid; grid-template-columns: 1fr 1fr }
+  .menu { font-size: 0; gap: 0; min-width: 44px }
+  .git { width: 44px }
+  .eyebrow { gap: .6rem; font-size: .69rem }
+  .eyebrow span + span::before { display: none }
+  .filters select { padding-inline: .2rem }
+}
+@media (min-width: 560px) and (max-width: 960px) and (max-height: 520px) {
+  .hero { padding-block: 1.3rem 1.7rem }
+  .intro { max-width: 56% }
+  .hero h1 { margin-block: .85rem; font-size: 4.85vw }
+  .hero .lead { font-size: 1rem; line-height: 1.43 }
+  .hero .actions { margin-top: 1rem; gap: .5rem }
+  .hero .button { padding: .74rem .62rem; font-size: .89rem }
+  .hero .button svg { display: none }
+  .vista { inset: 0; height: min(100%, 47vw); margin-block: auto; mask-image: linear-gradient(transparent, black 11%, black 71%, transparent) }
+  .vista::after { display: block }
+  .vista-controls { bottom: .7rem }
+  .demo:has(.switch:not([hidden])) { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.2rem }
+  .demo .section-head, .demo .scene { grid-column: 1 / -1 }
+  .demo .section-head, .demo .switch { margin-bottom: 0 }
+  .switch { display: grid; align-self: center; gap: .4rem }
+  .switch button { justify-content: start }
+  .switch:not([hidden]) ~ .scene:target { scroll-margin-top: calc(3rem + min(13rem, 55svh)) }
 }
 /* Same visual grammar in the valley, in the catalog and beside each guide.
    At rest every endpoint is legible. Animation only retraces the connections. */
@@ -382,6 +464,7 @@ dd { margin: .25rem 0 0 }
 .signal .glyph { animation: stamp 4.65s ease var(--beat) infinite var(--play-state, paused) }
 .signal .tool-dot:not(.muted) { animation: scan 4.65s ease var(--beat) infinite var(--play-state, paused) }
 .overview-flow {
+  display: none;
   position: absolute;
   width: min(41%, 35rem);
   right: max(5%, (100% - 78rem) / 2);
@@ -402,16 +485,15 @@ dd { margin: .25rem 0 0 }
   .hero h1 { font-size: 4.95vw }
   .hero .actions { margin-right: 1.5rem }
 }
-@media (max-width: 760px) {
-  .overview-flow {
-    position: relative;
-    top: auto;
-    right: auto;
-    transform: none;
-    width: min(95%, 32rem);
-    margin: 2rem auto 1.9rem;
-  }
-  .overview-flow::before { inset: -14% 0 }
+/* In a single column the diagram belongs to its example. Nothing floats
+   over the reading area. Only animate a single signal when it comes into view. */
+.demo .reel { display: flow-root; position: relative; width: min(100%, 28rem); margin: .75rem auto 1.15rem }
+.demo .reel::before { inset: 0; background: radial-gradient(ellipse, #113c3877, transparent 70%) }
+.demo .reel .prompt, .switch[hidden] + .reel { display: none }
+.demo .reel .signal { margin-block: -9% -2% }
+@media (prefers-reduced-motion: no-preference) {
+  .hero:not(:has(.paused)) ~ .journey .demo .reel.arrived { --play-state: running }
+  .demo .reel .signal * { animation-iteration-count: 1 }
 }
 
 /* Reference pages use a smaller, sticky illustration. The whole article
@@ -458,34 +540,40 @@ dd { margin: .25rem 0 0 }
     padding-right: 0;
     --art-side: 3.2rem auto var(--space) 0;
   }
-  .instruments { position: sticky; top: clamp(1.2rem, 50vh - 11rem, 12rem) }
   .intro-page .guide-list { grid-template-columns: 1fr }
-  .filters label:last-of-type { flex-basis: 11rem }
+}
+@media (min-width: 961px) and (min-height: 540px) {
+  .instruments { position: sticky; top: clamp(1.2rem, 50vh - 11rem, 12rem) }
 }
 @media (max-width: 960px) {
   .illustration { max-width: 29rem }
   .instruments { padding-block: 0 1.4rem }
+  .demo .reel { align-self: center }
+}
+@media (max-width: 960px), (pointer: coarse) {
+  .instruments .motion, .vista-controls button, .copy { min-width: 2.75rem; min-height: 2.75rem }
+  .bar nav a, .bar .git { display: flex; align-items: center; min-height: 2.75rem }
+}
+@media (min-width: 650px) and (max-width: 960px) and (max-height: 520px) {
+  :is(.guide, .intro-page) .illustration { float: right; width: 43%; margin: 1rem 0 1rem 1.6rem }
+  :is(.guide, .intro-page) .lead + * { clear: both }
 }
 
-/* Keep the document in normal reading order. Only the flight sticks to the
-   viewport. Its first transparent scanlines overlap the lake in the poster. */
-.journey.flying {
-  position: relative;
-  margin-top: calc(-1 * var(--join));
-  pointer-events: none;
-}
+/* Keep the document in normal reading order. The panorama exists only in
+   the two-column layout. Its first scanlines overlap the lake in the poster. */
 .flight {
+  display: none;
   position: sticky;
   top: 0;
   align-self: start;
   height: 100vh;
-  height: 100svh;
+  height: min(100svh, 85vw, 1530px);
   z-index: 1;
 }
 .panorama { position: absolute; inset: 0 }
 .flight canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated }
 /* Leave the lower strip clear for the courier, including on short screens. */
-.reel { position: absolute; width: min(84%, 33rem, 102svh); top: 44%; left: 50%; transform: translate(-50%, -50%); opacity: 0 }
+.panorama .reel { position: absolute; width: min(84%, 33rem, 102svh); top: 44%; left: 50%; transform: translate(-50%, -50%); opacity: 0 }
 .flight .vista-controls {
   top: clamp(.85rem, var(--join) - 4.25rem, 8rem);
   right: max(6vw, (100% - 74rem) / 2);
@@ -508,9 +596,10 @@ dd { margin: .25rem 0 0 }
 .fly-hint svg { color: var(--lime) }
 .flight.away .fly-hint, .flight:has(.paused) .fly-hint { display: none }
 .flight.away .vista-controls { top: 1rem }
-.flying .chapters { pointer-events: auto }
-@media (min-width: 961px) {
-  .journey.flying { display: grid; max-width: 1800px; margin-inline: auto }
+@media (min-width: 961px) and (min-height: 540px) and (min-aspect-ratio: 1/1) {
+  .overview-flow, .flight { display: block }
+  .demo .reel { display: none }
+  .journey.flying { position: relative; display: grid; max-width: 1800px; margin: calc(-1 * var(--join)) auto 0; pointer-events: none }
   .flying .chapters, .flight { grid-area: 1 / 1 }
   .fly-hint { left: 52% }
   .panorama { left: 50%; transform: translateX(var(--shift, 0%)) }
@@ -572,38 +661,6 @@ dd { margin: .25rem 0 0 }
 }
 @media (min-width: 961px) and (max-width: 1170px) {
   .flying .switch button { flex-direction: column; font-size: .84rem }
-}
-@media (max-width: 960px) {
-  .journey.flying { --pano: min(max(15rem, 36svh), 76vw, 22rem) }
-  .flight { height: var(--pano, 32vh); overflow: clip }
-  .flight.stuck { background: var(--bg); pointer-events: auto }
-  .flight .vista-controls { top: clamp(.55rem, var(--join) - 2.8rem, 6rem); right: 3.5% }
-  .flight.away .vista-controls { top: .4rem; right: 2%; gap: .3rem }
-  .flight.away .eclipse span { display: none }
-  .flight.away .vista-controls button { min-width: 2rem; min-height: 2rem; padding: .38rem }
-  .flight .reel { width: min(96%, var(--pano) * 1.53); top: 55% }
-  .flight.away .reel .prompt { display: none }
-  .flight.away .reel { top: 36%; width: min(97%, var(--pano) * 1.28) }
-  .flight .vista-controls button { min-height: 2.45rem; min-width: 2.45rem; font-size: .76rem }
-  .fly-hint { top: clamp(1.05rem, var(--join) - 2.3rem, 6.5rem); left: 5%; font-size: .67rem }
-  .flying .chapters { position: relative }
-  .flying .chapters :is(.switch, :target, a, button, summary) { scroll-margin-top: calc(var(--pano) + 1rem) }
-  .flying .demo { border-top: 0; padding-top: 2rem }
-}
-@media (min-width: 761px) and (max-width: 960px) {
-  .flight:not(.away) canvas { mask-image: radial-gradient(ellipse 75% var(--join) at top left, transparent 64%, black) }
-  .flight .fly-hint { top: auto; bottom: 1rem }
-}
-/* On a landscape phone there is more room beside the diagram than below. */
-@media (max-width: 960px) and (min-aspect-ratio: 4/3) {
-  .journey.flying { --pano: 40svh }
-  .flight .panorama { left: 50% }
-  .flight .panorama canvas { mask-image: linear-gradient(90deg, transparent, black 18%) }
-  .flight.away .reel { left: -50%; top: 39%; width: min(95%, var(--pano) * 2.15) }
-}
-@media (max-width: 420px) {
-  .flight .vista-controls { gap: .3rem }
-  .flight .eclipse { padding-inline: .5rem .65rem; gap: .3rem }
 }
 @media (prefers-reduced-motion: no-preference) {
   .flight .vista-controls { transition: top .4s ease }

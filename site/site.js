@@ -1,5 +1,25 @@
 'use strict';
 
+function attachMenu(doc) {
+  const menu = doc.querySelector('.menu');
+  if (!menu) return;
+  const bar = menu.parentElement;
+  const expanded = () => menu.getAttribute('aria-expanded') === 'true';
+  const setOpen = value => menu.setAttribute('aria-expanded', String(value));
+  menu.addEventListener('click', () => setOpen(!expanded()));
+  bar.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && expanded()) {
+      setOpen(false);
+      menu.focus();
+    }
+  });
+  menu.hidden = false;
+}
+
+function exampleKind(id) {
+  return {downloads: 'collection-downloads', recovery: 'operation-timeout'}[id] || 'mod-conflicts';
+}
+
 // All three answers and every prompt remain available when scripting is disabled.
 function attachExamples(doc, view) {
   const panel = doc.querySelector('.switch');
@@ -16,6 +36,7 @@ function attachExamples(doc, view) {
     }
     if (reel) {
       reel.dataset.example = scenes[index].id;
+      if (reel.closest('.demo')) showSignal(reel, exampleKind(reel.dataset.example));
       reel.dispatchEvent(new Event('examplechange'));
     }
   }
@@ -64,7 +85,7 @@ function revealSections(doc, view) {
       observer.unobserve(target);
     }
   });
-  for (const element of doc.querySelectorAll('.features, .guide-list, .finish, .section-head')) {
+  for (const element of doc.querySelectorAll('.features, .guide-list, .finish, .section-head, .demo .reel')) {
     observer.observe(element);
   }
 }
@@ -77,12 +98,12 @@ function showSignal(container, kind) {
   for (const drawing of drawings) drawing.toggleAttribute('hidden', drawing.dataset.scene !== kind);
 }
 
-function followGuides(doc, view, choose) {
+function followGuides(doc, view, choose, hasPreview) {
   const links = [...doc.querySelectorAll('[data-guide]')];
   if (!links.length) return;
   let selected, hovered, focused, scheduled = false;
   function show(link) {
-    if (link && link !== selected) {
+    if (link && link !== selected && hasPreview()) {
       selected?.classList.remove('previewing');
       selected = link;
       selected.classList.add('previewing');
@@ -92,6 +113,11 @@ function followGuides(doc, view, choose) {
   // Follow the nearest visible card unless the reader points to one.
   function read() {
     scheduled = false;
+    if (!hasPreview()) {
+      selected?.classList.remove('previewing');
+      selected = undefined;
+      return;
+    }
     let nearest, distance = Infinity;
     for (const link of links) {
       const {top, bottom} = link.getBoundingClientRect();
@@ -102,8 +128,8 @@ function followGuides(doc, view, choose) {
     }
     show(nearest);
   }
-  function schedule() {
-    if (scheduled) return;
+  function schedule(event) {
+    if (scheduled || (event?.type === 'scroll' && !hasPreview())) return;
     scheduled = true;
     view.requestAnimationFrame(read);
   }
@@ -117,7 +143,7 @@ function followGuides(doc, view, choose) {
   }
   view.addEventListener('scroll', schedule, {passive: true});
   view.addEventListener('resize', schedule);
-  read();
+  schedule();
 }
 
 function attachIllustration(doc, view) {
@@ -146,15 +172,17 @@ function attachIllustration(doc, view) {
     });
     observer.observe(illustration.querySelector('.instruments'));
   }
-  followGuides(doc, view, kind => showSignal(illustration, kind));
+  const beside = view.matchMedia('(min-width: 961px) and (min-height: 540px)');
+  followGuides(doc, view, kind => showSignal(illustration, kind), () => beside.matches);
   motion.hidden = false;
   sync();
 }
 
 if (typeof document !== 'undefined') {
+  attachMenu(document);
   attachExamples(document, window);
   attachCopy(document, navigator.clipboard);
   revealSections(document, window);
   attachIllustration(document, window);
 }
-if (typeof module !== 'undefined') module.exports = {attachExamples, attachCopy, showSignal, attachIllustration};
+if (typeof module !== 'undefined') module.exports = {attachMenu, attachExamples, attachCopy, showSignal, attachIllustration};
