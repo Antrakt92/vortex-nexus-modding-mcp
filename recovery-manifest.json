@@ -628,7 +628,7 @@
     },
     {
       "path": "site/flight.js",
-      "sha256_lf": "d7470c51767b98780b4a3ed47992509090121ab650855f82ffeea2dd16dab9b9"
+      "sha256_lf": "c48a9850ee1d6002f4a53fafd5135c8ccee37c7063b9c69e98629eebbc54f14d"
     },
     {
       "path": "site/guides/collection-downloads/index.html",
@@ -684,7 +684,7 @@
     },
     {
       "path": "site/style.css",
-      "sha256_lf": "232cc6d33aeef5b13b38edc195db1bb2fafa487597a69d18bbee78d1fbb84c54"
+      "sha256_lf": "6fee043d107129c28de11aacf28c2004dfab14104cc0ffd739be88ff5892834f"
     },
     {
       "path": "site/template.html",
@@ -700,7 +700,7 @@
     },
     {
       "path": "site/valley.js",
-      "sha256_lf": "df90c0e24dcbb1f20143c2b23943654ea5005f8fb4ec2e5101db8e3b668446f5"
+      "sha256_lf": "367dd38f8adf6c22fc2ac9ee00f3123ab7acb40485b0372bd5279342069c7be2"
     },
     {
       "path": "source-lock.json",
@@ -716,7 +716,7 @@
     },
     {
       "path": "tests/site-examples.test.cjs",
-      "sha256_lf": "096aa49af41231dbb63c1aee3bd2f95a4612846c58b3fcd7f029fd8a588f7be0"
+      "sha256_lf": "bb07765dfd99703ee249f733e3651cb33d990f59bb5b6a2ad6f01de08dd53c47"
     },
     {
       "path": "tests/test_bootstrap.py",

@@ -60,29 +60,95 @@ function pixelBrush(ctx) {
     ctx.arc(x, y, r, 0, TAU);
     ctx.fill();
   }
-  // A sealed archive carries the signal from the lake to the last check.
-  function parcel(t, x, y, scale, bank, energy) {
+  // The amber folded page and zipper match the Mod.zip tile in the diagram.
+  // Snap the lettering to whole pixels, independent of the airframe's tilt.
+  const zip = ['##### ### ###', '   #   #  # #', '  #    #  ###', ' #     #  #', '##### ### #'];
+  function zipPage(scale) {
+    const w = round(21 * scale), h = round(23 * scale);
+    const ink = '#291d22', left = -Math.floor(w / 2), fold = round(w / 3);
+    if (w < 9) return rect(left, 0, w, h, '#ffb240');
+    const p = w >= 28 ? 2 : 1;
+    const label = w < 15 ? h - 1 : h - 7 * p - 1;
+    rect(left, 0, w - fold, h, ink);
+    rect(left + 1, 1, w - fold - 2, h - 2, '#ffb240');
+    for (let i = 0; i < fold; i++) {
+      const x = left + w - fold + i;
+      rect(x, i + 1, 1, h - i - 1, ink);
+      rect(x, i + 2, 1, fold - i, '#fff3bb');
+    }
+    rect(left + 1, fold + 3, w - 2, h - fold - 4, '#ffb240');
+    rect(left + 1, 1, 1, h - 2, '#fff3bb');
+    for (let i = 1; i < label - 5 * p; i += p) rect((i - 1) % (2 * p) - 2 * p, i, 2 * p, p, ink);
+    rect(-3 * p, label - 5 * p, 5 * p, 4 * p, ink);
+    rect(-2 * p, label - 4 * p, 3 * p, 2 * p, '#fff3bb');
+    if (w < 15) return;
+    rect(left + 1, label, w - 2, 7 * p, '#ffda80');
+    zip.forEach((row, v) => {
+      for (let u = 0; u < row.length; u++) {
+        if (row[u] === '#') rect((u - 6.5) * p, label + (v + 1) * p, p, p, ink);
+      }
+    });
+  }
+  function courier(t, x, y, scale, bank, energy, docked = 0) {
     ctx.save();
     ctx.translate(round(x), round(y));
-    ctx.rotate(bank);
+    zipPage(scale);
     ctx.scale(scale, scale);
-    glow(0, 0, 28 + energy * 9, '#75f8ef', .45 + .22 * sin(t * 3));
-    for (let i = 0; i < 10; i++) {
-      const d = (t * 27 + i * 5) % 53;
-      rect(5 + d * .4 + 3 * sin(i), -d, 1, 1 + energy * 6, '#97f7ff', 1 - d / 53);
+    const ink = '#061427', lift = 1 - docked;
+    // Let the airframe bank around the hook while the file hangs upright.
+    ctx.rotate(bank);
+    rect(-2, -7, 5, 8, ink);
+    rect(-1, -6, 3, 6, '#ade2e4');
+    rect(-4, -2, 9, 2, '#587d8d');
+    for (const side of [-1, 1]) {
+      const motor = 24 * side;
+      const lamp = side < 0 ? '#ff7853' : '#afff81';
+      for (let i = 0; i < 4; i++) {
+        const d = (t * 22 + i * 5) % 20;
+        rect(motor + i * 2 - 3, -9 + d, 1, 3 + round(5 * energy), '#80faff', .62 * lift * (1 - d / 20));
+      }
+      for (let i = 0; i < 6; i++) {
+        const arm = (9 + i * 3) * side;
+        rect(arm - 2, -12 - i, 5, 5, ink);
+        rect(arm - 2, -11 - i, 5, 2, '#c0e0e6');
+      }
+      // Twin rotors with moving glints and a stable silhouette at 30 Hz.
+      rect(motor - 1, -20, 3, 5, '#83b9cc');
+      rect(motor - 13, -20, 27, 2, ink);
+      rect(motor - 12, -20, 25, 1, '#8ce9fa');
+      const blade = round(10 * (docked + lift * sin(18 * t)));
+      for (const sign of [-1, 1]) rect(motor + sign * blade - 2, -21, 5, 2, '#eaffff');
+      rect(motor - 2, -21, 5, 3, '#173751');
+      rect(motor - 1, -21, 3, 1, '#edffff');
+      rect(motor - 5, -17, 11, 7, ink);
+      rect(motor - 4, -16, 9, 3, '#e8ffff');
+      rect(motor - 3, -13, 7, 2, '#406574');
+      glow(motor + side * 4, -14, 8, lamp, .66);
+      rect(motor + side * 4 - 1, -16, 3, 2, lamp);
+      glow(motor, -9, 10, '#31eaff', .68 * lift);
+      rect(motor - 2, -11, 5, 2, '#bdffff', lift);
     }
-    for (let i = -10; i <= 10; i++) {
-      const u = round(Math.abs(i) / 2);
-      rect(i, -11 + u, 1, 12, '#aaffdc');
-      rect(i, -1 - u, 1, 11, i < 0 ? '#31ab9d' : '#216a7d');
-      rect(i, 9 - u, 1, 1, '#5ec4ba');
+    // White fairing, glass visor and a pair of cyan running lights.
+    rect(-10, -17, 21, 13, ink);
+    rect(-13, -14, 27, 8, ink);
+    rect(-9, -16, 19, 11, '#6d99b3');
+    rect(-12, -13, 25, 5, '#e7ffff');
+    rect(-9, -15, 19, 7, '#edffff');
+    rect(-6, -16, 13, 2, '#ffffff');
+    rect(-8, -13, 17, 6, '#11334b');
+    rect(-7, -12, 15, 6, ink);
+    for (const eye of [-5, 3]) {
+      if (docked > .97) {
+        rect(eye, -11, 3, 2, '#c1fa7e');
+        rect(eye - 1, -10, 1, 2, '#c1fa7e');
+        rect(eye + 3, -10, 1, 2, '#c1fa7e');
+      } else if (t % 4.8 < .13) rect(eye, -10, 3, 1, '#74f5ff');
+      else rect(eye, -11, 3, 4, '#74f5ff');
     }
-    for (let i = -5; i <= 5; i++) rect(i, round(i / 2) - 6, 2, 2, '#448b86');
-    rect(5, -4, 2, 7, '#c6f474');
-    rect(-8, -2, 4, 2, '#eafcd2');
+    rect(-2, -16, 5, 2, '#b8fa6c');
     ctx.restore();
   }
-  return {rect, glow, disc, parcel};
+  return {rect, glow, disc, parcel: courier};
 }
 
 function createValley(canvas, atlas) {
@@ -116,7 +182,7 @@ function createValley(canvas, atlas) {
     return [round(offset), -round(scatter(i * 83 + j, 11) * (1 - Math.abs(offset) / 54)),
       3 + round(scatter(i + j, 19)), .035 + scatter(35 * i + j, .17)];
   }));
-  const {rect, glow, disc, parcel} = pixelBrush(ctx);
+  const {rect, glow, disc} = pixelBrush(ctx);
   function plane(i, x, y, eclipse, from = 0, height = HEIGHT) {
     const draw = image => ctx.drawImage(image, 0, i * HEIGHT + from, WIDTH - LEFT, height,
       LEFT + round(x), round(y) + from, WIDTH - LEFT, height);
@@ -192,10 +258,6 @@ function createValley(canvas, atlas) {
       }
     });
   }
-  function send(t, dive) {
-    const arc = sin(dive * Math.PI);
-    parcel(t, 592 + 39 * arc, 177 + 90 * dive, .55 + .45 * dive, -.27 * arc, arc);
-  }
   function birds(t) {
     for (let i = 0; i < 7; i++) {
       const x = (265 + (t * 8 + 279) % 670) - 7 * i;
@@ -253,13 +315,12 @@ function createValley(canvas, atlas) {
     rect(x - 6, y, 13, 1, '#f9ffd5', pulse);
   }
 
-  return function paint({time: t, mix, lookX, lookY, scroll, entry = 0}) {
+  return function paint({time: t, mix, lookX, lookY, scroll}) {
     const e = smooth(mix);
     const dx = depth => round((1 - lookX) * depth);
     const dy = depth => round(depth * (.6 * lookY - 1.7 * scroll));
     rect(0, 0, WIDTH, HEIGHT, '#080f15');
     heavens(t, e);
-    const dive = smooth(clamp(entry / .34));
     birds(t);
     plane(1, dx(1), dy(1), e);
     city(t, e, dx(2), dy(2));
@@ -276,7 +337,6 @@ function createValley(canvas, atlas) {
     }
     rect(0, 0, 498, HEIGHT, shadeLeft);
     rect(0, HEIGHT - 60, WIDTH, 60, shadeBottom);
-    if (dive > 0 && dive < 1) send(t, dive);
   };
 }
 

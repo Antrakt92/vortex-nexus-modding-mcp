@@ -262,6 +262,18 @@ test('unavailable canvas, invalid strips or blocked pixel reads leave the poster
   assert.equal(createFlightRenderer({getContext: () => null}), undefined);
 });
 
+test('the courier emerges over the lake without a jump when the camera starts following it', () => {
+  const origin = {x: 176, y: 26, scale: 1};
+  const at = entry => flightPosition({entry, travel: 0, time: 1, boost: 0}, 505, origin);
+  assert.equal(at(0).scale, 0);
+  const lift = at(.17);
+  assert.ok(lift.scale > 0 && lift.scale < origin.scale);
+  assert.ok(lift.x < origin.x && lift.y > 21 * lift.scale);
+  for (const key of ['x', 'y', 'scale', 'bank', 'camera']) {
+    assert.ok(Math.abs(at(.339)[key] - at(.341)[key]) < .02, key);
+  }
+});
+
 test('the full route fits before the footer on both tall phones and wide displays', () => {
   for (const [top, height, viewport] of [[658, 5015, 844], [459, 4160, 720], [754, 5400, 1080]]) {
     const at = distance => routeProgress(top - distance, height, distance, viewport);
@@ -292,6 +304,26 @@ test('the courier follows the lake, stays in shot and comes to rest on the pad',
     assert.deepEqual(at(1, 1), at(1, 1, 800));
     assert.equal(previous.docked, 1);
     assert.equal(previous.bank, 0);
+  }
+});
+
+test('the entire airborne ZIP stays below the diagrams and lands flush with the pad', () => {
+  const origin = {x: 149, y: 29, scale: 1.1};
+  for (const height of [116, 183, 256, 310, 505, 680]) {
+    for (const boost of [-1, 0, 1]) {
+      for (let i = 0; i <= 200; i++) {
+        const {x, y, scale, camera, bank} = flightPosition({
+          entry: .86, travel: i / 200, time: i / 11, boost
+        }, height, origin);
+        // The wingtip 37 px from the hook can dip on either side of a turn.
+        const tip = (21 * Math.cos(bank) + 37 * Math.abs(Math.sin(bank))) * scale;
+        const bottom = Math.round(y) + Math.round(23 * scale);
+        assert.ok(Math.round(y) - tip - camera > height * .69);
+        assert.ok(bottom - camera < height);
+        assert.ok(x - 41 * scale > 0 && x + 41 * scale < 400);
+        if (i === 200) assert.equal(bottom, 1728);
+      }
+    }
   }
 });
 

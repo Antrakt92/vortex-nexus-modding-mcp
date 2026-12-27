@@ -1,30 +1,47 @@
 'use strict';
 
-// Distances are in the same 400-pixel-wide world on a tall monitor and on a
-// phone's short panorama. The camera follows the package on both screens.
+// The sling is the origin of the sprite. Its document extends 23 pixels down
+// from there. Keep the rotors below the examples even on short panoramas.
+const padY = 1728;
 function flightPosition({entry, travel, time, boost}, height, origin) {
   const ease = x => x * x * (3 - 2 * x);
-  const reach = ease(Math.max(0, Math.min(1, (entry - .34) / .66)));
-  const depth = height * .42 * (1 - travel) + 1716 * travel;
-  const camera = Math.round((1716 - height * .78) * travel * reach);
-  const docked = ease(Math.max(0, Math.min(1, (depth - 1600) / 116)));
-  const waypoints = [[0, 170], [120, 122], [274, 294], [455, 172], [610, 314],
-    [737, 217], [855, 290], [954, 215], [1075, 314], [1170, 231],
-    [1260, 289], [1400, 119], [1540, 280], [1650, 210], [1716, 210]];
-  let x = 210;
+  // Launch on the same foreground canvas as the rest of the trip. The lake
+  // behind it fades to shadow and would hide a sprite painted on the poster.
+  if (entry < .34) {
+    const lift = ease(entry / .34);
+    const arc = Math.sin(Math.PI * lift);
+    return {
+      x: origin.x - 28 * origin.scale * arc, y: origin.y, depth: origin.y,
+      scale: origin.scale * lift, bank: .12 * arc, camera: 0, docked: 0
+    };
+  }
+  // Reach the clear strip by the time the first example starts fading in.
+  const reach = ease(Math.min(1, (entry - .34) / (.86 - .34)));
+  const scale = Math.min(1.45, height / 214);
+  const landing = padY - Math.round(23 * scale);
+  const cruise = height * .70 + 32 * scale;
+  const depth = cruise + (landing - cruise) * travel;
+  const camera = Math.round((landing - cruise) * travel * reach);
+  const docked = ease(Math.max(0, (depth - 1600) / (landing - 1600)));
+  const waypoints = [[0, 170], [120, 122], [274, 281], [455, 141], [610, 288],
+    [737, 185], [855, 280], [954, 135], [1075, 282], [1170, 153],
+    [1260, 278], [1400, 119], [1540, 280], [1650, 210], [landing, 210]];
+  let x = 210, lean = 0;
   for (let i = 1; i < waypoints.length; i++) {
     const [y1, a] = waypoints[i - 1], [y2, b] = waypoints[i];
     if (depth > y2) continue;
-    x = a + (b - a) * ease((depth - y1) / (y2 - y1));
+    const u = (depth - y1) / (y2 - y1);
+    x = a + (b - a) * ease(u);
+    lean = Math.sign(b - a) * 4 * u * (1 - u);
     break;
   }
   const drift = reach * (1 - docked);
   return {
     camera, depth: origin.y + (depth - origin.y) * reach, docked,
     x: origin.x + (x - origin.x) * reach + drift * 7 * Math.sin(time * .92),
-    y: origin.y + (depth - origin.y) * reach + drift * 4 * Math.cos(time * 1.8),
-    scale: origin.scale + (1.42 - origin.scale) * reach,
-    bank: drift ? drift * (.09 * Math.sin(depth / 39 + time) - .55 * boost) : 0
+    y: origin.y + (depth - origin.y) * reach + drift * scale * 2.7 * Math.cos(time * 1.8),
+    scale: origin.scale + (scale - origin.scale) * reach,
+    bank: drift ? drift * (.035 * Math.cos(time * .92) + .16 * lean * boost) : 0
   };
 }
 
@@ -32,7 +49,7 @@ function createFlightRenderer(canvas, brush) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const {sin, cos, round, floor, PI} = Math;
-  const TAU = 2 * PI, W = canvas.width, floorY = 1728;
+  const TAU = 2 * PI, W = canvas.width, floorY = padY;
   const limit = n => Math.max(0, Math.min(1, n));
   const ramp = (n, a, b) => limit((n - a) / (b - a));
   const scatter = (n, range) => (sin(n * 39.721) * 9737 % 1 + 1) % 1 * range;
@@ -444,23 +461,6 @@ function createFlightRenderer(canvas, brush) {
     }
   }
 
-  const wake = [];
-  function jetTrail(ship, t, speed) {
-    const last = wake.at(-1);
-    if (!last || last.time !== t) {
-      wake.push({x: ship.x, y: ship.y - 7, time: t});
-    }
-    while (wake.length > 14 || t - wake[0].time > .42) wake.shift();
-    if (speed < .05 || ship.docked > .95) return;
-    for (let i = 1; i < wake.length; i++) {
-      const a = wake[i - 1], b = wake[i];
-      if (Math.abs(b.y - a.y) > 85) continue;
-      const strength = i / wake.length * speed;
-      stroke(ctx, '#aaffff', a.x, a.y, b.x, b.y, strength);
-      stroke(ctx, '#47f3e5', a.x + 3, a.y + 3, b.x + 3, b.y + 3, strength * .61);
-    }
-  }
-
   return function render(state, origin) {
     const {entry, boost, time: t, mix} = state;
     const height = canvas.height;
@@ -481,18 +481,15 @@ function createFlightRenderer(canvas, brush) {
       glow(204, camera + height * .32, 215, '#8746ef', .28 * mix);
       ctx.globalCompositeOperation = 'source-over';
     }
-    if (entry >= .34) {
-      jetTrail(ship, t, speed);
-      if (ship.depth < 448 && ship.depth > 190) {
-        const d = ramp(ship.depth, 302, 405) * ramp(ship.depth, 448, 424);
-        glow(x, 412, 17 + 37 * d, '#fffdb4', .75 * d);
-        rect(x - 15, 416, 29, 1, '#ffed81', .85 * d);
-      }
-      parcel(t, x, y, scale, bank, speed * (1 - docked));
-    } else wake.length = 0;
+    if (ship.depth > 302 && ship.depth < 448) {
+      const d = ramp(ship.depth, 302, 405) * ramp(ship.depth, 448, 424);
+      glow(x, 412, 17 + 37 * d, '#fffdb4', .75 * d);
+      rect(x - 15, 416, 29, 1, '#ffed81', .85 * d);
+    }
     // A close fly-by of cables, pollen and streaks reinforces the sense of depth.
     const lead = round((camera - 660) * .12);
     ctx.drawImage(near.canvas, 0, -lead);
+    if (scale > .05) parcel(t, x, y, scale, bank, speed, docked);
     for (let i = 0; i < 120; i++) {
       const py = 60 + (scatter(i, 2140) + t * (4 + i % 9)) % 2140 - lead;
       if (py < camera || py > bottom) continue;
