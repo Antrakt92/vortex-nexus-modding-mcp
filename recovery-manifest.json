@@ -520,7 +520,7 @@
     },
     {
       "path": "docs/TRACKED-UPDATE-PLAN.md",
-      "sha256_lf": "e3dadf3663793241dcbb47bcef2b444653cdb09425d3accbc98a05c912c3cac0"
+      "sha256_lf": "463072ef04c3b41dece928728c5843b68a26971fcad2d3753f563f945c2c8f07"
     },
     {
       "path": "glama.json",
@@ -2027,6 +2027,10 @@
       "sha256_lf": "80441e9ac247bbdf5e7187239cacaeabf77119efce16dedca9e5cbd58a2b53ee"
     },
     {
+      "path": "tools/modding/vortex-agent/native-patches/vortex-2.12.0/legacy-update-212.patch",
+      "sha256_lf": "06a2cb66dc3072045e9f650793a452fcb90bf85e2534c97d0bd833a62c4607e4"
+    },
+    {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.12.0/legacy-update-collection-release-state.patch",
       "sha256_lf": "7d291371ed372b1259efcc530a1f8c59a140486566a730f8e35bbe859092bdab"
     },
@@ -2053,6 +2057,10 @@
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.12.0/update-collection-release-state.patch",
       "sha256_lf": "65f19cf5c03f0568545c4cf4f38c7079fc72bf2da6e2a9a2d569aac77b95c546"
+    },
+    {
+      "path": "tools/modding/vortex-agent/native-patches/vortex-2.12.0/update-companions.json",
+      "sha256_lf": "a7bdd77934d7ea7b818f482ce3dc0dc61edf526dd341e6b40a33f079144a12f8"
     },
     {
       "path": "tools/modding/vortex-agent/native-patches/vortex-2.12.0/update-reducers.patch",
@@ -3620,7 +3628,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/owner-review.mjs",
-      "sha256_lf": "e848fa625106a1821c94f582041327500e1b9a214bb41b0b40ec8cbc582ffa28"
+      "sha256_lf": "712eea385aa7737cc9049ee0bd54f7ce4e68c21b7236ab0e1671cc0b4ff71c15"
     },
     {
       "path": "tools/modding/vortex-agent/owner-switch.cjs",
@@ -4164,11 +4172,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-route.test.mjs",
-      "sha256_lf": "d7ffa10b32707ad145adf7233a11f15f03a715f5be8d70cd25938787bffb8679"
+      "sha256_lf": "c517d4c56700d498cbef27be070d7416c85dc86f17216689082c75676bcbde02"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-start.mjs",
-      "sha256_lf": "08b33bca0060efafeda3ff8257a271b38df810483b8b1430c68c15deb7a1792d"
+      "sha256_lf": "63b1e306aec6b1422eda00aa3cedc93a3a68c2ff927fb0461effb0302f9d3d1f"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-start.test.mjs",
@@ -4240,11 +4248,15 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-212.mjs",
-      "sha256_lf": "44b09d3505ebc77cd7648d5a9665396196a74b2a28ba41f37ff5899c9d3ddbe5"
+      "sha256_lf": "3c4b433102916ed3eaa9735ffe4b04b91e8cc282739538eb481db89f9f1510e9"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-archive.test.mjs",
       "sha256_lf": "eb0e0f0ac93fc1c2d90a77a85264846e869247b02c9a400965b50f65d97f697c"
+    },
+    {
+      "path": "tools/modding/vortex-agent/tracked-update-companions.test.mjs",
+      "sha256_lf": "f9d3b2cec16134c8ccd8dd7ff18b82339073e49da7e0b93775d6d56be47ab707"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-fixture.mjs",
@@ -4260,11 +4272,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-plan.mjs",
-      "sha256_lf": "5dd3d9191d6e72b88fc4324371215198caa35512c53821899f57f7beec1c7114"
+      "sha256_lf": "b346188f0165e25829a99aa640432e1ea8598235244c0286b07d113107e7a4fa"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-plan.test.mjs",
-      "sha256_lf": "ac27015247daf6ac7b3ee5229353139b4e9f3e46a5623b075f9e10f06c5eaede"
+      "sha256_lf": "6d1ea6d8924b695edd1d1eed86e9130bf3a98b49ec0a72d3c9eaef61d017f338"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-readback.test.mjs",
@@ -4280,11 +4292,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-renderers.mjs",
-      "sha256_lf": "1034e1fa2cdf998413904d20f42c554494f70835680a249bee8866694a4afdad"
+      "sha256_lf": "1034e846f00b65e36b1db58e198ba0eb3c46908eb889c56dde507a6cc164db35"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-source.test.mjs",
-      "sha256_lf": "c2292f4b9c907e4ad57d5323101fa90a6a0eb5972342d6d500c41d9784b0256e"
+      "sha256_lf": "ba6ea0ac4f91db9f61e0151217d4e4e14a7e239bac885737b59ec184337bd1f8"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-window.test.mjs",

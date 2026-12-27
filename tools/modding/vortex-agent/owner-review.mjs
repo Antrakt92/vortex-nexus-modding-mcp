@@ -126,7 +126,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
     process.stdout.write(JSON.stringify(result)+'\n');
     if(result.status==='held')process.exitCode=2;
   } catch(error) {
-    const code=/^(?:OWNER_|TRACKED_(?:BATCH|WINDOW|ZIP|PATCHED|PAYLOAD|DRIFT|READBACK)_|STRICT_JSON_)[A-Z0-9_]{1,80}$/.test(error?.message)
+    const code=/^(?:OWNER_|TRACKED_(?:BATCH|UPDATE|WINDOW|ZIP|PATCHED|PAYLOAD|DRIFT|READBACK)_|STRICT_JSON_)[A-Z0-9_]{1,80}$/.test(error?.message)
       ? error.message : 'OWNER_REVIEW_INVALID';
     process.stdout.write(JSON.stringify({status:'held',code})+'\n');
     process.exitCode=1;

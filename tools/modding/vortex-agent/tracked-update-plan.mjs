@@ -11,7 +11,7 @@ import {updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {validatePatchedOwnerEvidence} from './tracked-owner-patched-payload.mjs';
 import {patchFitsNativeCap,reviewedCodec} from './collection-hdiff.mjs';
 import fs from 'node:fs/promises';
-import {assertUpdateTrees,updateRequestSHA256} from './tracked-update-212.mjs';
+import {assertUpdateTrees,unchangedTreeSHA256,updateRequestSHA256} from './tracked-update-212.mjs';
 import {inspectOriginalManifest,inspectZipManifest} from './tracked-zip-review.mjs';
 import {reviewedOwnerFiles} from './tracked-native-payload.mjs';
 
@@ -175,6 +175,7 @@ function draftRow(window,index,profileId,ownerId,installTime,archiveGenerationSH
     nexusModId:p.modId,nexusFileId:p.fileId,size:p.bytes,md5:p.md5,version:p.version,installTime};
   const row={selection,format:p.format,archiveSHA256:p.sha256,archiveGenerationSHA256};
   if(window.rows[index].collectionInstallSpec)row.collectionInstallSpec=window.rows[index].collectionInstallSpec;
+  if(Object.hasOwn(window.rows[index],'unchangedSHA256'))row.unchangedSHA256=window.rows[index].unchangedSHA256;
   row.files=window.rows[index].files.map(({path,bytes,sha256})=>({path,bytes,sha256}));
   return row;
 }
@@ -258,8 +259,12 @@ function singleWindow(input){
     safeComponent(id) && persistentSegment(id) && !/^(?:com|lpt)0 *(?:\.|$)/i.test(id)
     && !/^(?:fomod|vortex_override_instructions\.json|__folder_managed_by_vortex)$/i.test(id)),'UPDATE_NAME');
   check(new Set(packages.map(p=>p.modId)).size===packages.length,'DUPLICATE');
+  if(input.schema==='tracked-single-window/3')for(const [i,row] of rows.entries()){
+    const pin=unchangedTreeSHA256(row,originals[i]);
+    if(pin)row.unchangedSHA256=pin;
+  }
   assertUpdateTrees(rows);
-  assertUpdateTrees(rows.map((r,i)=>({format:r.format,files:originals[i]})));
+  assertUpdateTrees(rows.map((r,i)=>({...r,files:originals[i]})));
   const updateReviewSHA256=hash(JSON.stringify(input));
   const window={kind:'reviewed-update',packages,rows,originals,patched,patches:patched?.patches??0,
     inputs:sources.map((_,i)=>i),payloadSHA256:updateReviewSHA256,candidateAsarSHA256};

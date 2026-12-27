@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {applyExact, hunks, rendererStrictJSON} from './native-patch-test-fixture.mjs';
 import {updateRenderer212} from './tracked-owner-start.mjs';
-import {catalogRenderer212,checkUpdateCapacity,updateRendererForSchema} from './tracked-update-renderers.mjs';
+import {catalogRenderer212,companionRenderer212,checkUpdateCapacity,updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {updateCatalogSHA256} from './tracked-update-host.mjs';
 
@@ -18,6 +18,8 @@ const root = 'src/renderer/src/';
 const pins = JSON.parse(read(dir+'update.json'));
 const catalog = JSON.parse(read(dir+'update-catalog.json'));
 const catalogFiles = pins.files.map(row=>row.path===catalog.reader.path?{...row,...catalog.reader}:row);
+const companions = JSON.parse(read(dir+'update-companions.json'));
+const companionFiles = catalogFiles.map(row=>row.path===companions.policy.path?{...row,after:companions.policy.after}:row);
 const [plain,startup,ddr] = pins.base.map(name => JSON.parse(read(dir+name)));
 const repo = process.env.VORTEX_212_SOURCE_REPO;
 const front = root+'renderer.tsx';
@@ -33,12 +35,12 @@ function patchText(file,row) {
   return text;
 }
 
-function assemble(includeUpstream,expanded) {
+function assemble(includeUpstream,version) {
   const original = read(dir+'startup.patch');
   assert.equal(sha(original),startup.patchSHA256);
   const parts = original.split(/(?=^--- a\/)/m);
   const result = new Map();
-  for (const row of expanded?catalogFiles:pins.files) {
+  for (const row of [pins.files,catalogFiles,companionFiles][version-1]) {
     const file = row.path;
     const base = ddr.files.find(p=>p.path===file);
     if (base) assert.equal(row.before,base.after,file);
@@ -51,7 +53,11 @@ function assemble(includeUpstream,expanded) {
     } else {
       source = read((file===root+'tracked-startup.mjs'?dir:'./')+path.posix.basename(file));
       if(file===root+'strict-json.cjs')source=rendererStrictJSON(source);
-      if(!expanded && file===catalog.reader.path){
+      if(version<3 && file===companions.policy.path){
+        assert.equal(sha(source),companions.policy.after,file);
+        source=applyExact(source,patchText(file,companions.legacy),file);
+      }
+      if(version===1 && file===catalog.reader.path){
         assert.equal(sha(source),catalog.reader.before,file);
         source=applyExact(source,patchText(file,catalog.legacy),file);
       }
@@ -118,11 +124,25 @@ test('expanded review changes only the reader in the pinned source inventory',()
   assert.equal(sha(JSON.stringify({files},null,2)+'\n'),catalog.fixtureSourcesSHA256);
 });
 
+test('companion renderer replaces just the member policy and preserves both earlier source pins',()=>{
+  assert.equal(sha(read(dir+'update-catalog.json')),companions.parentSHA256);
+  assert.equal(companions.policy.path,root+'tracked-update-212.mjs');
+  assert.equal(companions.policy.before,catalogFiles.find(row=>row.path===companions.policy.path).after);
+  assert.equal(companions.reviewSchema,'tracked-single-window/3');
+  assert.equal(updateRendererForSchema(companions.reviewSchema),companions.candidateAsarSHA256);
+  assert.equal(companionRenderer212,companions.candidateAsarSHA256);
+  assert.equal(companions.installationApproved,false);
+  assert.deepEqual(Object.keys(companions.replacementSHA256).sort(),Object.keys(pins.replacementSHA256).sort());
+  for(const hash of Object.values(companions.replacementSHA256))assert.match(hash,/^[a-f0-9]{64}$/);
+  const files=companionFiles.map(({path:upstreamPath,after:outputSHA256})=>({upstreamPath,outputSHA256}));
+  assert.equal(sha(JSON.stringify({files},null,2)+'\n'),companions.fixtureSourcesSHA256);
+});
+
 // Load the patched modules in memory. Loading the stock helper by relative
 // path here would silently test the old host and its unmodified dependencies.
-for(const expanded of [false,true])test('assembled update imports the pinned modules and preserves the local download proxy guard '+(expanded?'v2':'v1'),async t=>{
-  const sources = assemble(false,expanded);
-  const base = new URL('./update-source-model-'+Number(expanded)+'/',import.meta.url).href;
+for(const version of [1,2,3])test('assembled update imports the pinned modules and preserves the local download proxy guard v'+version,async t=>{
+  const sources = assemble(false,version);
+  const base = new URL('./update-source-model-'+version+'/',import.meta.url).href;
   const seen = new Set(), externals = new Set();
   const hooks = registerHooks({
     resolve(name,context,next) {
@@ -144,6 +164,16 @@ for(const expanded of [false,true])test('assembled update imports the pinned mod
   t.after(()=>hooks.deregister());
   const built = await import(base+'tracked-update-host.mjs');
   assert.deepEqual(seen,new Set(sources.keys()));
+  const policy=await import(base+'tracked-update-212.mjs');
+  const audio='red4ext/plugins/AudioXL/sounds/Fixture/loop.mp3';
+  const row={format:'zip',files:[{path:'r6/scripts/Fixture/Main.reds',bytes:12,sha256:sha('script')},
+    {path:audio,bytes:5,sha256:sha('sound')}],collectionInstallSpec:{patches:{'r6/scripts/Fixture/Main.reds':'11223344'}},
+    unchangedSHA256:sha(JSON.stringify([[audio,5,sha('sound')]]))};
+  if(version===3){
+    policy.assertUpdateTrees([row]);
+    row.files[1].bytes++;
+    assert.throws(()=>policy.assertUpdateTrees([row]),/UNCHANGED_TREE/);
+  }else assert.throws(()=>policy.assertUpdateTrees([row]),/UPDATE_MEMBER/);
   assert.ok(externals.has('node:util'));
   const {supportsTrackedOwnerHostPlan} = await import(base+'tracked-owner-host.mjs');
   for (const schema of ['tracked-owner-launch/1','tracked-owner-patched-launch/1'])
@@ -169,7 +199,8 @@ for(const expanded of [false,true])test('assembled update imports the pinned mod
   assert(Buffer.byteLength(JSON.stringify(projection))>2*1024**2);
   assert.throws(()=>checkUpdateCapacity(updateRenderer212,projection),/LEGACY_CATALOG_LIMIT/);
   checkUpdateCapacity(catalogRenderer212,projection);
-  if(expanded)assert.equal(built.updateCatalogSHA256(state,plan),updateCatalogSHA256(state,plan));
+  checkUpdateCapacity(companionRenderer212,projection);
+  if(version>=2)assert.equal(built.updateCatalogSHA256(state,plan),updateCatalogSHA256(state,plan));
   else assert.throws(()=>built.updateCatalogSHA256(state,plan),/COLLECTION_RELEASE_STATE_LIMIT/);
   item.modInfo = new Proxy({},{});
   for (const project of [built.updateCatalogSHA256,updateCatalogSHA256])
@@ -177,8 +208,8 @@ for(const expanded of [false,true])test('assembled update imports the pinned mod
 });
 
 test('apply exact 2.12 stock, startup, DDR and update hunks through the final renderer',{skip:!repo},()=>{
-  for(const expanded of [false,true]){
-    const sources=assemble(true,expanded);
+  for(const version of [1,2,3]){
+    const sources=assemble(true,version);
     assert.equal(sources.size,pins.files.length);
     assert.ok(sources.has(front));
   }
