@@ -424,7 +424,7 @@ async function rawToolList(endpoint, token) {
 function assertAdapterInventory(raw, exposed) {
   assert.equal(raw.length, 70);
   const registry=JSON.parse(fsSync.readFileSync(new URL('../references/mcp-capabilities.json',import.meta.url),'utf8'));
-  for(const tool of raw.filter(t=>t.name.includes('cleanup'))){
+  for(const tool of raw.filter(t=>t.name.includes('cleanup') || t.name==='retire_local_dev')){
     const card=registry.tools.find(t=>t.name===tool.name);
     assert.deepEqual(tool.inputSchema,card.inputSchema);
     assert.deepEqual(tool.outputSchema,registry.outputs[card.output]);

@@ -316,6 +316,8 @@ function operational(kind, trail) {
   if (kind === 'read_reviewed_after_rule' && trail.length === 1 && ['reviewSHA256','rulesSHA256','manifestSHA256',
     'priorSHA256','ownerSHA256','targetSHA256','generationSHA256'].includes(trail[0])) return 'sha256';
   if (kind === 'parameters') {
+    if(trail.length===3 && trail[0]==='additional' && /^[0-6]$/.test(trail[1]))
+      return operational('parameters',trail.slice(2));
     if(trail[0]==='switchGuard') {
       if(trail.length===2 && ['stateSHA256','lifecycleSHA256','manifestSHA256','filesSHA256'].includes(trail[1]))return 'sha256';
       if(trail.length===2 && trail[1]==='requestPrefix')return 'requestId';

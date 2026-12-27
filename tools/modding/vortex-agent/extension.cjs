@@ -356,9 +356,10 @@ function register(server, api, options = {}) {
     archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
     'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');
   add('retire_local_dev',{...write,gameId:trackedGame,modId:id,downloadId:retirementTarget.downloadId,...pins,
-    manifestSHA256:pins.sha256,reviewSHA256:pins.sha256,keepArchive:z.literal(true),confirmedObsolete:z.literal(true)},
+    manifestSHA256:pins.sha256,reviewSHA256:pins.sha256,keepArchive:z.literal(true),confirmedObsolete:z.literal(true),
+    additional:z.array(z.strictObject({modId:id,downloadId:retirementTarget.downloadId,...pins,reviewSHA256:pins.sha256})).min(1).max(7).optional()},
     operations.retire_local_dev,true,
-    'Permanently remove one reviewed disabled local DEV installation on stock 2.12.0. Keep the exact ZIP. Requires obsolete build confirmation, mod record hash, manifest hash and automatic deployment off. Reconcile by requestId after interruption. Never repeat removal.');
+    'Permanently remove 1-8 reviewed disabled local DEV installations on stock 2.12.0. Keep all ZIPs. A partial failure requires inspection of every member. Requires obsolete build confirmation, mod record hash, manifest hash and automatic deployment off. Reconcile by requestId after interruption. Never repeat removal.');
   add('read_cleanup_inventory',{gameId:trackedGame,profileId:id},
     args=>cleanupInventory(api,selectors,util,args),false,
     'Inspect Cyberpunk owners, active versions, other profiles, possible rollbacks, dependencies and duplicate archive hints. Archive sizes only. No removal authority.');

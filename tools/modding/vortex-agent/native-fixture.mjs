@@ -399,10 +399,12 @@ async function main() {
     : process.argv.includes('--local-archive') ? 'local-archive' : 'tracked-download';
   input.withExistingMod = process.argv.includes('--with-existing-mod');
   if (cleanupBatchProbe) {
-    const archivePath=path.join(path.dirname(input.archive),'Clean-Inventory-Fixture-DEV-LOCAL.zip');
-    const data=zip('archive/pc/mod/fixture_dev.archive',Buffer.from('synthetic developer copy'));
-    fs.writeFileSync(archivePath,data,{flag:'wx'});
-    input.devProbe={archivePath,size:data.length,sha256:sha(data)};
+    input.devProbe=Array.from({length:4},(_,i)=>{
+      const archivePath=path.join(path.dirname(input.archive),'Clean-Inventory-Fixture-DEV-LOCAL-'+i+'.zip');
+      const data=zip('archive/pc/mod/fixture_dev_'+i+'.archive',Buffer.from('synthetic developer copy '+i));
+      fs.writeFileSync(archivePath,data,{flag:'wx'});
+      return {archivePath,size:data.length,sha256:sha(data)};
+    });
   }
   if (downloadRetirementProbe) {
     const stamp = runId.slice('native_'.length);

@@ -150,6 +150,16 @@ function fingerprintLocalDownload(downloadId, item, gameId, owner) {
 // A game-filtered inventory page can omit a download's installed marker.
 // Prove a foreign marker from the same canonical record as its digest. Omit
 // the flag for missing, case-aliased or contradictory game assignments.
+// Cleanup-only evidence. Never alter the normal release/registration digests.
+function initialCacheProof(downloadId,item,gameId,owner){
+  const {recordSHA256}=fingerprintLocalDownload(downloadId,item,gameId,owner);
+  const record=localRecord(item), meta=record.modInfo.meta;
+  if(record.modInfo.source!=='unknown'||!meta||meta.fileMD5!==record.fileMD5
+    ||meta.fileSizeBytes!==record.size||meta.gameId!==gameId||meta.fileVersion!==''
+    ||meta.sourceURI!==''||!Number.isSafeInteger(meta.expires)||Object.keys(meta).length!==6)return null;
+  return {recordSHA256,initialSHA256:sha({...record,modInfo:{}}),
+    unknownSHA256:sha({...record,modInfo:{source:'unknown'}})};
+}
 function projectedDownload(id,item,gameId){
   const record=canonical(item);
   const marker=record.installed;
@@ -249,4 +259,4 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId, localDow
 }
 
 function modRecordDigest(record) { return sha(canonical(record)); }
-module.exports = {modRecordDigest,readCollectionReleaseState, fitsReleaseCapture, releaseRulesSHA256, LOCAL_DOWNLOAD, localBinding};
+module.exports = {initialCacheProof,modRecordDigest,readCollectionReleaseState, fitsReleaseCapture, releaseRulesSHA256, LOCAL_DOWNLOAD, localBinding};

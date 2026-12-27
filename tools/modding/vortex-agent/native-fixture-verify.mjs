@@ -178,13 +178,18 @@ for (const b of bytes) { crc ^= b; for (let i = 0; i < 8; i++) crc = (crc >>> 1)
 assert.equal((crc ^ 0xffffffff) >>> 0, zip.readUInt32LE(14), 'ZIP CRC');
 assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), input.payloadSha256);
 const retirementSibling = input.downloadRetirementProbe ? 1 : 0;
-assert.equal(rollback.trackedDownloads, (input.installRoute === 'local-archive' ? 0 : 1) + retirementSibling + Number(!!input.devProbe));
+assert.equal(rollback.trackedDownloads, (input.installRoute === 'local-archive' ? 0 : 1) + retirementSibling + (input.devProbe?.length??0));
 if(cleanup){
-  const {completed}=event('dev-retired');
-  assert.equal(completed.modId,'Clean-Inventory-Fixture-DEV-LOCAL');
-  assert.equal(hash(path.join(input.downloads,completed.modId+'.zip')),input.devProbe.sha256);
-  assert.equal(fs.existsSync(path.join(input.stage,completed.modId)),false);
-  assert.equal(completed.protectedStatePreserved,true);
+  const {timings}=event('dev-retired');
+  assert.equal(timings.length,2);
+  assert.equal(input.devProbe.length,4);
+  const names=input.devProbe.map((_,i)=>'Clean-Inventory-Fixture-DEV-LOCAL-'+i);
+  assert.deepEqual(timings.flatMap(t=>t.completed.modIds??[t.completed.modId]),names);
+  for(const [i,name] of names.entries()){
+    assert.equal(hash(path.join(input.downloads,name+'.zip')),input.devProbe[i].sha256);
+    assert.equal(fs.existsSync(path.join(input.stage,name)),false);
+  }
+  assert.ok(timings.every(t=>t.completed.protectedStatePreserved));
 }
 assert.equal(rollback.installedMods, (input.withExistingMod ? 2 : 1) + retirementSibling);
 if (input.withExistingMod) {

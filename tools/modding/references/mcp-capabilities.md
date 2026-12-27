@@ -93,7 +93,7 @@ Skill names route work and grant no permission. Use [the workflow](../../../docs
 | `read_cleanup_batch` | Read | Review a free archive batch | Pin 1 to 32 exact unused downloads and the deployment manifest | Retain the ordered list, request IDs and review digest | Stop before effects on any changed pin or prior attempt |
 | `apply_cleanup_batch` | Effect possible | Recycle a reviewed archive batch | Exclude external build inputs and rollback files and confirm the exact review | Check each watcher observation and Windows Recycle Bin receipt | Reconcile any uncertain child by request ID. Resume only the identical list |
 | `retire_download` | Effect possible | Retire one reviewed download | Require explicit scope, exact readiness pins and retained recovery evidence | Verify watcher removal and Recycle Bin proof. No mod removal implied | Reconcile the original request without replaying removal |
-| `retire_local_dev` | Effect possible | Remove one obsolete local DEV installation and keep its ZIP | Require confirmed obsolescence, exact ZIP, disabled state in all profiles, record and manifest hashes, auto deployment off | Verify removal of the staging tree and owner, retained ZIP and protected state | Reconcile the original request without replaying removal |
+| `retire_local_dev` | Effect possible | Remove up to eight obsolete local DEV installations and keep all ZIPs | Require confirmed obsolescence, exact ZIP, disabled state in all profiles, record and manifest hashes, auto deployment off | Verify removal of the staging tree and owner, retained ZIP and protected state | Reconcile the original request without replaying removal |
 
 ## Native questions
 

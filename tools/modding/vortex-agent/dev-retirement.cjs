@@ -7,18 +7,24 @@ const {packageProof,verifyTrackedStagedPayload,noNexus} = require('./local-archi
 const {assertQuiet} = require('./download-retirement-readiness.cjs');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 function need(ok,code) { if (!ok) throw Error('DEV_RETIRE_'+code); }
-function protectedDigest(state,a) {
+function protectedDigest(state,rows) {
   const {mods,downloads,profiles,collections} = state.persistent;
-  const {[a.modId]:ignored,...others} = mods[a.gameId];
-  const {[a.downloadId]:zip,...otherFiles} = downloads.files;
-  const {installed,...fields} = zip;
+  const {gameId}=rows[0], others={...mods[gameId]}, files={...downloads.files};
+  for(const {modId,downloadId} of rows){
+    delete others[modId];
+    const {installed,...fields}=files[downloadId];
+    files[downloadId]=fields;
+  }
   const flags=Object.entries(profiles).map(([id,p])=>{
-    if(p.gameId!==a.gameId)return [id,p];
-    const {[a.modId]:removed,...rest}=p.modState??{};
-    need(removed===undefined || removed.enabled===false,'ACTIVE');
+    if(p.gameId!==gameId)return [id,p];
+    const rest={...p.modState};
+    for(const {modId} of rows){
+      need(rest[modId]===undefined || rest[modId].enabled===false,'ACTIVE');
+      delete rest[modId];
+    }
     return [id,{...p,modState:rest}];
   });
-  return sha(JSON.stringify([{...mods,[a.gameId]:others},otherFiles,fields,flags,collections]));
+  return sha(JSON.stringify([{...mods,[gameId]:others},files,flags,collections]));
 }
 function checkOwner(api,selectors,util,a) {
   const state=api.getState(), {gameId,modId,downloadId}=a;
@@ -41,14 +47,14 @@ function checkOwner(api,selectors,util,a) {
     }
   }
 }
-function manifest(a,initial) {
+function manifest(a,initial,owners) {
   const bytes=fs.readFileSync(path.join(a.gamePath,'vortex.deployment.json'));
   if(initial)need(sha(bytes)===a.manifestSHA256,'MANIFEST');
   const {deploymentTime,...m}=JSON.parse(bytes);
   need(m.gameId===a.gameId && m.deploymentMethod==='hardlink_activator'
     && path.resolve(m.stagingPath).toLowerCase()===path.resolve(a.stagingPath).toLowerCase()
     && path.resolve(m.targetPath).toLowerCase()===path.resolve(a.gamePath).toLowerCase()
-    && m.files.every(f=>typeof f.source==='string' && f.source.toLowerCase()!==a.modId.toLowerCase()),'DEPLOYED');
+    && m.files.every(f=>typeof f.source==='string' && !owners.has(f.source.toLowerCase())),'DEPLOYED');
   return sha(JSON.stringify(m));
 }
 async function retireLocalDev(api,selectors,util,a,admit,effect,beforeCompletion,signal) {
@@ -62,30 +68,45 @@ async function retireLocalDev(api,selectors,util,a,admit,effect,beforeCompletion
     assertQuiet(api,selectors,util,a,s);
   };
   quiet();
-  checkOwner(api,selectors,util,a);
-  const stage=path.join(a.stagingPath,a.modId), archivePath=path.join(a.downloadPath,a.modId+'.zip');
-  need(fs.realpathSync.native(stage).toLowerCase()===stage.toLowerCase(),'STAGE');
-  const baseline=protectedDigest(api.getState(),a), deployed=manifest(a,true);
-  const pkg=packageProof({archivePath,size:a.size,sha256:a.sha256});
+  const {additional=[],...first}=a;
+  const rows=[first,...additional.map(row=>({...first,...row}))];
+  const ids=rows.map(r=>r.modId), owners=new Set(ids.map(id=>id.toLowerCase()));
+  const baseline=protectedDigest(api.getState(),rows), deployed=manifest(a,true,owners);
+  const held=[];
   try {
-    const verify=verifyTrackedStagedPayload(stage,pkg);
+    for(const row of rows){
+      checkOwner(api,selectors,util,row);
+      const stage=path.join(a.stagingPath,row.modId), archivePath=path.join(a.downloadPath,row.modId+'.zip');
+      need(fs.realpathSync.native(stage).toLowerCase()===stage.toLowerCase(),'STAGE');
+      const pkg=packageProof({archivePath,size:row.size,sha256:row.sha256});
+      const item={row,pkg,stage};
+      held.push(item);
+      item.verify=verifyTrackedStagedPayload(stage,pkg);
+    }
     await effect(()=>new Promise((resolve,reject)=>{
-      if(!api.events.emit('remove-mod',a.gameId,a.modId,err=>err?reject(err):resolve(),{silent:true}))
+      const event=additional.length?'remove-mods':'remove-mod';
+      if(!api.events.emit(event,a.gameId,additional.length?[...ids]:a.modId,err=>err?reject(err):resolve(),{silent:true}))
         reject(Error('DEV_RETIRE_NO_LISTENER'));
     }),()=>{
-      quiet(); checkOwner(api,selectors,util,a);
-      need(protectedDigest(api.getState(),a)===baseline && manifest(a,true)===deployed,'DRIFT');
-      pkg.verify(); verify(true);
+      quiet();
+      need(protectedDigest(api.getState(),rows)===baseline && manifest(a,true,owners)===deployed,'DRIFT');
+      for(const {row,pkg,verify} of held){
+        checkOwner(api,selectors,util,row);
+        pkg.verify(); verify(true);
+      }
     });
     const check=()=>{
       quiet();
-      const state=api.getState(), zip=state.persistent.downloads.files[a.downloadId];
-      need(!Object.hasOwn(state.persistent.mods[a.gameId],a.modId)
-        && fs.lstatSync(stage,{throwIfNoEntry:false})===undefined,'INCOMPLETE');
-      need(zip && (!zip.installed || zip.installed.modId===a.modId && zip.installed.gameId===a.gameId),'ZIP');
-      need(protectedDigest(state,a)===baseline,'STATE_CHANGED');
-      need(manifest(a,false)===deployed,'DEPLOYMENT_CHANGED');
-      pkg.verifyPath(true);
+      const state=api.getState();
+      for(const {row,pkg,stage} of held){
+        const zip=state.persistent.downloads.files[row.downloadId];
+        need(!Object.hasOwn(state.persistent.mods[a.gameId],row.modId)
+          && fs.lstatSync(stage,{throwIfNoEntry:false})===undefined,'INCOMPLETE');
+        need(zip && (!zip.installed || zip.installed.modId===row.modId && zip.installed.gameId===a.gameId),'ZIP');
+        pkg.verifyPath(true);
+      }
+      need(protectedDigest(state,rows)===baseline,'STATE_CHANGED');
+      need(manifest(a,false,owners)===deployed,'DEPLOYMENT_CHANGED');
     };
     // Stock calls back before stopActivity. Never repeat the removal.
     for(let i=0;i<60;i++){
@@ -94,7 +115,8 @@ async function retireLocalDev(api,selectors,util,a,admit,effect,beforeCompletion
     }
     check(); beforeCompletion(check);
     return {modId:a.modId,downloadId:a.downloadId,archiveSha256Verified:true,
-      payloadFilesVerified:Object.keys(pkg.payload).length,protectedStatePreserved:true};
-  } finally {pkg.close();}
+      ...(additional.length?{modIds:ids}:{}),
+      payloadFilesVerified:held.reduce((n,item)=>n+Object.keys(item.pkg.payload).length,0),protectedStatePreserved:true};
+  } finally {for(const item of held)item.pkg.close();}
 }
 module.exports={retireLocalDev};

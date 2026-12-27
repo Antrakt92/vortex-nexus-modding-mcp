@@ -46,7 +46,12 @@ function cleanupInventory(api,selectors,util,{gameId,profileId}) {
     for(const entry of page.mods){
       const m=local[entry.id], source=files[entry.archiveId];
       const nexusModId=m.attributes?.source==='nexus' ? positive(m.attributes.modId) : null;
-      const reasons=['NO_REVERSIBLE_OWNER_REMOVAL'];
+      const dev=!nexusModId && require('./receipts.cjs').isLocalDevName(entry.id)
+        && m.attributes?.source!=='nexus' && m.installationPath===entry.id
+        && source?.localPath===entry.id+'.zip' && source.installed?.modId===entry.id
+        && source.installed.gameId===gameId && source.game?.length===1 && source.game[0]===gameId
+        && source.state==='finished' && md5(source.fileMD5) && md5(source.fileMD5)===md5(m.attributes?.fileMD5);
+      const reasons=dev?[]:['NO_REVERSIBLE_OWNER_REMOVAL'];
       if(entry.activeEnabled) reasons.push('ACTIVE');
       if(entry.profiles.some(p=>p.id!==profileId&&p.enabled)) reasons.push('OTHER_PROFILE');
       if(entry.profiles.some(p=>p.enabled===null||p.pendingRemove!==false)) reasons.push('PROFILE_UNCERTAIN');
@@ -54,9 +59,19 @@ function cleanupInventory(api,selectors,util,{gameId,profileId}) {
       if(m.rules?.length||m.fileOverrides?.length) reasons.push('RULES_OR_OVERRIDES');
       if(m.type) reasons.push('SPECIAL_OWNER');
       if(entry.archiveReferences.length>1) reasons.push('SHARED_ARCHIVE');
-      if(!nexusModId) reasons.push('LOCAL_OR_UNKNOWN');
+      if(!nexusModId&&!dev) reasons.push('LOCAL_OR_UNKNOWN');
+      if(dev && reasons.length===0 && Object.values(local).some(other=>
+        other!==m && other.rules?.some(rule=>!rule.reference || rule.reference.id===entry.id
+          || util.testModReference({...m,id:entry.id},rule.reference)!==false))) reasons.push('REFERENCED');
       const info={modId:entry.id,version:version(m),nexusModId,downloadId:entry.archiveId,
-        archiveBytes:positive(source?.size),reasons};
+        archiveBytes:positive(source?.size),sameMD5Count:copies.get(md5(source?.fileMD5))||0,reasons,
+        status:dev&&!reasons.length?'needs_dev_review':'held'};
+      if(source && !nexusModId && entry.archiveReferences.length===1){
+        try {
+          const proof=require('./collection-release-state.cjs').initialCacheProof(entry.archiveId,source,gameId,{...m,id:entry.id});
+          if(proof)info.initialCacheProof=proof;
+        }catch{ /* Unsupported local metadata has no exemption. */ }
+      }
       rows.push(info);
       if(nexusModId){
         if(!families.has(nexusModId)) families.set(nexusModId,{nexusModId,current:[],other:[]});

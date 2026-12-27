@@ -346,3 +346,15 @@ test('matching local receipt and owner flags still require a matching active pro
     assert.throws(()=>reviewTrackedMetadata(receiptOnly),/TRACKED_DRIFT_BINDING/,String(value));
   }
 });
+
+import {compareCleanupSnapshots} from './reviewed-cleanup.mjs';
+test('cleanup accepts only a verified expiry refresh and holds unrelated drift',()=>{
+  const {before,after,downloadId}=snapshots(f=>f.modInfo.meta.expires++);
+  const updated=structuredClone(before);
+  updated.localDownloadFingerprints=after.localDownloadFingerprints;
+  updated.raw.downloads=before.raw.downloads.map(r=>r.id===downloadId?after.raw.downloads.find(d=>d.id===downloadId):r);
+  assert.equal(compareCleanupSnapshots(before,updated).length,1);
+  assert.throws(()=>compareCleanupSnapshots(before,after));
+  updated.raw.mods[0].enabled=true;
+  assert.throws(()=>compareCleanupSnapshots(before,updated));
+});

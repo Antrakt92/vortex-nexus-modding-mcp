@@ -1,18 +1,36 @@
-// Sequential only. Each removal uses the normal adapter lock and its own durable receipts.
+// Sequential groups. Each group uses the normal adapter lock and its own durable receipts.
 import assert from 'node:assert/strict';
 import {validParameters} from './receipts.cjs';
 
-export async function retireReviewedDevs(rows,{call,verify,record}) {
+export function validateDevPlan(rows,groupSize) {
   assert(Array.isArray(rows) && rows.length>0 && rows.length<=200);
   const plan=structuredClone(rows);
-  for(const key of ['modId','downloadId','requestId'])assert.equal(new Set(plan.map(r=>r[key])).size,plan.length);
+  for(const key of ['modId','downloadId','requestId'])assert.equal(new Set(plan.map(r=>r[key].toLowerCase())).size,plan.length);
   for(const row of plan){
     assert(validParameters(row,'retire_local_dev'));
     for(const key of ['gameId','profileId','filesystemIds','gamePath','stagingPath','downloadPath','manifestSHA256'])
       assert.deepEqual(row[key],plan[0][key]);
   }
-  const done=[];
+  assert(Number.isInteger(groupSize) && groupSize>=1 && groupSize<=8);
+  const groups=[];
   for(const row of plan){
+    assert(!Object.hasOwn(row,'additional'));
+    let group=groups.at(-1);
+    if(!group || group.length===groupSize || group.reduce((n,r)=>n+r.size,row.size)>64*1024**2){
+      group=[];
+      groups.push(group);
+    }
+    group.push(row);
+  }
+  return groups;
+}
+export async function retireReviewedDevs(rows,{call,verify,record,groupSize=1}) {
+  const groups=validateDevPlan(rows,groupSize);
+  const done=[];
+  for(const [first,...rest] of groups){
+    const row={...first};
+    if(rest.length)row.additional=rest.map(({modId,downloadId,size,sha256,reviewSHA256})=>
+      ({modId,downloadId,size,sha256,reviewSHA256}));
     // Verification must compare the complete deployment, allowing only the stock timestamp to advance.
     const manifestSHA256=await verify(structuredClone(done),structuredClone(row));
     const args={...row,manifestSHA256};
@@ -31,6 +49,7 @@ export async function retireReviewedDevs(rows,{call,verify,record}) {
       && c.archiveSha256Verified===true && c.protectedStatePreserved===true);
     assert.deepEqual(proof.attempt.parameters,args);
     if(response)assert.equal(response.payloadFilesVerified,c.payloadFilesVerified);
+    if(rest.length)assert.deepEqual(c.modIds,[first,...rest].map(r=>r.modId));
     done.push(c);
   }
   await verify(structuredClone(done),null);
