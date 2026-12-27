@@ -60,7 +60,7 @@
     },
     {
       "path": "README.md",
-      "sha256_lf": "332880d29cc859dd05d316629a00d9687fd331f02fa654ee952bac58660104b8"
+      "sha256_lf": "6d31954c4e865bda054f1b9563062523cd00f8a51bd0d98cac1db668dd42ff89"
     },
     {
       "path": "SUPPORT.md",
@@ -521,6 +521,14 @@
     {
       "path": "docs/TRACKED-UPDATE-PLAN.md",
       "sha256_lf": "23551e8ba751d28a0392599fe74e2fe0f9ae1278dc37d6bc30966d371550d6c3"
+    },
+    {
+      "path": "docs/assets/vortex-mcp.svg",
+      "sha256_lf": "5baa620e3674c9c2c8887bb5344c5cc05820abca68ba46f547a518605aef10ec"
+    },
+    {
+      "path": "docs/assets/zip-workflow.svg",
+      "sha256_lf": "ccdf573407d6f5891c681d90772ce63691a919c4c32e64ba100d78cb316d1cad"
     },
     {
       "path": "glama.json",
