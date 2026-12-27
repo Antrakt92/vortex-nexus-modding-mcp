@@ -672,7 +672,7 @@
     },
     {
       "path": "site/index.html",
-      "sha256_lf": "aa208f16eb363c21efbbcb459d4f9db8a893a0bcd462a77c435d929b134dd98e"
+      "sha256_lf": "bc3f4df4a40fc6a44cfc4303d99db6fc5737655e1323ec3a11fa50fbf8ee43e4"
     },
     {
       "path": "site/llms.txt",
@@ -684,7 +684,7 @@
     },
     {
       "path": "site/site.js",
-      "sha256_lf": "b5b235b3b57ae18263120440b63813ee691ef4ce6d1cdf73e1bb0cc66c0a48ad"
+      "sha256_lf": "75b5c379ba6a8b8f6120db6c686d485c8ba38c25fe1ac0096fd3e7e3f9631426"
     },
     {
       "path": "site/sitemap.xml",
@@ -692,15 +692,15 @@
     },
     {
       "path": "site/style.css",
-      "sha256_lf": "6fee043d107129c28de11aacf28c2004dfab14104cc0ffd739be88ff5892834f"
+      "sha256_lf": "943315d97c0d2c495b78b0589daffff85a940cd76dab34db3b4fe88b30de62b8"
     },
     {
       "path": "site/template.html",
-      "sha256_lf": "922d92d393bacd632e034a5a93c293282e0978c251c96e2301b5d37ab5d068bd"
+      "sha256_lf": "d2114ba17c80794a9d38ee86e2c407c1b81a7a86b49c9befbba983b6d9cce50f"
     },
     {
       "path": "site/tools/index.html",
-      "sha256_lf": "787925cf65d4cec7ea79a87c213546c34713df628abdffe0a7f70675ea11f251"
+      "sha256_lf": "144a4a8329249cc064c326b30086d7fcb6a48e6abcd4cdd12183a3f66ba3a59c"
     },
     {
       "path": "site/tools/search.js",
@@ -708,7 +708,7 @@
     },
     {
       "path": "site/valley.js",
-      "sha256_lf": "367dd38f8adf6c22fc2ac9ee00f3123ab7acb40485b0372bd5279342069c7be2"
+      "sha256_lf": "77fe9303be3ee7df60dc7decc2f1328d740a1fa02bfeda1ea952b5dd645889e3"
     },
     {
       "path": "source-lock.json",
@@ -724,7 +724,7 @@
     },
     {
       "path": "tests/site-examples.test.cjs",
-      "sha256_lf": "bb07765dfd99703ee249f733e3651cb33d990f59bb5b6a2ad6f01de08dd53c47"
+      "sha256_lf": "8ba3028797b93db833a15f9fdff21d9d6c8360668443561ee5827f064d5cdd3a"
     },
     {
       "path": "tests/test_bootstrap.py",

@@ -1,8 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {attachExamples, attachCopy, showSignal, attachIllustration} = require('../site/site.js');
-const {animateValley, createValley, routeProgress, crossing, signalPosition, storyOpacity} = require('../site/valley.js');
+const {attachMenu, attachExamples, attachCopy, showSignal, attachIllustration} = require('../site/site.js');
+const {animateValley, createValley, valleyCourier, routeProgress, crossing, signalPosition, storyOpacity} = require('../site/valley.js');
 const {createFlightRenderer, flightPosition} = require('../site/flight.js');
 
 function target() {
@@ -13,6 +13,25 @@ function target() {
   };
 }
 
+test('menu opens on demand and Escape returns focus only when expanded', () => {
+  const bar = target();
+  const menu = {...target(), hidden: true, parentElement: bar, 'aria-expanded': 'false',
+    focused: 0, focus() { this.focused++; }};
+  attachMenu({querySelector: () => menu});
+  assert.equal(menu.hidden, false);
+  bar.keydown({key: 'Escape'});
+  assert.equal(menu.focused, 0);
+  menu.click();
+  bar.keydown({key: 'Tab'});
+  assert.equal(menu['aria-expanded'], 'true');
+  bar.keydown({key: 'Escape'});
+  assert.equal(menu['aria-expanded'], 'false');
+  assert.equal(menu.focused, 1);
+  menu.click();
+  menu.click();
+  assert.equal(menu['aria-expanded'], 'false');
+});
+
 function demo(missing = false) {
   const view = {...target(), location: {hash: '#recovery'}};
   const scenes = ['downloads', 'conflicts', 'recovery'].map(id => ({id, hidden: false}));
@@ -22,20 +41,26 @@ function demo(missing = false) {
     scrollIntoView() { this.visible = true; }
   };
   if (missing) scenes.pop();
-  const reel = {dataset: {}, dispatchEvent(event) { this.updated = event.type; }};
+  const drawings = ['collection-downloads', 'mod-conflicts', 'operation-timeout', 'review'].map(scene => ({
+    dataset: {scene}, toggleAttribute(key, value) { this[key] = value; }
+  }));
+  const reel = {dataset: {}, dispatchEvent(event) { this.updated = event.type; },
+    closest: key => key === '.demo', querySelectorAll: () => drawings};
   attachExamples({querySelector: key => key === '.switch' ? panel : reel,
     getElementById: id => scenes.find(s => s.id === id)}, view);
-  return {view, buttons, scenes, panel, reel};
+  return {view, buttons, scenes, panel, reel, drawings};
 }
 
 test('direct example links, clicks and back navigation expose one matching answer', () => {
-  const {view, buttons, scenes, panel, reel} = demo();
+  const {view, buttons, scenes, panel, reel, drawings} = demo();
   function shown(index) {
     assert.equal(panel.hidden, false);
     assert.deepEqual(buttons.map(b => b['aria-pressed']), buttons.map((_, i) => String(i === index)));
     assert.deepEqual(scenes.map(s => s.hidden), scenes.map((_, i) => i !== index));
     assert.equal(reel.dataset.example, scenes[index].id);
     assert.equal(reel.updated, 'examplechange');
+    assert.deepEqual(drawings.filter(d => !d.hidden).map(d => d.dataset.scene),
+      [['collection-downloads'], ['mod-conflicts'], ['operation-timeout']][index]);
   }
   shown(2);
   assert.equal(panel.visible, true);
@@ -57,7 +82,9 @@ test('missing panel or answer leaves the plain HTML readable', () => {
 
 test('illustrations follow reading, pointer and focus without triggering links or overriding pause', () => {
   const reduced = {...target(), matches: true};
-  const view = {...target(), innerHeight: 600, matchMedia: () => reduced, requestAnimationFrame(fn) { fn(); }};
+  const wide = {matches: true};
+  const view = {...target(), innerHeight: 600,
+    matchMedia: query => query.includes('min-width') ? wide : reduced, requestAnimationFrame(fn) { fn(); }};
   let offset = 0;
   const links = ['conflicts', 'updates'].map((guide, i) => ({
     ...target(), dataset: {guide}, classList: new Set(),
@@ -101,6 +128,16 @@ test('illustrations follow reading, pointer and focus without triggering links o
   reduced.change();
   assert.equal(art.classList.playing, false);
   assert.equal(pause['aria-label'], 'Play illustration');
+  wide.matches = false;
+  view.resize();
+  links[1].focus();
+  view.scroll({type: 'scroll'});
+  assert.deepEqual(visible(), ['conflicts']);
+  assert.ok(links.every(link => !link.classList.has('previewing')));
+  wide.matches = true;
+  links[0].pointerleave();
+  view.resize();
+  assert.deepEqual(visible(), ['updates']);
 });
 
 test('illustrations cross open space both ways and disappear between columns', () => {
@@ -170,13 +207,13 @@ function landscape(prefersStill = false, descent = false, startY = 0) {
   const shots = [], positions = [];
   let distance = startY;
   const flight = {
-    panel: {querySelector: () => controls}, route: {}, measure() {},
+    panel: {}, route: {}, measure() { this.compact = Boolean(view.compact); },
     read: () => ({...routeProgress(480 - distance, 3720, distance, 720),
       chapter: crossing(480 - distance, 720, [950, 1750, 2800])}),
     arrange: (entry, chapter) => positions.push([entry, chapter]),
     draw: state => shots.push({...state})
   };
-  animateValley(view, doc, stage, state => frames.push({...state}), descent ? flight : undefined);
+  animateValley(view, doc, stage, (state, compact) => frames.push({...state, compact}), descent ? flight : undefined);
   assert.equal(controls.hidden || canvas.hidden, false);
   function step(now) {
     assert.equal(calls.size, 1);
@@ -186,7 +223,7 @@ function landscape(prefersStill = false, descent = false, startY = 0) {
   }
   return {reduced, view, doc, button, mode, calls, step, frames, stage, shots, positions,
     move(y) { distance = y; view.scroll(); },
-    visible: on => intersect([{target: stage, isIntersecting: on}]),
+    visible: on => intersect([{target: canvas, isIntersecting: on}]),
     panelVisible: on => intersect([{target: flight.panel, isIntersecting: on}])};
 }
 
@@ -274,7 +311,44 @@ test('the courier emerges over the lake without a jump when the camera starts fo
   }
 });
 
-test('the full route fits before the footer on both tall phones and wide displays', () => {
+test('the compact courier stays fully above the water and within the cropped valley on swipes', () => {
+  for (let t = 0; t < 16; t += .1) {
+    for (const scroll of [-2, 0, .3, .5, .7, 1, 3]) {
+      const {x, y, bank} = valleyCourier(t, scroll);
+      assert.ok(Math.abs(bank) <= .11);
+      assert.ok(x - 82 >= 360 && x + 82 < 820);
+      assert.ok(y - 52 > 0 && y + 46 < 232);
+    }
+  }
+  assert.deepEqual(valleyCourier(1, -2), valleyCourier(1, 0));
+  assert.deepEqual(valleyCourier(1, 2), valleyCourier(1, 1));
+  assert.notDeepEqual(valleyCourier(1, 0), valleyCourier(1, 1));
+});
+
+test('rotating to one column stops the city even before its visibility callback', () => {
+  const {view, visible, step, shots, frames, button, calls} = landscape(false, true);
+  const before = shots.length;
+  view.compact = true;
+  view.resize();
+  step(0);
+  step(60);
+  assert.equal(frames.at(-1).compact, true);
+  visible(false);
+  assert.equal(calls.size, 0);
+  assert.equal(shots.length, before);
+  view.compact = false;
+  view.resize();
+  assert.equal(calls.size, 1);
+  assert.ok(shots.length > before);
+  button.click();
+  visible(true);
+  view.compact = true;
+  view.resize();
+  assert.equal(calls.size, 0);
+  assert.equal(button['aria-label'], 'Play landscape');
+});
+
+test('the full route fits before the footer on short and tall panoramas', () => {
   for (const [top, height, viewport] of [[658, 5015, 844], [459, 4160, 720], [754, 5400, 1080]]) {
     const at = distance => routeProgress(top - distance, height, distance, viewport);
     assert.deepEqual(at(0), {entry: 0, travel: 0});

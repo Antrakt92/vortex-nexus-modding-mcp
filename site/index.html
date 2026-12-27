@@ -7,7 +7,7 @@
     <div class="intro">
       <div class="eyebrow"><a href="%%release%%">v%%version%%</a><span>Open source</span><span>Windows</span></div>
       <h1 id="headline">Ask your AI about<br><em>your Vortex mods.</em></h1>
-      <p class="lead">Connect your AI assistant to Vortex Mod Manager. See which Nexus files you already have, spot conflicting mods and check what finished after a timeout.</p>
+      <p class="lead">Connect your AI assistant to Vortex Mod Manager. Find existing Nexus downloads, spot conflicts and check whether an install finished.</p>
       <div class="actions">
         <a class="button" href="quickstart/">Get started %%icon-arrow%%</a>
         <a class="button outline" href="tools/">%%icon-grid%% Explore %%count%% tools</a>
@@ -38,7 +38,6 @@
 <div class="flight" hidden>
   <div class="panorama">
     <canvas width="400" height="400" aria-hidden="true"></canvas>
-    <div class="reel" aria-hidden="true">%%examples-flow%%</div>
   </div>
   <span class="fly-hint" aria-hidden="true">
     <svg viewBox="0 0 16 22" width="16" height="22" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -51,13 +50,14 @@
 <section class="wrap demo" id="examples" aria-labelledby="demo-heading">
   <div class="section-head">
     <div><p class="kicker">Interactive examples</p><h2 id="demo-heading">What can you ask?</h2></div>
-    <p>Pick a task to see how an assistant could answer. These examples use sample data and never connect to your PC.</p>
+    <p>Pick a task to see a sample answer. The demo never connects to your PC.</p>
   </div>
   <div class="switch" hidden role="group" aria-label="Choose an example">
     <button aria-pressed="true" aria-controls="conflicts">%%icon-branch%% Mod conflicts</button>
     <button aria-pressed="false" aria-controls="downloads">%%icon-box%% Collection files</button>
     <button aria-pressed="false" aria-controls="recovery">%%icon-clock%% Lost response</button>
   </div>
+  <div class="reel" aria-hidden="true">%%examples-flow%%</div>
   <article class="scene" id="downloads">
     <div class="ask">
       <p class="mono">You ask</p>
