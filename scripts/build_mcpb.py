@@ -10,10 +10,10 @@ REPO = "Antrakt92/vortex-nexus-modding-mcp"
 URL = f"https://github.com/{REPO}"
 HOME = "https://antrakt92.github.io/vortex-nexus-modding-mcp/"
 NAME = "vortex-nexus-modding-mcp"
-VERSION = "0.28.0"
+VERSION = "0.29.0"
 BASE = f"{NAME}-{VERSION}"
 SOURCE = f"{BASE}-source.zip"
-SOURCE_SHA = "307de38c1e31007f84bff65c9f0c1e9038fa08d1db91e65dea18882dd74771c8"
+ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = f"{BASE}-win32.mcpb"
 DOWNLOAD = f"{URL}/releases/download/v{VERSION}/"
 TITLE = "Vortex Nexus Modding MCP"
@@ -83,8 +83,37 @@ def descriptor(digest):
     }
 
 
+def source_archive():
+    """Reconstruct the exact release from a trusted checkout, independently of downloads."""
+    inventory = (ROOT / "recovery-manifest.json").read_bytes()
+    rows = json.loads(inventory)["files"]
+    names = {row["path"]: row["sha256_lf"] for row in rows}
+    if len(names) != len(rows) or "recovery-manifest.json" in names:
+        raise ValueError("Duplicate source entry")
+    names["recovery-manifest.json"] = sha(inventory)
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as target:
+        for name, expected in sorted(names.items()):
+            file = ROOT / name
+            if (not file.resolve().is_relative_to(ROOT) or file.resolve() != file
+                    or file.relative_to(ROOT).as_posix() != name):
+                raise ValueError("Source path mismatch")
+            data = file.read_bytes()
+            # This historical text inventory can still be checked out with CRLF.
+            if name == "recovery/initial-import-manifest.json":
+                data = data.replace(b"\r\n", b"\n")
+            if sha(data.replace(b"\r\n", b"\n")) != expected:
+                raise ValueError(f"Unverified release source: {name}")
+            info = zipfile.ZipInfo(f"{BASE}/{name}")
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            target.writestr(info, data)
+    return stream.getvalue()
+
+
 def build(source, checksum):
-    if sha(source) != SOURCE_SHA or checksum != f"{SOURCE_SHA}  {SOURCE}\n".encode():
+    expected = sha(source_archive())
+    if sha(source) != expected or checksum != f"{expected}  {SOURCE}\n".encode():
         raise ValueError("Source release or checksum mismatch")
     with zipfile.ZipFile(io.BytesIO(source)) as z:
         names = [AGENT + name for name in RUNTIME] + list(NOTICES)

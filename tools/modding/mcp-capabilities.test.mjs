@@ -12,8 +12,8 @@ test('complete source and guide agree with the reviewed registry', () => {
   assert.deepEqual(checkSource(catalog), []);
   assert.deepEqual(checkCatalog(catalog), []);
   assert.equal(renderGuide(catalog), read('tools/modding/references/mcp-capabilities.md').replaceAll('\r\n', '\n'));
-  assert.equal(catalog.tools.length, 71);
-  assert.equal(catalog.tools.filter(t => t.annotations.readOnlyHint).length, 46);
+  assert.equal(catalog.tools.length, 75);
+  assert.equal(catalog.tools.filter(t => t.annotations.readOnlyHint).length, 48);
   for (const name of ['run_mod_plan', 'run_collection_wizard'])
     assert.equal(catalog.tools.find(t => t.name === name).annotations.readOnlyHint, false);
   assert.deepEqual(compareTools(catalog, snapshot().reverse()), []);

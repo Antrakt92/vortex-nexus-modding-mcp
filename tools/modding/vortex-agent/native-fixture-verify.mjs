@@ -40,13 +40,14 @@ assert.ok(hasGracefulFixtureClose(receipt), 'Expected a graceful fixture close r
 const event = phase => { const found = receipt.events.filter(e => e.phase === phase); assert.equal(found.length, 1, phase); return found[0]; };
 const stock212 = input.hostVersion === '2.12.0';
 const isolated = result.ordinaryMode === 'isolated-only';
+const cleanup=input.cleanupBatchProbe===true;
 const trackedRar5 = input.trackedRar5Probe === true;
 const trackedBatch = input.trackedBatchProbe === true;
 const trackedRemainder = input.trackedRemainderProbe === true;
 const trackedSwitch = input.trackedSwitchProbe === true;
 const ownerSwitch = input.ownerSwitchProbe === true || trackedSwitch;
 assert.equal([input.trackedZipProbe === true, trackedRar5, trackedBatch, trackedRemainder,
-  input.ownerSwitchProbe === true, trackedSwitch]
+  input.ownerSwitchProbe === true, trackedSwitch, cleanup]
   .filter(Boolean).length, Number(isolated));
 if (isolated) {
   assert.ok(stock212 && input.installRoute === 'mcp-local-archive' && input.installedReadbackRequired === true);
@@ -57,7 +58,7 @@ if (isolated) {
   assert.equal(input.downloads, path.join(root, 'downloads/cyberpunk2077'));
   assert.equal(input.adapterReceipts, path.join(root, 'local-state/vortex-agent-build/receipts'));
   assert.equal(input.archive, path.join(root, 'inbox/native-agent-synthetic.zip'));
-  assert.ok(!input.downloadRetirementProbe && !input.wizardProbe && !input.nativeDialogProbe
+  assert.ok(Boolean(input.downloadRetirementProbe)===cleanup && !input.wizardProbe && !input.nativeDialogProbe
     && !input.inputLoaderProbe && !input.ownLocalPlan && !input.candidateAssessment);
   assert.equal(event('authenticated-native-health').listenerPort, 3702);
 }
@@ -177,7 +178,19 @@ for (const b of bytes) { crc ^= b; for (let i = 0; i < 8; i++) crc = (crc >>> 1)
 assert.equal((crc ^ 0xffffffff) >>> 0, zip.readUInt32LE(14), 'ZIP CRC');
 assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), input.payloadSha256);
 const retirementSibling = input.downloadRetirementProbe ? 1 : 0;
-assert.equal(rollback.trackedDownloads, (input.installRoute === 'local-archive' ? 0 : 1) + retirementSibling);
+assert.equal(rollback.trackedDownloads, (input.installRoute === 'local-archive' ? 0 : 1) + retirementSibling + (input.devProbe?.length??0));
+if(cleanup){
+  const {timings}=event('dev-retired');
+  assert.equal(timings.length,2);
+  assert.equal(input.devProbe.length,4);
+  const names=input.devProbe.map((_,i)=>'Clean-Inventory-Fixture-DEV-LOCAL-'+i);
+  assert.deepEqual(timings.flatMap(t=>t.completed.modIds??[t.completed.modId]),names);
+  for(const [i,name] of names.entries()){
+    assert.equal(hash(path.join(input.downloads,name+'.zip')),input.devProbe[i].sha256);
+    assert.equal(fs.existsSync(path.join(input.stage,name)),false);
+  }
+  assert.ok(timings.every(t=>t.completed.protectedStatePreserved));
+}
 assert.equal(rollback.installedMods, (input.withExistingMod ? 2 : 1) + retirementSibling);
 if (input.withExistingMod) {
   assert.equal(input.installRoute, 'mcp-local-archive');
@@ -416,10 +429,10 @@ if (input.hostVersion) {
     assert.deepEqual(input.supportSources, support.files);
     for (const file of support.files) {
       assert.equal(input.supportHashes[file.path], file.sha256);
-      assert.equal(hash(path.join(root, 'userdata/plugins', ownerSwitch ? support.folder : 'fixture-cyberpunk-support', file.path)), file.sha256);
+      assert.equal(hash(path.join(root, 'userdata/plugins', ownerSwitch || cleanup ? support.folder : 'fixture-cyberpunk-support', file.path)), file.sha256);
     }
-    if (ownerSwitch) {
-      assert.equal(input.ownerSwitchSupportFolder, path.join(root, 'userdata/plugins', support.folder));
+    if (ownerSwitch || cleanup) {
+      assert.equal(cleanup ? input.downloadRetirementSupportFolder : input.ownerSwitchSupportFolder, path.join(root, 'userdata/plugins', support.folder));
       assert.equal(fs.existsSync(path.join(root, 'userdata/plugins/native-agent-fixture/runtime.cjs')), false);
     } else {
       assert.equal(hash(path.join(root, 'userdata/plugins/native-agent-fixture/runtime.cjs')), input.runtimeSourceSha256);
@@ -1553,7 +1566,14 @@ if (input.downloadRetirementProbe) {
     assert.equal(fs.existsSync(path.join(root, dir + refusedId + '.retirement-stage-intent.json')), false);
   }
 }
-if (isolated) {
+if (cleanup) {
+  assert.equal(receipt.nexusReuse.status,'fixture-only');
+  const {first,repeat,reviewSHA256}=event('cleanup-batch-verified');
+  assert.match(reviewSHA256,/^[a-f0-9]{64}$/);
+  const {requestId,downloadId}=event('native-download-retirement');
+  for(const [observed,status] of [[first,'verified'],[repeat,'previously_verified']])
+    assert.deepEqual(observed,{status:'completed',results:[{requestId,downloadId,status}]});
+} else if (isolated) {
   assert.equal(receipt.nexusReuse.status,'synthetic');
   assert.equal(receipt.nexusReuse.actualNexusDownload,false);
 }
@@ -1596,7 +1616,7 @@ if (trackedBatch || trackedRemainder || ownerSwitch) {
   if(ownerSwitch) trackedSwitchEvidence=verifyOwnerSwitch(input,health,event);
   else if(trackedRemainder) verifyTrackedRemainder(input,health,event);
   else verifyTrackedBatch(input,health,event('tracked-batch-intent'),event('tracked-batch-result').result,event('tracked-batch-disabled'));
-} else if (isolated) {
+} else if (isolated && !cleanup) {
   assert.ok(!receipt.events.some(row=>/^(?:tracked-(?:batch|remainder|switch)|owner-switch)-/.test(row.phase)));
   const phase = trackedRar5 ? 'tracked-rar5' : 'tracked-zip';
   assert.ok(!receipt.events.some(row => row.phase.startsWith(trackedRar5 ? 'tracked-zip-' : 'tracked-rar5-')));
@@ -1681,6 +1701,7 @@ const proof = { passed: true, root, ...(trackedSwitch?{trackedSwitchEvidence}:{}
     ? ['isolated stock host and copied session client, authenticated synthetic ZIP and RAR5 batch',
       'two disabled installations, 68 staged files, two archive-only documents, two receipts with chained state pins',
       'protected state preserved, no batch import or deployment, duplicate plan stopped before RPC']
+    : cleanup ? ['isolated 2.12 cleanup batch, verified archive retirement and receipt-only repeat']
     : isolated
     ? ['isolated stock executable and ASAR, test support copy and process census only',
       trackedRar5 ? 'synthetic stored RAR5 with all header and member CRCs' : 'synthetic FAT/Deflate ZIP with 0644 attributes',

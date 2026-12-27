@@ -296,7 +296,8 @@ async function main() {
       && pin.sha256 === option('--fixture-version-dll-sha256'), 'FIXTURE_VERSION_RESOURCE_PIN_REQUIRED');
     wizardVersion = { source, sha256: pin.sha256 };
   }
-  const downloadRetirementProbe = process.argv.includes('--download-retirement-probe');
+  const cleanupBatchProbe = process.argv.includes('--cleanup-batch-probe');
+  const downloadRetirementProbe = cleanupBatchProbe || process.argv.includes('--download-retirement-probe');
   must(!downloadRetirementProbe || (reviewedModernStock && curated && !stopped && !wizardProbe
     && !inputLoaderProbe && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
       '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'DOWNLOAD_RETIREMENT_REQUIRES_PAIRED_STOCK_211_OR_212');
@@ -371,6 +372,7 @@ async function main() {
       else input.trackedBatchProbe = true;
       Object.assign(input, prepareBatchClient(root));
     } else if (process.argv.includes('--tracked-rar5-probe')) input.trackedRar5Probe = true;
+    else if (cleanupBatchProbe) input.cleanupBatchProbe = true;
     else input.trackedZipProbe = true;
     // Electron resolves Windows known folders from the synthetic profile.
     for (const dir of ['Documents','Downloads','Desktop'])
@@ -396,6 +398,14 @@ async function main() {
   input.installRoute = process.argv.includes('--mcp-local-archive') ? 'mcp-local-archive'
     : process.argv.includes('--local-archive') ? 'local-archive' : 'tracked-download';
   input.withExistingMod = process.argv.includes('--with-existing-mod');
+  if (cleanupBatchProbe) {
+    input.devProbe=Array.from({length:4},(_,i)=>{
+      const archivePath=path.join(path.dirname(input.archive),'Clean-Inventory-Fixture-DEV-LOCAL-'+i+'.zip');
+      const data=zip('archive/pc/mod/fixture_dev_'+i+'.archive',Buffer.from('synthetic developer copy '+i));
+      fs.writeFileSync(archivePath,data,{flag:'wx'});
+      return {archivePath,size:data.length,sha256:sha(data)};
+    });
+  }
   if (downloadRetirementProbe) {
     const stamp = runId.slice('native_'.length);
     input.downloadRetirementProbe = ['target', 'sibling'].map((role, index) => {

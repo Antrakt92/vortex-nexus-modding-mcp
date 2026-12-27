@@ -1,0 +1,143 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {retireReviewedDevs} from './dev-retirement-batch.mjs';
+import path from 'node:path';
+
+const rows=[1,2].map(n=>({gameId:'cyberpunk2077',profileId:'active',requestId:'reviewed_'+n,
+  gamePath:path.resolve('game'),downloadPath:path.resolve('zip'),stagingPath:path.resolve('stage'),
+  filesystemIds:{gamePath:'1:1',downloadPath:'1:2',stagingPath:'1:3'},
+  modId:'Clean-Inventory-DEV-'+n,downloadId:'zip'+n,size:1,sha256:'1'.repeat(64),
+  manifestSHA256:'2'.repeat(64),reviewSHA256:'3'.repeat(64),confirmedObsolete:true,keepArchive:true}));
+function mock(fault={}){
+  const effects=[];
+  return {effects,verify:done=>{if(fault.drift&&done.length)throw Error('drift');return rows[0].manifestSHA256;},
+    record:()=>{if(fault.write)throw Error('disk');},
+    call:(name,a)=>{
+      if(name==='retire_local_dev'){effects.push(a.modId);throw Error('timeout');}
+      const parameters=rows.find(r=>r.requestId===a.requestId);
+      return {attempt:{parameters},receiptIssues:[],terminalOperationVerified:true,interlock:null,
+        completion:{...parameters,operation:'retire_local_dev',archiveSha256Verified:true,protectedStatePreserved:true},...fault};
+    }};
+}
+test('lost response uses original proof without a second removal',async()=>{
+  const io=mock();assert.equal((await retireReviewedDevs(rows,io)).length,2);
+  assert.deepEqual(io.effects,rows.map(r=>r.modId));
+});
+test('refuse entire list before effects',async()=>{
+  for(const delta of [{profileId:'other'},{keepArchive:false},{confirmedObsolete:false},{modId:'Release'},{downloadId:'zip1'}]){
+    const io=mock();await assert.rejects(retireReviewedDevs([rows[0],{...rows[1],...delta}],io));assert.equal(io.effects.length,0);
+  }
+});
+test('stop before next owner on any uncertain outcome',async()=>{
+  for(const fault of [{interlock:{}},{drift:true},{attempt:{parameters:{}}},{write:true},{receiptIssues:['partial']},{terminalOperationVerified:false}]){
+    const io=mock(fault);await assert.rejects(retireReviewedDevs(rows,io));assert.equal(io.effects.length,fault.write?0:1);
+  }
+});
+
+import {reviewCleanup,applyReviewedCleanup} from './reviewed-cleanup.mjs';
+function mixed(){
+  const context=Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds','manifestSHA256'].map(k=>[k,rows[0][k]]));
+  const archives=[{downloadId:'unused',requestId:'free_archive',size:3,nexusModId:1,nexusFileId:2}];
+  const inv={...context,rows:rows.map(r=>({...r,status:'needs_dev_review',archiveBytes:1,reasons:[]})),
+    archives:[{...archives[0],status:'needs_review',archiveBytes:3,reasons:[]}]};
+  const calls=[];
+  let parameters;
+  async function call(name,args){
+    calls.push(name);
+    if(name==='read_cleanup_inventory' && args.devReview)return {verified:true,nativeEffects:false,
+      requestId:args.devReview.requestId,modIds:rows.map(r=>r.modId)};
+    if(name==='read_cleanup_inventory')return inv;
+    if(name==='read_cleanup_batch')return {status:'reviewed',reviewSHA256:'a'.repeat(64)};
+    if(name==='apply_cleanup_batch')return {status:'completed',results:[{...archives[0],status:'verified'}]};
+    if(name==='retire_local_dev'){parameters=args;throw Error('response lost');}
+    assert.equal(name,'reconcile_operation');
+    return {completion:{...parameters,operation:'retire_local_dev',modIds:rows.map(r=>r.modId),
+      archiveSha256Verified:true,protectedStatePreserved:true},attempt:{parameters},
+      terminalOperationVerified:true,interlock:null,receiptIssues:[]};
+  }
+  return {input:{context,devs:rows,archives},inv,calls,call,verify:()=>context.manifestSHA256,
+    record:()=>{},externalInputsAndRollbackExcluded:true};
+}
+test('mixed cleanup groups two DEV owners, separate archive, one lost response',async()=>{
+  const io=mixed(),plan=await reviewCleanup(io.input,io.call);
+  const report=await applyReviewedCleanup(plan,io);
+  assert.equal(report.retired.length,2);
+  assert.equal(report.recycled.length,1);
+  assert.equal(io.calls.filter(name=>name==='retire_local_dev').length,1);
+});
+test('refuse held rows, changed plans and protected inputs before any archive removal',async()=>{
+  for(const change of [
+    (io,p)=>p.plan.devs[1].size++,
+    io=>io.inv.rows[1].reasons.push('OTHER_PROFILE'),
+    io=>io.inv.archives[0].status='held',
+    io=>io.externalInputsAndRollbackExcluded=false]){
+    const io=mixed(),p=await reviewCleanup(io.input,io.call);
+    change(io,p);
+    await assert.rejects(applyReviewedCleanup(p,io));
+    assert(!io.calls.includes('apply_cleanup_batch'));
+  }
+  const io=mixed();
+  await assert.rejects(reviewCleanup({...io.input,protectedIds:['zip1']},io.call));
+});
+
+import {compareCleanupSnapshots} from './reviewed-cleanup.mjs';
+import release from './collection-release-state.cjs';
+test('exact first negative lookup only, no extra changes, no missing external evidence',()=>{
+  const {gameId,profileId,modId,downloadId}=rows[0],fileMD5='a'.repeat(32);
+  const owner={id:modId,archiveId:downloadId,installationPath:modId,state:'installed',attributes:{downloadGame:gameId,fileMD5}};
+  const file={game:[gameId],installed:{gameId,modId},state:'finished',fileMD5,fileTime:1234,
+    localPath:modId+'.zip',received:1,size:1,urls:[],modInfo:{}};
+  const snapshot=()=>({gameId,profileId,raw:{mods:[owner],downloads:[{id:downloadId,recordSHA256:release.modRecordDigest(file)}]}});
+  const before=snapshot();
+  file.modInfo={source:'unknown',meta:{fileMD5,fileSizeBytes:1,gameId,fileVersion:'',sourceURI:'',expires:1234}};
+  const after=snapshot(),proof=release.initialCacheProof(downloadId,file,gameId,owner);
+  const inventory={gameId,profileId,rows:[{modId,downloadId,initialCacheProof:proof}]};
+  const verifiedLocal=[{modId,downloadId,archiveVerified:true,stagingVerified:true,receiptVerified:true,lookupVerified:true,
+    beforeSHA256:before.raw.downloads[0].recordSHA256,afterSHA256:after.raw.downloads[0].recordSHA256}];
+  assert.equal(compareCleanupSnapshots(before,after,{inventory,verifiedLocal}).length,1);
+  assert.throws(()=>compareCleanupSnapshots(before,after,{inventory}));
+  file.modInfo.meta.extra=1;
+  assert.equal(release.initialCacheProof(downloadId,file,gameId,owner),null);
+  assert.throws(()=>compareCleanupSnapshots(before,snapshot(),{inventory,verifiedLocal}));
+});
+
+import {shortlistCleanup} from './reviewed-cleanup.mjs';
+import {validateDevPlan} from './dev-retirement-batch.mjs';
+import {validParameters} from './receipts.cjs';
+test('duplicate hints never override protected inputs or dependencies',()=>{
+  const io=mixed();
+  io.inv.rows[0].sameMD5Count=4;
+  io.inv.rows[1].reasons.push('REQUIRED');
+  const list=shortlistCleanup(io.inv,['zip1']);
+  assert(list.owners.every(o=>!o.reviewable));
+  assert(list.owners[0].duplicateHint);
+  assert(list.downloads[0].reviewable);
+});
+test('limit and bind every group including nested members',()=>{
+  const batch=Array.from({length:114},(_,i)=>({...rows[0],modId:'Clean-Inventory-DEV-'+i,requestId:'cleanup_'+i,downloadId:'zip'+i}));
+  assert.deepEqual(validateDevPlan(batch,8).map(g=>g.length),[...Array(14).fill(8),2]);
+  assert.equal(validateDevPlan(rows.map(row=>({...row,size:40*1024**2})),8).length,2);
+  const {size,sha256,reviewSHA256,modId,downloadId}=rows[1],member={size,sha256,reviewSHA256,modId,downloadId};
+  const valid=additional=>validParameters({...rows[0],additional},'retire_local_dev');
+  assert(valid([member]));
+  for(const delta of [{size:0},{profileId:'changed'},{reviewSHA256:null},{modId:rows[0].modId},{downloadId:rows[0].downloadId}])
+    assert(!valid([{...member,...delta}]));
+  assert(!valid([]));
+});
+
+test('a stale last DEV blocks the whole mixed plan before archive dispatch',async()=>{
+  const io=mixed(), reviewed=await reviewCleanup(io.input,io.call);
+  let checked=0;
+  const call=async(name,args)=>{
+    if(args.devReview){
+      assert.equal(args.devReview.additional.at(-1).modId,rows[1].modId);
+      checked++;
+      throw Error('DEV_RETIRE_OWNER');
+    }
+    return io.call(name,args);
+  };
+  await assert.rejects(applyReviewedCleanup(reviewed,{...io,call}),/DEV_RETIRE_OWNER/);
+  assert.equal(checked,1);
+  assert(!io.calls.includes('apply_cleanup_batch'));
+  assert(!io.calls.includes('retire_local_dev'));
+});

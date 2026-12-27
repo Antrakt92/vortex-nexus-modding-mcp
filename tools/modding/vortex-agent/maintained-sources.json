@@ -23,6 +23,8 @@
     "download-identity.cjs",
     "download-retirement-readiness.cjs",
     "download-retirement.cjs",
+    "dev-retirement.cjs",
+    "cleanup-batch.cjs",
     "download-retirement-windows.cjs",
     "receipts.cjs",
     "http-ingress.cjs",

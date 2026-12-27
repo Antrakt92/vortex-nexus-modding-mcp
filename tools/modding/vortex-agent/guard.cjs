@@ -706,9 +706,16 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(typeof options.cloneActiveProfile === 'function','PROFILE_CLONE_CONTROLLER_UNAVAILABLE');
       return options.cloneActiveProfile(args,effect,beforeCompletion);
     }),
-    retire_download: (args, signal) => mutate('retire_download',args,(effect,beforeCompletion)=>{
+    retire_local_dev: (args,signal) => mutate('retire_local_dev',args,(effect,beforeCompletion)=>
+      options.retireLocalDev(args,effect,beforeCompletion,signal)),
+    retire_download: (args, signal, verifyBatch) => mutate('retire_download',args,(effect,beforeCompletion)=>{
       insist(typeof options.retireDownload === 'function','DOWNLOAD_RETIRE_CONTROLLER_UNAVAILABLE');
-      return options.retireDownload(args,effect,beforeCompletion,dir,signal);
+      // Keep the batch baseline pinned through the async host and filesystem checks.
+      const guardedEffect=verifyBatch ? (run,eligible)=>effect(run,()=>{
+        verifyBatch();
+        eligible();
+      }) : effect;
+      return options.retireDownload(args,guardedEffect,beforeCompletion,dir,signal);
     }),
     retire_reviewed_collection: args => mutate('retire_reviewed_collection', args, (effect, beforeCompletion) => {
       insist(typeof options.privateCollectionRetire === 'function', 'COLLECTION_RETIRE_CONTROLLER_UNAVAILABLE');

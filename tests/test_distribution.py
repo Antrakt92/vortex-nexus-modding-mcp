@@ -33,14 +33,24 @@ class DistributionTests(unittest.TestCase):
         self.pin = hashlib.sha256(self.data).hexdigest()
         self.checksum = f"{self.pin}  {package.SOURCE}\n".encode()
 
+    def test_source_from_reviewed_inventory(self):
+        source = package.source_archive()
+        with zipfile.ZipFile(io.BytesIO(source)) as archive:
+            rows = json.loads((ROOT / "recovery-manifest.json").read_bytes())["files"]
+            self.assertEqual(sorted(archive.namelist()), sorted(package.BASE + "/" + name
+                             for name in ["recovery-manifest.json", *(row["path"] for row in rows)]))
+        altered = source + b"!"
+        with self.assertRaises(ValueError):
+            package.build(altered, f"{package.sha(altered)}  {package.SOURCE}\n".encode())
+
     def test_requires_both_pins(self):
-        with patch.object(package, "SOURCE_SHA", self.pin):
+        with patch.object(package, "source_archive", return_value=self.data):
             for source, checksum in [(self.data + b"!", self.checksum), (self.data, b"wrong")]:
                 with self.assertRaises(ValueError):
                     package.build(source, checksum)
 
     def test_client_inventory_and_runtime_contract(self):
-        with patch.object(package, "SOURCE_SHA", self.pin):
+        with patch.object(package, "source_archive", return_value=self.data):
             assets = package.build(self.data, self.checksum)
             self.assertEqual(assets, package.build(self.data, self.checksum))
         bundle = assets[package.BUNDLE]
@@ -66,7 +76,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(len(assets["SHA256SUMS"].splitlines()), 4)
 
     def test_checks_every_downloaded_file(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(package, "SOURCE_SHA", self.pin):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(package, "source_archive", return_value=self.data):
             output = Path(tmp)
             assets = package.build(self.data, self.checksum)
             files = {**assets, package.SOURCE: self.data, package.SOURCE + ".sha256": self.checksum}

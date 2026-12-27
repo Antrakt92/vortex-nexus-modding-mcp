@@ -82,6 +82,46 @@ running. CLI partial results exit with code 1. Both paths verify context again
 after the reads, but changes that leave and return to the same context between
 checks cannot be excluded by this bounded, non-atomic inspection.
 
+## Review cleanup on Cyberpunk 2077
+
+Check the running tool list. The local candidate adds three tools for stock
+Vortex 2.12.0. Loading a new adapter is separate from running a cleanup.
+
+1. Call `read_cleanup_inventory` with `gameId` and the active `profileId`.
+   Inspect profile use, incoming requirements, versions and shared archives.
+   The inventory is metadata only. Sizes describe downloads. Do not sum
+   installed rows as disk usage. MD5 groups are hints. Installed owners,
+   local DEV files and uncertain identities stay on hold.
+2. Select only independently reviewed unused Nexus downloads. Exclude inputs
+   referenced by code, documentation, builds, collections, active work or a
+   rollback plan. The adapter cannot establish external use. Keep any uncertain
+   item. A disabled owner or matching hash alone never grants removal.
+3. For each file obtain `read_download_retirement_readiness` and retain its
+   exact `file` as `archivePath`, `size`, `sha256`, `archiveGenerationSHA256`,
+   `downloadId`, `nexusModId` and `nexusFileId`. Assign one unique `requestId`
+   within the returned length limit. Send these 1–32 rows as `targets` to
+   `read_cleanup_batch`. Supply `context` with gameId, profileId, gamePath,
+   stagingPath, downloadPath, filesystemIds and the verified manifestSHA256.
+4. Save the exact request and returned `reviewSHA256` before applying. Only for
+   an authorized list with external references and rollback inputs excluded,
+   call `apply_cleanup_batch` with the same fields, digest and
+   `externalInputsAndRollbackExcluded: true`. Each child uses the guarded
+   `retire_download` watcher and Windows Recycle Bin operation. Inspect
+   `status` and every row. A held report may follow a completed transfer.
+5. On interruption use `reconcile_operation` for the original request IDs.
+   Only a verified contiguous prefix is skipped on identical resubmission.
+   A failed or uncertain attempt, reappearing file, unexpected order or
+   interlock stops the batch. Preserve original receipts and held paths.
+   Never substitute fresh IDs to retry an effect. Each Bin item refers to
+   the retained path in its receipt. There is no automatic reimport or undo.
+
+Installed removal and combined owner/archive removal remain blocked.
+The [native handler](NATIVE-LIFECYCLE-GATES.md#removal-and-archive-retirement)
+deletes staged content permanently and can acknowledge before final settlement.
+Restoring only the database record cannot recover staged preferences and local
+changes. A future route needs reversible native custody and tested recovery of
+the original payload, flags, rules and owner identity.
+
 ## Review a write plan offline
 
 Save a JSON plan with context copied from a fresh health result. Use the actual
@@ -864,3 +904,20 @@ For each deployment proof use the same capture inputs and scope.
 
 Exit code 0 indicates a preview or matched evidence, 2 a held diagnostic and 1 invalid
 or incomplete evidence. No mode issues a Vortex request or edits a journal.
+
+### Retire an obsolete local DEV installation
+
+On stock 2.12.0, use `retire_local_dev` only for an explicitly reviewed obsolete build from a supported local project. The stock removal permanently removes the unpacked installation. The original verified ZIP stays in Downloads. Check source and documentation references, rollback needs and ongoing work separately before setting `confirmedObsolete`. Disabled status alone never authorizes removal.
+
+Use fresh health context pins, a unique request ID, exact mod and download IDs, ZIP size and SHA-256, the mod record SHA-256 from `read_collection_release_state` as `reviewSHA256`, current deployment manifest SHA-256, `keepArchive:true` and `confirmedObsolete:true`. Require idle state, no pending deployment and automatic deployment off. Verify deployment links and restore the previous automation setting after reconciliation.
+
+The optional `additional` array binds up to seven more installations by mod ID, download ID, size, SHA-256 and review SHA-256. Limit combined ZIP size to 64 MiB. A group uses one stock removal request and one durable attempt. Stock may remove only part of a group. A callback alone never establishes success. On interruption inspect every member of that request, including its ZIP and staging directory. Never replay it.
+
+Use the maintained client module `reviewed-cleanup.mjs` with the matching adapter.
+
+1. Read `read_cleanup_inventory` and use `shortlistCleanup(inventory, protectedIds)` to sort candidates. Supply local build and rollback exclusions. Duplicate hints and file sizes do not prove obsolescence.
+2. Use `reviewCleanup({context, devs, archives, protectedIds}, call)`. Supply fresh health pins plus manifest SHA-256 as context, individual retire_local_dev arguments as devs, and exact read_cleanup_batch targets as archives. Select only independently unused Nexus archives. A retained local ZIP cannot be recycled in this plan.
+3. Review the returned plan and digest. Call `applyReviewedCleanup(review, {call, record, verify, externalInputsAndRollbackExcluded:true})`. Provide the authenticated caller, an exclusive durable journal writer and a verifier that checks protected state and every completed member and returns the fresh manifest hash. The read-only devReview option checks every DEV group, including on-disk files, before the first effect. Free archives are then processed first. A held report blocks subsequent groups. Group completions list all mod IDs under the first request ID.
+4. Compare deployment files, profiles, owners and ZIPs independently after the last group. Restore the original automation setting after reconciliation.
+
+For restart diagnostics only, `compareCleanupSnapshots` accepts exact expiry refreshes with paired fingerprints. For first cache fills, provide ordinary before/after release snapshots, a fresh inventory and verifiedLocal rows bound to both hashes, original install receipts, ZIP, staging and lookup events. The helper checks the evidence flags supplied by the caller and reconstructs the prior digest from the narrow cache shape. It does not collect those external proofs or clear interlocks.

@@ -29,11 +29,11 @@ export const ORDINARY_MOD_LIMIT = 500;
 // Neither the paired nor the stopped-host contract permits skipping its
 // ordinary reads. Synthetic tracked archives have an exclusive contract.
 export function isolatedFixtureMode(args) {
-  const probes = ['--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe',
+  const probes = ['--cleanup-batch-probe', '--tracked-zip-probe', '--tracked-rar5-probe', '--tracked-batch-probe',
     '--tracked-remainder-probe', '--owner-switch-probe', '--tracked-switch-probe']
     .filter(key => args.includes(key));
   if (!args.includes('--isolated-only') && !probes.length) return false;
-  if (probes.length !== 1) throw Error('ISOLATED_FIXTURE_OPTIONS');
+  if (probes.length !== 1 || probes[0]==='--cleanup-batch-probe' && args.includes('--with-existing-mod')) throw Error('ISOLATED_FIXTURE_OPTIONS');
   const switches = new Set(['--run', '--isolated-only', probes[0], '--mcp-local-archive', '--with-existing-mod']);
   const values = new Set(['--host-version', '--vortex-exe-sha256', '--support-extension', '--support-index-sha256']);
   const seen = new Map();

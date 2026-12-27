@@ -1925,9 +1925,29 @@ async function downloadRetirementProbe(api, token, health, boundary, note) {
       return dispatch.call(this, action, ...rest);
     };
     boundary();
-    completed = await rpc(token, 'retire_download', target, [], true);
+    if (input.cleanupBatchProbe) {
+      must(input.hostVersion==='2.12.0' && process.env.VORTEX_AGENT_NATIVE_FIXTURE===root,'CLEANUP_FIXTURE_SCOPE');
+      const inventory=await rpc(token,'read_cleanup_inventory',context);
+      must(inventory.metadataOnly && inventory.archives.some(a=>a.downloadId===sibling.downloadId && a.reasons.includes('OWNED'))
+        && inventory.archives.some(a=>a.downloadId===target.downloadId && a.status==='needs_review'),'CLEANUP_FIXTURE_INVENTORY');
+      const {gameId,profileId,gamePath,stagingPath,downloadPath,filesystemIds,manifestSHA256,...item}=target;
+      const reviewArgs={context:{gameId,profileId,gamePath,stagingPath,downloadPath,filesystemIds,manifestSHA256},targets:[item]};
+      const plan=await rpc(token,'read_cleanup_batch',reviewArgs);
+      must(plan.status==='reviewed','CLEANUP_FIXTURE_REVIEW_'+plan.code);
+      const apply={...reviewArgs,reviewSHA256:plan.reviewSHA256,externalInputsAndRollbackExcluded:true};
+      boundary();
+      const first=await rpc(token,'apply_cleanup_batch',apply,[],true);
+      must(first.status==='completed' && first.results[0].status==='verified','CLEANUP_FIXTURE_APPLY_'+first.code);
+      const repeat=await rpc(token,'apply_cleanup_batch',apply,[],true);
+      must(repeat.status==='completed' && repeat.results[0].status==='previously_verified','CLEANUP_FIXTURE_REPEAT_'+repeat.code);
+      note('cleanup-batch-verified',{first,repeat,reviewSHA256:plan.reviewSHA256});
+    } else completed = await rpc(token, 'retire_download', target, [], true);
   } finally { api.store.dispatch = dispatch; }
   const reconciliation = await rpc(token, 'reconcile_operation', { requestId: target.requestId });
+  if(input.cleanupBatchProbe){
+    const {receiptVersion,at,gameId,profileId,...ack}=reconciliation.completion;
+    completed=ack;
+  }
   const downloads = await rpc(token, 'list_downloads', { gameId: G, states: ['finished'], limit: 500 });
   const manifestAfter = diskProof(manifest), siblingAfter = diskProof(sibling.archivePath);
   boundary();
@@ -2655,6 +2675,50 @@ async function run(api) {
     note('independent-disk-deployment-proof', { manifest, manifestSha256: sha(manifestPath), game: a, staging: b, backup });
     if (input.downloadRetirementProbe) {
       await downloadRetirementProbe(api, token, health, boundary, note);
+      if(input.devProbe){
+        boundary();
+        const pins=Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'].map(k=>[k,health[k]]));
+        const ctx={gameId:G,profileId:P};
+        const auto=await rpc(token,'read_deployment_automation',ctx);
+        if(auto.enabled)await rpc(token,'set_deployment_automation',{...pins,requestId:input.runId+'_off',expectedEnabled:true,enabled:false});
+        const rows=[], timings=[];
+        for(const [i,src] of input.devProbe.entries()){
+          const dev=await rpc(token,'install_local_archive',{...pins,...src,requestId:input.runId+'_dev_install_'+i});
+          rows.push({modId:dev.modId,downloadId:dev.downloadId,size:src.size,sha256:src.sha256});
+        }
+        const candidates=await rpc(token,'read_cleanup_inventory',ctx);
+        must(rows.every(r=>candidates.rows.some(c=>c.modId===r.modId && c.status==='needs_dev_review'
+          && c.downloadId===r.downloadId)), 'DEV_INVENTORY_MISMATCH');
+        for(const group of [rows.slice(0,1),rows.slice(1)]){
+          const raw=(await rpc(token,'read_collection_release_state',ctx)).raw;
+          for(const row of group)row.reviewSHA256=raw.mods.find(m=>m.id===row.modId).recordSHA256;
+          const requestId=input.runId+'_dev_remove_'+group.length;
+          const args={...pins,requestId,...group[0],keepArchive:true,confirmedObsolete:true,
+            manifestSHA256:sha(manifestPath),...(group.length>1?{additional:group.slice(1)}:{})};
+          boundary();
+          const checked=await rpc(token,'read_cleanup_inventory',{...ctx,devReview:args});
+          must(checked.verified && checked.nativeEffects===false && checked.modIds.length===group.length,'DEV_REVIEW_MISSING');
+          if(group.length>1){
+            const stale=JSON.parse(JSON.stringify(args));
+            stale.additional.at(-1).reviewSHA256='0'.repeat(64);
+            let refused=false;
+            try{await rpc(token,'read_cleanup_inventory',{...ctx,devReview:stale});}
+            catch(err){refused=String(err.message).includes('DEV_RETIRE_OWNER');}
+            must(refused && group.every(r=>api.getState().persistent.mods[G][r.modId]),'DEV_STALE_REVIEW');
+          }
+          const start=Date.now();
+          const completed=await rpc(token,'retire_local_dev',args);
+          const elapsedMs=Date.now()-start;
+          const observed=await rpc(token,'reconcile_operation',{requestId});
+          must(observed.terminalOperationVerified && !observed.interlock && completed.payloadFilesVerified===group.length
+            && isDeepStrictEqual(completed.modIds??[completed.modId],group.map(r=>r.modId))
+            && group.every(r=>!api.getState().persistent.mods[G][r.modId] && api.getState().persistent.downloads.files[r.downloadId]
+              && sha(path.join(input.downloads,r.modId+'.zip'))===r.sha256),'DEV_PROBE_UNVERIFIED');
+          timings.push({completed,elapsedMs});
+        }
+        if(auto.enabled)await rpc(token,'set_deployment_automation',{...pins,requestId:input.runId+'_on',expectedEnabled:false,enabled:true});
+        note('dev-retired',{timings});
+      }
       must(isDeepStrictEqual(diskProof(target),a) && isDeepStrictEqual(diskProof(staged),b)
         && isDeepStrictEqual(diskProof(target + '.vortex_backup'),backup), 'FIXTURE_RETIREMENT_DEPLOYED_BYTES_CHANGED');
     }
@@ -2667,7 +2731,7 @@ async function run(api) {
     const trackedDownloads = Object.keys(api.getState().persistent.downloads.files).length;
     const probeSibling = input.downloadRetirementProbe ? 1 : 0;
     const installedMods = (input.withExistingMod ? 2 : 1) + probeSibling;
-    must(trackedDownloads === (direct ? 0 : 1) + probeSibling && Object.keys(api.getState().persistent.mods[G]).length === installedMods, 'DUPLICATE_RECORDS');
+    must(trackedDownloads === (direct ? 0 : 1) + probeSibling + (input.devProbe?.length??0) && Object.keys(api.getState().persistent.mods[G]).length === installedMods, 'DUPLICATE_RECORDS');
     note('independent-rollback-proof', { original: diskProof(target), staging: diskProof(staged), manifest: restored,
       ...(input.trackedSwitchProbe?{emptyManifest:emptySwitchManifest(manifestPath)}:{}),
       enabled: api.getState().persistent.profiles[P].modState[modId].enabled, trackedDownloads, installedMods });

@@ -41,6 +41,7 @@ const OPERATION_NAMES = Object.freeze([
   'rebind_private_collection_ordering',
   'add_reviewed_after_rule',
   'retire_download',
+  'retire_local_dev',
 ]);
 const operations = new Set(OPERATION_NAMES);
 const isOperation = name => operations.has(name);
@@ -84,6 +85,11 @@ function validEarlyPause(value) {
 const common = ['protocol', 'receiptVersion', 'requestId', 'operation', 'gameId', 'profileId', 'at'];
 const privateDialogPins = ['modId','archiveId','startRequestId','trackedReviewSHA256','sessionId',
   'dialogId','memberKey','downloadId','nexusModId','nexusFileId','oldModId','fingerprint','action'];
+function isLocalDevName(name){
+  return id(name) && /-(DEV|LOCAL|LAB-ONLY)/i.test(name)
+    && /^(CIAtelierProbe|Clean-Atelier|Clean-Inventory|FSR-Exit-Guard|MoveYourWay|NearbyAutoLoot|NearbyNative4|NearbySA34Take251|NearbyTakeTrace251|NearbyTrace4|SmartVendor)-[A-Za-z0-9._-]{1,140}$/.test(name)
+    && !name.endsWith('.');
+}
 function validParameters(a, operation) {
   if (!operations.has(operation)) return false;
   const guarded=operation==='set_mods_enabled' && object(a) && Object.hasOwn(a,'switchGuard');
@@ -116,6 +122,9 @@ function validParameters(a, operation) {
     : operation === 'rebind_private_collection_ordering'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','modId','downloadId',
       'trackedReviewSHA256','ruleOwnerId','expectedRulesSHA256','manifestSHA256','edgeIndexes','oldTargetIds']
+    : operation === 'retire_local_dev'
+    ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','downloadId',
+      'modId','size','sha256','manifestSHA256','reviewSHA256','keepArchive','confirmedObsolete','additional']
     : operation === 'retire_download'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','downloadId',
       'nexusModId','nexusFileId','archivePath','size','sha256','archiveGenerationSHA256','manifestSHA256']
@@ -133,6 +142,20 @@ function validParameters(a, operation) {
   if (!['gamePath', 'stagingPath', 'downloadPath'].every(k => typeof a[k] === 'string' && path.isAbsolute(a[k])
     && typeof a.filesystemIds?.[k] === 'string' && /^\d+:\d+$/.test(a.filesystemIds[k]))) return false;
   if (!keys(a.filesystemIds, ['gamePath', 'stagingPath', 'downloadPath'])) return false;
+  if (operation==='retire_local_dev' && Object.hasOwn(a,'additional')) {
+    const {additional,...first}=a;
+    if (!Array.isArray(additional) || additional.length<1 || additional.length>7
+      || !additional.every(row=>keys(row,['modId','downloadId','sha256','size','reviewSHA256']) && Object.keys(row).length===5)) return false;
+    const rows=[first,...additional.map(row=>({...first,...row}))];
+    return rows.every(row=>validParameters(row,operation))
+      && new Set(rows.map(r=>r.modId.toLowerCase())).size===rows.length
+      && new Set(rows.map(r=>r.downloadId)).size===rows.length
+      && rows.reduce((sum,r)=>sum+r.size,0)<=64*1024**2;
+  }
+  if (operation==='retire_local_dev') return a.gameId==='cyberpunk2077' && a.keepArchive===true
+    && a.confirmedObsolete===true && isLocalDevName(a.modId) && typeof a.downloadId==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(a.downloadId)
+    && Number.isSafeInteger(a.size) && a.size>0 && a.size<=64*1024**2
+    && digest(a.sha256) && digest(a.manifestSHA256) && digest(a.reviewSHA256);
   if (trackedRoute(operation)) return a.gameId==='cyberpunk2077'
     && typeof a.downloadId==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(a.downloadId)
     && id(a.modId) && /^[a-z0-9][a-z0-9 ._()+-]{0,179}$/i.test(a.modId) && !/[ .]$/.test(a.modId)
@@ -296,6 +319,12 @@ function validCompletion(value, attempt) {
     && value.ruleOwnerId===a.ruleOwnerId && value.replacedCount===2 && value.previousRulesSHA256===a.expectedRulesSHA256
     && digest(value.rulesSHA256) && value.rulesSHA256!==value.previousRulesSHA256
     && value.manifestSHA256===a.manifestSHA256 && value.profilesPreserved===true;
+  if (value.operation==='retire_local_dev') return keys(value,[...fields,'modId','downloadId','archiveSha256Verified',
+    'payloadFilesVerified','protectedStatePreserved',...(a.additional?['modIds']:[])])
+    && (!a.additional || JSON.stringify(value.modIds)===JSON.stringify([a.modId,...a.additional.map(r=>r.modId)]))
+    && value.modId===a.modId && value.downloadId===a.downloadId
+    && value.archiveSha256Verified===true && value.protectedStatePreserved===true
+    && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified>0;
   if (value.operation === 'retire_download') return keys(value,[...fields,'downloadId','archiveRecycled',
     'downloadRecordRemoved','recycleProofSHA256','protectedStatePreserved','deploymentManifestPreserved'])
     && value.downloadId===a.downloadId && digest(value.recycleProofSHA256)
@@ -379,6 +408,6 @@ function validCompletion(value, attempt) {
     && value.payloadFilesVerified > 0 && value.payloadFilesVerified <= 4096;
   return false; // The legacy general-purpose install_download remains disabled.
 }
-module.exports = { VERSION, VERIFICATION, OPERATION_NAMES, TRACKED_ARCHIVES, isOperation, validTrackedZipAcknowledgement,
+module.exports = { isLocalDevName, VERSION, VERIFICATION, OPERATION_NAMES, TRACKED_ARCHIVES, isOperation, validTrackedZipAcknowledgement,
   validTrackedRar5Acknowledgement, validAttempt, validParameters, validCompletion, validFailure,
   validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters, validEarlyPause };
