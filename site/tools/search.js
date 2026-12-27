@@ -8,15 +8,21 @@ function attachSearch(doc, location) {
   const cards = [...doc.querySelectorAll('details.tool')].map(card => ({
     card, text: normalize(card.textContent)
   }));
+  const chart = doc.querySelector('[data-scene="tools"]');
+  const points = chart && [...chart.querySelectorAll('.tool-dot')];
+  const total = chart?.querySelector('[data-total]');
+  const hasChart = total && points.length === cards.length;
   function filter() {
     const terms = normalize(input.value).split(/\s+/);
     let count = 0;
-    for (const {card, text} of cards) {
+    for (const [i, {card, text}] of cards.entries()) {
       card.hidden = Boolean((mode.value && mode.value !== card.dataset.mode)
         || (topic.value && topic.value !== card.dataset.topic)
         || !terms.every(term => text.includes(term)));
       if (!card.hidden) count++;
+      if (hasChart) points[i].classList.toggle('muted', card.hidden);
     }
+    if (hasChart) total.textContent = count + (count === 1 ? ' tool' : ' tools');
     get('results').textContent = count
       ? count + ' of ' + cards.length + ' tools'
       : 'No matches. Try a shorter name or reset the filters.';

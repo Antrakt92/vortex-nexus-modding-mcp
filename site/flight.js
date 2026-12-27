@@ -1,7 +1,7 @@
 'use strict';
 
 // Distances are in the same 400-pixel-wide world on a tall monitor and on a
-// phone's short panorama. The ship is the camera's subject on both screens.
+// phone's short panorama. The camera follows the package on both screens.
 function flightPosition({entry, travel, time, boost}, height, origin) {
   const ease = x => x * x * (3 - 2 * x);
   const reach = ease(Math.max(0, Math.min(1, (entry - .34) / .66)));
@@ -20,7 +20,7 @@ function flightPosition({entry, travel, time, boost}, height, origin) {
   }
   const drift = reach * (1 - docked);
   return {
-    camera, depth: origin.y + (depth - origin.y) * reach, docked, reach,
+    camera, depth: origin.y + (depth - origin.y) * reach, docked,
     x: origin.x + (x - origin.x) * reach + drift * 7 * Math.sin(time * .92),
     y: origin.y + (depth - origin.y) * reach + drift * 4 * Math.cos(time * 1.8),
     scale: origin.scale + (1.42 - origin.scale) * reach,
@@ -36,7 +36,7 @@ function createFlightRenderer(canvas, brush) {
   const limit = n => Math.max(0, Math.min(1, n));
   const ramp = (n, a, b) => limit((n - a) / (b - a));
   const scatter = (n, range) => (sin(n * 39.721) * 9737 % 1 + 1) % 1 * range;
-  const {rect, glow, disc, courier} = brush(ctx);
+  const {rect, glow, disc, parcel} = brush(ctx);
   function stroke(g, color, x, y, u, v, alpha = 1) {
     g.beginPath();
     g.moveTo(round(x) + .5, round(y) + .5);
@@ -349,106 +349,6 @@ function createFlightRenderer(canvas, brush) {
     ctx.lineWidth = 1;
     ctx.globalAlpha = 1;
   }
-  function drone(x, y, t, alert) {
-    glow(x, y, 27, '#ff403e', .58 + alert * .24);
-    for (const s of [-1, 1]) {
-      rect(x + s * 12 - 5, y - 4, 11, 4, '#21172c');
-      rect(x + s * 12 - 4, y, 8, 1, '#ff6b5c');
-      rect(x + s * 12 - 2, y + 1, 4, 3 + round(2 * sin(t * 19)), '#ffa883');
-      rect(x + s * 12 - 4, y - 6, 8, 2, '#a35f80');
-      rect(x + s * 8 - 3, y - 3, 6, 2, '#281e36');
-    }
-    rect(x - 6, y - 5, 12, 12, '#231630');
-    rect(x - 8, y - 3, 16, 8, '#25152e');
-    rect(x - 4, y - 7, 8, 2, '#ff9382');
-    rect(x - 5, y, 11, 3, '#fc404d');
-    rect(x - 1 + sin(t * 4), y, 5, 2, '#fff4af');
-    rect(x - 2, y + 7, 5, 1, '#ff9b53');
-    if (alert) ring(x, y, 22 + 3 * cos(t * 3), '#fe8a63', alert * .83, t * 2, 4.2);
-  }
-
-  function bolt(x, y, u, v, p, color) {
-    if (p <= 0 || p >= 1) return;
-    const head = Math.min(1, p * 1.33), tail = Math.max(0, p * 1.33 - .33);
-    const dx = u - x, dy = v - y;
-    const a = x + dx * head, b = y + dy * head;
-    stroke(ctx, color, x, y, a, b, .34);
-    ctx.lineWidth = 3;
-    stroke(ctx, color, x + dx * tail, y + dy * tail, a, b, .82);
-    ctx.lineWidth = 1;
-    stroke(ctx, '#fffacb', x + dx * tail, y + dy * tail, a, b);
-    glow(a, b, 11, color, .86);
-  }
-
-  function burst(x, y, age, seed) {
-    const p = age / 1.42;
-    if (p >= 1) return;
-    const hot = (1 - p) ** 4;
-    glow(x, y, 99, '#ff7141', .88 * (1 - p));
-    ring(x, y, 9 + 95 * (1 - (1 - p) ** 3), '#ffc685', hot, 0, TAU, 2);
-    // Expand clustered pixel lobes into smoke. The smaller hot cores burn out first.
-    for (let i = 0; i < 16; i++) {
-      const a = i * 2.4 + seed, d = (8 + 30 * scatter(i, 1)) * (1 - (1 - p) ** 5);
-      const u = round(x + d * cos(a)), v = round(y + d * sin(a) - p * p * 39);
-      const r = round((8 + i % 11) * (1 - p) * (.36 + .64 * sin(p ** .5 * PI)));
-      for (let j = -r; j < r; j += 3) {
-        const w = round(Math.sqrt(r * r - j * j));
-        rect(u - w, v + j, w * 2, 3, '#392639', (1 - p) * .63);
-        if (p < .51) rect(u - w, v + j, w * 2, 3, '#ff562c', Math.min(1, hot * 2));
-        if (p < .38) rect(u - w * .6, v + j - 1, w, 2, '#ffda68', Math.min(1, hot * 3));
-      }
-    }
-    glow(x, y, 26, '#fffaba', hot);
-    for (let i = 0; i < 52; i++) {
-      const a = i * 2.4 + seed;
-      const r = (1 - (1 - p) ** 3) * (42 + scatter(i, 75));
-      const u = x + r * cos(a), v = y + r * sin(a) + 84 * p * p;
-      stroke(ctx, i % 3 ? '#ffae45' : '#fffbb6', u, v,
-        u - 11 * cos(a) * (1 - p), v - 11 * sin(a) * (1 - p) - 14 * p, 1 - p);
-    }
-  }
-
-  const patrol = [[630, 94], [853, 138], [1067, 86], [1255, 116]].map(([depth, x]) => ({
-    depth, x, hit: null
-  }));
-  let previousDepth;
-  function skirmish(ship, t, speed) {
-    for (const foe of patrol) {
-      const remaining = foe.depth - ship.depth;
-      if (remaining > 130) foe.hit = null;
-      if (remaining > 350 || remaining < -270) continue;
-      const alert = ramp(remaining, 142, 47);
-      const x = foe.x + 21 * sin(t * 1.65 + foe.depth) + 32 * (1 - alert);
-      const y = foe.depth - Math.max(remaining - 18, 0) * .63 + 13 * cos(t * 2.4 + foe.x);
-      if (previousDepth < foe.depth && remaining <= 0 && !foe.hit) {
-        foe.hit = {at: t, x, y};
-      }
-      if (foe.hit) {
-        const age = t - foe.hit.at;
-        // The impact has its own short clock, even if the scroll wheel stops.
-        if (age < .14) {
-          bolt(ship.x - 20, ship.y, foe.hit.x, foe.hit.y, .1 + age * 6, '#77fff2');
-          drone(foe.hit.x, foe.hit.y, t, 1);
-        } else {
-          burst(foe.hit.x, foe.hit.y + Math.max(0, Math.min(96, -remaining)) * .55,
-            age - .14, foe.depth);
-        }
-        continue;
-      }
-      if (remaining < 0) continue;
-      drone(x, y, t, alert);
-      if (alert) {
-        const phase = (t + foe.depth - remaining * .009) % 2.4;
-        const u = ship.x + 36;
-        bolt(x, y, u, ship.y - 31, phase * 2.15, '#ff644d');
-        bolt(x, y, u, ship.y + 32, (phase - .26) * 2, '#ff784c');
-        bolt(ship.x - 19, ship.y, x - 36, y + 22, (phase - 1.16) * 2.1, '#6df7fb');
-        if (speed > .1) bolt(ship.x, ship.y, x, y, ramp(remaining, 48, 0), '#68ffd5');
-      }
-    }
-    previousDepth = ship.depth;
-  }
-
   // Pixel coordinates of the fork and dot in icon.svg. Each chip takes a
   // different spiral into the mark and follows the same path back on ascent.
   const chips = [];
@@ -548,7 +448,7 @@ function createFlightRenderer(canvas, brush) {
   function jetTrail(ship, t, speed) {
     const last = wake.at(-1);
     if (!last || last.time !== t) {
-      wake.push({x: ship.x + 26, y: ship.y + ship.bank * 26, time: t});
+      wake.push({x: ship.x, y: ship.y - 7, time: t});
     }
     while (wake.length > 14 || t - wake[0].time > .42) wake.shift();
     if (speed < .05 || ship.docked > .95) return;
@@ -565,7 +465,7 @@ function createFlightRenderer(canvas, brush) {
     const {entry, boost, time: t, mix} = state;
     const height = canvas.height;
     const ship = flightPosition(state, height, origin);
-    const {camera, docked, reach, x, y, bank, scale} = ship;
+    const {camera, docked, x, y, bank, scale} = ship;
     const speed = Math.abs(boost);
     const bottom = camera + height;
     ctx.clearRect(0, 0, W, height);
@@ -583,21 +483,12 @@ function createFlightRenderer(canvas, brush) {
     }
     if (entry >= .34) {
       jetTrail(ship, t, speed);
-      skirmish(ship, t, speed);
       if (ship.depth < 448 && ship.depth > 190) {
         const d = ramp(ship.depth, 302, 405) * ramp(ship.depth, 448, 424);
         glow(x, 412, 17 + 37 * d, '#fffdb4', .75 * d);
         rect(x - 15, 416, 29, 1, '#ffed81', .85 * d);
       }
-      courier(t, .36 + .64 * mix, x, y, scale, bank, speed * (1 - docked),
-        1 - docked);
-      const thrust = reach * (1 - docked);
-      for (const side of [-1, 1]) {
-        const u = x + side * 11;
-        const v = y + side * bank * 11 + 7;
-        glow(u, v, 9 + speed * 7, '#63eaff', .74 * thrust);
-        rect(u - 1, v, 2, round(3 + 7 * speed), '#c3ffff', thrust);
-      }
+      parcel(t, x, y, scale, bank, speed * (1 - docked));
     } else wake.length = 0;
     // A close fly-by of cables, pollen and streaks reinforces the sense of depth.
     const lead = round((camera - 660) * .12);
@@ -611,18 +502,6 @@ function createFlightRenderer(canvas, brush) {
       rect(px, py, 1, 1 + round(speed * 12), tint, .55 + .33 * sin(i + t * 1.8));
     }
     ctx.restore();
-    // Fade into the reading column, never into its text.
-    if (origin.wide || origin.fadeRight) {
-      ctx.globalCompositeOperation = 'destination-in';
-      const edge = ctx.createLinearGradient(0, 0, W, 0);
-      edge.addColorStop(0, '#0000');
-      edge.addColorStop(.18, '#000');
-      edge.addColorStop(.84, '#000');
-      edge.addColorStop(1, origin.fadeRight ? '#0000' : '#000');
-      rect(0, 0, W, height, edge);
-      ctx.globalCompositeOperation = 'source-over';
-    }
   };
 }
-
 if (typeof module !== 'undefined') module.exports = {flightPosition, createFlightRenderer};

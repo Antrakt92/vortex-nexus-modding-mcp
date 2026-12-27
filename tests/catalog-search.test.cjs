@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const attachSearch = require('../site/tools/search.js');
 const {tools} = require('../tools/modding/references/mcp-capabilities.json');
 
-function fixture(hash = '') {
+function fixture(hash = '', pointCount = tools.length) {
   function element(extra = {}) {
     return {value: '', className: '', hidden: false, ...extra,
       addEventListener(name, fn) { this[name] = fn; },
@@ -18,12 +18,33 @@ function fixture(hash = '') {
   }));
   const items = Object.fromEntries(['query','mode','topic','reset','results'].map(k => [k, element()]));
   const link = element({hash: '#reconcile_operation'});
+  const total = element();
+  const points = Array.from({length: pointCount}, () => ({
+    classList: {toggle(name, state) { this[name] = state; }}
+  }));
+  const chart = {querySelectorAll: () => points, querySelector: () => total};
   const doc = {getElementById: name => items[name] || cards.find(t => t.id === name),
     querySelectorAll: selector => selector === 'details.tool' ? cards : [link],
-    querySelector: () => element(), defaultView: element()};
+    querySelector: selector => selector === '.filters' ? element() : chart, defaultView: element()};
   attachSearch(doc, {hash});
-  return {...items, link, cards, visible: () => cards.filter(t => !t.hidden)};
+  return {...items, link, cards, total, points, visible: () => cards.filter(t => !t.hidden)};
 }
+
+test('one visible dot per matching tool, even after clearing the result set', () => {
+  const ui = fixture();
+  for (const term of ['nothing-can-match-this', 'inspect_session diagnostics', 'download', '']) {
+    ui.query.value = term;
+    ui.query.input();
+    assert.deepEqual(ui.points.map(p => p.classList.muted), ui.cards.map(c => c.hidden));
+    const n = ui.visible().length;
+    assert.equal(ui.total.textContent, n === 1 ? '1 tool' : n + ' tools');
+  }
+  const incomplete = fixture('', 1);
+  incomplete.query.value = 'inspect_session diagnostics';
+  incomplete.query.input();
+  assert.equal(incomplete.visible().length, 1);
+  assert.equal(incomplete.total.textContent, undefined);
+});
 
 test('search combines name, input and both filters, including a no-result reset', () => {
   const ui = fixture();

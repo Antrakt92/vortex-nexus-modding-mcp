@@ -140,6 +140,9 @@ class DistributionTests(unittest.TestCase):
         catalog = (site / "tools/index.html").read_text(encoding="utf-8")
         tools = json.loads(build_site.CATALOG.read_bytes())["tools"]
         self.assertEqual(catalog.count("<details "), len(tools))
+        self.assertEqual(re.findall(r'class="tool-dot (\w+)"', catalog),
+                         ["lime" if tool["annotations"]["readOnlyHint"] else "amber" for tool in tools])
+        self.assertLess(catalog.index('id="query"'), catalog.index('data-scene="tools"'))
         for tool in tools:
             mode = "read" if tool["annotations"]["readOnlyHint"] else "effect"
             self.assertIn(f'id="{tool["name"]}" data-mode="{mode}"', catalog)
@@ -150,6 +153,19 @@ class DistributionTests(unittest.TestCase):
             page = site / filename
             html = page.read_text(encoding="utf-8")
             self.assertNotIn("%%", html)
+            scenes = re.findall(r'<svg class="signal" data-scene="(.*?)"', html)
+            if filename in {"index.html", "guides/index.html"}:
+                guides = [p.split("/")[1] for p in paths if p.count("/") == 2]
+                self.assertCountEqual(re.findall(r'data-guide="(.*?)"', html), guides)
+                self.assertCountEqual(scenes, guides + (["collection-downloads", "review"]
+                                                        if filename == "index.html" else []))
+            else:
+                self.assertEqual(scenes, [page.parent.name])
+            if filename != "tools/index.html":
+                self.assertEqual(html.count('role="img" aria-label="Example.'), len(scenes))
+                self.assertEqual(html.count('>DEMO</text>'), len(scenes))
+            if filename != "index.html":
+                self.assertIn('aria-label="Pause illustration"', html)
             self.assertEqual(len(re.findall(r"<h1\b", html)), 1, filename)
             self.assertIn('<html lang="en">', html)
             self.assertNotIn("noindex", html.lower())

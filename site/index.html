@@ -7,7 +7,7 @@
     <div class="intro">
       <div class="eyebrow"><a href="%%release%%">v%%version%%</a><span>Open source</span><span>Windows</span></div>
       <h1 id="headline">Ask your AI about<br><em>your Vortex mods.</em></h1>
-      <p class="lead">Connect your AI assistant to Vortex Mod Manager. Find conflicts, reuse Nexus downloads and check what finished after an interrupted update.</p>
+      <p class="lead">Connect your AI assistant to Vortex Mod Manager. See which Nexus files you already have, spot conflicting mods and check what finished after a timeout.</p>
       <div class="actions">
         <a class="button" href="quickstart/">Get started %%icon-arrow%%</a>
         <a class="button outline" href="tools/">%%icon-grid%% Explore %%count%% tools</a>
@@ -15,13 +15,14 @@
       <p class="hint">Runs on your PC · Requires Vortex and Node.js 24</p>
     </div>
   </div>
+  <div class="overview-flow">%%overview-flow%%</div>
   <div class="vista-controls" role="group" aria-label="Landscape" hidden>
-    <button type="button" class="eclipse" aria-pressed="false" title="Toggle solar eclipse">
+    <button type="button" class="eclipse" aria-label="Eclipse" aria-pressed="false" title="Toggle solar eclipse">
       <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
         <circle cx="10" cy="10" r="6"/><path d="M10 1v1m0 16v1M1 10h1m16 0h1M4 4l.6.6M16 4l-.6.6M4 16l.6-.6M16 16l-.6-.6"/>
         <circle class="moon" cx="12" cy="9" r="5" fill="#101c24" stroke="none"/>
       </svg>
-      Eclipse
+      <span>Eclipse</span>
     </button>
     <button type="button" class="playback" aria-label="Pause landscape" title="Pause landscape">
       <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
@@ -35,12 +36,15 @@
 <script defer src="valley.js"></script>
 <div class="journey">
 <div class="flight" hidden>
-  <canvas width="400" height="400" aria-hidden="true"></canvas>
+  <div class="panorama">
+    <canvas width="400" height="400" aria-hidden="true"></canvas>
+    <div class="reel" aria-hidden="true">%%examples-flow%%</div>
+  </div>
   <span class="fly-hint" aria-hidden="true">
     <svg viewBox="0 0 16 22" width="16" height="22" fill="none" stroke="currentColor" stroke-width="1.5">
       <rect x="2" y="1" width="12" height="19" rx="6"/><path d="M8 5v5"/>
     </svg>
-    Scroll to fly
+    Scroll to explore
   </span>
 </div>
 <div class="chapters">
@@ -50,8 +54,8 @@
     <p>Pick a task to see how an assistant could answer. These examples use sample data and never connect to your PC.</p>
   </div>
   <div class="switch" hidden role="group" aria-label="Choose an example">
-    <button aria-pressed="true" aria-controls="downloads">%%icon-box%% Collection files</button>
-    <button aria-pressed="false" aria-controls="conflicts">%%icon-branch%% Mod conflicts</button>
+    <button aria-pressed="true" aria-controls="conflicts">%%icon-branch%% Mod conflicts</button>
+    <button aria-pressed="false" aria-controls="downloads">%%icon-box%% Collection files</button>
     <button aria-pressed="false" aria-controls="recovery">%%icon-clock%% Lost response</button>
   </div>
   <article class="scene" id="downloads">

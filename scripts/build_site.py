@@ -8,6 +8,7 @@ import re
 
 from build_mcpb import HOME, TITLE, URL
 import site_art
+import site_signals
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "tools/modding/references/mcp-capabilities.json"
@@ -132,7 +133,7 @@ def render(template, tools, version):
 def guide_list(root):
     rows = []
     for path, guide in GUIDES.items():
-        rows.append(f'<a href="{root}{path}"><span class="mono">{guide.label}</span>'
+        rows.append(f'<a href="{root}{path}" data-guide="{path.split("/")[1]}"><span class="mono">{guide.label}</span>'
                     f'<h3>{guide.title}</h3>{icon("up")}<p>{guide.description}</p></a>')
     return '<div class="guide-list">' + "".join(rows) + '</div>'
 
@@ -194,6 +195,17 @@ def page_html(template, path, page, tools, version):
         "preload": "" if path else '<link rel="preload" as="image" href="landscape.png">',
         **{"icon-" + key: icon(key) for key in ICONS},
     }
+    guide_keys = [guide.split("/")[1] for guide in GUIDES]
+    if path:
+        # On phones keep the live result chart next to the filter controls.
+        art = site_signals.illustration(path, tools, guide_keys)
+        if path == "tools/":
+            body = body.replace("%%tool-chart%%", art)
+        else:
+            body = body.replace("</h1>", "</h1>" + art, 1)
+    else:
+        values["overview-flow"] = site_signals.figure("collection-downloads")
+        values["examples-flow"] = site_signals.reel([*guide_keys, "review"])
     body = fill(body, values)
     if path == "tools/":
         body = render(body, tools, version)
