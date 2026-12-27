@@ -904,3 +904,11 @@ For each deployment proof use the same capture inputs and scope.
 
 Exit code 0 indicates a preview or matched evidence, 2 a held diagnostic and 1 invalid
 or incomplete evidence. No mode issues a Vortex request or edits a journal.
+
+### Retire an obsolete local DEV installation
+
+On stock 2.12.0, use `retire_local_dev` only for an explicitly reviewed obsolete build from a supported local project. The stock removal permanently removes the unpacked installation. The original verified ZIP stays in Downloads. Check source and documentation references, rollback needs and ongoing work separately before setting `confirmedObsolete`. Disabled status alone never authorizes removal.
+
+Use fresh health context pins, a unique request ID, exact mod and download IDs, ZIP size and SHA-256, the mod record SHA-256 from `read_collection_release_state` as `reviewSHA256`, current deployment manifest SHA-256, `keepArchive:true` and `confirmedObsolete:true`. Require idle state, no pending deployment and automatic deployment off. Verify deployment links and restore the previous automation setting after reconciliation.
+
+For a reviewed list, `dev-retirement-batch.mjs` takes these rows and three callbacks. Supply the authenticated tool caller, a durable exclusive record writer and a verifier that checks protected state and returns the fresh manifest SHA-256. It records intent and reads the original receipt for every row. On interruption inspect the original request with `reconcile_operation`, compare installed records, disk and archive evidence, and exclude all confirmed or uncertain rows from any new batch. Never replay a removal.

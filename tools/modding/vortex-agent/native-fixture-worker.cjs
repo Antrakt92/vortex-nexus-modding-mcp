@@ -2675,6 +2675,27 @@ async function run(api) {
     note('independent-disk-deployment-proof', { manifest, manifestSha256: sha(manifestPath), game: a, staging: b, backup });
     if (input.downloadRetirementProbe) {
       await downloadRetirementProbe(api, token, health, boundary, note);
+      if(input.devProbe){
+        boundary();
+        const pins=Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds'].map(k=>[k,health[k]]));
+        const ctx={gameId:G,profileId:P};
+        const auto=await rpc(token,'read_deployment_automation',ctx);
+        if(auto.enabled)await rpc(token,'set_deployment_automation',{...pins,requestId:input.runId+'_off',expectedEnabled:true,enabled:false});
+        const dev=await rpc(token,'install_local_archive',{...pins,...input.devProbe,requestId:input.runId+'_dev_install'});
+        const requestId=input.runId+'_dev_remove';
+        const raw=(await rpc(token,'read_collection_release_state',ctx)).raw;
+        const reviewSHA256=raw.mods.find(m=>m.id===dev.modId).recordSHA256;
+        const args={...pins,requestId,modId:dev.modId,downloadId:dev.downloadId,reviewSHA256,keepArchive:true,
+          confirmedObsolete:true,manifestSHA256:sha(manifestPath),size:input.devProbe.size,sha256:input.devProbe.sha256};
+        boundary();
+        const completed=await rpc(token,'retire_local_dev',args);
+        const observed=await rpc(token,'reconcile_operation',{requestId});
+        must(observed.terminalOperationVerified && !observed.interlock && completed.payloadFilesVerified===1
+          && !api.getState().persistent.mods[G][dev.modId] && api.getState().persistent.downloads.files[dev.downloadId]
+          && sha(path.join(input.downloads,dev.modId+'.zip'))===args.sha256,'DEV_PROBE_UNVERIFIED');
+        if(auto.enabled)await rpc(token,'set_deployment_automation',{...pins,requestId:input.runId+'_on',expectedEnabled:false,enabled:true});
+        note('dev-retired',{completed});
+      }
       must(isDeepStrictEqual(diskProof(target),a) && isDeepStrictEqual(diskProof(staged),b)
         && isDeepStrictEqual(diskProof(target + '.vortex_backup'),backup), 'FIXTURE_RETIREMENT_DEPLOYED_BYTES_CHANGED');
     }
@@ -2687,7 +2708,7 @@ async function run(api) {
     const trackedDownloads = Object.keys(api.getState().persistent.downloads.files).length;
     const probeSibling = input.downloadRetirementProbe ? 1 : 0;
     const installedMods = (input.withExistingMod ? 2 : 1) + probeSibling;
-    must(trackedDownloads === (direct ? 0 : 1) + probeSibling && Object.keys(api.getState().persistent.mods[G]).length === installedMods, 'DUPLICATE_RECORDS');
+    must(trackedDownloads === (direct ? 0 : 1) + probeSibling + Number(!!input.devProbe) && Object.keys(api.getState().persistent.mods[G]).length === installedMods, 'DUPLICATE_RECORDS');
     note('independent-rollback-proof', { original: diskProof(target), staging: diskProof(staged), manifest: restored,
       ...(input.trackedSwitchProbe?{emptyManifest:emptySwitchManifest(manifestPath)}:{}),
       enabled: api.getState().persistent.profiles[P].modState[modId].enabled, trackedDownloads, installedMods });

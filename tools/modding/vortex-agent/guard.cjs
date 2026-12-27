@@ -706,6 +706,8 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(typeof options.cloneActiveProfile === 'function','PROFILE_CLONE_CONTROLLER_UNAVAILABLE');
       return options.cloneActiveProfile(args,effect,beforeCompletion);
     }),
+    retire_local_dev: (args,signal) => mutate('retire_local_dev',args,(effect,beforeCompletion)=>
+      options.retireLocalDev(args,effect,beforeCompletion,signal)),
     retire_download: (args, signal, verifyBatch) => mutate('retire_download',args,(effect,beforeCompletion)=>{
       insist(typeof options.retireDownload === 'function','DOWNLOAD_RETIRE_CONTROLLER_UNAVAILABLE');
       // Keep the batch baseline pinned through the async host and filesystem checks.

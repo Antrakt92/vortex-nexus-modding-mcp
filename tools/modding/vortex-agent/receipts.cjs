@@ -41,6 +41,7 @@ const OPERATION_NAMES = Object.freeze([
   'rebind_private_collection_ordering',
   'add_reviewed_after_rule',
   'retire_download',
+  'retire_local_dev',
 ]);
 const operations = new Set(OPERATION_NAMES);
 const isOperation = name => operations.has(name);
@@ -116,6 +117,9 @@ function validParameters(a, operation) {
     : operation === 'rebind_private_collection_ordering'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','modId','downloadId',
       'trackedReviewSHA256','ruleOwnerId','expectedRulesSHA256','manifestSHA256','edgeIndexes','oldTargetIds']
+    : operation === 'retire_local_dev'
+    ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','downloadId',
+      'modId','size','sha256','manifestSHA256','reviewSHA256','keepArchive','confirmedObsolete']
     : operation === 'retire_download'
     ? ['gameId','profileId','requestId','gamePath','stagingPath','downloadPath','filesystemIds','downloadId',
       'nexusModId','nexusFileId','archivePath','size','sha256','archiveGenerationSHA256','manifestSHA256']
@@ -133,6 +137,12 @@ function validParameters(a, operation) {
   if (!['gamePath', 'stagingPath', 'downloadPath'].every(k => typeof a[k] === 'string' && path.isAbsolute(a[k])
     && typeof a.filesystemIds?.[k] === 'string' && /^\d+:\d+$/.test(a.filesystemIds[k]))) return false;
   if (!keys(a.filesystemIds, ['gamePath', 'stagingPath', 'downloadPath'])) return false;
+  if (operation==='retire_local_dev') return a.gameId==='cyberpunk2077' && a.keepArchive===true
+    && a.confirmedObsolete===true && id(a.modId) && /-(DEV|LOCAL|LAB-ONLY)/i.test(a.modId)
+    && /^(CIAtelierProbe|Clean-Atelier|Clean-Inventory|FSR-Exit-Guard|MoveYourWay|NearbyAutoLoot|NearbyNative4|NearbySA34Take251|NearbyTakeTrace251|NearbyTrace4|SmartVendor)-[A-Za-z0-9._-]{1,140}$/.test(a.modId)
+    && !a.modId.endsWith('.') && typeof a.downloadId==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(a.downloadId)
+    && Number.isSafeInteger(a.size) && a.size>0 && a.size<=64*1024**2
+    && digest(a.sha256) && digest(a.manifestSHA256) && digest(a.reviewSHA256);
   if (trackedRoute(operation)) return a.gameId==='cyberpunk2077'
     && typeof a.downloadId==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(a.downloadId)
     && id(a.modId) && /^[a-z0-9][a-z0-9 ._()+-]{0,179}$/i.test(a.modId) && !/[ .]$/.test(a.modId)
@@ -296,6 +306,10 @@ function validCompletion(value, attempt) {
     && value.ruleOwnerId===a.ruleOwnerId && value.replacedCount===2 && value.previousRulesSHA256===a.expectedRulesSHA256
     && digest(value.rulesSHA256) && value.rulesSHA256!==value.previousRulesSHA256
     && value.manifestSHA256===a.manifestSHA256 && value.profilesPreserved===true;
+  if (value.operation==='retire_local_dev') return keys(value,[...fields,'modId','downloadId','archiveSha256Verified',
+    'payloadFilesVerified','protectedStatePreserved']) && value.modId===a.modId && value.downloadId===a.downloadId
+    && value.archiveSha256Verified===true && value.protectedStatePreserved===true
+    && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified>0;
   if (value.operation === 'retire_download') return keys(value,[...fields,'downloadId','archiveRecycled',
     'downloadRecordRemoved','recycleProofSHA256','protectedStatePreserved','deploymentManifestPreserved'])
     && value.downloadId===a.downloadId && digest(value.recycleProofSHA256)

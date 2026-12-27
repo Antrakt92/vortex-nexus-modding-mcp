@@ -178,7 +178,14 @@ for (const b of bytes) { crc ^= b; for (let i = 0; i < 8; i++) crc = (crc >>> 1)
 assert.equal((crc ^ 0xffffffff) >>> 0, zip.readUInt32LE(14), 'ZIP CRC');
 assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), input.payloadSha256);
 const retirementSibling = input.downloadRetirementProbe ? 1 : 0;
-assert.equal(rollback.trackedDownloads, (input.installRoute === 'local-archive' ? 0 : 1) + retirementSibling);
+assert.equal(rollback.trackedDownloads, (input.installRoute === 'local-archive' ? 0 : 1) + retirementSibling + Number(!!input.devProbe));
+if(cleanup){
+  const {completed}=event('dev-retired');
+  assert.equal(completed.modId,'Clean-Inventory-Fixture-DEV-LOCAL');
+  assert.equal(hash(path.join(input.downloads,completed.modId+'.zip')),input.devProbe.sha256);
+  assert.equal(fs.existsSync(path.join(input.stage,completed.modId)),false);
+  assert.equal(completed.protectedStatePreserved,true);
+}
 assert.equal(rollback.installedMods, (input.withExistingMod ? 2 : 1) + retirementSibling);
 if (input.withExistingMod) {
   assert.equal(input.installRoute, 'mcp-local-archive');

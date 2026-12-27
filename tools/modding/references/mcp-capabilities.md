@@ -7,7 +7,7 @@ Generated from [the reviewed registry](mcp-capabilities.json). Run commands from
 - `node mcp-capabilities.mjs` checks source registrations and this guide offline. Use `--live` only in the configured workspace with running Vortex. It initializes the bridge and lists tools. It never submits a plan.
 - For changes review the source, loaded schemas, host restrictions and affected scenarios. Edit the registry, then run `--write-guide` and repeat both checks. Do not refresh pins on an unexplained difference.
 
-74 operations. 48 carry the read-only hint. The other 26 can have effects, including commands that default to validation.
+75 operations. 48 carry the read-only hint. The other 27 can have effects, including commands that default to validation.
 Skill names route work and grant no permission. Use [the workflow](../../../docs/AGENT-WORKFLOW.md) and [tool guide](../AGENT-TOOLS.md) for cross-skill tasks. A listed tool still requires the correct running adapter, active profile, live readiness and user scope. The generic install_download route is disabled. A missing output schema promises no particular response shape.
 
 ## Session and host
@@ -93,6 +93,7 @@ Skill names route work and grant no permission. Use [the workflow](../../../docs
 | `read_cleanup_batch` | Read | Review a free archive batch | Pin 1 to 32 exact unused downloads and the deployment manifest | Retain the ordered list, request IDs and review digest | Stop before effects on any changed pin or prior attempt |
 | `apply_cleanup_batch` | Effect possible | Recycle a reviewed archive batch | Exclude external build inputs and rollback files and confirm the exact review | Check each watcher observation and Windows Recycle Bin receipt | Reconcile any uncertain child by request ID. Resume only the identical list |
 | `retire_download` | Effect possible | Retire one reviewed download | Require explicit scope, exact readiness pins and retained recovery evidence | Verify watcher removal and Recycle Bin proof. No mod removal implied | Reconcile the original request without replaying removal |
+| `retire_local_dev` | Effect possible | Remove one obsolete local DEV installation and keep its ZIP | Require confirmed obsolescence, exact ZIP, disabled state in all profiles, record and manifest hashes, auto deployment off | Verify removal of the staging tree and owner, retained ZIP and protected state | Reconcile the original request without replaying removal |
 
 ## Native questions
 

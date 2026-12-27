@@ -398,6 +398,12 @@ async function main() {
   input.installRoute = process.argv.includes('--mcp-local-archive') ? 'mcp-local-archive'
     : process.argv.includes('--local-archive') ? 'local-archive' : 'tracked-download';
   input.withExistingMod = process.argv.includes('--with-existing-mod');
+  if (cleanupBatchProbe) {
+    const archivePath=path.join(path.dirname(input.archive),'Clean-Inventory-Fixture-DEV-LOCAL.zip');
+    const data=zip('archive/pc/mod/fixture_dev.archive',Buffer.from('synthetic developer copy'));
+    fs.writeFileSync(archivePath,data,{flag:'wx'});
+    input.devProbe={archivePath,size:data.length,sha256:sha(data)};
+  }
   if (downloadRetirementProbe) {
     const stamp = runId.slice('native_'.length);
     input.downloadRetirementProbe = ['target', 'sibling'].map((role, index) => {

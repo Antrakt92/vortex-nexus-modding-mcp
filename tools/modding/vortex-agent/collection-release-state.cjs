@@ -248,4 +248,5 @@ function readCollectionReleaseState(api, selectors, {gameId, profileId, localDow
   return result;
 }
 
-module.exports = {readCollectionReleaseState, fitsReleaseCapture, releaseRulesSHA256, LOCAL_DOWNLOAD, localBinding};
+function modRecordDigest(record) { return sha(canonical(record)); }
+module.exports = {modRecordDigest,readCollectionReleaseState, fitsReleaseCapture, releaseRulesSHA256, LOCAL_DOWNLOAD, localBinding};
