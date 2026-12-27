@@ -484,7 +484,8 @@ dd { margin: .25rem 0 0 }
 }
 .panorama { position: absolute; inset: 0 }
 .flight canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated }
-.reel { position: absolute; width: min(84%, 33rem); top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0 }
+/* Leave the lower strip clear for the courier, including on short screens. */
+.reel { position: absolute; width: min(84%, 33rem, 102svh); top: 44%; left: 50%; transform: translate(-50%, -50%); opacity: 0 }
 .flight .vista-controls {
   top: clamp(.85rem, var(--join) - 4.25rem, 8rem);
   right: max(6vw, (100% - 74rem) / 2);
@@ -573,7 +574,7 @@ dd { margin: .25rem 0 0 }
   .flying .switch button { flex-direction: column; font-size: .84rem }
 }
 @media (max-width: 960px) {
-  .journey.flying { --pano: min(32svh, 58vw, 19rem) }
+  .journey.flying { --pano: min(max(15rem, 36svh), 76vw, 22rem) }
   .flight { height: var(--pano, 32vh); overflow: clip }
   .flight.stuck { background: var(--bg); pointer-events: auto }
   .flight .vista-controls { top: clamp(.55rem, var(--join) - 2.8rem, 6rem); right: 3.5% }
@@ -582,7 +583,7 @@ dd { margin: .25rem 0 0 }
   .flight.away .vista-controls button { min-width: 2rem; min-height: 2rem; padding: .38rem }
   .flight .reel { width: min(96%, var(--pano) * 1.53); top: 55% }
   .flight.away .reel .prompt { display: none }
-  .flight.away .reel { top: 46%; width: min(97%, var(--pano) * 1.86) }
+  .flight.away .reel { top: 36%; width: min(97%, var(--pano) * 1.28) }
   .flight .vista-controls button { min-height: 2.45rem; min-width: 2.45rem; font-size: .76rem }
   .fly-hint { top: clamp(1.05rem, var(--join) - 2.3rem, 6.5rem); left: 5%; font-size: .67rem }
   .flying .chapters { position: relative }
@@ -592,6 +593,13 @@ dd { margin: .25rem 0 0 }
 @media (min-width: 761px) and (max-width: 960px) {
   .flight:not(.away) canvas { mask-image: radial-gradient(ellipse 75% var(--join) at top left, transparent 64%, black) }
   .flight .fly-hint { top: auto; bottom: 1rem }
+}
+/* On a landscape phone there is more room beside the diagram than below. */
+@media (max-width: 960px) and (min-aspect-ratio: 4/3) {
+  .journey.flying { --pano: 40svh }
+  .flight .panorama { left: 50% }
+  .flight .panorama canvas { mask-image: linear-gradient(90deg, transparent, black 18%) }
+  .flight.away .reel { left: -50%; top: 39%; width: min(95%, var(--pano) * 2.15) }
 }
 @media (max-width: 420px) {
   .flight .vista-controls { gap: .3rem }
