@@ -1,0 +1,73 @@
+Vortex Nexus Modding MCP 0.28.0 for Windows
+First installation | GPL-3.0-only | Antrakt92
+
+Which mod wins a conflict? Is that archive already downloaded?
+Ask your MCP client or use PowerShell with Vortex running.
+
+Before you start
+
+Use Manual Download. Extract the entire ZIP into an empty local folder outside
+your game, mod staging, downloads managed by Vortex, and Vortex plugins.
+Check the published SHA-256 of the ZIP before running any code.
+
+You need Vortex with the standard Windows profile, Python 3.11+ with Tk and
+Node.js 24.11+ in the 24.x line. Start Vortex once, then close Vortex and games.
+Use your regular Windows account. No administrator access, Git or pnpm needed.
+If you have an existing adapter or custom workspace, keep it and follow
+https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.28.0/docs/RESTORE.md
+
+1. Install
+
+Open the extracted folder in File Explorer. Right-click the background and
+choose Open in Terminal. Run these commands one at a time.
+
+    py -3 -I -B Setup.py --check
+    py -3 -I -B Setup.py
+
+If your Python installation provides python instead of py, replace py -3 with
+python. Choose the installed game's folder when asked. Setup compares protected
+files before and after installation, creates a per-user Windows DPAPI credential
+and installs vortex-agent under %APPDATA%\Vortex\plugins. No games are launched.
+The command line option --install --game-root "X:\Games\My Game" skips the
+dialogs. Repeat --game-root for additional protected folders.
+
+2. Connect
+
+Open Vortex and keep it running. Paste this path into File Explorer.
+
+    %LOCALAPPDATA%\VortexNexusMCP
+
+Import vortex-nexus-modding-mcp-0.28.0-win32.mcpb into a compatible client
+and select this same VortexNexusMCP folder when it asks for the workspace.
+For a stdio client, merge the vortex entry in client-example.json into your
+client's settings instead. Setup leaves your client settings alone.
+
+3. Try a read first
+
+In PowerShell you can check the connection without an AI service.
+
+    node "$env:LOCALAPPDATA\VortexNexusMCP\tools\modding\vortex-agent\bridge.mjs" --health
+
+Or ask your client to run health and report the active game and profile.
+Then ask which mods have unresolved conflicts. Ask for a read-only report.
+Review each proposed change individually. The tools also include downloads,
+enabling mods and deployment. Installation support depends on game and host.
+
+The bridge connects to 127.0.0.1:3701. Vortex handles requested Nexus downloads
+with your own account. Your client may forward results to its model provider.
+Keep local-state, client settings, logs, receipts and credentials private.
+
+If setup stops, keep any existing workspace and adapter intact. Check the
+reported error and the restore guide before retrying. To stop using the tools,
+disconnect the client and disable the extension in Vortex. Preserve the workspace
+for recovery. Updating an MCPB alone does not replace the Vortex extension.
+
+Source and credits
+
+Based on Alan Tse's Vortex MCP, https://github.com/alandtse/vortex-mcp
+License and notices are under Files and Files\adapter. Setup.py is source.
+Complete corresponding adapter and client source, build scripts and lockfile
+https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.28.0/vortex-nexus-modding-mcp-0.28.0-source.zip
+SHA-256 307de38c1e31007f84bff65c9f0c1e9038fa08d1db91e65dea18882dd74771c8
+Packaging instructions and current project
+https://github.com/Antrakt92/vortex-nexus-modding-mcp

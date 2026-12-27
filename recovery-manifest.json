@@ -48,7 +48,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "6be4c773f86ba10d278b8121396cad99127000e9879abc6f0bedf9eecd6fd166"
+      "sha256_lf": "d670eddd33009fc8a6f620bb7da3f74cf25cf6abe4ae4c5ea2ac6ed15e41143b"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -248,7 +248,7 @@
     },
     {
       "path": "docs/DISTRIBUTION.md",
-      "sha256_lf": "cf8d9d2263258146e96b2411976782622439b2b189e59eb7951ebbb4de9b8483"
+      "sha256_lf": "78be2958ce3f9c342a6219bf54293aa7d79e34d20d05233163e2629ee4776508"
     },
     {
       "path": "docs/FILE-PROOF-WORKER.md",
@@ -599,8 +599,20 @@
       "sha256_lf": "eb62fb0c23ba584ef3bc67bcf5d84deb0fb3ee6cd3ccd8a9f5fe4fa99d1a8851"
     },
     {
+      "path": "scripts/build_nexus_kit.py",
+      "sha256_lf": "74f64a74e1ff2dc0e84b0d7cbe35f84319601802535f4051cc9c2f2cf505aacd"
+    },
+    {
       "path": "scripts/build_site.py",
       "sha256_lf": "fdab9e1e4c2fc668f55e5a0c1c494c6f9100b08b2b738c6791ff9b647c85d5bf"
+    },
+    {
+      "path": "scripts/nexus_setup.py",
+      "sha256_lf": "23a727de7123d6f57383304d18adf6aed23422849ee7c92ada69f50622ca3d4c"
+    },
+    {
+      "path": "scripts/nexus_start.txt",
+      "sha256_lf": "b66ebb43acc6601dc6e2d1cf4a09f4f1c6f1db434e3f91c15fcadce5bf4d170f"
     },
     {
       "path": "scripts/recovery.py",
@@ -737,6 +749,10 @@
     {
       "path": "tests/test_native_runtime_work_products.py",
       "sha256_lf": "c376027756d2ca8d95ba5f898a68a7c2640d4a786a91e977db658d85a187a079"
+    },
+    {
+      "path": "tests/test_nexus_kit.py",
+      "sha256_lf": "f800e22c5498b3946cdd6368d3f3a087ba2c81bf5582e52aa068b6641a51f867"
     },
     {
       "path": "tests/test_pristine_cache.py",

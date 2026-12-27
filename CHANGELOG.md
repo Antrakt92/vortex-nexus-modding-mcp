@@ -53,6 +53,11 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 [Compare the current source with 0.28.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.28.0...main).
 
+The [Windows kit builder](docs/DISTRIBUTION.md#windows-first-installation-kit)
+packages the existing 0.28.0 client and a prebuilt adapter for first-time
+setup. The installer checks the extracted files, keeps existing installations
+intact and leaves client configuration to the user.
+
 ## 0.28.0 — 2026-12-26
 
 You can now review a tracked update across as many as 10,000 downloads

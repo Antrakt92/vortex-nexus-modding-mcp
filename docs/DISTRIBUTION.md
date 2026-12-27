@@ -30,6 +30,54 @@ python -B scripts/verify_mcpb.py local-state/release-download --extract-to local
 
 After a timeout, run `python -B scripts/registry_check.py` and inspect the [Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Antrakt92%2Fvortex-nexus-modding-mcp/versions/latest) before considering a retry. If a version exists with different metadata, stop and investigate. A Registry listing does not establish that third-party directories have indexed the project or that users have installed it.
 
+## Windows first installation kit
+
+The [kit builder](../scripts/build_nexus_kit.py) produces a separate Windows
+ZIP for **Manual Download**. It leaves the public MCPB, Registry descriptor,
+GitHub release and suite version unchanged. The ZIP is a first-install option.
+Use [the existing upgrade process](RESTORE.md#4-initialize-local-credentials-and-review-installation)
+for an installed adapter. Keep the existing runtime workspace and receipts.
+
+1. Verify the five published assets above. Extract the pinned source ZIP to a
+   clean directory. Use its build scripts, dependency pins and frozen lockfile.
+2. In a separate PowerShell session, set `NEXUS_WORKSPACE` to an empty absolute
+   build directory. Set `$env:NEXUS_RUNTIME_WORKSPACE = 'C:\VortexNexusMCP-Workspace-Template-v1'`.
+   This is a compile-time literal. Never create it as a working directory.
+   Follow [adapter preparation](RESTORE.md#3-prepare-the-adapter-build)
+   through `--package` with that literal, without initializing credentials or
+   installing the template. Close that shell.
+3. From this maintenance checkout, build with Python 3.11+ in a fresh shell.
+   Supply the published assets directory, the resulting `plugin/vortex-agent`
+   folder and a new output directory. For example, with the three paths set
+   in PowerShell, run `python -B scripts/build_nexus_kit.py $assets $plugin $output`.
+4. Repeat in a second output directory and compare the ZIP hashes. Review the
+   archive, source links and licenses. Check for local identifiers or paths.
+   Extract to a new directory and run `py -3 -I -B Setup.py --check` there.
+   This validates the extracted payload. Publish the outer SHA-256 separately
+   so users can verify the launcher before executing it.
+
+The builder pins the compiled JS, normalized provenance, metadata and client.
+It compares sources and both notices with the exact source release. Python and
+Node.js are prerequisites. End users need no build toolchain. The
+[instructions](../scripts/nexus_start.txt) cover installation and recovery.
+The [setup script](../scripts/nexus_setup.py) binds one JSON string to the
+new local workspace and updates the local digest and provenance. Before
+accepting new pins, compare that result against a separate release build
+for the same workspace and verify the source and credential boundaries.
+
+Run `python -B -m unittest discover -s tests -p test_nexus_kit.py -v` for
+isolated first-install checks. They use a synthetic bundle and game directory
+and simulate the process check and credential initialization. Separately test
+the release ZIP under an isolated Windows profile, then check a configured
+Vortex host with the read-only MCPB probe above. A successful probe with an
+existing adapter only establishes client compatibility.
+
+Use one file chain on the utility page. Verify the first file, source links,
+license, credits, permissions, tags, change history and download instructions
+on Nexus before linking to it from the guides. Keep the client-only download
+available for users with an installed adapter. Setup has no telemetry,
+download counter, external updater or requirement to fetch the ZIP again.
+
 ## Maintain the public guides
 
 The builder combines `site/template.html` with the named page fragments. Add a task to `GUIDES` in [the builder](../scripts/build_site.py), write its article under `site/guides/` and link to it from `site/llms.txt`. Titles, descriptions, internal navigation, canonical URLs, breadcrumbs, link previews and the sitemap share this page inventory. [The artwork](../scripts/site_art.py) renders locally with the Python standard library. The template and artwork source stay outside the deployed files.
