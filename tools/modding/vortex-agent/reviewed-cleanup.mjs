@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {retireReviewedDevs,validateDevPlan} from './dev-retirement-batch.mjs';
+import {retireReviewedDevs,validateDevPlan,devGroupRequest} from './dev-retirement-batch.mjs';
 import {compareLocalDownloadFingerprints} from './tracked-download-reconciliation.mjs';
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -83,6 +83,13 @@ export async function reviewCleanup({context,devs=[],archives=[],protectedIds=[]
     assert(row?.status==='needs_dev_review' && !row.reasons.length && row.downloadId===d.downloadId
       && row.archiveBytes===d.size && !protect.has(d.modId.toLowerCase()),'DEV_HELD');
     for(const key of Object.keys(context))assert.deepEqual(d[key],context[key]);
+  }
+  for(const group of devs.length?validateDevPlan(devs,8):[]){
+    const devReview=devGroupRequest(group);
+    const result=await call('read_cleanup_inventory',{...scope,devReview});
+    assert(result.nativeEffects===false && result.verified===true
+      && result.requestId===devReview.requestId,'DEV_PREFLIGHT_FAILED');
+    assert.deepEqual(result.modIds,group.map(row=>row.modId));
   }
   let archiveReview=null;
   if(archives.length){

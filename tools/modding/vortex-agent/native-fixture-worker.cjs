@@ -2696,6 +2696,16 @@ async function run(api) {
           const args={...pins,requestId,...group[0],keepArchive:true,confirmedObsolete:true,
             manifestSHA256:sha(manifestPath),...(group.length>1?{additional:group.slice(1)}:{})};
           boundary();
+          const checked=await rpc(token,'read_cleanup_inventory',{...ctx,devReview:args});
+          must(checked.verified && checked.nativeEffects===false && checked.modIds.length===group.length,'DEV_REVIEW_MISSING');
+          if(group.length>1){
+            const stale=JSON.parse(JSON.stringify(args));
+            stale.additional.at(-1).reviewSHA256='0'.repeat(64);
+            let refused=false;
+            try{await rpc(token,'read_cleanup_inventory',{...ctx,devReview:stale});}
+            catch(err){refused=String(err.message).includes('DEV_RETIRE_OWNER');}
+            must(refused && group.every(r=>api.getState().persistent.mods[G][r.modId]),'DEV_STALE_REVIEW');
+          }
           const start=Date.now();
           const completed=await rpc(token,'retire_local_dev',args);
           const elapsedMs=Date.now()-start;

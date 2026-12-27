@@ -44,6 +44,8 @@ function mixed(){
   let parameters;
   async function call(name,args){
     calls.push(name);
+    if(name==='read_cleanup_inventory' && args.devReview)return {verified:true,nativeEffects:false,
+      requestId:args.devReview.requestId,modIds:rows.map(r=>r.modId)};
     if(name==='read_cleanup_inventory')return inv;
     if(name==='read_cleanup_batch')return {status:'reviewed',reviewSHA256:'a'.repeat(64)};
     if(name==='apply_cleanup_batch')return {status:'completed',results:[{...archives[0],status:'verified'}]};
@@ -121,4 +123,21 @@ test('limit and bind every group including nested members',()=>{
   for(const delta of [{size:0},{profileId:'changed'},{reviewSHA256:null},{modId:rows[0].modId},{downloadId:rows[0].downloadId}])
     assert(!valid([{...member,...delta}]));
   assert(!valid([]));
+});
+
+test('a stale last DEV blocks the whole mixed plan before archive dispatch',async()=>{
+  const io=mixed(), reviewed=await reviewCleanup(io.input,io.call);
+  let checked=0;
+  const call=async(name,args)=>{
+    if(args.devReview){
+      assert.equal(args.devReview.additional.at(-1).modId,rows[1].modId);
+      checked++;
+      throw Error('DEV_RETIRE_OWNER');
+    }
+    return io.call(name,args);
+  };
+  await assert.rejects(applyReviewedCleanup(reviewed,{...io,call}),/DEV_RETIRE_OWNER/);
+  assert.equal(checked,1);
+  assert(!io.calls.includes('apply_cleanup_batch'));
+  assert(!io.calls.includes('retire_local_dev'));
 });

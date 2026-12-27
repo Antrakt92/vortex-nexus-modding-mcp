@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.29.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.29.0) | 2026-12-27 | [Review cleanup batches, preserve local ZIPs and verify every group before removal](#0290--2026-12-27) |
 | [0.28.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.28.0) | 2026-12-26 | [Review large download catalogs, recover interrupted updates and detect changes during collection checks](#0280--2026-12-26) |
 | [0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.27.0) | 2026-12-25 | [Install Nexus ZIPs and RAR5 files from Downloads, switch versions and recover interrupted batches](#0270--2026-12-25) |
 | [0.26.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.26.0) | 2026-12-16 | [Inspect large catalogs, review replacements and diagnose missing downloads](#0260--2026-12-16) |
@@ -51,12 +52,28 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.28.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.28.0...main).
+[Compare the current source with 0.29.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.29.0...main).
 
-The [Windows kit builder](docs/DISTRIBUTION.md#windows-first-installation-kit)
-packages the existing 0.28.0 client and a prebuilt adapter for first-time
-setup. The installer checks the extracted files, keeps existing installations
-intact and leaves client configuration to the user.
+## 0.29.0 — 2026-12-27
+
+Review obsolete development builds and unused downloads together on Windows with Vortex 2.12.0. Keep active versions, rollback inputs and files still needed by other profiles. Upgrade the adapter as well as the client to use the new commands.
+
+### Cleanup
+
+- `read_cleanup_inventory` lists profile usage, archive sizes, dependencies and duplicate hints. A disabled flag or a matching hash alone never selects a removal.
+- `retire_local_dev` removes up to eight explicitly reviewed local development installations per group. Vortex permanently removes unpacked files and retains each verified ZIP in Downloads. Automatic deployment must be off.
+- `read_cleanup_batch` and `apply_cleanup_batch` review and recycle up to 32 unclaimed Nexus downloads. Check external build inputs and rollback archives before approval.
+- The [mixed cleanup helper](docs/NO-RESTART-WORKFLOW.md#retire-an-obsolete-local-dev-installation) checks every DEV group before recycling any archive. A stale record, changed ZIP or edited staging tree stops the review. Each group is checked again before removal. If a batch stops partway through, inspect the original receipts and files before continuing. Never replay a removal.
+- Startup diagnostics distinguish a matching local metadata cache update from changes to protected fields. Newly populated caches need separate archive, installation and lookup evidence.
+
+### Updates and setup
+
+- Tracked updates can retain reviewed AudioXL and framework companion files unchanged. The update checks account for specific Nexus metadata additions to newly registered owners and reject unrelated changes.
+- Fixed direct startup and close-readiness commands that could exit before completing their checks.
+- Added a searchable tool catalog, mobile guides and visual examples. The Windows first-install kit builder pairs a pinned client with an adapter template. The standalone MCPB still contains only the client.
+- Release checks now reconstruct the source ZIP from the reviewed checkout and compare its bytes and checksum before building the Windows client.
+
+[Compare 0.28.0 with 0.29.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.28.0...v0.29.0).
 
 ## 0.28.0 — 2026-12-26
 

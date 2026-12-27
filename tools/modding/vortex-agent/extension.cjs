@@ -355,14 +355,19 @@ function register(server, api, options = {}) {
   add('retire_download',{...write,...retirementTarget,...pins,archivePath:retirementPath,downloadPath:retirementPath,
     archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
     'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');
-  add('retire_local_dev',{...write,gameId:trackedGame,modId:id,downloadId:retirementTarget.downloadId,...pins,
+  const devFields={...write,gameId:trackedGame,modId:id,downloadId:retirementTarget.downloadId,...pins,
     manifestSHA256:pins.sha256,reviewSHA256:pins.sha256,keepArchive:z.literal(true),confirmedObsolete:z.literal(true),
-    additional:z.array(z.strictObject({modId:id,downloadId:retirementTarget.downloadId,...pins,reviewSHA256:pins.sha256})).min(1).max(7).optional()},
+    additional:z.array(z.strictObject({modId:id,downloadId:retirementTarget.downloadId,...pins,reviewSHA256:pins.sha256})).min(1).max(7).optional()};
+  add('retire_local_dev',devFields,
     operations.retire_local_dev,true,
     'Permanently remove 1-8 reviewed disabled local DEV installations on stock 2.12.0. Keep all ZIPs. A partial failure requires inspection of every member. Requires obsolete build confirmation, mod record hash, manifest hash and automatic deployment off. Reconcile by requestId after interruption. Never repeat removal.');
-  add('read_cleanup_inventory',{gameId:trackedGame,profileId:id},
-    args=>cleanupInventory(api,selectors,util,args),false,
-    'Inspect Cyberpunk owners, active versions, other profiles, possible rollbacks, dependencies and duplicate archive hints. Archive sizes only. No removal authority.');
+  add('read_cleanup_inventory',{gameId:trackedGame,profileId:id,devReview:z.strictObject(devFields).optional()},
+    (args,signal)=>{
+      if(!args.devReview)return cleanupInventory(api,selectors,util,args);
+      if(args.devReview.gameId!==args.gameId || args.devReview.profileId!==args.profileId)throw Error('DEV_RETIRE_CONTEXT');
+      return require('./dev-retirement.cjs').inspectLocalDev(api,selectors,util,args.devReview,retirementAdmission(),signal);
+    },false,
+    'Inspect Cyberpunk owners, profiles, possible rollbacks, dependencies and duplicate hints. With devReview, verify one complete DEV group including ZIPs, staging trees and manifest without removing anything.');
   const cleanupFields={
     context:z.strictObject({...contextPins,gameId:trackedGame,downloadPath:retirementPath,manifestSHA256:pins.sha256}),
     targets:z.array(z.strictObject({...sourcePins,requestId:write.requestId,archivePath:retirementPath,

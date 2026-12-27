@@ -1,6 +1,6 @@
 {
   "pins": {
-    "register": "eb58223df22194bf8e75fca969deaad12e58e5035fa580ea478eae991881853c",
+    "register": "5e23c3fba0b13f80756ca7dcf3562767c209e3508ab892fe2ce959806c7f6db1",
     "archives": "8093c9f442c4fb73afe5da3ea88ffcf8c937fcd916a13dd5e5987681eb7abc3a",
     "local": "274d0d33ce128c3faaeb4db48934d66f62ab5c86a3a1bb5e19a6268dd8d9ebf3",
     "plans": "3a5a445ed65a1fc714522903aa90bc7d0e89b22be6990388cb7293540c480fbb",
@@ -611,7 +611,7 @@
       "result": "Check archive sizes, duplicates, versions, rules and usage across profiles",
       "onFailure": "Keep installed owners and unknown consumers",
       "annotations": {"readOnlyHint":true,"destructiveHint":false},
-      "inputSchema": {"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"gameId":{"type":"string","const":"cyberpunk2077"},"profileId":{"type":"string","minLength":1,"maxLength":200}},"required":["gameId","profileId"],"additionalProperties":false},
+      "inputSchema": {"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"gameId":{"type":"string","const":"cyberpunk2077"},"profileId":{"type":"string","minLength":1,"maxLength":200},"devReview":{"type":"object","properties":{"gameId":{"type":"string","const":"cyberpunk2077"},"profileId":{"type":"string","minLength":1,"maxLength":200},"gamePath":{"type":"string","minLength":1,"maxLength":200},"stagingPath":{"type":"string","minLength":1,"maxLength":200},"downloadPath":{"type":"string","minLength":1,"maxLength":200},"filesystemIds":{"type":"object","properties":{"gamePath":{"type":"string","minLength":1,"maxLength":200},"stagingPath":{"type":"string","minLength":1,"maxLength":200},"downloadPath":{"type":"string","minLength":1,"maxLength":200}},"required":["gamePath","stagingPath","downloadPath"],"additionalProperties":false},"requestId":{"type":"string","pattern":"^[a-zA-Z0-9_-]{8,80}$"},"modId":{"type":"string","minLength":1,"maxLength":200},"downloadId":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}$"},"size":{"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"manifestSHA256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"reviewSHA256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"keepArchive":{"type":"boolean","const":true},"confirmedObsolete":{"type":"boolean","const":true},"additional":{"minItems":1,"maxItems":7,"type":"array","items":{"type":"object","properties":{"modId":{"type":"string","minLength":1,"maxLength":200},"downloadId":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}$"},"size":{"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"reviewSHA256":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"required":["modId","downloadId","size","sha256","reviewSHA256"],"additionalProperties":false}}},"required":["gameId","profileId","gamePath","stagingPath","downloadPath","filesystemIds","requestId","modId","downloadId","size","sha256","manifestSHA256","reviewSHA256","keepArchive","confirmedObsolete"],"additionalProperties":false}},"required":["gameId","profileId"],"additionalProperties":false},
       "output": null
     },
     {

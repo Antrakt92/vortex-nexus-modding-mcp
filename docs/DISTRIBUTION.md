@@ -4,7 +4,7 @@ The [current release](https://github.com/Antrakt92/vortex-nexus-modding-mcp/rele
 
 ## Verify the release
 
-Download the five named assets into an empty folder. Use the source ZIP with the project name and version, its adjacent checksum, the Windows MCPB, `server.json` and `SHA256SUMS`. GitHub's automatic source archives have different hashes. Use the reviewed distribution scripts on the maintenance branch corresponding to the published package. The original 0.28.0 source tag predates these scripts.
+Download the five named assets into an empty folder. Use the source ZIP with the project name and version, its adjacent checksum, the Windows MCPB, `server.json` and `SHA256SUMS`. GitHub's automatic source archives have different hashes. Use the reviewed distribution scripts on the maintenance branch corresponding to the published package. The original 0.28.0 source tag predates these scripts. From 0.29.0, use a clean, trusted checkout of the exact tag. The builder reconstructs the source archive from its tracked inventory and checks both its bytes and the sidecar checksum. Never run the checker from an unverified download to establish trust in that same download.
 
 ```powershell
 python -B scripts/verify_mcpb.py local-state/release-download

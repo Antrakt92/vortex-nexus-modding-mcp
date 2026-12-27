@@ -57,8 +57,16 @@ function manifest(a,initial,owners) {
     && m.files.every(f=>typeof f.source==='string' && !owners.has(f.source.toLowerCase())),'DEPLOYED');
   return sha(JSON.stringify(m));
 }
+async function inspectLocalDev(api,selectors,util,a,admit,signal) {
+  return runDev(api,selectors,util,a,admit,null,null,signal,true);
+}
 async function retireLocalDev(api,selectors,util,a,admit,effect,beforeCompletion,signal) {
+  return runDev(api,selectors,util,a,admit,effect,beforeCompletion,signal,false);
+}
+async function runDev(api,selectors,util,a,admit,effect,beforeCompletion,signal,inspect) {
   need(require('./receipts.cjs').validParameters(a,'retire_local_dev'),'PARAMETERS');
+  const context=()=>require('./guard.cjs').assertContext(api,selectors,a);
+  if(inspect)context();
   const admission=await admit();
   need(admission.hostVersion==='2.12.0' && admission.nativeProfileWitness!==true,'HOST');
   const quiet=()=>{
@@ -83,18 +91,26 @@ async function retireLocalDev(api,selectors,util,a,admit,effect,beforeCompletion
       held.push(item);
       item.verify=verifyTrackedStagedPayload(stage,pkg);
     }
-    await effect(()=>new Promise((resolve,reject)=>{
-      const event=additional.length?'remove-mods':'remove-mod';
-      if(!api.events.emit(event,a.gameId,additional.length?[...ids]:a.modId,err=>err?reject(err):resolve(),{silent:true}))
-        reject(Error('DEV_RETIRE_NO_LISTENER'));
-    }),()=>{
+    const checkBefore=()=>{
       quiet();
       need(protectedDigest(api.getState(),rows)===baseline && manifest(a,true,owners)===deployed,'DRIFT');
       for(const {row,pkg,verify} of held){
         checkOwner(api,selectors,util,row);
         pkg.verify(); verify(true);
       }
-    });
+    };
+    if(inspect){
+      admit.revalidate(admission);
+      context();
+      checkBefore();
+      return {nativeEffects:false,verified:true,requestId:a.requestId,modIds:ids,
+        payloadFilesVerified:held.reduce((n,item)=>n+Object.keys(item.pkg.payload).length,0)};
+    }
+    await effect(()=>new Promise((resolve,reject)=>{
+      const event=additional.length?'remove-mods':'remove-mod';
+      if(!api.events.emit(event,a.gameId,additional.length?[...ids]:a.modId,err=>err?reject(err):resolve(),{silent:true}))
+        reject(Error('DEV_RETIRE_NO_LISTENER'));
+    }),checkBefore);
     const check=()=>{
       quiet();
       const state=api.getState();
@@ -119,4 +135,4 @@ async function retireLocalDev(api,selectors,util,a,admit,effect,beforeCompletion
       payloadFilesVerified:held.reduce((n,item)=>n+Object.keys(item.pkg.payload).length,0),protectedStatePreserved:true};
   } finally {for(const item of held)item.pkg.close();}
 }
-module.exports={retireLocalDev};
+module.exports={inspectLocalDev,retireLocalDev};

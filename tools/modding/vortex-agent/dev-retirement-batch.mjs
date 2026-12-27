@@ -24,13 +24,17 @@ export function validateDevPlan(rows,groupSize) {
   }
   return groups;
 }
+export function devGroupRequest([first,...rest]){
+  const row={...first};
+  if(rest.length)row.additional=rest.map(({modId,downloadId,size,sha256,reviewSHA256})=>
+    ({modId,downloadId,size,sha256,reviewSHA256}));
+  return row;
+}
 export async function retireReviewedDevs(rows,{call,verify,record,groupSize=1}) {
   const groups=validateDevPlan(rows,groupSize);
   const done=[];
   for(const [first,...rest] of groups){
-    const row={...first};
-    if(rest.length)row.additional=rest.map(({modId,downloadId,size,sha256,reviewSHA256})=>
-      ({modId,downloadId,size,sha256,reviewSHA256}));
+    const row=devGroupRequest([first,...rest]);
     // Verification must compare the complete deployment, allowing only the stock timestamp to advance.
     const manifestSHA256=await verify(structuredClone(done),structuredClone(row));
     const args={...row,manifestSHA256};
