@@ -118,8 +118,8 @@ nav [aria-current] { color: var(--lime) }
 .eyebrow a { color: var(--lime); border: 1px solid #496139; background: #19291d; padding: .18rem .55rem; border-radius: .25rem; text-decoration: none; text-transform: none; letter-spacing: .035em }
 .eyebrow a:hover { border-color: var(--lime) }
 .eyebrow span + span::before { content: "·"; margin-right: .9rem }
-.hero h1 { margin: 1.42rem 0 1.25rem; font-size: clamp(2.75rem, 5.14vw, 4.5rem); line-height: 1.04; letter-spacing: -.055em }
-.hero .lead { max-width: min(92%, 29em) }
+.hero h1 { margin: 1.42rem 0 1.25rem; font-size: clamp(2.6rem, 4.97vw, 4.3rem); line-height: 1.04; letter-spacing: -.055em }
+.hero .lead { max-width: min(90%, 28rem) }
 .actions { gap: 1rem; margin-top: 1.85rem; flex-wrap: wrap }
 .button, .switch button, .copy {
   gap: .7rem;
@@ -146,7 +146,8 @@ nav [aria-current] { color: var(--lime) }
 .switch button:hover, .copy:hover { border-color: #788e94; color: var(--text); background: #192929 }
 .switch button[aria-pressed=true] { border-color: #7aa352; background: #1b2b1d; color: var(--lime) }
 .scene { display: grid; grid-template-columns: 1fr 1.12fr; align-items: center; gap: 5%; border: 1px solid #2b3d48; border-radius: 1rem; padding: clamp(1.35rem, 3.5vw, 3rem); background: linear-gradient(115deg,#112129,#0d181f) }
-.scene + .scene { margin-top: 1.1rem }
+.scene:not([hidden]) + .scene { margin-top: 1.1rem }
+.switch:not([hidden]) ~ .scene:target { scroll-margin-top: calc(var(--pano, 0px) + 6.5rem) }
 .ask h3 { margin: 1rem 0; font-size: clamp(1.65rem, 2.4vw, 2.15rem); line-height: 1.22; text-wrap: pretty }
 .ask p:not(.mono), .features p { color: #b2c4cd; font-size: 1.04rem }
 .ask a, .more { width: fit-content; color: var(--lime); font-weight: 620; gap: .55rem; margin-top: 1.65rem }
@@ -154,7 +155,7 @@ nav [aria-current] { color: var(--lime) }
 .output { background: #080f15e8; border: 1px solid #2a424c; border-radius: .72rem; padding: 1.5rem; min-width: 0 }
 .demo-label, .facts li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; overflow-wrap: anywhere }
 .demo-label { font-size: .875rem; padding-bottom: .75rem; color: var(--muted) }
-.facts { list-style: none }
+.facts { list-style: none; padding: 0 }
 .facts li { color: var(--text); border-bottom: 1px solid var(--line); padding-block: .73rem }
 .facts small { color: var(--muted); margin-left: .3rem }
 .facts b, .facts code { font-size: .875rem; font-weight: 550; color: var(--lime) }
@@ -171,6 +172,7 @@ nav [aria-current] { color: var(--lime) }
 .guide-list a { display: block; position: relative; border: 1px solid var(--line); border-radius: .7rem; background: var(--paper); padding: 1.9rem; transition: border-color .15s }
 .guide-list svg { position: absolute; right: 1.5rem; top: 1.65rem; color: var(--muted) }
 .guide-list h3 { margin: .75rem 0; font-size: clamp(1.24rem, 2vw, 1.65rem); line-height: 1.24 }
+.guide-list .previewing { border-color: #709862; box-shadow: inset 3px 0 var(--lime) }
 .guide-list a:hover { border-color: var(--lime) }
 .guide-list a:hover svg, .guide-list a:hover h3 { color: var(--lime) }
 .faq { display: grid; grid-template-columns: 2fr 3fr; gap: 2.5rem; padding-block: var(--space); border-top: 1px solid var(--line) }
@@ -285,10 +287,9 @@ dd { margin: .25rem 0 0 }
   .bar nav a { font-size: .92rem }
   .brand { font-size: 1.13rem; gap: .53rem }
   .brand img { width: 29px; height: auto }
-  .hero { display: block; padding-block: 2.55rem calc(55vw + 3.25rem) }
-  .vista { margin-bottom: 1.65rem }
-  .vista { inset: auto 0 0; height: 66vw; mask-image: linear-gradient(transparent, black 18%) }
-  .vista img, .vista canvas { object-position: right bottom }
+  .hero { display: block; padding-block: 2.55rem 3rem }
+  .vista { inset: auto 0 0; height: min(92vw, 31rem); mask-image: linear-gradient(transparent, black 18%) }
+  .vista img, .vista canvas { object-position: 79% bottom }
   .vista::after, .hero::after { display: none }
   .vista-controls { bottom: .8rem }
   .vista-controls button { min-width: 2.75rem; min-height: 2.75rem }
@@ -325,6 +326,147 @@ dd { margin: .25rem 0 0 }
   .output { padding: .98rem }
   .demo-label, .facts b, .facts code { font-size: .81rem }
 }
+/* Same visual grammar in the valley, in the catalog and beside each guide.
+   At rest every endpoint is legible. Animation only retraces the connections. */
+.signal { width: 100%; overflow: visible; font-family: "Segoe UI", system-ui, sans-serif }
+.signal .sky { color: #83eaee }
+.signal .lime { color: #c1fa7e }
+.signal .amber { color: #ffc078 }
+.signal .mist { color: #b6c5d5 }
+.signal .lilac { color: #c8b7ff }
+.signal text { fill: var(--text); font-size: 17px; font-weight: 630 }
+.signal .sample, .signal .end-name, .signal .hub-name, .signal .total, .signal .question { text-anchor: middle }
+.signal .end-name, .signal .hub-name, .signal .total {
+  paint-order: stroke;
+  stroke: #08141df2;
+  stroke-width: 6;
+  stroke-linejoin: round;
+}
+.signal .end-name { fill: #f1f7f9; font-size: 16px }
+.signal .sample, .signal .hub-name { font: bold 13px var(--mono); letter-spacing: 1.6px; fill: #c4f887 }
+.signal .hub-name { font-size: 16px }
+.signal .shell { stroke: currentColor; stroke-opacity: .46; fill: #0a1922 }
+.signal .inset { fill: currentColor; fill-opacity: .1 }
+.signal .strand { fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 2 }
+.signal .strand path:first-child { opacity: .46 }
+.signal .icon-question .shell { stroke-dasharray: 6 4 }
+.signal .spark { stroke-dasharray: 18 115; stroke-dashoffset: 20; stroke-width: 4 }
+.signal .pulse { stroke-dasharray: 1 132; stroke-dashoffset: 4; stroke-width: 7 }
+.signal .orbit, .signal .glyph { transform-origin: center; transform-box: fill-box }
+.signal .tool-dot { fill: currentColor }
+.signal .tool-dot.muted { opacity: .1 }
+.signal .total { font-size: 25px; letter-spacing: -.5px }
+@keyframes travel {
+  26%, to { stroke-dashoffset: -112 }
+}
+@keyframes light {
+  0%, 38%, 100% { stroke-opacity: .46; fill: #0a1922 }
+  8% { stroke-opacity: 1; fill: #234048 }
+}
+@keyframes orbit { to { transform: rotate(360deg) } }
+@keyframes stamp {
+  0%, 19%, 100% { transform: scale(1) }
+  5% { transform: scale(.8) }
+  10% { transform: scale(1.24) }
+}
+@keyframes scan {
+  0%, 28%, 100% { opacity: 1 }
+  12% { opacity: .4 }
+}
+.playing { --play-state: running }
+.signal .spark, .signal .pulse {
+  animation: travel 4.65s ease-in-out var(--beat) infinite var(--play-state, paused);
+}
+.signal .shell { animation: light 4.65s ease var(--beat) infinite var(--play-state, paused) }
+.signal .orbit { animation: orbit 17s linear infinite var(--play-state, paused) }
+.signal .glyph { animation: stamp 4.65s ease var(--beat) infinite var(--play-state, paused) }
+.signal .tool-dot:not(.muted) { animation: scan 4.65s ease var(--beat) infinite var(--play-state, paused) }
+.overview-flow {
+  position: absolute;
+  width: min(41%, 35rem);
+  right: max(5%, (100% - 78rem) / 2);
+  top: 46%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.overview-flow::before, .reel::before {
+  content: "";
+  position: absolute;
+  inset: -14% -5%;
+  background: radial-gradient(ellipse closest-side, #061421c9 20%, #07131d75 68%, transparent);
+}
+.overview-flow .signal, .reel .signal { position: relative }
+@media (max-width: 1140px) and (min-width: 761px) {
+  .overview-flow { right: 2.5%; width: 44% }
+  .intro { max-width: 57% }
+  .hero h1 { font-size: 4.95vw }
+  .hero .actions { margin-right: 1.5rem }
+}
+@media (max-width: 760px) {
+  .overview-flow {
+    position: relative;
+    top: auto;
+    right: auto;
+    transform: none;
+    width: min(95%, 32rem);
+    margin: 2rem auto 1.9rem;
+  }
+  .overview-flow::before { inset: -14% 0 }
+}
+
+/* Reference pages use a smaller, sticky illustration. The whole article
+   stays in ordinary DOM order, including its heading and copyable prompts. */
+.illustration { margin: 1.75rem auto; max-width: 35rem; font-size: 1rem }
+.instruments { position: relative; isolation: isolate; padding: 1rem 0 2.2rem }
+.instruments::before {
+  position: absolute;
+  content: "";
+  inset: -4% -4% 0;
+  background: url(landscape.png) 88% 50% / cover;
+  image-rendering: pixelated;
+  opacity: .52;
+  mask-image: radial-gradient(ellipse 51% 50%, black 2%, #0008 58%, transparent);
+  z-index: -1;
+}
+.motion {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  bottom: 0;
+  right: 1%;
+  width: 2.5rem;
+  height: 2.5rem;
+  background: #0b1c25;
+  border: 1px solid #485b64;
+  border-radius: 50%;
+  color: #e6f8f2;
+}
+.motion:hover { border-color: var(--lime); color: var(--lime) }
+.motion .play, .motion.paused .pause { display: none }
+.motion.paused .play { display: block }
+@media (min-width: 961px) {
+  .guide, .catalog, .intro-page {
+    position: relative;
+    max-width: 81rem;
+    width: min(88%, 81rem);
+    padding-right: min(39vw, 35rem);
+  }
+  .guide h1, .intro-page h1, .catalog h1 { font-size: clamp(2.55rem, 4.3vw, 3.8rem) }
+  .illustration { position: absolute; inset: var(--art-side, 3.2rem 0 var(--space) auto); margin: 0; width: 40% }
+  .guide:has(.signal:is([data-scene="compare"], [data-scene="operation-timeout"], [data-scene="tracked-zip"])) {
+    padding-left: min(39vw, 35rem);
+    padding-right: 0;
+    --art-side: 3.2rem auto var(--space) 0;
+  }
+  .instruments { position: sticky; top: clamp(1.2rem, 50vh - 11rem, 12rem) }
+  .intro-page .guide-list { grid-template-columns: 1fr }
+  .filters label:last-of-type { flex-basis: 11rem }
+}
+@media (max-width: 960px) {
+  .illustration { max-width: 29rem }
+  .instruments { padding-block: 0 1.4rem }
+}
+
 /* Keep the document in normal reading order. Only the flight sticks to the
    viewport. Its first transparent scanlines overlap the lake in the poster. */
 .journey.flying {
@@ -340,10 +482,12 @@ dd { margin: .25rem 0 0 }
   height: 100svh;
   z-index: 1;
 }
+.panorama { position: absolute; inset: 0 }
 .flight canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated }
+.reel { position: absolute; width: min(84%, 33rem); top: 50%; left: 50%; transform: translate(-50%, -50%); opacity: 0 }
 .flight .vista-controls {
   top: clamp(.85rem, var(--join) - 4.25rem, 8rem);
-  right: max(6vw, (100% - 35rem));
+  right: max(6vw, (100% - 74rem) / 2);
   bottom: auto;
   pointer-events: auto;
 }
@@ -365,30 +509,48 @@ dd { margin: .25rem 0 0 }
 .flight.away .vista-controls { top: 1rem }
 .flying .chapters { pointer-events: auto }
 @media (min-width: 961px) {
-  .journey.flying { display: grid }
+  .journey.flying { display: grid; max-width: 1800px; margin-inline: auto }
   .flying .chapters, .flight { grid-area: 1 / 1 }
-  .flight {
-    width: min(49%, 882px);
-    justify-self: end;
-    margin-right: max(0px, (100% - 1800px) / 2);
-  }
+  .fly-hint { left: 52% }
+  .panorama { left: 50%; transform: translateX(var(--shift, 0%)) }
+  .panorama canvas { mask-image: linear-gradient(90deg, transparent, black 16% 84%, transparent) }
   /* The panorama lifts for the footer. Keep playback within reach. */
-  .flight canvas { position: absolute; inset: 0 }
   .flight.away .vista-controls {
     position: sticky;
     width: max-content;
+    flex-direction: column;
     right: auto;
     margin-left: auto;
-    margin-right: max(6vw, (100% - 35rem));
+    margin-right: 1rem;
   }
+  .flight.away .eclipse span { display: none }
+  .flight.away .eclipse { padding-inline: .5rem }
   .flying .chapters {
-    width: min(45%, 38rem);
-    margin-left: max(6%, (100% - 74rem) / 2);
+    z-index: 2;
+    pointer-events: none;
     margin-top: var(--join);
-    --space: clamp(3.2rem, 4vw, 5rem);
+    --space: clamp(4.5rem, 7vw, 7.5rem);
+    --gutter: max(6.5%, (100% - 74rem) / 2);
     min-width: 0;
   }
-  .flying .wrap { width: auto }
+  .flying .chapters > section {
+    width: min(42%, 36rem);
+    margin-inline: var(--gutter) auto;
+    position: relative;
+    pointer-events: auto;
+    isolation: isolate;
+  }
+  .flying .chapters > :is(.band, .faq, .finish) { margin-inline: auto var(--gutter) }
+  .flying .chapters > section:not(.finish)::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 2rem -1rem;
+    background: #080f15f7;
+    box-shadow: 0 0 2.5rem 1rem #080f15;
+    pointer-events: none;
+  }
+  .flying .band .wrap { width: auto }
   .flying .section-head, .flying .faq { display: block }
   .flying .section-head > p { max-width: none; margin-top: 1.05rem }
   .flying .switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem }
@@ -415,7 +577,12 @@ dd { margin: .25rem 0 0 }
   .flight { height: var(--pano, 32vh); overflow: clip }
   .flight.stuck { background: var(--bg); pointer-events: auto }
   .flight .vista-controls { top: clamp(.55rem, var(--join) - 2.8rem, 6rem); right: 3.5% }
-  .flight.away .vista-controls { top: .55rem }
+  .flight.away .vista-controls { top: .4rem; right: 2%; gap: .3rem }
+  .flight.away .eclipse span { display: none }
+  .flight.away .vista-controls button { min-width: 2rem; min-height: 2rem; padding: .38rem }
+  .flight .reel { width: min(96%, var(--pano) * 1.53); top: 55% }
+  .flight.away .reel .prompt { display: none }
+  .flight.away .reel { top: 46%; width: min(97%, var(--pano) * 1.86) }
   .flight .vista-controls button { min-height: 2.45rem; min-width: 2.45rem; font-size: .76rem }
   .fly-hint { top: clamp(1.05rem, var(--join) - 2.3rem, 6.5rem); left: 5%; font-size: .67rem }
   .flying .chapters { position: relative }

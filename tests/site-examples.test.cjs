@@ -1,8 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {attachExamples, attachCopy} = require('../site/site.js');
-const {animateValley, createValley, routeProgress} = require('../site/valley.js');
+const {attachExamples, attachCopy, showSignal, attachIllustration} = require('../site/site.js');
+const {animateValley, createValley, routeProgress, crossing, signalPosition, storyOpacity} = require('../site/valley.js');
 const {createFlightRenderer, flightPosition} = require('../site/flight.js');
 
 function target() {
@@ -22,16 +22,20 @@ function demo(missing = false) {
     scrollIntoView() { this.visible = true; }
   };
   if (missing) scenes.pop();
-  attachExamples({querySelector: () => panel, getElementById: id => scenes.find(s => s.id === id)}, view);
-  return {view, buttons, scenes, panel};
+  const reel = {dataset: {}, dispatchEvent(event) { this.updated = event.type; }};
+  attachExamples({querySelector: key => key === '.switch' ? panel : reel,
+    getElementById: id => scenes.find(s => s.id === id)}, view);
+  return {view, buttons, scenes, panel, reel};
 }
 
 test('direct example links, clicks and back navigation expose one matching answer', () => {
-  const {view, buttons, scenes, panel} = demo();
+  const {view, buttons, scenes, panel, reel} = demo();
   function shown(index) {
     assert.equal(panel.hidden, false);
     assert.deepEqual(buttons.map(b => b['aria-pressed']), buttons.map((_, i) => String(i === index)));
     assert.deepEqual(scenes.map(s => s.hidden), scenes.map((_, i) => i !== index));
+    assert.equal(reel.dataset.example, scenes[index].id);
+    assert.equal(reel.updated, 'examplechange');
   }
   shown(2);
   assert.equal(panel.visible, true);
@@ -49,6 +53,74 @@ test('missing panel or answer leaves the plain HTML readable', () => {
   attachExamples({querySelector: () => null}, {});
   const {scenes, panel} = demo(true);
   assert.ok(panel.hidden && scenes.every(s => !s.hidden));
+});
+
+test('illustrations follow reading, pointer and focus without triggering links or overriding pause', () => {
+  const reduced = {...target(), matches: true};
+  const view = {...target(), innerHeight: 600, matchMedia: () => reduced, requestAnimationFrame(fn) { fn(); }};
+  let offset = 0;
+  const links = ['conflicts', 'updates'].map((guide, i) => ({
+    ...target(), dataset: {guide}, classList: new Set(),
+    getBoundingClientRect: () => ({top: 200 + 220 * i - offset, bottom: 400 + 220 * i - offset})
+  }));
+  for (const link of links) link.classList.remove = link.classList.delete;
+  const signals = links.map(link => ({
+    dataset: {scene: link.dataset.guide},
+    toggleAttribute(key, value) { this[key] = value; }
+  }));
+  const classes = () => ({toggle(name, active) { this[name] = active; }});
+  const pause = {...target(), hidden: true, classList: classes()};
+  const art = {classList: classes(), querySelector: () => pause, querySelectorAll: () => signals};
+  const doc = {...target(), querySelector: () => art, querySelectorAll: () => links};
+  const visible = () => signals.filter(d => !d.hidden).map(d => d.dataset.scene);
+  attachIllustration(doc, view);
+  assert.deepEqual(visible(), ['conflicts']);
+  assert.equal(art.classList.playing, false);
+  offset = 200;
+  view.scroll();
+  assert.deepEqual(visible(), ['updates']);
+  assert.deepEqual(links.map(l => l.classList.has('previewing')), [false, true]);
+  links[0].focus();
+  view.scroll();
+  assert.deepEqual(visible(), ['conflicts']);
+  links[0].blur();
+  links[0].pointerenter({pointerType: 'touch'});
+  assert.deepEqual(visible(), ['updates']);
+  links[0].pointerenter({pointerType: 'mouse'});
+  showSignal(art, 'unknown');
+  assert.deepEqual(visible(), ['conflicts']);
+  assert.equal(pause.hidden, false);
+  pause.click();
+  assert.equal(art.classList.playing, true);
+  doc.hidden = true;
+  doc.visibilitychange();
+  assert.equal(art.classList.playing, false);
+  doc.hidden = false;
+  doc.visibilitychange();
+  assert.equal(art.classList.playing, true);
+  reduced.change();
+  assert.equal(art.classList.playing, false);
+  assert.equal(pause['aria-label'], 'Play illustration');
+});
+
+test('illustrations cross open space both ways and disappear between columns', () => {
+  assert.deepEqual(storyOpacity(0), {overview: 1, examples: 0});
+  assert.deepEqual(storyOpacity(1), {overview: 0, examples: 1});
+  for (let i = 0; i <= 100; i++) {
+    const {overview, examples} = storyOpacity(i / 100);
+    assert.ok(overview === 0 || examples === 0);
+  }
+  const boundaries = [950, 1750, 2800];
+  const at = center => signalPosition(crossing(360 - center, 720, boundaries));
+  for (const i of [0, 1, 2, 3, 2, 1, 0]) {
+    const center = [500, 1400, 2200, 3160][i];
+    assert.deepEqual(at(center), {index: i, left: i % 2, opacity: 1});
+  }
+  for (const mid of boundaries) {
+    assert.ok(Math.abs(at(mid).left - .5) < .001);
+    assert.equal(at(mid).opacity, 0);
+    assert.ok(Math.abs(at(mid - 60).left + at(mid + 60).left - 1) < .001);
+  }
 });
 
 test('only an explicit click copies the public prompt and permission denial has a fallback', async t => {
@@ -95,11 +167,13 @@ function landscape(prefersStill = false, descent = false, startY = 0) {
     querySelector: key => key === 'canvas' ? canvas : controls,
     getBoundingClientRect: () => ({width: 900, height: 525, left: 0, top: -110})
   };
-  const shots = [];
+  const shots = [], positions = [];
   let distance = startY;
   const flight = {
     panel: {querySelector: () => controls}, route: {}, measure() {},
-    read: () => routeProgress(480 - distance, 3720, distance, 720),
+    read: () => ({...routeProgress(480 - distance, 3720, distance, 720),
+      chapter: crossing(480 - distance, 720, [950, 1750, 2800])}),
+    arrange: (entry, chapter) => positions.push([entry, chapter]),
     draw: state => shots.push({...state})
   };
   animateValley(view, doc, stage, state => frames.push({...state}), descent ? flight : undefined);
@@ -110,7 +184,7 @@ function landscape(prefersStill = false, descent = false, startY = 0) {
     calls.delete(id);
     fn(now);
   }
-  return {reduced, view, doc, button, mode, calls, step, frames, stage, shots,
+  return {reduced, view, doc, button, mode, calls, step, frames, stage, shots, positions,
     move(y) { distance = y; view.scroll(); },
     visible: on => intersect([{target: stage, isIntersecting: on}]),
     panelVisible: on => intersect([{target: flight.panel, isIntersecting: on}])};
@@ -255,10 +329,25 @@ test('scrolling advances and reverses the flight while only the visible clock ke
   assert.equal(calls.size, 0);
 });
 
-test('reduced motion never starts a chase on scroll or after a resize', () => {
-  const {move, view, mode, button, shots, calls} = landscape(true, true);
+test('jumping to the top restores the overview even when the sticky canvas is below the fold', () => {
+  const {move, step, panelVisible, positions, shots} = landscape(false, true, 2130);
+  assert.equal(storyOpacity(positions.at(-1)[0]).overview, 0);
+  move(0);
+  panelVisible(false);
+  const count = shots.length;
+  for (let t = 0; t <= 900; t += 50) step(t);
+  assert.equal(shots.length, count);
+  assert.equal(storyOpacity(positions.at(-1)[0]).overview, 1);
+});
+
+test('reduced motion changes the diagram without moving the camera on scroll or resize', () => {
+  const {move, view, mode, button, shots, calls, positions} = landscape(true, true);
+  assert.deepEqual(positions.at(-1), [0, 0]);
+  move(1320);
+  assert.deepEqual(positions.at(-1), [1, 1]);
   move(2930);
   view.resize();
+  assert.deepEqual(positions.at(-1), [1, 3]);
   mode.click();
   assert.ok(shots.every(s => s.time === 0 && !s.travel && !s.entry && !s.boost));
   assert.equal(shots.at(-1).mix, 1);

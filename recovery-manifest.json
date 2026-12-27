@@ -592,7 +592,7 @@
     },
     {
       "path": "scripts/build_site.py",
-      "sha256_lf": "63425dd56611ca86b73bf550aa5b6ed3f3110f84768c974ef2a92c1714907cc4"
+      "sha256_lf": "fdab9e1e4c2fc668f55e5a0c1c494c6f9100b08b2b738c6791ff9b647c85d5bf"
     },
     {
       "path": "scripts/recovery.py",
@@ -605,6 +605,10 @@
     {
       "path": "scripts/site_art.py",
       "sha256_lf": "40fe5393fd71fe280e4908029b3f082f775795e91e930268bfadf0c3f5e08237"
+    },
+    {
+      "path": "scripts/site_signals.py",
+      "sha256_lf": "65011d9f7f60c0cfa46dce4aadacfc1f1e78420356f932f434588611fab764e0"
     },
     {
       "path": "scripts/update_manifest.py",
@@ -624,7 +628,7 @@
     },
     {
       "path": "site/flight.js",
-      "sha256_lf": "cc008f63b4b6543c50453eabefd9f166481c100d71c1849d8d7a0cd1a8ad9739"
+      "sha256_lf": "d7470c51767b98780b4a3ed47992509090121ab650855f82ffeea2dd16dab9b9"
     },
     {
       "path": "site/guides/collection-downloads/index.html",
@@ -660,7 +664,7 @@
     },
     {
       "path": "site/index.html",
-      "sha256_lf": "e852ddc40480d17e73e01b80fac51ce2cb517c497423a9bbae571adcb85ce81a"
+      "sha256_lf": "aa208f16eb363c21efbbcb459d4f9db8a893a0bcd462a77c435d929b134dd98e"
     },
     {
       "path": "site/llms.txt",
@@ -672,7 +676,7 @@
     },
     {
       "path": "site/site.js",
-      "sha256_lf": "3c6e034fcac4be5ea7a4217250ab1e8e0e7a790bcbc5b2a227ee92166223bb57"
+      "sha256_lf": "b5b235b3b57ae18263120440b63813ee691ef4ce6d1cdf73e1bb0cc66c0a48ad"
     },
     {
       "path": "site/sitemap.xml",
@@ -680,7 +684,7 @@
     },
     {
       "path": "site/style.css",
-      "sha256_lf": "415daef29a3b6d53bd43772442073b9f3b9bfa9a6e68780c8f4b2042d2818e22"
+      "sha256_lf": "232cc6d33aeef5b13b38edc195db1bb2fafa487597a69d18bbee78d1fbb84c54"
     },
     {
       "path": "site/template.html",
@@ -688,15 +692,15 @@
     },
     {
       "path": "site/tools/index.html",
-      "sha256_lf": "3faf4d97e47cbba1f95fa811da50d016555298c9b21f9dba4885b11e2aaf7d91"
+      "sha256_lf": "787925cf65d4cec7ea79a87c213546c34713df628abdffe0a7f70675ea11f251"
     },
     {
       "path": "site/tools/search.js",
-      "sha256_lf": "6d63e3fb9d7fb0d5e9acbfd3183348cff8143d6e057af014e7fecb5a0897213d"
+      "sha256_lf": "bee338381468279e8ad3729d625c5c0b710d10d40b540623cf261bbc0eba20ef"
     },
     {
       "path": "site/valley.js",
-      "sha256_lf": "6b4c3dc189ca0b12bf24221e1309dde3063b984bb43f022248ea12691879cf37"
+      "sha256_lf": "df90c0e24dcbb1f20143c2b23943654ea5005f8fb4ec2e5101db8e3b668446f5"
     },
     {
       "path": "source-lock.json",
@@ -704,7 +708,7 @@
     },
     {
       "path": "tests/catalog-search.test.cjs",
-      "sha256_lf": "47e49fbf1f03201a0a2b9764c6399a429c86255355b6ac7850e520d4bda4ddd2"
+      "sha256_lf": "5077fac442b5267ee6a74bda03c22b2f40f2adfd3d99bec56538619b3bce51dc"
     },
     {
       "path": "tests/fixtures/native-runtime-work-products.py",
@@ -712,7 +716,7 @@
     },
     {
       "path": "tests/site-examples.test.cjs",
-      "sha256_lf": "b560bc7e737d0fba5eea8e96f587cf1ab4f9f2208916571ef820e438436d78ae"
+      "sha256_lf": "096aa49af41231dbb63c1aee3bd2f95a4612846c58b3fcd7f029fd8a588f7be0"
     },
     {
       "path": "tests/test_bootstrap.py",
@@ -720,7 +724,7 @@
     },
     {
       "path": "tests/test_distribution.py",
-      "sha256_lf": "b2364280e9963db94d06e96b534634c46ee09b6fcf4237e44ef20538e3736713"
+      "sha256_lf": "141a7312e7f70aaa70eeb5da3da69866d657eeb0bd868687a29341695b42ba37"
     },
     {
       "path": "tests/test_native_runtime_work_products.py",
