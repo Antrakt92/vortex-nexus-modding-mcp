@@ -124,4 +124,4 @@ async function retireDownload(api,selectors,util,args,catalog,admit,native,recei
     protectedStatePreserved:true,deploymentManifestPreserved:true};
 }
 
-module.exports = {retireDownload};
+module.exports = {retireDownload,manifestPin};

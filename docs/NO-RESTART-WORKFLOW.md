@@ -82,6 +82,46 @@ running. CLI partial results exit with code 1. Both paths verify context again
 after the reads, but changes that leave and return to the same context between
 checks cannot be excluded by this bounded, non-atomic inspection.
 
+## Review cleanup on Cyberpunk 2077
+
+Check the running tool list. The local candidate adds three tools for stock
+Vortex 2.12.0. Loading a new adapter is separate from running a cleanup.
+
+1. Call `read_cleanup_inventory` with `gameId` and the active `profileId`.
+   Inspect profile use, incoming requirements, versions and shared archives.
+   The inventory is metadata only. Sizes describe downloads. Do not sum
+   installed rows as disk usage. MD5 groups are hints. Installed owners,
+   local DEV files and uncertain identities stay on hold.
+2. Select only independently reviewed unused Nexus downloads. Exclude inputs
+   referenced by code, documentation, builds, collections, active work or a
+   rollback plan. The adapter cannot establish external use. Keep any uncertain
+   item. A disabled owner or matching hash alone never grants removal.
+3. For each file obtain `read_download_retirement_readiness` and retain its
+   exact `file` as `archivePath`, `size`, `sha256`, `archiveGenerationSHA256`,
+   `downloadId`, `nexusModId` and `nexusFileId`. Assign one unique `requestId`
+   within the returned length limit. Send these 1–32 rows as `targets` to
+   `read_cleanup_batch`. Supply `context` with gameId, profileId, gamePath,
+   stagingPath, downloadPath, filesystemIds and the verified manifestSHA256.
+4. Save the exact request and returned `reviewSHA256` before applying. Only for
+   an authorized list with external references and rollback inputs excluded,
+   call `apply_cleanup_batch` with the same fields, digest and
+   `externalInputsAndRollbackExcluded: true`. Each child uses the guarded
+   `retire_download` watcher and Windows Recycle Bin operation. Inspect
+   `status` and every row. A held report may follow a completed transfer.
+5. On interruption use `reconcile_operation` for the original request IDs.
+   Only a verified contiguous prefix is skipped on identical resubmission.
+   A failed or uncertain attempt, reappearing file, unexpected order or
+   interlock stops the batch. Preserve original receipts and held paths.
+   Never substitute fresh IDs to retry an effect. Each Bin item refers to
+   the retained path in its receipt. There is no automatic reimport or undo.
+
+Installed removal and combined owner/archive removal remain blocked.
+The [native handler](NATIVE-LIFECYCLE-GATES.md#removal-and-archive-retirement)
+deletes staged content permanently and can acknowledge before final settlement.
+Restoring only the database record cannot recover staged preferences and local
+changes. A future route needs reversible native custody and tested recovery of
+the original payload, flags, rules and owner identity.
+
 ## Review a write plan offline
 
 Save a JSON plan with context copied from a fresh health result. Use the actual

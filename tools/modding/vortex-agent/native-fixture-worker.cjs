@@ -1925,9 +1925,29 @@ async function downloadRetirementProbe(api, token, health, boundary, note) {
       return dispatch.call(this, action, ...rest);
     };
     boundary();
-    completed = await rpc(token, 'retire_download', target, [], true);
+    if (input.cleanupBatchProbe) {
+      must(input.hostVersion==='2.12.0' && process.env.VORTEX_AGENT_NATIVE_FIXTURE===root,'CLEANUP_FIXTURE_SCOPE');
+      const inventory=await rpc(token,'read_cleanup_inventory',context);
+      must(inventory.metadataOnly && inventory.archives.some(a=>a.downloadId===sibling.downloadId && a.reasons.includes('OWNED'))
+        && inventory.archives.some(a=>a.downloadId===target.downloadId && a.status==='needs_review'),'CLEANUP_FIXTURE_INVENTORY');
+      const {gameId,profileId,gamePath,stagingPath,downloadPath,filesystemIds,manifestSHA256,...item}=target;
+      const reviewArgs={context:{gameId,profileId,gamePath,stagingPath,downloadPath,filesystemIds,manifestSHA256},targets:[item]};
+      const plan=await rpc(token,'read_cleanup_batch',reviewArgs);
+      must(plan.status==='reviewed','CLEANUP_FIXTURE_REVIEW_'+plan.code);
+      const apply={...reviewArgs,reviewSHA256:plan.reviewSHA256,externalInputsAndRollbackExcluded:true};
+      boundary();
+      const first=await rpc(token,'apply_cleanup_batch',apply,[],true);
+      must(first.status==='completed' && first.results[0].status==='verified','CLEANUP_FIXTURE_APPLY_'+first.code);
+      const repeat=await rpc(token,'apply_cleanup_batch',apply,[],true);
+      must(repeat.status==='completed' && repeat.results[0].status==='previously_verified','CLEANUP_FIXTURE_REPEAT_'+repeat.code);
+      note('cleanup-batch-verified',{first,repeat,reviewSHA256:plan.reviewSHA256});
+    } else completed = await rpc(token, 'retire_download', target, [], true);
   } finally { api.store.dispatch = dispatch; }
   const reconciliation = await rpc(token, 'reconcile_operation', { requestId: target.requestId });
+  if(input.cleanupBatchProbe){
+    const {receiptVersion,at,gameId,profileId,...ack}=reconciliation.completion;
+    completed=ack;
+  }
   const downloads = await rpc(token, 'list_downloads', { gameId: G, states: ['finished'], limit: 500 });
   const manifestAfter = diskProof(manifest), siblingAfter = diskProof(sibling.archivePath);
   boundary();

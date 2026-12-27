@@ -296,7 +296,8 @@ async function main() {
       && pin.sha256 === option('--fixture-version-dll-sha256'), 'FIXTURE_VERSION_RESOURCE_PIN_REQUIRED');
     wizardVersion = { source, sha256: pin.sha256 };
   }
-  const downloadRetirementProbe = process.argv.includes('--download-retirement-probe');
+  const cleanupBatchProbe = process.argv.includes('--cleanup-batch-probe');
+  const downloadRetirementProbe = cleanupBatchProbe || process.argv.includes('--download-retirement-probe');
   must(!downloadRetirementProbe || (reviewedModernStock && curated && !stopped && !wizardProbe
     && !inputLoaderProbe && !['--own-local-plan', '--candidate-assessment', '--with-existing-mod', '--native-dialog-probe',
       '--native-dialog-probe-all'].some(flag => process.argv.includes(flag))), 'DOWNLOAD_RETIREMENT_REQUIRES_PAIRED_STOCK_211_OR_212');
@@ -371,6 +372,7 @@ async function main() {
       else input.trackedBatchProbe = true;
       Object.assign(input, prepareBatchClient(root));
     } else if (process.argv.includes('--tracked-rar5-probe')) input.trackedRar5Probe = true;
+    else if (cleanupBatchProbe) input.cleanupBatchProbe = true;
     else input.trackedZipProbe = true;
     // Electron resolves Windows known folders from the synthetic profile.
     for (const dir of ['Documents','Downloads','Desktop'])

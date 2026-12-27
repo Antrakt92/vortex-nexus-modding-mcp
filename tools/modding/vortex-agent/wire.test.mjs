@@ -422,7 +422,14 @@ async function rawToolList(endpoint, token) {
 }
 
 function assertAdapterInventory(raw, exposed) {
-  assert.equal(raw.length, 66);
+  assert.equal(raw.length, 69);
+  const registry=JSON.parse(fsSync.readFileSync(new URL('../references/mcp-capabilities.json',import.meta.url),'utf8'));
+  for(const tool of raw.filter(t=>t.name.includes('cleanup'))){
+    const card=registry.tools.find(t=>t.name===tool.name);
+    assert.deepEqual(tool.inputSchema,card.inputSchema);
+    assert.deepEqual(tool.outputSchema,registry.outputs[card.output]);
+    assert.deepEqual(tool.annotations,card.annotations);
+  }
   assert.deepEqual(raw.map(t=>t.name).sort(), [...exposed.map(t=>t.name), 'install_download'].sort());
   const tools = new Map(raw.map(t=>[t.name,t]));
   assert.equal(tools.size, raw.length);
@@ -497,11 +504,11 @@ async function isolatedClient(root, endpoint, token) {
 function assertClientInventory(adapter, client) {
   assert.equal(adapter.nextCursor, undefined);
   assert.equal(client.nextCursor, undefined);
-  assert.equal(adapter.tools.length, 65);
+  assert.equal(adapter.tools.length, 68);
   const names = ['inspect_session','find_collection_downloads','run_mod_plan','preflight_mod_plan','inspect_mod_plan','run_collection_wizard'];
   assert.deepEqual(client.tools.map(t=>t.name).sort(), [...adapter.tools.map(t=>t.name), ...names].sort());
   const tools = new Map(client.tools.map(t=>[t.name,t]));
-  assert.equal(tools.size, 71);
+  assert.equal(tools.size, 74);
   for (const tool of [...adapter.tools, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL])
     assert.deepEqual(tools.get(tool.name), tool, tool.name);
   for (const name of ['inspect_session','find_collection_downloads']) {
@@ -586,7 +593,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     const raw = await rawToolList(endpoint, token);
     const list = await call('tools/list', {});
     assert.deepEqual(list.tools.map(tool => tool.name).sort(), [
-      'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'read_inventory_page', 'read_download_retirement_readiness', 'read_tracked_nexus_original', 'retire_download',
+      'health', 'read_native_preflight', 'read_native_host_activity', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'read_inventory_page', 'read_download_retirement_readiness', 'read_tracked_nexus_original', 'retire_download', 'read_cleanup_inventory', 'read_cleanup_batch', 'apply_cleanup_batch',
       'list_mod_rules', 'find_mod_dependents', 'read_mod_lifecycle', 'assess_installed_candidates', 'list_file_conflicts', 'list_known_mod_conflicts',
       'list_unsolved_conflicts', 'read_collection_health', 'read_collection_release_state', 'diagnose_collection_install', 'wait_for_collection_activity', 'read_collection_wizard', 'stage_reviewed_collection', 'start_reviewed_private_collection', 'finish_reviewed_private_collection', 'refresh_private_collection_conflicts', 'advance_collection_wizard', 'read_collection_dialog', 'respond_collection_dialog', 'read_private_collection_dialog', 'respond_private_collection_dialog', 'read_collection_update_prompt', 'advance_collection_update_prompt', 'list_dialogs', 'list_external_changes',
       'set_mods_enabled', 'deploy_mods', 'download_nexus', 'install_local_archive', 'read_local_install_readiness',
@@ -600,7 +607,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(list.tools.some(tool => tool.name === 'install_download'), false);
     assertAdapterInventory(raw, list.tools);
     await assert.rejects(call('tools/call', {name:'install_download',arguments:{}}), /Native installation is unsupported by this adapter/);
-    t.diagnostic('authenticated HTTP: 66 tools, only disabled install_download filtered by the bridge');
+    t.diagnostic('authenticated HTTP: 69 tools, only disabled install_download filtered by the bridge');
     // Exercise every tool's closed input contract against the real HTTP
     // endpoint. Invalid requests must stop before any API operation.
     for (const tool of list.tools) {
@@ -651,7 +658,8 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.ok(Object.isFrozen(OPERATION_NAMES));
     const writers=list.tools.filter(tool=>tool.annotations.readOnlyHint===false).map(tool=>tool.name);
     // The disabled legacy tool is still a valid historical receipt kind.
-    assert.deepEqual([...OPERATION_NAMES].sort(),[...writers,'install_download'].sort());
+    // The composite has only retire_download child receipts.
+    assert.deepEqual([...OPERATION_NAMES,'apply_cleanup_batch'].sort(),[...writers,'install_download'].sort());
     // Exercise routing with a stub only. A read cancellation must never
     // short-circuit a write, even if a future tool has a read-like name.
     for(const {name,annotations} of list.tools){
@@ -1147,7 +1155,7 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(inspection.status, 'ok');
     assert.equal(inspection.results.health.profileId, 'p');
     assert.ok(inspection.results.list_mods.some(row => row.id==='candidate' && row.enabled));
-    t.diagnostic('isolated stdio: 65 adapter + 6 local tools, exact schemas, inspect_session and missing session.mjs checked');
+    t.diagnostic('isolated stdio: 68 adapter + 6 local tools, exact schemas, inspect_session and missing session.mjs checked');
     const stdioNative=JSON.parse(messages.find(item=>item.id===6).result.content[0].text);
     assert.deepEqual(stdioNative.deploymentTargets.map(row=>row.typeId),['','own_alias']);
     assert.equal(stdioNative.updater.state,'idle');assert.equal(stdioNative.shutdownPermit,false);

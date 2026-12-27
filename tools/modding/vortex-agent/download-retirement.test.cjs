@@ -45,6 +45,8 @@ async function fixture(t, options={}) {
   const called=[];
   const native={
     async stage({source,heldDirectory,sha256,size}) {
+      const requestId=path.basename(heldDirectory).slice('vortex-mcp-retained-'.length);
+      const downloadId=Object.keys(state.persistent.downloads.files).find(id=>state.persistent.downloads.files[id].localPath===path.basename(source));
       called.push('stage');
       const intent=JSON.parse(fs.readFileSync(path.join(receipts,`${requestId}.retirement-stage-intent.json`)));
       assert.equal(intent.archivePath,source);
@@ -58,6 +60,7 @@ async function fixture(t, options={}) {
       return {file:staged,sha256,size,stageVerified:true};
     },
     async recycle({file,sha256,size}) {
+      const requestId=path.basename(path.dirname(file)).slice('vortex-mcp-retained-'.length);
       called.push('recycle');
       assert(fs.existsSync(path.join(receipts,`${requestId}.retirement-recycle-intent.json`)));
       if (options.recycleError) throw Error('WINDOWS_RECYCLE_PROOF_UNAVAILABLE');
@@ -69,7 +72,7 @@ async function fixture(t, options={}) {
   const ops=createOperations(api,{},selectors,{receipts,stopped:()=>{},
     retireDownload:(args,effect,verify,dir,signal)=>retireDownload(api,selectors,util,args,undefined,admit,native,dir,effect,verify,
       {signal,timeoutMs:0,wait:async()=>{}})});
-  return {args,ops,state,mod,manifest,receipts,bin,called,held:downloadRetirementPaths(downloadPath,archivePath,requestId).heldArchivePath};
+  return {api,selectors,util,args,ops,state,mod,manifest,receipts,bin,called,held:downloadRetirementPaths(downloadPath,archivePath,requestId).heldArchivePath};
 }
 
 for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion + ' guard commits a positively observed recycle and leaves protected data unchanged',async t=>{
@@ -213,4 +216,103 @@ test('reconciliation refuses a terminal proof with a missing prior phase',async 
   assert.equal(result.terminalOperationVerified,false);
   assert.equal(result.downloadRetirement.recycleProofVerified,false);
   assert(result.receiptIssues.includes('DOWNLOAD_RETIRE_PHASE_EVIDENCE_INVALID'));
+});
+
+const {cleanupInventory,cleanupBatch}=require('./cleanup-batch.cjs');
+
+async function cleanupFixture(t){
+  const f=await fixture(t,{hostVersion:'2.12.0'});
+  const {gameId,profileId,gamePath,stagingPath,downloadPath,filesystemIds,manifestSHA256,...first}=f.args;
+  const context={gameId,profileId,gamePath,stagingPath,downloadPath,filesystemIds,manifestSHA256};
+  const files=f.state.persistent.downloads.files;
+  const second={...first,requestId:'retirement-test-2',downloadId:'second',archivePath:path.join(downloadPath,'Second.zip'),
+    nexusModId:12,nexusFileId:23};
+  fs.copyFileSync(first.archivePath,second.archivePath);
+  files.second={...files[first.downloadId],localPath:'Second.zip',modInfo:{nexus:{ids:{gameId,modId:12,fileId:23}}}};
+  const admit=async()=>({hostVersion:'2.12.0'});
+  admit.revalidate=()=>{};
+  const deps={...f,admit,stop:()=>{}};
+  second.archiveGenerationSHA256=(await readDownloadRetirementReadiness(f.api,f.selectors,f.util,{...context,...second})).archiveGenerationSHA256;
+  const args={context,targets:[first,second]};
+  const run=(apply=false,signal)=>cleanupBatch(deps,args,signal,apply);
+  const review=await run();
+  assert.equal(review.status,'reviewed',JSON.stringify(review));
+  assert.deepEqual(f.called,[]);
+  args.reviewSHA256=review.reviewSHA256;
+  args.externalInputsAndRollbackExcluded=true;
+  return {...f,run,args,first,second};
+}
+
+test('cleanup verifies both native receipts and never repeats a completed list',async t=>{
+  const f=await cleanupFixture(t);
+  const out=await f.run(true);
+  assert.equal(out.status,'completed',JSON.stringify(out));
+  assert.deepEqual(out.results.map(x=>x.status),['verified','verified']);
+  assert.deepEqual((await f.run(true)).results.map(x=>x.status),['previously_verified','previously_verified']);
+  assert.deepEqual(f.called,['stage','recycle','stage','recycle']);
+  fs.writeFileSync(f.first.archivePath,'reappeared');
+  assert.equal((await f.run(true)).status,'held');
+  assert.equal(f.called.length,4);
+});
+
+test('batch rechecks protected state inside the native guard before staging',async t=>{
+  const f=await cleanupFixture(t);
+  const retire=f.ops.retire_download;
+  f.ops.retire_download=(...args)=>{
+    f.mod.attributes.version='changed';
+    return retire(...args);
+  };
+  const out=await f.run(true);
+  assert.equal(out.status,'held');
+  assert.equal(out.code,'CLEANUP_STATE_CHANGED');
+  assert.deepEqual(f.called,[]);
+});
+
+test('lost acknowledgement resumes after verified prefix only',async t=>{
+  const f=await cleanupFixture(t);
+  const retire=f.ops.retire_download;
+  f.ops.retire_download=async a=>{await retire(a);throw Error('LOST_RESPONSE');};
+  const out=await f.run(true);
+  assert.equal(out.status,'held');
+  assert.deepEqual(out.results.map(x=>x.status),['uncertain','reviewed']);
+  f.ops.retire_download=retire;
+  assert.deepEqual((await f.run(true)).results.map(x=>x.status),['previously_verified','verified']);
+  assert.deepEqual(f.called,['stage','recycle','stage','recycle']);
+});
+
+for(const [reason,drift] of Object.entries({
+  profile:f=>{f.state.settings.profiles.activeProfileId='other';},
+  busy:f=>{f.state.session.notifications.dialogs.push({});},
+  cancelled:f=>{f.cancel.abort();},
+  archive:f=>fs.appendFileSync(f.second.archivePath,'x'),
+  manifest:f=>fs.appendFileSync(f.manifest,'x'),
+  missingReview:f=>{delete f.args.externalInputsAndRollbackExcluded;},
+  rollback:f=>{f.mod.attributes.modId=12;},
+  anotherGame:f=>{f.state.persistent.mods.other={x:{state:'installed',archiveId:'second'}};},
+  unknownReceipt:f=>fs.writeFileSync(path.join(f.receipts,f.second.requestId+'.attempt.json'),'{}'),
+  conflict:f=>{f.mod.rules=[{type:'after',reference:{archiveId:'second'}}];}
+}))test('cleanup stops before first dispatch on '+reason,async t=>{
+  const f=await cleanupFixture(t);
+  f.cancel=new AbortController();
+  drift(f);
+  assert.equal((await f.run(true,f.cancel.signal)).status,'held');
+  assert.deepEqual(f.called,[]);
+});
+
+test('cleanup inventory groups 570 owners including disabled DEV, cross-profile use and shared archives',async t=>{
+  const f=await cleanupFixture(t);
+  const {gameId,profileId}=f.args.context;
+  const {profiles,mods,downloads}=f.state.persistent;
+  profiles.other={gameId,modState:{m1:{enabled:true}}};
+  for(let i=1;i<570;i++) mods[gameId]['m'+i]={state:'installed',type:'',archiveId:'second',
+    attributes:{source:'nexus',modId:12,version:String(i)}};
+  f.mod.type='';
+  for(let i=0;i<600;i++) downloads.files['dev'+i]={state:'finished',game:[gameId],size:1};
+  const result=cleanupInventory(f.api,f.selectors,{testModReference:()=>false},{gameId,profileId});
+  assert.equal(result.rows.length,570);
+  assert.equal(result.archives.length,602);
+  assert.ok(result.rows[1].reasons.includes('OTHER_PROFILE'));
+  assert.ok(result.rows[1].reasons.includes('SHARED_ARCHIVE'));
+  assert.equal(result.archives.at(-1).status,'held');
+  assert.equal(result.removalSupported,false);
 });

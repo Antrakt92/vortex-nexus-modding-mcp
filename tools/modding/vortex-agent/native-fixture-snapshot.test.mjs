@@ -20,6 +20,15 @@ const isolatedSupport = 'F:/test/local-state/vortex-agent-native-fixture/native_
 const isolatedArgs = ['--run', '--isolated-only', '--tracked-zip-probe', '--mcp-local-archive', '--host-version', '2.12.0',
   '--vortex-exe-sha256', 'a'.repeat(64), '--support-extension', isolatedSupport, '--support-index-sha256', 'b'.repeat(64)];
 const rarArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--tracked-rar5-probe' : item);
+test('cleanup probe uses only the isolated 2.12 archive fixture',()=>{
+  const args=isolatedArgs.map(k=>k==='--tracked-zip-probe'?'--cleanup-batch-probe':k);
+  assert.equal(isolatedFixtureMode(args),true);
+  for(const key of ['--isolated-only','--mcp-local-archive','--support-index-sha256','--vortex-exe-sha256'])
+    assert.throws(()=>isolatedFixtureMode(args.filter(v=>v!==key)),/ISOLATED_FIXTURE_OPTIONS/);
+  for(const key of ['--with-existing-mod','--ordinary-workspace','--tracked-zip-probe','--download-retirement-probe'])
+    assert.throws(()=>isolatedFixtureMode([...args,key]),/ISOLATED_FIXTURE_OPTIONS/);
+});
+
 const batchArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--tracked-batch-probe' : item);
 const remainderArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--tracked-remainder-probe' : item);
 const switchArgs = isolatedArgs.map(item => item === '--tracked-zip-probe' ? '--owner-switch-probe' : item);

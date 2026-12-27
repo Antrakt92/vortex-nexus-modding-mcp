@@ -88,6 +88,7 @@ function collectionControllers(api) {
 const { inventoryPage, dialogs, conflicts, externalChanges, listDownloads, listMods, collectionHealth, unresolvedConflicts, waitForCollectionActivity, diagnoseCollectionInstall } = require('./inspection.cjs');
 const { readModLifecycle } = require('./lifecycle-inspection.cjs');
 const {readDownloadRetirementReadiness,MAX_RETIREMENT_PATH_LENGTH} = require('./download-retirement-readiness.cjs');
+const {cleanupInventory,cleanupBatch}=require('./cleanup-batch.cjs');
 const {retireDownload} = require('./download-retirement.cjs');
 const retirementWindows = require('./download-retirement-windows.cjs');
 const { readModRecordFingerprints } = require('./mod-record-fingerprints.cjs');
@@ -249,7 +250,11 @@ function register(server, api, options = {}) {
   const add = (name, fields, fn, writes = false, description) => server.registerTool(name, {
     description: description ?? (writes ? 'Guarded active-context mutation; unique requestId and live path pins required. Result is NOT disk deployment proof.' : 'Curated read-only Vortex inspection.'),
     inputSchema: z.strictObject(fields), annotations: { readOnlyHint: !writes, destructiveHint: writes },
-    ...(writes ? { outputSchema: name === 'pause_collection_install' ? pauseStatus
+    ...(writes ? { outputSchema: name==='apply_cleanup_batch' ? z.strictObject({
+        status:z.enum(['held','completed']),results:z.array(z.strictObject({requestId:id,downloadId:id,
+          status:z.enum(['unstarted','reviewed','uncertain','verified','previously_verified'])})),
+        stoppedAt:z.number().int().nonnegative().optional(),code:id.optional()})
+      : name === 'pause_collection_install' ? pauseStatus
       : name === 'dismiss_incomplete_private_collection' ? incompleteStatus
       : name==='set_mods_enabled' ? flagStatus
       : TRACKED_ARCHIVES.some(route=>route.install===name) ? trackedStatus : status } : {}),
@@ -348,6 +353,21 @@ function register(server, api, options = {}) {
   add('retire_download',{...write,...retirementTarget,...pins,archivePath:retirementPath,downloadPath:retirementPath,
     archiveGenerationSHA256:pins.sha256,manifestSHA256:pins.sha256},operations.retire_download,true,
     'Retire exactly one reviewed Nexus download through the stock watcher and Windows Recycle Bin. Requires fresh readiness pins. On any failure reconcile the original request; no removal replay.');
+  add('read_cleanup_inventory',{gameId:trackedGame,profileId:id},
+    args=>cleanupInventory(api,selectors,util,args),false,
+    'Inspect Cyberpunk owners, active versions, other profiles, possible rollbacks, dependencies and duplicate archive hints. Archive sizes only. No removal authority.');
+  const cleanupFields={
+    context:z.strictObject({...contextPins,gameId:trackedGame,downloadPath:retirementPath,manifestSHA256:pins.sha256}),
+    targets:z.array(z.strictObject({...sourcePins,requestId:write.requestId,archivePath:retirementPath,
+      archiveGenerationSHA256:pins.sha256})).min(1).max(32)
+  };
+  const batch=(args,signal,apply)=>cleanupBatch({api,selectors,util,catalog,ops:operations,
+    admit:retirementAdmission()},args,signal,apply);
+  add('read_cleanup_batch',cleanupFields,(args,signal)=>batch(args,signal,false),false,
+    'Check 1–32 exact unused Nexus downloads on stock 2.12 before recycling. Use read_download_retirement_readiness for each file. Exclude external build inputs and rollback archives before review.');
+  add('apply_cleanup_batch',{...cleanupFields,reviewSHA256:pins.sha256,
+    externalInputsAndRollbackExcluded:z.literal(true)},(args,signal)=>batch(args,signal,true),true,
+    'Recycle only the reviewed free archives. Requires explicit external input and rollback review. Keep the list and request IDs. Resume with identical arguments only. A held report stops the batch.');
   add('list_mod_rules', { gameId: id.optional(), modId: id }, a => control.listModRules(api, a.modId, a.gameId));
   add('find_mod_dependents', { gameId: id.optional(), modId: id }, a => control.findModDependents(api, a.modId, a.gameId), false,
     'Find mod rules that explicitly refer to this mod ID or ID hint. Before changing an installed mod, use read_mod_lifecycle for native requires matches including collection file and tag references, usage in other profiles, and archive references.');

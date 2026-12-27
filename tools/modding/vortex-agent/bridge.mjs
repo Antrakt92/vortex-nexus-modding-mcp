@@ -549,7 +549,7 @@ const CANCELLABLE_READS = new Set([
   'read_collection_wizard', 'read_profile_clone_readiness', 'read_deployment_automation',
   'read_private_collection_patch_readiness', 'read_private_collection_start',
   'read_collection_update_prompt', 'read_collection_dialog', 'read_private_collection_dialog',
-  'read_download_retirement_readiness', 'read_private_collection_install_specs',
+  'read_download_retirement_readiness', 'read_private_collection_install_specs', 'read_cleanup_inventory', 'read_cleanup_batch',
   'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', TRACKED_BATCH_READ, ...TRACKED_ARCHIVES.map(route=>route.plan), SWITCH_READ, 'read_reviewed_after_rule',
   'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
 ]);
