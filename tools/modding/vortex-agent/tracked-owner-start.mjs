@@ -11,7 +11,7 @@ import {isPatchedNG212} from './tracked-ng-212.mjs';
 import {isPatchedDDR212} from './tracked-ddr-212.mjs';
 import hosts from './official-vortex-hosts.cjs';
 import {assertUpdatePlan,updateSchema} from './tracked-update-212.mjs';
-import {isUpdateRenderer,updateRendererForSchema} from './tracked-update-renderers.mjs';
+import {isUpdateRenderer,supportsUpdateCompanions} from './tracked-update-renderers.mjs';
 import { supportsTrackedOwnerHostPlan } from './tracked-owner-host.mjs';
 
 const require=(condition,code)=>{if(!condition)throw Error(code);};
@@ -75,7 +75,7 @@ const hasCompanions=plan=>Array.isArray(plan?.rows)
   && plan.rows.some(row=>row && Object.hasOwn(row,'unchangedSHA256'));
 export function isTrackedOwnerCandidate(plan) {
   if(hasCompanions(plan) && (plan.schema!==updateSchema
-    || plan.appAsarSHA256!==updateRendererForSchema('tracked-single-window/3')))return false;
+    || !supportsUpdateCompanions(plan.appAsarSHA256)))return false;
   if(plan?.schema===updateSchema){
     if(!isUpdateRenderer(plan.appAsarSHA256)
       || plan.exeSHA256!==stock212.provenance.vortexExeSha256)return false;

@@ -54,6 +54,17 @@ function launch(input){
     ...(patchedPayloadFile?{patchedPayloadFile,patchedPayloadSHA256}:{})};
 }
 
+test('a remaining review must be re-bound to the new renderer even with identical trees',()=>{
+  const input3=review(patched()), input4={...input3,schema:'tracked-single-window/4'};
+  const three=launch(input3),four=launch(input4);
+  assert.equal(three.rows[0].unchangedSHA256,four.rows[0].unchangedSHA256);
+  assert.notEqual(three.rows[0].requestSHA256,four.rows[0].requestSHA256);
+  assert.ok(isTrackedOwnerLaunchable(four));
+  assert.equal(four.appAsarSHA256,updateRendererForSchema(input4.schema));
+  assert.throws(()=>matchUpdateReview(four,input3),/UPDATE_REVIEW/);
+  assert.throws(()=>matchUpdateReview(three,input4),/UPDATE_REVIEW/);
+});
+
 test('a script patch leaves the entire audio tree pinned to the original review',()=>{
   const input=review(patched()),plan=launch(input);
   const row=plan.rows[0];

@@ -1,7 +1,7 @@
 // Private, read-only SDK. This derives review inputs, never a launch or a retry.
 import path from 'node:path';
 import {inspectRetainedPayload,inspectRecoveryDisk,updateOwnerRecordSHA256,
-  checkUpdateBaseline,diagnoseTrackedOwnerProgress} from './tracked-owner-persisted-readback.mjs';
+  checkUpdateBaseline,diagnoseTrackedOwnerProgress,inspectEnrichedOwner} from './tracked-owner-persisted-readback.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
@@ -104,6 +104,74 @@ export function compareTrackedUpdatePrefix(packet,report){
   return compareCapturedPrefix(packet,report,count,count+1);
 }
 
+// One released owner, one pre-dispatch command and an untouched suffix.
+// The strict diagnostic must fail specifically at the owner comparison.
+// The alternative proof never changes the source packet or its projection.
+export function compareEnrichedUpdatePrefix(packet,report,fingerprints){
+  check(sha(report.protectedDiskSHA256),'ENRICHED_DISK');
+  try{
+    compareTrackedUpdatePrefix(packet,report);
+    throw Error('TRACKED_REMAINING_NOT_ENRICHED');
+  }catch(error){
+    if(error.message!=='TRACKED_REMAINING_OWNER_PREFIX')throw error;
+  }
+  return enrichedPrefix(packet,report,diagnoseTrackedOwnerProgress(packet),fingerprints);
+}
+
+function enrichedPrefix(packet,report,review,fingerprints){
+  const {plan,before,after,inventoryPageSet}=packet;
+  check(plan.schema===updateSchema && releasedCount(report)===1 && sha(report.launchSHA256)
+    && sha(report.ledgerSHA256)
+    && same(before.state.localDownloadFingerprints,after.state.localDownloadFingerprints)
+    && review.items.length===report.items.length && review.items.every((r,i)=>
+      r.nexusModId===report.items[i].nexusModId && r.nexusFileId===report.items[i].nexusFileId
+      && r.projection===(i===0?'conflict':'neither')),'ENRICHED_SCOPE');
+  const metadata=inspectEnrichedOwner(packet,fingerprints);
+  const strict=prefixEvidence(plan,1,before.stateSHA256,after.stateSHA256,review.pageRows);
+  return {...strict,schema:'tracked-enriched-update-prefix/1',
+    strictComparison:'TRACKED_REMAINING_OWNER_PREFIX',originalProjection:'conflict',
+    launchSHA256:report.launchSHA256,ledgerSHA256:report.ledgerSHA256,
+    inventorySHA256:digest(JSON.stringify(inventoryPageSet.rows)),
+    requestSHA256:plan.rows[0].requestSHA256,installed:[{...strict.installed[0],...metadata}]};
+}
+
+function pinnedPrefix(pin,plan,report){
+  if(pin===undefined)return;
+  const {packet,report:original,fingerprints,comparisonSHA256}=pin;
+  check(same(packet.plan,plan) && sha(original.protectedDiskSHA256)
+    && original.launchSHA256===report.launchSHA256 && original.ledgerSHA256===report.ledgerSHA256,'ENRICHED_BINDING');
+  const comparison=compareEnrichedUpdatePrefix(packet,original,fingerprints);
+  check(sha(comparisonSHA256) && digest(JSON.stringify(comparison))===comparisonSHA256,'ENRICHED_PIN');
+  return comparison;
+}
+
+async function sampleFields(read,plan){
+  const {gameId,profileId}=plan;
+  return structuredClone(await read('read_mod_record_fingerprints',{gameId,profileId,modIds:[plan.rows[0].selection.ownerId]}));
+}
+
+export async function captureEnrichedUpdatePrefix(read,input,pin,verifySession){
+  const approved=structuredClone(input);
+  const reference=structuredClone(pin);
+  check(typeof verifySession==='function' && reference!==undefined,'ENRICHED_SESSION');
+  const prior=pinnedPrefix(reference,approved.approvedPlan,reference.report);
+  check(prior.launchSHA256===approved.launchSHA256,'ENRICHED_BINDING');
+  const guard=async()=>{
+    const result=await verifySession();
+    check(result===undefined || result===true,'ENRICHED_SESSION');
+  };
+  await guard();
+  const fingerprints=await sampleFields(read,approved.approvedPlan);
+  const {packet,report}=await captureBatchRecovery(read,approved,{verifySession:async()=>{
+    check(same(fingerprints,await sampleFields(read,approved.approvedPlan)),'ENRICHED_CHANGED');
+    await guard();
+  }});
+  const comparison=compareEnrichedUpdatePrefix(packet,report,fingerprints);
+  check(same(comparison,prior) && report.protectedDiskSHA256===reference.report.protectedDiskSHA256
+    && report.heldTreesSHA256===reference.report.heldTreesSHA256,'ENRICHED_CHANGED');
+  return {packet,report,fingerprints,comparison};
+}
+
 function compareCapturedPrefix(packet,report,count,heldCount){
   const {plan}=packet;
   check(plan.schema===updateSchema && report.status==='held' && report.nativeEffects===false
@@ -141,7 +209,7 @@ export async function deriveRemainingReview(input){
 }
 
 async function settlement(input){
-  const {file,recovery,settled,launchSHA256,stockSHA256,quarantineSHA256,completeSHA256,requestIds,recompiled}=structuredClone(input);
+  const {file,recovery,settled,launchSHA256,stockSHA256,quarantineSHA256,completeSHA256,requestIds,recompiled,enrichedPrefix:pin}=structuredClone(input);
   const root=path.dirname(file);
   check([file,recovery,settled].every(p=>path.isAbsolute(p) && path.resolve(p)===p)
     && [launchSHA256,stockSHA256,quarantineSHA256,completeSHA256].every(sha),'SCOPE');
@@ -167,6 +235,7 @@ async function settlement(input){
   const plan=await json(root,'LAUNCH.json',launchSHA256);
   const {sessionId,rows}=plan;
   const update=plan.schema===updateSchema;
+  const qualified=pinnedPrefix(pin,plan,report);
   check(update || plan.schema==='tracked-owner-launch/1' && recompiled===undefined && rows.every(r=>r.format==='zip'
     && typeof r.selection.fileName==='string' && /\.zip$/i.test(r.selection.fileName)
     && r.selection.fileName.slice(0,-4)===r.selection.ownerId),'FORMAT');
@@ -269,7 +338,8 @@ async function settlement(input){
     check(snapshot.inventoryCount===before.state.raw.downloads.length
       && Number.isSafeInteger(inventoryRows) && inventoryRows>=Math.max(rows.length,before.state.raw.gameDownloads)
       && inventoryRows<=snapshot.inventoryCount
-      && same(c,prefixEvidence(plan,count,before.stateSHA256,snapshot.stateSHA,inventoryRows))
+      && c.beforeStateSHA256===before.stateSHA256 && c.inventoryRows===inventoryRows
+      && same(c,qualified??prefixEvidence(plan,count,before.stateSHA256,snapshot.stateSHA,inventoryRows))
       && same(prior.staging,{owners:trees}) && same(staging,{owners:trees.slice(0,count)})
       && !Object.hasOwn(readback,'strictReadbackRefused') && !Object.hasOwn(prior,'strictReadbackRefused'),
     'PREFIX_READBACK');
@@ -323,7 +393,7 @@ async function settlement(input){
 // move and stock start. A post-move observation is not settlement or permission
 // to archive locks. Never reclassify the sealed command as a released owner.
 export async function captureQuarantinedUpdatePrefix(read,input){
-  const {file,launchSHA256,approvedPlan:plan,requestIds,quarantine,approvedIntent:intent}=structuredClone(input);
+  const {file,launchSHA256,approvedPlan:plan,requestIds,quarantine,approvedIntent:intent,enrichedPrefix:pin}=structuredClone(input);
   const first=await inspectTrackedBatchLedger(file,launchSHA256);
   const {report,heldReceipts}=first;
   const count=releasedCount(report);
@@ -340,7 +410,8 @@ export async function captureQuarantinedUpdatePrefix(read,input){
   checkUpdateBaseline(plan,before);
   const retained=await inspectRetainedPayload(plan,count,quarantine,intent);
   const disk=await inspectRecoveryDisk(plan,heldReceipts.slice(0,count),heldReceipts.map(h=>h.destination.parentIdentity));
-  const result=await readPrefixState(read,plan,before,report,requestIds,plan.rows.length);
+  const prior=pinnedPrefix(pin,plan,report);
+  const result=await readPrefixState(read,plan,before,report,requestIds,plan.rows.length,prior?.afterStateSHA256,prior);
   check(same(first,await inspectTrackedBatchLedger(file,launchSHA256)),'CHANGED');
   await disk.recheck();
   await retained.recheck();
@@ -348,14 +419,21 @@ export async function captureQuarantinedUpdatePrefix(read,input){
     heldUnregisteredFileId:intent.nexusFileId};
 }
 
-async function readPrefixState(read,plan,before,report,requestIds,verifyRows,expectedState){
+async function readPrefixState(read,plan,before,report,requestIds,verifyRows,expectedState,prior){
   const count=releasedCount(report);
   check(verifyRows===count || verifyRows===plan.rows.length,'PREFIX_SCOPE');
   await groupedReviewReads(plan.rows.slice(0,verifyRows),
     (row,i)=>prepareTrackedOriginal(read,before.context,row,requestIds[i]),
     async(verify,i)=>checkRecoveryOriginal(plan,before,i,(await verify()).proof));
+  const fingerprints=prior && await sampleFields(read,plan);
   const {packet,review}=await captureTrackedOwnerProgress(read,{plan,before,expectedStateSHA256:expectedState});
   const {state}=packet.after;
+  if(prior){
+    check(same(fingerprints,await sampleFields(read,plan)),'ENRICHED_CHANGED');
+    const comparison=enrichedPrefix(packet,report,review,fingerprints);
+    check(same(comparison,prior),'ENRICHED_CHANGED');
+    return {state,comparison,inventoryRows:review.pageRows};
+  }
   return {state,comparison:comparePrefix(packet,report,review,count),inventoryRows:review.pageRows};
 }
 
@@ -366,7 +444,7 @@ async function reviewSettledUpdate(read,source,{plan,before,draft,report,compari
   check(draft.status==='review_required','RECOMPILE_REQUIRED');
   await verifyReviewedUpdateWindow(plan,path.dirname(source.file));
   const {state,comparison:current,inventoryRows}=await readPrefixState(read,plan,before,report,
-    source.requestIds,draft.excluded,draft.stateSHA256);
+    source.requestIds,draft.excluded,draft.stateSHA256,source.enrichedPrefix===undefined?undefined:comparison);
   check(same(current,comparison),'CURRENT_DRIFT');
   const {observation,draft:windowDraft}=await inspectPreparedWindow(draft.input,'all',read,
     {localDownloadIds:plan.updateLocalDownloadIds});

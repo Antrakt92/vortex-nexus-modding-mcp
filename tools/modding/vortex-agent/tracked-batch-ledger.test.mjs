@@ -245,6 +245,9 @@ async function settledFixture(t,patch={},changePlan=()=>{},disk){
   const partialSHA256=await emit('recovery/partial.json',{schema:'tracked-owner-partial-reconciliation/1',
     ...scope,results,hashes,heldUnregisteredFileId:998,undispatched:[999],persistenceVerified:false,
     retainedMutationLock:ordinaryLock,retainedDialogLock:dialogLock});
+  // The containing directory generation is part of the original evidence.
+  const baselineSHA256=await emit('PROTECTED-DEPLOY-BASELINE.json',{manifestSHA256:manifest,
+    files:{'existing.bin':{owner:'existing',device:1,fileIndex:2,bytes:7,sha256:hash('example')}}});
   const previousMainPid=325,previousMainGeneration='134410176000000000';
   const main={name:'Vortex.exe',parent:299,pid:301,generation:'134410186000000000',
     creationCim:creation('134410186000000000'),exe:'C:\\Program Files\\Vortex\\Vortex.exe',role:'main'};
@@ -262,9 +265,27 @@ async function settledFixture(t,patch={},changePlan=()=>{},disk){
     const {compareTrackedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
     const {packet,report}=await captureBatchRecovery(disk.read,{file:file('LAUNCH.json'),launchSHA256,approvedPlan:plan,requestIds});
     disk.update.capture={packet,report};
-    readback.comparison=compareTrackedUpdatePrefix(packet,report);
-    assert.deepEqual(readback.comparison.installed,[{ownerId:prior.ownerId,downloadId:prior.downloadId,
-      nexusModId:101,nexusFileId:997,enabled:false,recordSHA256:disk.update.recordSHA256}]);
+    if(disk.update.fields){
+      const params={file:file('LAUNCH.json'),launchSHA256,approvedPlan:plan,requestIds};
+      const {compareEnrichedUpdatePrefix,captureEnrichedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
+      const fieldsArgs={gameId,profileId,modIds:[prior.ownerId]};
+      const fingerprints=await disk.read('read_mod_record_fingerprints',fieldsArgs);
+      assert.throws(()=>compareTrackedUpdatePrefix(packet,report),/TRACKED_REMAINING_OWNER_PREFIX/);
+      const comparison=compareEnrichedUpdatePrefix(packet,report,fingerprints);
+      const pin={packet,report,fingerprints,comparisonSHA256:hash(JSON.stringify(comparison))};
+      let sessions=0;
+      const pre=await captureEnrichedUpdatePrefix(disk.read,params,pin,async()=>{sessions++;});
+      assert.equal(sessions,2);
+      assert.deepEqual(pre.comparison,comparison);
+      assert.deepEqual(pre.fingerprints,fingerprints);
+      Object.assign(disk.update,{fieldsArgs,pin,pre});
+      readback.comparison=pre.comparison;
+      if(disk.update.checkBeforeClose)await disk.update.checkBeforeClose(params,pin);
+    }else{
+      readback.comparison=compareTrackedUpdatePrefix(packet,report);
+      assert.deepEqual(readback.comparison.installed,[{ownerId:prior.ownerId,downloadId:prior.downloadId,
+        nexusModId:101,nexusFileId:997,enabled:false,recordSHA256:disk.update.recordSHA256}]);
+    }
     const {inspectHeldPrefix}=await import('./tracked-owner-persisted-readback.mjs');
     stagedBefore=await inspectHeldPrefix({plan,heldReceipts:[released,held]});
     assert.equal(hash(JSON.stringify(stagedBefore.owners)),report.heldTreesSHA256);
@@ -298,7 +319,8 @@ async function settledFixture(t,patch={},changePlan=()=>{},disk){
   if(disk?.update){
     const {captureQuarantinedUpdatePrefix}=await import('./tracked-remaining-review.mjs');
     const source={file:file('LAUNCH.json'),launchSHA256,approvedPlan:plan,requestIds,
-      approvedIntent,quarantine:join(recovery,'quarantine')};
+      approvedIntent,quarantine:join(recovery,'quarantine'),
+      ...(disk.update.pin?{enrichedPrefix:disk.update.pin}:{})};
     const post=await captureQuarantinedUpdatePrefix(disk.read,source);
     assert.deepEqual(post.comparison,readback.comparison);
     assert.equal(post.inventoryRows,snapshot.inventoryCount-1);
@@ -306,8 +328,6 @@ async function settledFixture(t,patch={},changePlan=()=>{},disk){
     disk.update.post=source;
   }
   const readbackSHA256=await restore('PERSISTED-READBACK',readback);
-  const baselineSHA256=await emit('PROTECTED-DEPLOY-BASELINE.json',{manifestSHA256:manifest,
-    files:{'existing.bin':{owner:'existing',device:1,fileIndex:2,bytes:7,sha256:hash('example')}}});
   const deploymentSHA256=await restore('PROTECTED-DEPLOYMENT-READBACK',{schema:'tracked-owner-protected-deployment/1',
     profileId,manifestSHA256:manifest,hardlinkIdentityAndBytesMatch:true,newOwnersDeployed:false,
     nativeEffects:false,files:1,bytes:7,baselineSHA256});
@@ -320,7 +340,7 @@ async function settledFixture(t,patch={},changePlan=()=>{},disk){
   const completeSHA256=await emit('settled/COMPLETE.json',{...scope,partialRecovery:true,ordinaryLockArchived:true,
     dialogLockArchived:true,installedDisabled:1,unregisteredQuarantined:998,readbackSHA256,deploymentSHA256});
   return {file:file('LAUNCH.json'),launchSHA256,recovery,settled,stockSHA256,quarantineSHA256,completeSHA256,requestIds,
-    ...(disk?{approvedPlan:plan}:{})};
+    ...(disk?{approvedPlan:plan}:{}),...(disk?.update?.pin?{enrichedPrefix:disk.update.pin}:{})};
 }
 
 test('remaining review requires an explicit client and the original directory name',async t=>{
@@ -371,7 +391,8 @@ for(const [file,change,reason] of [
 });
 
 // Real files and download receipts in a private fixture, modeled renderer.
-async function settledDisk(t,{overlap=false,update=false,second=false}={}){
+async function settledDisk(t,{overlap=false,update=false,second=false,enrichedVersion}={}){
+  const enriched=enrichedVersion!==undefined;
   const {execFileSync}=await import('node:child_process');
   const {storedZip}=await import('./stored-zip-test-fixture.mjs');
   const {storedRar5}=await import('./stored-rar5-test-fixture.mjs');
@@ -402,6 +423,16 @@ async function settledDisk(t,{overlap=false,update=false,second=false}={}){
   const project=()=>readCollectionReleaseState(api,selectors,scope);
   const patches={};
   const updateProof=update?{}:null;
+  if(enriched){
+    assert.equal(update,true);
+    const {readModRecordFingerprints}=await import('./mod-record-fingerprints.cjs');
+    updateProof.fields=(args,mutate)=>{
+      assert.deepEqual(args,{...scope,modIds:[planned(0).selection.ownerId]});
+      const sample=structuredClone(state);
+      mutate?.(sample.persistent.mods[gameId][args.modIds[0]]);
+      return readModRecordFingerprints({getState:()=>sample},selectors,args);
+    };
+  }
   async function prepare(plan,requestIds){
     Object.assign(plan,{stage:stagingPath,python,pythonSHA256});
     for(const [index,row] of plan.rows.entries()){
@@ -440,10 +471,12 @@ async function settledDisk(t,{overlap=false,update=false,second=false}={}){
         modId:s.nexusModId,fileId:s.nexusFileId,downloadId:s.downloadId,archiveFilename:s.fileName,
         format,bytes:s.size,sha256:archiveSHA256,manifestSHA256:hash(payloadText),
         md5:s.md5,version:s.version,requestId:requestIds[i]}));
-      const review={schema:'tracked-single-window/1',profileId,sources:[{kind:'original',payloadText,packages}]};
+      const review={schema:'tracked-single-window/'+(enrichedVersion??1),profileId,
+        sources:[{kind:'original',payloadText,packages}]};
       const {observation,draft}=await inspectPreparedWindow(review,'all',read);
       Object.assign(updateProof,{review,observation});
-      Object.assign(plan,{schema:'tracked-owner-update-launch/1',appAsarSHA256:updateRenderer212,
+      Object.assign(plan,{schema:'tracked-owner-update-launch/1',
+        appAsarSHA256:enriched?observation.routeReview.candidateAsarSHA256:updateRenderer212,
         exe:'D:\\Synthetic\\Candidate\\Vortex.exe',
         deploymentPending:false,game:gamePath,downloads:downloadPath,filesystemIds:context.filesystemIds,
         updateReviewSHA256:draft.updateReviewSHA256,updateBaselineSHA256:draft.updateBaselineSHA256,
@@ -471,6 +504,9 @@ async function settledDisk(t,{overlap=false,update=false,second=false}={}){
         Object.assign(mods[s.ownerId].attributes,{name:s.ownerId,source:'nexus',downloadGame:gameId,
           fileName:s.fileName,fileSize:s.size,version:s.version,installTime:s.installTime});
         updateProof.recordSHA256??=project().raw.mods.find(m=>m.id===s.ownerId).recordSHA256;
+        if(enriched)Object.assign(mods[s.ownerId].attributes,{allowRating:true,author:'Synthetic',
+          category:3,description:'Synthetic description',endorsed:'Undecided',
+          pictureUrl:'https://synthetic.invalid/image.png',shortDescription:'Short synthetic description'});
       }
     }
     return {before,after:project(),update:updateProof};
@@ -490,6 +526,7 @@ async function settledDisk(t,{overlap=false,update=false,second=false}={}){
     read_deployment_automation:{...scope,enabled:false,pendingDeployment:false,idle:true,nativeEffects:false,globalSetting:true},
     read_native_preflight:{context,nativeEffects:false,appVersion:{available:true,value:'2.12.0'},updater:{available:true,state:'idle',sequence:1}}};
   async function read(name,args){
+    if(enriched && name==='read_mod_record_fingerprints')return updateProof.fields(args);
     if(name==='read_collection_release_state')return project();
     if(name==='read_inventory_page'){
       const {inventoryPage}=await import('./inspection.cjs');
@@ -1485,6 +1522,95 @@ test('reconcile a single-window prefix against a fresh paged inventory before pr
       return value;
     },input),/MARKER|PROGRESS|PREFIX|LINK|INVENTORY|DRIFT/);
     assert.ok(readPage);
+  });
+
+for(const version of [3,4])
+test('one enriched release preserves conflict through a sealed command, quarantine and a fresh suffix review v'+version,
+  interruptionOptions,async t=>{
+    const {compareTrackedUpdatePrefix,compareEnrichedUpdatePrefix,captureEnrichedUpdatePrefix,
+      captureQuarantinedUpdatePrefix,deriveRemainingReview,reviewRemainingBatch}=await import('./tracked-remaining-review.mjs');
+    const disk=await settledDisk(t,{update:true,enrichedVersion:version});
+    const {fields}=disk.update;
+    const drift=async(name,args)=>name==='read_mod_record_fingerprints'?
+      fields(args,r=>{r.attributes.category++;}):disk.read(name,args);
+    disk.update.checkBeforeClose=async(params,pin)=>{
+      const never=()=>assert.fail('an invalid pin must stop before transport');
+      await assert.rejects(captureEnrichedUpdatePrefix(never,params,pin),/ENRICHED_SESSION/);
+      await assert.rejects(captureEnrichedUpdatePrefix(never,params,pin,async()=>false),/ENRICHED_SESSION/);
+      let verified=0;
+      await assert.rejects(captureEnrichedUpdatePrefix(disk.read,params,pin,async()=>++verified===1),
+        /ENRICHED_SESSION/);
+      assert.equal(verified,2);
+      await assert.rejects(captureEnrichedUpdatePrefix(never,params,{...pin,comparisonSHA256:hash('wrong')},never),
+        /ENRICHED_PIN/);
+      let samples=0;
+      await assert.rejects(captureEnrichedUpdatePrefix(async(name,args)=>{
+        if(name==='read_mod_record_fingerprints' && ++samples===2)return drift(name,args);
+        return disk.read(name,args);
+      },params,pin,async()=>{}),/ENRICHED_CHANGED/);
+      assert.equal(samples,2);
+    };
+    const input=await settledFixture(t,disk.patches,undefined,disk);
+    const {pin,pre,post,fieldsArgs}=disk.update;
+    const {packet,report,fingerprints}=pin;
+    const original=structuredClone(pin);
+    assert.deepEqual(report.items.map(r=>[r.phase,r.projection]),[
+      ['released','conflict'],['command_sealed','neither'],['no_intent_observed','neither']]);
+    assert.throws(()=>compareTrackedUpdatePrefix(packet,report),/REMAINING_OWNER_PREFIX/);
+    const x=compareEnrichedUpdatePrefix(packet,report,fingerprints);
+    assert.deepEqual(x,pre.comparison);
+    assert.equal(x.schema,'tracked-enriched-update-prefix/1');
+    assert.equal(x.originalProjection,'conflict');
+    assert.equal(x.strictComparison,'TRACKED_REMAINING_OWNER_PREFIX');
+    assert.equal(x.status,'held');
+    for(const k of ['nativeEffects','persistenceVerified','retryAllowed','settlementAllowed'])assert.equal(x[k],false);
+    assert.equal(x.installed.length,1);
+    const [row]=x.installed;
+    assert.equal(row.enabled,false);
+    assert.equal(row.expectedRecordSHA256,disk.update.recordSHA256);
+    assert.equal(row.recordSHA256,packet.after.state.raw.mods.find(r=>r.id===row.ownerId).recordSHA256);
+    assert.notEqual(row.recordSHA256,row.expectedRecordSHA256);
+    assert.equal(row.recordDigest,fingerprints.records[0].recordDigest);
+    assert.deepEqual(row.addedKeys,['allowRating','author','category','description','endorsed','pictureUrl','shortDescription']);
+    assert.doesNotMatch(JSON.stringify(x),/Synthetic description|synthetic[.]invalid/);
+    for(const alter of [
+      r=>{delete r.attributes.author;},r=>{r.attributes.eighth=true;},r=>{r.attributes.version='other';},
+      r=>{r.attributes.installTime=new Date(r.attributes.installTime);},r=>{r.attributes.fileList=[];},
+      r=>{r.rules=[];},r=>{r.fileOverrides=[];},r=>{r.archiveId='other';},
+    ])assert.throws(()=>compareEnrichedUpdatePrefix(packet,report,fields(fieldsArgs,alter)),/TRACKED_ENRICHMENT_/);
+    const marker=structuredClone(packet);
+    const pages=marker.inventoryPageSet;
+    pages.rows.find(r=>r.id===row.downloadId).installedModId='wrong';
+    pages.projectionSHA256=hash(JSON.stringify([pages.context,pages.stateSHA256,pages.generationSHA256,pages.total,pages.rows]));
+    assert.throws(()=>compareEnrichedUpdatePrefix(marker,{...report,projectionSHA256:pages.projectionSHA256},fingerprints),
+      /TRACKED_READBACK_METADATA_CONFLICT/);
+    const uncertain=structuredClone(report);
+    uncertain.items[1].phase='dispatch_intent';
+    assert.throws(()=>compareEnrichedUpdatePrefix(packet,uncertain,fingerprints),/REMAINING_PHASE/);
+    assert.deepEqual((await captureQuarantinedUpdatePrefix(disk.read,post)).comparison,x);
+    await assert.rejects(captureQuarantinedUpdatePrefix(drift,post),/ENRICHED_CHANGED/);
+    await assert.rejects(captureQuarantinedUpdatePrefix(disk.read,{...post,enrichedPrefix:undefined}),/OWNER_PREFIX/);
+    await assert.rejects(deriveRemainingReview({...input,enrichedPrefix:undefined}),/PREFIX_READBACK/);
+    const stale=structuredClone(pin);
+    stale.report.ledgerSHA256=hash('other ledger');
+    await assert.rejects(deriveRemainingReview({...input,enrichedPrefix:stale}),/ENRICHED_BINDING/);
+    const draft=await deriveRemainingReview(input);
+    assert.equal(draft.status,'review_required');
+    assert.equal(draft.excluded,1);
+    assert.equal(draft.quarantinedFileId,998);
+    assert.deepEqual(draft.packages.map(p=>p.fileId),[998,999]);
+    for(const key of ['approved','retryAllowed','nativeEffects'])assert.equal(draft[key],false);
+    const result=await reviewRemainingBatch(disk.read,input);
+    assert.deepEqual(result.draft,draft);
+    assert.equal(result.diskReview.releasedOwnersVerified,1);
+    assert.equal(result.diskReview.originalArchivesVerified,3);
+    assert.equal(result.diskReview.quarantinedFilesVerified,2);
+    assert.equal(result.diskReview.retryAllowed,false);
+    assert.deepEqual(result.windowDraft.rows.map(r=>r.selection.downloadId),['download-1','download-2']);
+    assert.equal(result.windowDraft.approved,false);
+    assert.equal(result.windowDraft.nativeEffects,false);
+    await assert.rejects(reviewRemainingBatch(drift,input),/ENRICHED_CHANGED/);
+    assert.deepEqual(pin,original);
   });
 
 test('a partial update requires the original renderer and exact visible inventory count',

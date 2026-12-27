@@ -10,6 +10,7 @@ import { releaseRulesSHA256 as canonicalSHA256 } from './collection-release-stat
 import { assertUpdatePlan, updateSchema } from './tracked-update-212.mjs';
 import { hasUpdateFields, isTrackedOwnerCandidate } from './tracked-owner-start.mjs';
 import {checkUpdateCapacity,isUpdateRenderer} from './tracked-update-renderers.mjs';
+import {verifyNexusMetadata,verifyRegistrationFingerprints} from './tracked-update-enrichment.mjs';
 
 const gameId = 'cyberpunk2077';
 const stateSchema = 'sorted-object-keys-arrays-ordered-Date-ISO-v1';
@@ -52,11 +53,15 @@ export function checkUpdateBaseline(plan,before) {
 // The projection omits native patches, ordered fileList and some source
 // attributes. Reconstruct the pinned renderer's entire newOwner and hash it
 // with the same sorted-keys, arrays-in-order serializer as release state.
-export function updateOwnerRecordSHA256({selection,collectionInstallSpec}) {
+function updateOwnerRecord({selection,collectionInstallSpec}) {
   const {ownerId,downloadId,fileName,md5,size,nexusModId,nexusFileId,version,installTime}=selection;
-  return canonicalSHA256({id:ownerId,archiveId:downloadId,type:'',installationPath:ownerId,state:'installed',
+  return {id:ownerId,archiveId:downloadId,type:'',installationPath:ownerId,state:'installed',
     attributes:{name:ownerId,source:'nexus',downloadGame:gameId,fileName,fileMD5:md5,fileSize:size,
-      modId:nexusModId,fileId:nexusFileId,version,installTime,...collectionInstallSpec}});
+      modId:nexusModId,fileId:nexusFileId,version,installTime,...collectionInstallSpec}};
+}
+
+export function updateOwnerRecordSHA256(row) {
+  return canonicalSHA256(updateOwnerRecord(row));
 }
 
 function inventory(rows, key, valid) {
@@ -169,13 +174,13 @@ function unclaimed(initial,persisted,{ownerId,downloadId,nexusModId,nexusFileId,
     && ![...initial.profiles.values()].some(profile=>Object.keys(profile.modState).some(id=>claimsName(id,ownerId)));
 }
 
-function disabledOwnerMatches(initial,persisted,row,plan,index) {
+function disabledOwnerMatches(initial,persisted,row,plan,index,metadata) {
   const {ownerId,downloadId,nexusModId,nexusFileId,md5,version}=row;
   const owner=persisted.mods.get(ownerId), tag=persisted.tags.get(ownerId);
   return unclaimed(initial,persisted,row)
     && owner?.archiveId===downloadId && owner.state==='installed' && owner.type===''
     && owner.installationPath===ownerId && owner.enabled===false
-    && (plan.schema!==updateSchema || owner.recordSHA256===updateOwnerRecordSHA256(plan.rows[index]))
+    && (plan.schema!==updateSchema || owner.recordSHA256===(metadata?.recordSHA256 ?? updateOwnerRecordSHA256(plan.rows[index])))
     && same(owner.attributes,{modId:nexusModId,fileId:nexusFileId,fileMD5:md5,version,source:'nexus',downloadGame:gameId})
     && same(owner.rules,[]) && owner.ruleHash===emptyRulesSHA256
     && same(owner.fileOverrides,[]) && owner.fileOverridesSHA256===emptyRulesSHA256
@@ -184,7 +189,23 @@ function disabledOwnerMatches(initial,persisted,row,plan,index) {
 
 // A failed registration can leave only the archive marker, only the
 // owner, both or neither. No projection authorizes a retry or settlement.
-export function diagnoseTrackedOwnerProgress({plan,before,after,inventoryPageSet}) {
+export function diagnoseTrackedOwnerProgress(packet) {
+  return progress(packet);
+}
+
+// Separate evidence only. Keep the original conflicting projection intact.
+export function inspectEnrichedOwner(packet,fingerprints) {
+  const {plan,after}=packet;
+  const row=plan.rows[0];
+  const owner=after.state.raw.mods.find(mod=>mod.id===row.selection.ownerId);
+  const metadata=verifyNexusMetadata(plan,updateOwnerRecord(row),owner?.recordSHA256,fingerprints);
+  const result=progress(packet,metadata);
+  need(result.items.every((item,i)=>item.projection===(i===0?'both':'neither')),
+    'TRACKED_READBACK_METADATA_CONFLICT');
+  return metadata;
+}
+
+function progress({plan,before,after,inventoryPageSet},metadata) {
   const {initial,persisted,rows,targetOwners,targetDownloads}=observations({plan,before,after});
   const context=persisted.context;
   need(same(inventoryPageSet?.context,context) && inventoryPageSet.stateSHA256===after.stateSHA256
@@ -215,7 +236,7 @@ export function diagnoseTrackedOwnerProgress({plan,before,after,inventoryPageSet
       && item.identityVerified===true && item.identityAmbiguous===false
       && matches.length===1 && matches[0]===item,'TRACKED_READBACK_PROGRESS_TARGET');
     const hasOwner=persisted.mods.has(ownerId);
-    const exactOwner=hasOwner && disabledOwnerMatches(initial,persisted,row,plan,index);
+    const exactOwner=hasOwner && disabledOwnerMatches(initial,persisted,row,plan,index,index===0?metadata:undefined);
     const hasMarker=settled.recordKeys.includes('installed');
     const exactMarker=hasMarker && settled.installedForOtherGame!==true && item.installedModId===ownerId
       && original.recordSHA256!==settled.recordSHA256
@@ -242,6 +263,44 @@ export function diagnoseTrackedOwnerProgress({plan,before,after,inventoryPageSet
  */
 export function compareTrackedOwnerPersistedState(input) {
   return verifyOwnerReadback(input,false);
+}
+
+// Supplementary SDK observation only. The strict result must be a refusal
+// on a new owner. Run every comparison again, including all archive markers,
+// after proving the complete tagged fingerprint for each selected owner.
+export function inspectEnrichedRegistration(input,fingerprints){
+  let strictCode;
+  try{compareTrackedOwnerPersistedState(input);}
+  catch(error){
+    if(error.message!=='TRACKED_READBACK_DISABLED_OWNER_MISMATCH')throw error;
+    strictCode=error.message;
+  }
+  const {plan,after,downloadMarkers}=input;
+  need(strictCode && plan.schema===updateSchema
+    && downloadMarkers.source==='release-state+reconcile_operation+tracked-original+installed-markers'
+    && same(downloadMarkers.context,after.context),'TRACKED_READBACK_ENRICHMENT_SCOPE');
+  const records=new Map(after.state.raw.mods.map(m=>[m.id,m.recordSHA256]));
+  const metadata=verifyRegistrationFingerprints(plan,plan.rows.map(updateOwnerRecord),
+    plan.rows.map(row=>records.get(row.selection.ownerId)),fingerprints);
+  const enriched=metadata.flatMap((proof,index)=>proof?[{index,...proof}]:[]);
+  need(enriched.length>0,'TRACKED_READBACK_ENRICHMENT_SCOPE');
+  const comparison=verifyOwnerReadback(input,false,metadata);
+  return {...comparison,schema:'tracked-update-enriched-observation/1',status:'evidence_only',
+    strictReadbackRefused:true,strictCode,enriched,fingerprintsSHA256:canonicalSHA256(fingerprints),
+    markersSHA256:canonicalSHA256(downloadMarkers),retryAllowed:false,settlementAllowed:false};
+}
+
+// Keep both real observations. Comparing only the seven added field names
+// would miss a value changing between the candidate and the stock process.
+export function inspectEnrichedRegistrationPair(plan,{candidate,stock}){
+  const a=candidate.input,b=stock.input;
+  need(same(plan,a.plan) && same(plan,b.plan),'TRACKED_READBACK_ENRICHMENT_PLAN');
+  const first=inspectEnrichedRegistration(a,candidate.fingerprints);
+  const second=inspectEnrichedRegistration(b,stock.fingerprints);
+  need(same(first,second) && same(candidate.fingerprints,stock.fingerprints)
+    && same(a.before,b.before) && same(a.after,b.after) && same(a.downloadMarkers,b.downloadMarkers),
+  'TRACKED_READBACK_ENRICHMENT_CHANGED');
+  return first;
 }
 
 // Do not normalize the baseline or issue a successful persisted-readback receipt.
@@ -283,11 +342,11 @@ export function checkRecordedRegistration({plan,before,after},comparison) {
     && same(installed,comparison.installed),'TRACKED_READBACK_RECORDED_DELTA');
 }
 
-function registeredOwners(plan,initial,persisted,rows) {
+function registeredOwners(plan,initial,persisted,rows,metadata) {
   const installed = [];
   for (const [index,row] of rows.entries()) {
     const {ownerId,downloadId,nexusModId,nexusFileId} = row;
-    need(disabledOwnerMatches(initial,persisted,row,plan,index),'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
+    need(disabledOwnerMatches(initial,persisted,row,plan,index,metadata?.[index]),'TRACKED_READBACK_DISABLED_OWNER_MISMATCH');
     const original = initial.downloads.get(downloadId), settled = persisted.downloads.get(downloadId);
     need(original?.state === 'finished' && original.installedForOtherGame!==true && !original.recordKeys.includes('installed')
       && settled?.state === 'finished' && settled.installedForOtherGame!==true
@@ -302,7 +361,7 @@ function registeredOwners(plan,initial,persisted,rows) {
   return installed;
 }
 
-function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift) {
+function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift,metadata) {
   const {initial,persisted,rows,drift}=compareChanges({plan,before,after,downloadMarkers},inspectDrift);
   need(downloadMarkers?.status === 'ok' && downloadMarkers.observationComplete === true
     && same(downloadMarkers.errors,[]) && downloadMarkers.gameId === gameId
@@ -317,7 +376,7 @@ function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift) {
   const markers = inventory(downloadMarkers.files,row=>row.nexusModId+':'+row.nexusFileId,
     row=>positive(row?.nexusModId) && positive(row.nexusFileId));
   need(markers.size === rows.length,'TRACKED_READBACK_DOWNLOAD_OBSERVATION');
-  const installed=registeredOwners(plan,initial,persisted,rows);
+  const installed=registeredOwners(plan,initial,persisted,rows,metadata);
   for (const {ownerId,downloadId,nexusModId,nexusFileId,size} of rows) {
     const marker = markers.get(nexusModId+':'+nexusFileId);
     need(marker?.availability === 'finished' && marker.duplicateCandidates === false

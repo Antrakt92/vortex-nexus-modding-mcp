@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {applyExact, hunks, rendererStrictJSON} from './native-patch-test-fixture.mjs';
 import {updateRenderer212} from './tracked-owner-start.mjs';
-import {catalogRenderer212,companionRenderer212,checkUpdateCapacity,updateRendererForSchema} from './tracked-update-renderers.mjs';
+import {catalogRenderer212,companionRenderer212,metadataRenderer212,checkUpdateCapacity,updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {updateCatalogSHA256} from './tracked-update-host.mjs';
 
@@ -20,6 +20,8 @@ const catalog = JSON.parse(read(dir+'update-catalog.json'));
 const catalogFiles = pins.files.map(row=>row.path===catalog.reader.path?{...row,...catalog.reader}:row);
 const companions = JSON.parse(read(dir+'update-companions.json'));
 const companionFiles = catalogFiles.map(row=>row.path===companions.policy.path?{...row,after:companions.policy.after}:row);
+const metadata = JSON.parse(read(dir+'update-metadata.json'));
+const metadataFiles = companionFiles.map(row=>row.path===metadata.host.path?{...row,after:metadata.host.after}:row);
 const [plain,startup,ddr] = pins.base.map(name => JSON.parse(read(dir+name)));
 const repo = process.env.VORTEX_212_SOURCE_REPO;
 const front = root+'renderer.tsx';
@@ -40,7 +42,7 @@ function assemble(includeUpstream,version) {
   assert.equal(sha(original),startup.patchSHA256);
   const parts = original.split(/(?=^--- a\/)/m);
   const result = new Map();
-  for (const row of [pins.files,catalogFiles,companionFiles][version-1]) {
+  for (const row of [pins.files,catalogFiles,companionFiles,metadataFiles][version-1]) {
     const file = row.path;
     const base = ddr.files.find(p=>p.path===file);
     if (base) assert.equal(row.before,base.after,file);
@@ -53,6 +55,10 @@ function assemble(includeUpstream,version) {
     } else {
       source = read((file===root+'tracked-startup.mjs'?dir:'./')+path.posix.basename(file));
       if(file===root+'strict-json.cjs')source=rendererStrictJSON(source);
+      if(version<4 && file===metadata.host.path){
+        assert.equal(sha(source),metadata.host.after,file);
+        source=applyExact(source,patchText(file,metadata.legacy),file);
+      }
       if(version<3 && file===companions.policy.path){
         assert.equal(sha(source),companions.policy.after,file);
         source=applyExact(source,patchText(file,companions.legacy),file);
@@ -138,9 +144,23 @@ test('companion renderer replaces just the member policy and preserves both earl
   assert.equal(sha(JSON.stringify({files},null,2)+'\n'),companions.fixtureSourcesSHA256);
 });
 
+test('metadata renderer changes only the host and keeps the companion contract',()=>{
+  assert.equal(sha(read(dir+'update-companions.json')),metadata.parentSHA256);
+  assert.equal(metadata.host.path,root+'tracked-update-host.mjs');
+  assert.equal(metadata.host.before,companionFiles.find(row=>row.path===metadata.host.path).after);
+  assert.equal(metadata.reviewSchema,'tracked-single-window/4');
+  assert.equal(updateRendererForSchema(metadata.reviewSchema),metadata.candidateAsarSHA256);
+  assert.equal(metadataRenderer212,metadata.candidateAsarSHA256);
+  assert.equal(metadata.installationApproved,false);
+  assert.deepEqual(Object.keys(metadata.replacementSHA256).sort(),Object.keys(pins.replacementSHA256).sort());
+  for(const hash of Object.values(metadata.replacementSHA256))assert.match(hash,/^[a-f0-9]{64}$/);
+  const files=metadataFiles.map(({path:upstreamPath,after:outputSHA256})=>({upstreamPath,outputSHA256}));
+  assert.equal(sha(JSON.stringify({files},null,2)+'\n'),metadata.fixtureSourcesSHA256);
+});
+
 // Load the patched modules in memory. Loading the stock helper by relative
 // path here would silently test the old host and its unmodified dependencies.
-for(const version of [1,2,3])test('assembled update imports the pinned modules and preserves the local download proxy guard v'+version,async t=>{
+for(const version of [1,2,3,4])test('assembled update imports the pinned modules and preserves the local download proxy guard v'+version,async t=>{
   const sources = assemble(false,version);
   const base = new URL('./update-source-model-'+version+'/',import.meta.url).href;
   const seen = new Set(), externals = new Set();
@@ -169,7 +189,7 @@ for(const version of [1,2,3])test('assembled update imports the pinned modules a
   const row={format:'zip',files:[{path:'r6/scripts/Fixture/Main.reds',bytes:12,sha256:sha('script')},
     {path:audio,bytes:5,sha256:sha('sound')}],collectionInstallSpec:{patches:{'r6/scripts/Fixture/Main.reds':'11223344'}},
     unchangedSHA256:sha(JSON.stringify([[audio,5,sha('sound')]]))};
-  if(version===3){
+  if(version>=3){
     policy.assertUpdateTrees([row]);
     row.files[1].bytes++;
     assert.throws(()=>policy.assertUpdateTrees([row]),/UNCHANGED_TREE/);
@@ -200,6 +220,7 @@ for(const version of [1,2,3])test('assembled update imports the pinned modules a
   assert.throws(()=>checkUpdateCapacity(updateRenderer212,projection),/LEGACY_CATALOG_LIMIT/);
   checkUpdateCapacity(catalogRenderer212,projection);
   checkUpdateCapacity(companionRenderer212,projection);
+  checkUpdateCapacity(metadataRenderer212,projection);
   if(version>=2)assert.equal(built.updateCatalogSHA256(state,plan),updateCatalogSHA256(state,plan));
   else assert.throws(()=>built.updateCatalogSHA256(state,plan),/COLLECTION_RELEASE_STATE_LIMIT/);
   item.modInfo = new Proxy({},{});
@@ -208,7 +229,7 @@ for(const version of [1,2,3])test('assembled update imports the pinned modules a
 });
 
 test('apply exact 2.12 stock, startup, DDR and update hunks through the final renderer',{skip:!repo},()=>{
-  for(const version of [1,2,3]){
+  for(const version of [1,2,3,4]){
     const sources=assemble(true,version);
     assert.equal(sources.size,pins.files.length);
     assert.ok(sources.has(front));

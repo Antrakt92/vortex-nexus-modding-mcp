@@ -7,7 +7,7 @@ import {parseStrictJSON} from './strict-json.cjs';
 import {ownerKey,safeComponent,persistentSegment} from './owner-context.mjs';
 import {validateTrackedPackages,inspectTrackedPlanWindows} from './tracked-owner-preflight.mjs';
 import {plainRenderer212,reviewedPatchedRenderer212} from './tracked-owner-start.mjs';
-import {updateRendererForSchema} from './tracked-update-renderers.mjs';
+import {supportsUpdateCompanions,updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {validatePatchedOwnerEvidence} from './tracked-owner-patched-payload.mjs';
 import {patchFitsNativeCap,reviewedCodec} from './collection-hdiff.mjs';
 import fs from 'node:fs/promises';
@@ -259,7 +259,7 @@ function singleWindow(input){
     safeComponent(id) && persistentSegment(id) && !/^(?:com|lpt)0 *(?:\.|$)/i.test(id)
     && !/^(?:fomod|vortex_override_instructions\.json|__folder_managed_by_vortex)$/i.test(id)),'UPDATE_NAME');
   check(new Set(packages.map(p=>p.modId)).size===packages.length,'DUPLICATE');
-  if(input.schema==='tracked-single-window/3')for(const [i,row] of rows.entries()){
+  if(supportsUpdateCompanions(candidateAsarSHA256))for(const [i,row] of rows.entries()){
     const pin=unchangedTreeSHA256(row,originals[i]);
     if(pin)row.unchangedSHA256=pin;
   }

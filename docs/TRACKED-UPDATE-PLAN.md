@@ -54,10 +54,11 @@ controller still checks the exact launch bytes, including paths and pins.
 ## One registration window
 
 Set `schema` alongside `profileId` and `sources` in the same `batch-plan` command.
-Choose `tracked-single-window/3` for [immutable companions](#immutable-companions).
-Use `tracked-single-window/2` for the expanded catalog alone. Existing
-`tracked-single-window/1` and `/2` reviews still select their original renderers.
-All three formats accept up to eight tracked originals,
+For a fresh update, choose `tracked-single-window/4` to handle
+[Nexus metadata](#when-vortex-adds-nexus-metadata) between registrations.
+It includes [immutable companions](#immutable-companions) from version 3
+and the larger catalog from version 2. Versions 1–3 still select their
+original renderers. All four formats accept up to eight tracked originals,
 one per Nexus project, for the reviewed Cyberpunk 2077 renderer on Vortex
 2.12.0. Preserve input order. The source kinds for this format are
 
@@ -95,15 +96,17 @@ The separate authorized controller binds `LAUNCH.json` to
 Version 2 applies the [catalog reader and renderer hashes](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/update-catalog.json)
 to that source list. Version 3 keeps that reader and selects the
 [companion policy and renderer](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/update-companions.json).
+Version 4 keeps that policy and replaces only the
+[update host](../tools/modding/vortex-agent/native-patches/vortex-2.12.0/update-metadata.json).
 Never edit a stored review to select a different renderer.
 The review digest and each request digest bind the format.
 
-Version 1 limits the entire release projection to 2 MiB. Versions 2 and 3 budget
+Version 1 limits the entire release projection to 2 MiB. Versions 2–4 budget
 2 MiB for variable data, including download IDs, states and key lists, plus
 the fixed fields and digest of each download. A single-window preflight
 checks the projected final size including every new owner, tag row and
 installed marker. If it reports `TRACKED_UPDATE_LEGACY_CATALOG_LIMIT`,
-prepare a fresh version 2 or 3 review before any restart. If that review also refuses
+prepare a fresh version 2, 3 or 4 review before any restart. If that review also refuses
 the catalog, keep the full records intact and stop. A fresh paged review
 can inspect at most 10,000 downloads for the current game and the release
 reader can cover at most 12,000 across all games. Each selected download
@@ -131,7 +134,7 @@ available. Gameplay and conflicts in a real collection still need tests.
 
 ### Immutable companions
 
-Use a fresh version 3 review when a script patch must keep its AudioXL files
+Use a version 3 or 4 review when a script patch must keep its AudioXL files
 or a framework carries additional data. Keep every member in the source and
 destination trees, including empty markers and licenses. For example, an
 archive with these three members can patch only the script.
@@ -182,6 +185,61 @@ RAR5 packages, including two patched scripts. A stock restart confirmed
 eight disabled owners, all 16 new files and the eight original hardlinks.
 The AudioXL fixture uses a nonplaying ID3 marker to check byte preservation.
 This tests registration and persistence only.
+
+### When Vortex adds Nexus metadata
+
+Vortex 2.12.0 can finish a Nexus lookup after installing a mod. The version
+4 renderer accepts a single addition of seven fields to a **new owner from
+this window**. The previous registration must have returned a verified
+disabled owner. Before the next command, the renderer checks the full
+predicted catalog against the actual one. The seven keys are `allowRating`,
+`author`, `category`, `description`, `endorsed`, `pictureUrl` and
+`shortDescription`. It validates their types, accepts all seven together
+and preserves each value for the rest of the window. An earlier owner, a
+partial addition, a changed value or an unrelated change stops the batch.
+The immediate comparison around the native registration remains strict.
+
+The standard readback still rejects a changed owner digest. Preserve this
+refusal. For a fully released version 4 window, only the exact failure
+`TRACKED_READBACK_DISABLED_OWNER_MISMATCH` permits a supplementary
+comparison. Use the private SDK on each host independently.
+
+1. Check the process generation, active profile, automation, locks, activity,
+   deployment and file identities. Retain the original launch and baseline.
+2. Read `read_mod_record_fingerprints` for all new owner IDs in plan order.
+   Bracket the release snapshot and `readTrackedOwnerMarkers` with that
+   same fingerprint read. Use the original request IDs and local download
+   selection. Require stable results, including the complete inventory.
+3. Keep each side as `{input, fingerprints}`. The input contains `plan`,
+   `before`, `after` and `downloadMarkers`. Save the exact result of
+   `inspectEnrichedRegistration(input, fingerprints)` with that side's
+   staging and host checks. After the verified return to stock, use
+   [inspectEnrichedRegistrationPair](../tools/modding/vortex-agent/tracked-owner-persisted-readback.mjs)
+   with `(plan, {candidate, stock})`. Any difference holds the operation.
+4. Build `pins` as `{file, launchSHA256, stockSHA256, readbackSHA256, deploymentSHA256}`.
+   Use the absolute path to `LAUNCH.json` for `file` and the four
+   [window count digests](#reconcile-a-hold) in the same order as the CLI.
+   Pass both observations to `inspectEnrichedWindowEvidence(pins, {candidate, stock})`
+   from [tracked-window-counts.mjs](../tools/modding/vortex-agent/tracked-window-counts.mjs).
+   Call `await result.revalidate()` before using the counts.
+
+The fingerprint reader compares every original field, including hidden patch
+data and ordered file lists. It can check the boolean and endorsement values
+against their finite sets. For the other five additions it proves field
+identity and stable digests across hosts. It cannot determine their types or
+attest to the lookup's origin from hashes alone. The result is
+`evidence_only`. Preserve the strict refusal and both original captures.
+This result cannot settle locks, qualify a version switch, activate a mod
+or retry an installation.
+
+The version 4 isolated test reopened eight disabled owners on stock 2.12.0.
+It checked 17 new files, including the unchanged audio marker, a synthetic
+TweakXL license and data file, plus eight existing hardlinks across three
+profiles. A second isolated run applied the seven synthetic attributes
+through Vortex actions after the first and third registrations. The next
+commands completed, the strict readback still stopped, and the supplemental
+comparison identified exactly those two owners on both hosts. Neither
+test activated the replacements or ran the game.
 
 ## Read the running session before registration
 
@@ -303,7 +361,7 @@ Do not rerun an install to reconstruct evidence.
 
 ### Review a recovered batch
 
-Use this variant for a single version 1, 2 or 3 registration batch interrupted
+Use this variant for one registration batch (versions 1–4) interrupted
 after the renderer registered an owner but before the controller received
 the acknowledgement. Keep the original batch and initial state. Never
 replace a missing completion with a synthetic success.
@@ -352,6 +410,23 @@ windows, a reordered remainder or an incomplete second window stops
 the review. Scope and verification never install, enable or deploy.
 
 ## Reconcile a hold
+
+For version 3 or 4, a separate read-only comparison covers exactly one
+released owner with the seven additional fields, one sealed command without
+dispatch and an untouched suffix. Preserve `TRACKED_REMAINING_OWNER_PREFIX`
+and the original conflict. Use
+[compareEnrichedUpdatePrefix](../tools/modding/vortex-agent/tracked-remaining-review.mjs)
+with the recovery packet, report and owner fingerprints. Pin the complete
+comparison as SHA-256 of UTF-8 `JSON.stringify(comparison)`. Pass
+`{packet, report, fingerprints, comparisonSHA256}` to
+`captureEnrichedUpdatePrefix(read, input, pin, verifySession)`. The session
+check must throw on failure or return a boolean. It runs before and after
+the transport reads. After independently approved quarantine and stock
+return, keep the same pin as `enrichedPrefix` for
+`captureQuarantinedUpdatePrefix`. Only after separate verified settlement
+can `deriveRemainingReview` and `reviewRemainingBatch` use that pin to
+prepare an unapproved draft excluding the installed owner. Do not dispatch
+the old command or change its launch document.
 
 * For a partial registration, keep the original intent and call the existing
   [ledger and marker readers](TRACKED-NEXUS-HELPER-REVIEW.md#selected-archive-markers-in-large-inventories).

@@ -14,6 +14,7 @@ test('single-window reviews bind the catalog budget to a specific renderer',asyn
     ['tracked-single-window/1','243ee53b762b8b372003561dd776c91b83d192aacc7060cc7eaa8f295cc86550'],
     ['tracked-single-window/2','0e6245b802a6610065b8b54c1943871ae7632ba30f7ddcb1b655a8b413d7a5ea'],
     ['tracked-single-window/3','39ed0971b243a7f1ba9954580a4f21cd44b9b0f35ddc14b82361f4372d7cf791'],
+    ['tracked-single-window/4','3302bb953fea9439087b4434aa888d34f31cdc2a864480e8fa7f25a868489274'],
   ];
   const digests=new Set();
   for(const [schema,pin] of pins){
@@ -25,7 +26,7 @@ test('single-window reviews bind the catalog budget to a specific renderer',asyn
     assert.deepEqual(await reviewOwnerInput(['batch-plan',hash(bytes)],[bytes]),report);
   }
   assert.equal(digests.size,pins.length);
-  for(const schema of ['tracked-single-window/4','constructor',['tracked-single-window/2'],null])
+  for(const schema of ['tracked-single-window/5','constructor',['tracked-single-window/2'],null])
     assert.throws(()=>prepareTrackedUpdate({schema,...makeInput(source)}),/UPDATE_SCOPE/);
 });
 function zip(ids,destination){

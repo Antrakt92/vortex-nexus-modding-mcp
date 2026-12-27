@@ -11,12 +11,42 @@ const check=(condition,code)=>{if(!condition)throw Error('TRACKED_UPDATE_'+code)
 
 // Use the same sorted release projection as the original read-only review.
 // The host verifies the active game and the imminent profile independently.
-export function updateCatalogSHA256(state,plan){
+function catalog(state,plan){
   const activeProfileId=current=>current.settings.profiles.activeProfileId;
   const selectors={activeProfileId,activeGameId:current=>current.persistent.profiles[activeProfileId(current)]?.gameId};
-  const snapshot=release.readCollectionReleaseState({getState:()=>state},selectors,
+  return release.readCollectionReleaseState({getState:()=>state},selectors,
     {gameId:plan.gameId,profileId:plan.profileId,localDownloadIds:plan.updateLocalDownloadIds});
-  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+const hash=text=>createHash('sha256').update(text).digest('hex');
+export function updateCatalogSHA256(state,plan){
+  return hash(JSON.stringify(catalog(state,plan)));
+}
+
+// Vortex 2.12 retrieveModInfo -> updateModAttributes dispatches this single
+// batch asynchronously. No other lookup fields, repeats or partial results.
+function withNexusMetadata(original,current){
+  const {allowRating,author,category,description,endorsed,pictureUrl,shortDescription}=current.attributes;
+  const added={allowRating,author,category,description,endorsed,pictureUrl,shortDescription};
+  check(typeof allowRating==='boolean' && Number.isSafeInteger(category) && category>0
+    && ['Endorsed','Undecided','Abstained','Disabled'].includes(endorsed)
+    && [author,description,shortDescription].every(v=>typeof v==='string' && v.length<=1048576)
+    && (pictureUrl===null || typeof pictureUrl==='string' && pictureUrl.length<=8192)
+    && Object.keys(added).every(key=>!Object.hasOwn(original.attributes,key)),'CATALOG_CHANGED');
+  const expected={...original,attributes:{...original.attributes,...added}};
+  check(same(expected,current),'CATALOG_CHANGED');
+  return expected;
+}
+
+// Only change an independent prediction. The real catalog always goes
+// through the complete release projector and is hashed exactly as observed.
+function expectedCatalog(snapshot,accepted){
+  if(accepted.size===0)return hash(snapshot);
+  const expected=JSON.parse(snapshot);
+  for(const row of expected.raw.mods){
+    const owner=accepted.get(row.id);
+    if(owner)row.recordSHA256=release.releaseRulesSHA256(owner);
+  }
+  return hash(JSON.stringify(expected));
 }
 
 export async function bindUpdatePayload(plan,root){
@@ -38,8 +68,23 @@ export function updateHandlers(input,{getState,register,readback,preview}){
   const handlers=bindPatchedOwnerHandlers(patches,{register,readback});
   const rows=new Map(plan.rows.map(row=>[row.selection.ownerId,row]));
   let expected=plan.updateBaselineSHA256;
-  let next=0;
-  const unchanged=()=>check(updateCatalogSHA256(getState(),plan)===expected,'CATALOG_CHANGED');
+  let next=0,confirmed=0;
+  let accepted=new Map();
+  const unchanged=(between=false)=>{
+    const state=getState(),actual=updateCatalogSHA256(state,plan);
+    const additions=new Map(accepted);
+    for(let i=0;i<next;++i){
+      const {id,owner}=after[i];
+      const current=state.persistent.mods[plan.gameId][id];
+      if(same(current,accepted.get(id)??owner))continue;
+      check(between && confirmed===next && !accepted.has(id) && current?.attributes,'CATALOG_CHANGED');
+      additions.set(id,withNexusMetadata(owner,current));
+    }
+    const proposed=additions.size===accepted.size?expected:expectedCatalog(after[next-1].snapshot,additions);
+    check(actual===proposed,'CATALOG_CHANGED');
+    accepted=additions;
+    expected=proposed;
+  };
   unchanged();
   const lookup=selection=>{
     const row=rows.get(selection.ownerId);
@@ -60,7 +105,10 @@ export function updateHandlers(input,{getState,register,readback,preview}){
     const current=preview(predicted,row.selection,row.collectionInstallSpec);
     check(current && current!==predicted,'PREVIEW_REFUSED');
     predicted=current;
-    return updateCatalogSHA256(current,plan);
+    const id=row.selection.ownerId;
+    const owner=structuredClone(current.persistent.mods[plan.gameId][id]);
+    check(owner?.id===id && owner.state==='installed','PREVIEW_REFUSED');
+    return {id,owner,snapshot:JSON.stringify(catalog(current,plan))};
   });
   unchanged();
   return {
@@ -73,14 +121,16 @@ export function updateHandlers(input,{getState,register,readback,preview}){
       check(receipt?.disabled===true && receipt.protectedStateUnchanged===true
         && receipt.archiveMarkerMatched===true,'UNCERTAIN');
       // Only a synchronous, protected native CAS may advance this snapshot.
-      expected=after[next++];
+      expected=expectedCatalog(after[next++].snapshot,accepted);
       unchanged();
       return receipt;
     },
     readback(selection){
       const row=lookup(selection);
-      unchanged();
-      return read(row,selection);
+      unchanged(row===plan.rows[next]);
+      const result=read(row,selection);
+      if(row===plan.rows[confirmed] && next===confirmed+1 && result?.status==='registered-disabled')confirmed++;
+      return result;
     },
   };
 }
