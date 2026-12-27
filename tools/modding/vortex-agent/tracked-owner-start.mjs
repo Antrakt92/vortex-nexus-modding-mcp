@@ -713,7 +713,7 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
   return startedStock;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+async function startCLI() {
   try {
     const [mode,file,launchSHA,closeSHA,...extra]=process.argv.slice(2);
     require(['--apply','--inspect-restore','--verify-restore','--restore-stock'].includes(mode) && !extra.length,
@@ -722,3 +722,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       :verifyRestore(file,launchSHA,closeSHA,{launchStock:mode==='--restore-stock',inspectOnly:mode==='--inspect-restore'}))));
   } catch(error) { console.error(error.message); process.exitCode=1; }
 }
+
+// Update materials import this module through the planner. Let the module
+// finish evaluating before the CLI awaits the materials check.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void startCLI();

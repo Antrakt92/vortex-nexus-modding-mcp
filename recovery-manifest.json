@@ -4088,11 +4088,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-close-readiness.mjs",
-      "sha256_lf": "9f759d995434978b3efa7348e1d3454bb900dcac9d85d94a88358b564e146b96"
+      "sha256_lf": "b8af98560ddae68b5601fb68faacd577393613153d111c3eb121c5d43a5a80c5"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-close-readiness.test.mjs",
-      "sha256_lf": "2e19fe2cbc67800775cadb0819cebb237e8972d4e8523cea852a8080f986caaa"
+      "sha256_lf": "8c7847795c5887385c8580670dde1dc92e8440f5862a40d8e52e622968029abf"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-custody.mjs",
@@ -4176,11 +4176,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-start.mjs",
-      "sha256_lf": "63b1e306aec6b1422eda00aa3cedc93a3a68c2ff927fb0461effb0302f9d3d1f"
+      "sha256_lf": "6cd8eb51b38d62f7d44550d9cb5de97b9381de413c167c500c257465cf7a64a3"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-start.test.mjs",
-      "sha256_lf": "32cd12779cd905b629e23dc833ed50ec8cceb0bec9a751dd29abe76e2df9c03f"
+      "sha256_lf": "46079e164da2873ded28fb1e1f84a9400479fc281c33ec30813e68b9ffd2db17"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-owner-window.mjs",

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,6 +108,29 @@ async function fixture(t, runtime={}, stock={},rendererFields={}) {
 
 const windows={skip:process.platform!=='win32'};
 const forward=file=>file.replaceAll('\\','/');
+
+test('2.12 --check completes the ledger import and reports failures from either side of it',windows,async t=>{
+  const f=await fixture(t,runtime212,stock212);
+  const cli=path.join(import.meta.dirname,'tracked-owner-close-readiness.mjs');
+  const run=pin=>spawnSync(process.execPath,[cli,'--check',f.launch,f.review,pin],
+    {encoding:'utf8',windowsHide:true,timeout:15000});
+  const before=await Promise.all([f.ordinaryLock,f.dialogLock].map(stamp));
+  const result=run(f.reviewSHA256);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(result.stderr,'');
+  assert.deepEqual(JSON.parse(result.stdout),{
+    verified:true,mainPid:325,mainGeneration:'134410176000000000',
+    rendererPid:321,rendererGeneration:'134410177000000000',rows:1,
+  });
+  await write(path.join(f.root,'renderer-ready.json'),{sessionId:f.reviewValue.trackedOwnerSessionId,pid:322,count:1});
+  for(const [pin,reason] of [['bad','TRACKED_CLOSE_INVALID_PIN'],[f.reviewSHA256,'TRACKED_CLOSE_BATCH_RENDERER']]){
+    const rejected=run(pin);
+    assert.equal(rejected.status,1,rejected.stderr);
+    assert.equal(rejected.stdout,'');
+    assert.equal(rejected.stderr.trim(),reason);
+  }
+  assert.deepEqual(await Promise.all([f.ordinaryLock,f.dialogLock].map(stamp)),before);
+});
 
 test('Windows slash spelling preserves bytes, physical identity and the pinned close review',windows,async t=>{
   const f=await fixture(t,runtime212,stock212);

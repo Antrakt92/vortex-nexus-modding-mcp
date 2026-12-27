@@ -199,7 +199,7 @@ export async function inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,re
     rendererPid:intent.rendererPid,rendererGeneration:intent.rendererGeneration,rows:window.results.length};
 }
 
-if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
+async function checkCLI(){
   try {
     const [mode,launchFile,reviewFile,reviewSHA256,...extra]=process.argv.slice(2);
     need(process.platform==='win32' && mode==='--check' && extra.length===0,
@@ -207,3 +207,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
     console.log(JSON.stringify(await inspectTrackedOwnerCloseReadiness(launchFile,reviewFile,reviewSHA256)));
   } catch(error) {console.error(error.message);process.exitCode=1;}
 }
+
+// The 2.12 ledger imports this module. Finish module evaluation before
+// waiting for its dynamic import, or the CLI deadlocks on its own exports.
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href)void checkCLI();
