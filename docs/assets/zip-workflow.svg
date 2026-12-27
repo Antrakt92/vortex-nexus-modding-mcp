@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 600 150"
+     role="img" aria-labelledby="name description" font-family="'Segoe UI', sans-serif" font-weight="600">
+  <title id="name">Install a reviewed ZIP from Vortex Downloads</title>
+  <desc id="description">MCP uses the original Mod.zip. Vortex installs the new mod and leaves it disabled.</desc>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .request { animation: request 4.5s ease-in-out infinite }
+      .reply { animation: reply 4.5s ease-in-out infinite }
+      .ring { animation: scan 4.5s ease-in-out infinite }
+    }
+    @keyframes request {
+      0%, 15% { stroke-dashoffset: 18 }
+      42%, 100% { stroke-dashoffset: -90 }
+    }
+    @keyframes reply {
+      0%, 48% { stroke-dashoffset: 18 }
+      80%, 100% { stroke-dashoffset: -96 }
+    }
+    @keyframes scan {
+      0%, 30% { stroke-dashoffset: 0 }
+      65%, 100% { stroke-dashoffset: -119.38 }
+    }
+  </style>
+  <defs>
+    <radialGradient id="light">
+      <stop stop-color="#214443"/><stop offset="1" stop-color="#09141e"/>
+    </radialGradient>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="3" r=".75" fill="#6ab1ba" opacity=".22"/>
+    </pattern>
+    <path id="in" d="M183 73h79"/>
+    <path id="out" d="M338 73c32 0 36-20 66-20"/>
+  </defs>
+  <rect width="600" height="150" rx="10" fill="url(#light)"/>
+  <rect width="600" height="150" rx="10" fill="url(#grid)"/>
+  <g fill="none" stroke-width="2" stroke-linecap="round">
+    <use href="#in" stroke="#996d46"/>
+    <use href="#out" stroke="#678e57"/>
+    <path d="M338 73c32 0 36 33 66 33" stroke="#546776"/>
+    <g stroke-dasharray="14 186" stroke-dashoffset="-28" stroke-width="3">
+      <use class="request" href="#in" stroke="#ffc170"/>
+      <use class="reply" href="#out" stroke="#c6f474"/>
+    </g>
+  </g>
+  <g fill="#ccdcdf" font-size="16" text-anchor="middle">
+    <text x="109" y="39">Downloads</text>
+    <text x="488" y="23">Vortex</text>
+  </g>
+  <g transform="translate(300 73)">
+    <circle r="42" fill="#0b1c23" stroke="#456659"/>
+    <circle class="ring" r="38" fill="none" stroke="#c6f474" stroke-width="2" stroke-dasharray="46 10 5 16 33 9.38"/>
+    <rect x="-27" y="-27" width="54" height="54" rx="15" fill="#c6f474"/>
+    <path fill="#131e27" d="M-18-12h9L0 5 9-12h9L0 18z"/>
+    <circle cy="-11" r="3.5" fill="#131e27"/>
+    <text y="61" fill="#c6f474" font-size="15" font-weight="700" letter-spacing="2" text-anchor="middle">MCP</text>
+  </g>
+  <g fill="#0a1821">
+    <rect x="34" y="49" width="151" height="48" rx="11" stroke="#946c44"/>
+    <rect x="403" y="31" width="168" height="44" rx="11" stroke="#759f54"/>
+    <rect x="403" y="84" width="168" height="44" rx="11" stroke="#566978"/>
+  </g>
+  <g fill="none" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <path stroke="#ffba6b" d="M51 61h12l6 6v18H51zM59 61v3h3v3h-3v3h3v3h-3v3M57 76h6v5h-6z"/>
+    <path stroke="#c6f474" d="M419 53l6 6 13-13"/>
+    <rect x="417" y="99" width="24" height="14" rx="7" stroke="#9cb1c1"/>
+    <circle cx="424" cy="106" r="3.1" fill="#9cb1c1"/>
+  </g>
+  <g fill="#f3fbf4" font-size="20">
+    <text x="82" y="80">Mod.zip</text>
+    <text x="452" y="60">Installed</text>
+    <text x="452" y="113">Disabled</text>
+  </g>
+</svg>
