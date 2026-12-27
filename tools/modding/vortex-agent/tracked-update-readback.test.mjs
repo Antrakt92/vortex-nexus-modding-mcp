@@ -44,8 +44,9 @@ function fixture({rejected=-1,status='conflict',refused=-1,nearLimit=false,missi
   function apply(before,selection,spec){
     const {ownerId,downloadId}=selection;
     const next=structuredClone(before);
-    next.persistent.mods[gameId][ownerId]={state:'installed',id:ownerId,archiveId:downloadId,
-      attributes:{source:'nexus',modId:selection.nexusModId,fileId:selection.nexusFileId,
+    next.persistent.mods[gameId][ownerId]={state:'installed',id:ownerId,archiveId:downloadId,type:'',installationPath:ownerId,
+      attributes:{name:ownerId,fileName:selection.fileName,fileSize:selection.size,installTime:selection.installTime,
+        source:'nexus',modId:selection.nexusModId,fileId:selection.nexusFileId,
         fileMD5:selection.md5,version:selection.version,downloadGame:gameId,...spec}};
     next.persistent.downloads.files[downloadId].installed={gameId,modId:ownerId};
     return next;
@@ -70,6 +71,81 @@ function fixture({rejected=-1,status='conflict',refused=-1,nearLimit=false,missi
   });
   return {state,plan,reads,previews,writes,bind};
 }
+
+const nexusMetadata=()=>({allowRating:true,author:'Fixture',category:12,description:'Full description',
+  endorsed:'Undecided',pictureUrl:'https://example.invalid/fixture.png',shortDescription:'Short'});
+
+function stepThrough(f){
+  const handlers=f.bind();
+  const row=i=>f.plan.rows[i];
+  const pre=i=>assert.equal(handlers.readback(row(i).selection).status,'absent');
+  const register=i=>handlers.register(row(i).selection,{requestSHA256:row(i).requestSHA256});
+  const confirm=i=>assert.equal(handlers.readback(row(i).selection).status,'registered-disabled');
+  const owner=i=>f.state.persistent.mods[gameId][row(i).selection.ownerId];
+  const enrich=i=>Object.assign(owner(i).attributes,nexusMetadata());
+  return {pre,register,confirm,owner,enrich,step(i){pre(i);register(i);confirm(i);}};
+}
+
+test('one stock metadata pass can land between confirmed commands, including a patched owner',()=>{
+  for(const grouped of [false,true]){
+    const f=fixture(),s=stepThrough(f);
+    s.step(0);
+    if(!grouped)s.enrich(0);
+    s.step(1);
+    if(grouped)s.enrich(0);
+    s.enrich(1);
+    const before=structuredClone(f.state.persistent.mods[gameId]);
+    s.step(2);
+    assert.equal(f.writes.length,3);
+    for(const [id,mod] of Object.entries(before))assert.deepEqual(f.state.persistent.mods[gameId][id],mod);
+  }
+});
+
+test('metadata cannot cover other changes, incomplete keys or another owner',()=>{
+  for(const change of [
+    (s,p)=>{p.profiles[profileId].modState.old.enabled=false;},
+    (s,p)=>{p.downloads.files['archive-1'].size++;},
+    (s,p)=>{p.mods[gameId].old.attributes=nexusMetadata();},
+    s=>{s.owner(0).attributes.fileMD5='0'.repeat(32);},
+    s=>{s.owner(0).attributes.installTime='2026-03-01T00:00:00.000Z';},
+    s=>{s.owner(0).attributes.fileName='different.zip';},
+    s=>{s.owner(0).attributes.endorsed='pending';},
+    s=>{s.owner(0).rules=[];},s=>{s.owner(0).attributes.newestVersion='3';},
+    s=>{delete s.owner(0).attributes.endorsed;},s=>{s.owner(0).attributes.category={};},
+    s=>{s.owner(0).attributes.allowRating=1;},s=>{s.owner(0).attributes.pictureUrl=[];},
+    s=>{s.owner(0).attributes.description='x'.repeat(1048577);},
+  ]){
+    const f=fixture(),s=stepThrough(f);
+    s.step(0);s.enrich(0);change(s,f.state.persistent);
+    assert.throws(()=>s.pre(1),/TRACKED_UPDATE_CATALOG_CHANGED/);
+    assert.equal(f.writes.length,1);
+  }
+});
+
+test('no addition during CAS, no second revision or disappearance after admission',()=>{
+  for(const phase of ['before-confirm','at-register','changed','removed','patched']){
+    const f=fixture(),s=stepThrough(f);
+    s.pre(0);s.register(0);
+    if(phase==='before-confirm'){
+      s.enrich(0);
+      assert.throws(()=>s.confirm(0),/TRACKED_UPDATE_CATALOG_CHANGED/);
+      continue;
+    }
+    s.confirm(0);
+    if(phase==='at-register'){
+      s.pre(1);s.enrich(0);
+      assert.throws(()=>s.register(1),/TRACKED_UPDATE_CATALOG_CHANGED/);
+      continue;
+    }
+    s.enrich(0);s.step(1);
+    if(phase==='removed')for(const key of Object.keys(nexusMetadata()))delete s.owner(0).attributes[key];
+    if(phase==='changed')s.owner(0).attributes.author='Edited';
+    s.enrich(1);
+    if(phase==='patched')s.owner(1).attributes.fileList=[{file:'unknown'}];
+    assert.throws(()=>s.pre(2),/TRACKED_UPDATE_CATALOG_CHANGED/);
+    assert.equal(f.writes.length,2);
+  }
+});
 
 test('update refuses a later conflicting or already registered owner before the mailbox can open',()=>{
   for(const [index,status] of [[1,'conflict'],[2,'conflict'],[2,'registered-disabled']]){

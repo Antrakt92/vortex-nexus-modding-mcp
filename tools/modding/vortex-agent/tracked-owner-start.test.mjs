@@ -506,3 +506,70 @@ test('all reviewed install timestamps must predate or match the approval for ent
     assert.throws(()=>validateTrackedOwnerClose(scoped),/TRACKED_START_CLOSE_REVIEW/);
   }
 });
+
+test('2.12 --apply reaches the materials check through the /3 CLI import cycle',
+  {skip:process.platform!=='win32'},async t=>{
+    const {fixtureDirectory}=await import('./test-fixture-directory.cjs');
+    const {unchangedTreeSHA256,updateSchema,updateRequestSHA256}=await import('./tracked-update-212.mjs');
+    const {companionRenderer212}=await import('./tracked-update-renderers.mjs');
+    const root=fixtureDirectory(t,os.tmpdir(),'tracked-start-cli-');
+    const write=async(name,value)=>{
+      const file=path.join(root,name),bytes=JSON.stringify(value);
+      await fs.mkdir(path.dirname(file),{recursive:true});
+      await fs.writeFile(file,bytes,{flag:'wx'});
+      return createHash('sha256').update(bytes).digest('hex');
+    };
+    const {binding,intent,dispatch,result,review}=witnessedClose('stock-to-candidate');
+    const profileId='fixture',pin=hash('a');
+    const row={selection:{profileId,downloadId:'fixture-download',ownerId:'Demo',fileName:'Demo.zip',nexusModId:7003,
+      nexusFileId:8003,size:1024,md5:'b'.repeat(32),version:'1.0',installTime:'2026-12-08T13:59:49.000Z'},
+      archiveSHA256:pin,archiveGenerationSHA256:pin,format:'zip',files:[
+        {path:'r6/scripts/Demo/Main.reds',bytes:100,sha256:pin},
+        {path:'red4ext/plugins/AudioXL/sounds/Demo/sample.mp3',bytes:20,sha256:hash('c')},
+      ]};
+    row.unchangedSHA256=unchangedTreeSHA256(row,row.files);
+    row.requestSHA256=updateRequestSHA256(row,pin,pin,pin);
+    // Only inert JSON placeholders, no candidate executable or adapter.
+    const exe=await write('stock/Vortex/Vortex.exe',{fixture:'exe'});
+    const asar=await write('stock/Vortex/resources/app.asar',{fixture:'asar'});
+    const userData=path.join(root,'data','Vortex');
+    await fs.mkdir(userData,{recursive:true});
+    await fs.mkdir(path.join(root,'local-state','vortex-agent-build','receipts'),{recursive:true});
+    const plan={schema:updateSchema,gameId:'cyberpunk2077',appVersion:'2.12.0',profileId,rows:[row],
+      sessionId:binding.sessionId,approved:true,exclusiveWindow:true,deadline:now+60000,deploymentPending:false,
+      updateReviewSHA256:pin,updateBaselineSHA256:pin,deploymentManifestSHA256:pin,appAsarSHA256:companionRenderer212,
+      exeSHA256:exe,exe:path.join(root,'candidate','absent.exe'),resources:path.join(root,'candidate','resources'),
+      userData,runtimeWorkspace:root,game:path.join(root,'absent-game')};
+    review.runtimeWorkspace=review.trackedOwnerLedger=root;
+    binding.launchSHA256=review.trackedOwnerLaunchSHA256=await write('launch.json',plan);
+    result.rootReviewSHA256=intent.rootReviewSHA256=await write('ROOT-RESTART-REVIEW.json',review);
+    intent.hostExeSHA256=exe;
+    intent.hostAsarSHA256=asar;
+    binding.closeIntentSHA256=await write('RESTART-CLOSE-INTENT.json',intent);
+    binding.closeDispatchSHA256=await write('RESTART-CLOSE-DISPATCH.json',dispatch);
+    binding.closeResultSHA256=await write('RESTART-CLOSE-RESULT.json',result);
+    const close=await write('close-binding.json',binding);
+    await write('baseline.json',{});
+    await write('UPDATE-REVIEW.json',{schema:'tracked-single-window/2',profileId});
+    // Change only the isolated child's in-memory stock pins and clock.
+    // Node denies process creation and writes even if the CLI guards regress.
+    const preload=[
+      "import {createRequire} from 'node:module';",
+      "if(process.permission.has('child') || process.permission.has('fs.write'))throw Error('unsafe fixture');",
+      "const stock=createRequire(process.argv[1])('./official-vortex-hosts.cjs').officialLocalInstallHost('2.12.0');",
+      "stock.provenance.vortexExeSha256='"+exe+"';stock.appAsarSha256='"+asar+"';Date.now=()=>"+now+";",
+    ].join('\n');
+    const cli=path.join(import.meta.dirname,'tracked-owner-start.mjs');
+    const run=sha=>spawnSync(process.execPath,['--permission','--allow-fs-read='+import.meta.dirname,
+      '--allow-fs-read='+root,'--import=data:text/javascript;base64,'+Buffer.from(preload).toString('base64'),
+      cli,'--apply',path.join(root,'launch.json'),sha,close],{cwd:root,encoding:'utf8',timeout:15000,windowsHide:true,
+      env:{APPDATA:path.join(root,'data'),ProgramFiles:path.join(root,'stock')}});
+    const before=await fs.readdir(root);
+    for(const [sha,reason] of [[hash('e'),'TRACKED_START_PROOF_CHANGED'],[binding.launchSHA256,'TRACKED_UPDATE_REVIEW']]){
+      const check=run(sha);
+      assert.equal(check.status,1,check.stderr);
+      assert.equal(check.stdout,'');
+      assert.equal(check.stderr.trim(),reason);
+    }
+    assert.deepEqual(await fs.readdir(root),before);
+  });

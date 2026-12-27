@@ -10,7 +10,7 @@ import {parseTrackedStartupCensus,validateTrackedOwnerClose} from './tracked-own
 import {ownerKey,reviewContext,safeComponent} from './owner-context.mjs';
 import {retainedUtcNs,validRetainedMember} from './tracked-prestart-review.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
-import {updateOwnerRecordSHA256} from './tracked-owner-persisted-readback.mjs';
+import {inspectEnrichedRegistrationPair,updateOwnerRecordSHA256} from './tracked-owner-persisted-readback.mjs';
 import hosts from './official-vortex-hosts.cjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_COUNTS_'+code);};
@@ -90,18 +90,26 @@ export function checkTrackedOrigin(plan,original,post,start){
     {gameId,profileId,gamePath:game,stagingPath:stage,downloadPath:downloads,filesystemIds}),'ROOTS');
 }
 
-function countOwners(plan,held,original,pre,post,start,stock){
+function countOwners(plan,held,original,pre,post,start,stock,pair){
   const {comparison,staging}=post;
   check(same(pre.comparison,comparison) && same(pre.staging,staging)
     && same(pre.snapshot.context,post.snapshot.context),'RESTART_DRIFT');
   const {gameId,profileId}=plan;
   checkTrackedOrigin(plan,original,post,start);
-  check(comparison.schema==='tracked-owner-persisted-readback/1'
-    && comparison.profileId===plan.profileId && comparison.gameId===plan.gameId
+  const supplemental=pair && inspectEnrichedRegistrationPair(plan,pair);
+  if(supplemental){
+    check(same(comparison,supplemental)
+      && same(post.snapshot.context,pair.stock.input.after.context)
+      && post.snapshot.inventoryCount===pair.stock.input.downloadMarkers.inventoryCount,'ENRICHMENT');
+  }else{
+    check(comparison.schema==='tracked-owner-persisted-readback/1'
+      && !Object.hasOwn(comparison,'strictReadbackRefused'),'READBACK');
+  }
+  check(comparison.profileId===plan.profileId && comparison.gameId===plan.gameId
     && comparison.deploymentManifestSHA256===plan.deploymentManifestSHA256
     && sha(comparison.beforeStateSHA256) && sha(comparison.afterStateSHA256)
     && comparison.profilesUnchanged===true && comparison.existingModsAndRulesUnchanged===true
-    && comparison.otherDownloadsUnchanged===true && !Object.hasOwn(comparison,'strictReadbackRefused')
+    && comparison.otherDownloadsUnchanged===true
     && comparison.nativeEffects===false
     && staging.schema==='tracked-owner-staging-readback/1' && staging.stagedPayloadsVerified===true
     && staging.nativeEffects===false,'READBACK');
@@ -112,7 +120,7 @@ function countOwners(plan,held,original,pre,post,start,stock){
     const {ownerId,downloadId,nexusModId,nexusFileId}=selection;
     const expected={ownerId,downloadId,nexusModId,nexusFileId,enabled:false};
     if(plan.schema===updateSchema){
-      expected.recordSHA256=updateOwnerRecordSHA256(plan.rows[i]);
+      expected.recordSHA256=supplemental?.installed[i].recordSHA256 ?? updateOwnerRecordSHA256(plan.rows[i]);
     }else if(plan.schema==='tracked-owner-patched-launch/1'){
       check(sha(installed[i]?.recordSHA256),'FINGERPRINT');
       expected.recordSHA256=installed[i].recordSHA256;
@@ -171,7 +179,18 @@ export async function inspectTrackedWindowCounts(input){
 
 // Private SDK for a subsequent comparison. Keep the original file identities,
 // launch and comparison together. The count-only CLI never prints this data.
-export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256}){
+export async function inspectTrackedWindowEvidence(pins){
+  return inspectWindow(pins);
+}
+
+// Separate evidence path for a complete window. Never admit a partial
+// ledger or a stock-only sample, and never return ordinary strict counts.
+export async function inspectEnrichedWindowEvidence(pins,pair){
+  check(pair?.candidate && pair?.stock,'ENRICHMENT');
+  return inspectWindow(pins,structuredClone(pair));
+}
+
+async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256},pair){
   if(process.platform==='win32' && typeof file==='string')file=file.replaceAll('/','\\');
   check(typeof file==='string' && path.isAbsolute(file) && path.resolve(file)===file
     && /^launch\.json$/i.test(path.basename(file)),'INPUT');
@@ -221,7 +240,7 @@ export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA25
   const disk=await read('restore/PROTECTED-DEPLOYMENT-READBACK.json',deploymentSHA256);
   const baseline=await read('PROTECTED-DEPLOY-BASELINE.json',disk.baselineSHA256);
   checkTrackedDeployment(plan,disk,baseline);
-  const counts=countOwners(plan,heldReceipts,original,pre,post,start,stock);
+  const counts=countOwners(plan,heldReceipts,original,pre,post,start,stock,pair);
   // stock-start-observed inherits its time from a pre-spawn observation.
   // Neither startup readiness nor registration duration can be inferred from it.
   const durationsMs=durations(enter.intent.atUTC,enter.result.observedAtUTC,intent.atUTC,
@@ -239,7 +258,11 @@ export async function inspectTrackedWindowEvidence({file,launchSHA256,stockSHA25
     }
   }
   await revalidate();
-  const summary={schema:'tracked-owner-window-counts/1',status:'evidence_only',...pins,ledgerSHA256:report.ledgerSHA256,
+  const scopeProof=pair?{schema:'tracked-update-enriched-counts/1',strictReadbackRefused:true,
+    strictCode:post.comparison.strictCode,enrichedOwners:post.comparison.enriched.length,
+    fingerprintsSHA256:post.comparison.fingerprintsSHA256,markersSHA256:post.comparison.markersSHA256}
+    :{schema:'tracked-owner-window-counts/1'};
+  const summary={...scopeProof,status:'evidence_only',...pins,ledgerSHA256:report.ledgerSHA256,
     planned:plan.rows.length,dispatched:window.results.length,released:report.items.length,...counts,durationsMs,
     nativeEffects:false,retryAllowed:false,settlementAllowed:false};
   return {counts:summary,plan,heldReceipts,original,stock,post,review,intent,window,start,

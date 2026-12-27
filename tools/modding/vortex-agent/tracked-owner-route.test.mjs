@@ -1,6 +1,7 @@
 import hosts from './official-vortex-hosts.cjs';
 import {assertReviewLayout,isTrackedOwnerLaunchable,plainRenderer212,updateRenderer212} from './tracked-owner-start.mjs';
 import {verifyReviewedUpdateWindow} from './tracked-update-materials.mjs';
+import {catalogRenderer212,companionRenderer212,metadataRenderer212} from './tracked-update-renderers.mjs';
 import {inspectPreparedWindow} from './tracked-update-plan.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -431,7 +432,7 @@ async function windowBatch(t,count=9,sameProject=false){
   return {...scenario,input:{profileId,sources}};
 }
 
-for(const schema of ['tracked-single-window/1','tracked-single-window/2'])
+for(const schema of ['tracked-single-window/1','tracked-single-window/2','tracked-single-window/3','tracked-single-window/4'])
 test('preflight accounts for growth from every future owner before a receipt '+schema,{skip:!windows},async t=>{
   const {input,read,state,calls}=await windowBatch(t,2);
   input.schema=schema;
@@ -439,7 +440,7 @@ test('preflight accounts for growth from every future owner before a receipt '+s
   const tags=state.persistent.mods[gameId].old.attributes.referenceTags=Array(8192).fill('a'.repeat(250));
   const projection=await read('read_collection_release_state',{gameId,profileId});
   const frame=Buffer.byteLength(JSON.stringify({id:'',recordKeys:[],recordSHA256:hash('')}));
-  const limit=2*1024**2+(schema.endsWith('/2')?projection.raw.downloads.length*frame:0);
+  const limit=2*1024**2+(schema.endsWith('/1')?0:projection.raw.downloads.length*frame);
   // Room for the first new record and marker, but not the second.
   tags.push('b'.repeat(limit-Buffer.byteLength(JSON.stringify(projection))-850));
   const before=await read('read_collection_release_state',{gameId,profileId});
@@ -611,6 +612,8 @@ test('hidden installed markers require native evidence of a different game', {sk
 for(const [schema,renderer,other] of [
   ['tracked-single-window/1',updateRenderer212,'0e6245b802a6610065b8b54c1943871ae7632ba30f7ddcb1b655a8b413d7a5ea'],
   ['tracked-single-window/2','0e6245b802a6610065b8b54c1943871ae7632ba30f7ddcb1b655a8b413d7a5ea',updateRenderer212],
+  ['tracked-single-window/3',companionRenderer212,catalogRenderer212],
+  ['tracked-single-window/4',metadataRenderer212,companionRenderer212],
 ])test('the single-window controller binds the full transport review before opening custody '+schema,batchOptions,async t=>{
   const {input,read,gamePath:game,stagingPath:stage,downloadPath:downloads,context}=await windowBatch(t,2);
   input.schema=schema;
