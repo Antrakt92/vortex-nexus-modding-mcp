@@ -24,10 +24,10 @@ ENTRY = AGENT + "bridge.mjs"
 # Review imports when updating the source pin. No directory copy, local configuration,
 # native executables, install scripts, test fixtures or client credentials.
 RUNTIME = """
-bridge.mjs collection-downloads.mjs collection-wizard-runner.mjs credential.cjs
+agent-queue.mjs bridge.mjs collection-downloads.mjs collection-wizard-runner.mjs credential.cjs
 download-identity.cjs immutable-records.mjs install-diagnostics.cjs
 installed-candidate-assessment.cjs local-archive-policy.cjs official-vortex-hosts.cjs
-own-zip.cjs owner-switch.cjs paths-core.cjs paths.cjs plan-contract.mjs plan-journal.mjs
+own-zip.cjs owner-switch.cjs paths-core.cjs paths.cjs plan-contract.mjs plan-group.mjs plan-journal.mjs
 plan-tool.mjs receipts.cjs serialization.cjs session.mjs strict-json.cjs tracked-batch.cjs
 tracked-jinguji.cjs tracked-native-payload.mjs tracked-rar5.cjs
 stock-vortex-2.9.1-admission.json stock-vortex-2.10.1-admission.json

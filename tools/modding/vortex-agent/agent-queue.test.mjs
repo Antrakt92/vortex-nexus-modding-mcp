@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {fixtureDirectory} from './test-fixture-directory.cjs';
+import {spawn} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {schedule,inspectQueue} from './agent-queue.mjs';
+import {clientRemote} from './bridge.mjs';
+
+function workspace(t) {
+  const root=fixtureDirectory(t,tmpdir(),'queue-test-');
+  return {root,file:join(root,'local-state','vortex-agent-build','agent-queue-v1.sqlite')};
+}
+function worker(root,id,crash=false,name='deploy_mods') {
+  const source=`
+    import {schedule} from '${new URL('./agent-queue.mjs',import.meta.url).href}';
+    import {setTimeout as delay} from 'node:timers/promises';
+    await schedule(${JSON.stringify(name)},{requestId:${JSON.stringify(id)}},async()=>{
+      if (${crash}) process.exit(35);
+      await delay(50);
+    });
+  `;
+  return new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,['--input-type=module','-e',source],
+      {env:{...process.env,NEXUS_WORKSPACE:root},windowsHide:true,stdio:['ignore','ignore','pipe']});
+    let errors='';
+    child.stderr.on('data',chunk=>{errors+=chunk;});
+    child.on('error',reject);
+    child.on('close',code=>code===(crash?35:0)?resolve():reject(Error(errors)));
+  });
+}
+
+for (const n of [2,5,10]) test('FIFO across '+n+' independent Node clients',async t=>{
+  const {root,file}=workspace(t);
+  await Promise.all(Array.from({length:n},(_,i)=>worker(root,'load_agent_'+i)));
+  const {active,recent}=inspectQueue(file);
+  assert.deepEqual(active,[]);
+  assert.equal(new Set(recent.map(r=>r.pid)).size,n);
+  assert.equal(recent.length,n);
+  for (const [i,row] of recent.entries()) {
+    assert.equal(row.state,'returned');
+    if (i) assert.ok(row.finished<=recent[i-1].started);
+  }
+  assert.ok(recent.some(row=>row.waitMs>=25));
+});
+
+test('owner loss persists, never replays and rejects stale approvals',async t=>{
+  const {root,file}=workspace(t);
+  await worker(root,'crash_id',true);
+  assert.equal(inspectQueue(file).active[0].ownerExited,true);
+  await assert.rejects(schedule('deploy_mods',{},assert.fail,{file}),/QUEUE_RECHECK_REQUIRED/);
+  assert.equal(inspectQueue(file).recent[0].state,'interrupted');
+  await assert.rejects(schedule('deploy_mods',{requestId:'CRASH_ID'},assert.fail,{file}),/QUEUE_INSPECT_INTERRUPTED/);
+  await schedule('deploy_mods',{requestId:'fresh_id'},async()=>{}, {file});
+});
+
+test('FIFO cancellation, duplicate IDs, same Windows owner and redacted status',async t=>{
+  const {file}=workspace(t);
+  const ready=Promise.withResolvers();
+  const first=schedule('install_local_archive',{requestId:'my_request',archivePath:'F:/private/SecretName.zip'},
+    ()=>ready.promise,{file});
+  try {
+    await assert.rejects(schedule('deploy_mods',{requestId:'MY_REQUEST'},assert.fail,{file}),/QUEUE_DUPLICATE/);
+    await assert.rejects(schedule('set_mods_enabled',{modIds:['secretname']},assert.fail,{file}),/QUEUE_TARGET_OVERLAP/);
+    const ctrl=new AbortController();
+    const waiting=schedule('deploy_mods',{},assert.fail,{file,signal:ctrl.signal});
+    assert.deepEqual(inspectQueue(file).active.map(r=>r.state),['running','waiting']);
+    ctrl.abort();
+    await assert.rejects(waiting,{name:'AbortError'});
+    assert.ok(!readFileSync(file).includes('SecretName'));
+    assert.equal(inspectQueue(file).recent[0].state,'cancelled');
+  } finally { ready.resolve(); await first; }
+});
+
+test('nested work shares one ticket, exceptions stop pending approvals',async t=>{
+  const {file}=workspace(t);
+  const gate=Promise.withResolvers();
+  const first=schedule('run_mod_plan',{},async()=>{
+    await schedule('set_mods_enabled',{},()=>gate.promise,{file});
+    throw Error('lost');
+  },{file});
+  const next=schedule('deploy_mods',{},assert.fail,{file});
+  gate.resolve();
+  await assert.rejects(first,/lost/);
+  await assert.rejects(next,/QUEUE_RECHECK_REQUIRED/);
+  assert.deepEqual(inspectQueue(file).recent.map(row=>row.state),['recheck','inspect']);
+});
+
+test('only the head executes and checks the fresh profile',async t=>{
+  const {file}=workspace(t);
+  let profile='old',effects=0;
+  const first=schedule('run_mod_plan',{},async()=>{await delay(30);profile='new';},{file});
+  const next=schedule('run_mod_plan',{},async()=>{
+    if (profile!=='old') return {status:'stopped'};
+    effects++;
+  },{file});
+  await first;
+  assert.equal((await next).status,'stopped');
+  assert.equal(effects,0);
+});
+
+test('status accepts no path or task input',async()=>{
+  const result=await clientRemote('tools/call',{name:'inspect_agent_queue',arguments:{path:'D:/'}},assert.fail);
+  assert.equal(result.structuredContent.code,'INVALID_QUEUE_REQUEST');
+});
+
+for (const name of ['apply_cleanup_batch','run_collection_wizard']) test(name+' retains its exact recovery path',async t=>{
+  const {root,file}=workspace(t);
+  await worker(root,'resume_id',true,name);
+  const input={requestId:'resume_id'};
+  await assert.rejects(schedule(name,input,assert.fail,{file}),/QUEUE_RECHECK_REQUIRED/);
+  await assert.rejects(schedule(name,{...input,modified:true},assert.fail,{file}),/QUEUE_INSPECT_INTERRUPTED/);
+  assert.equal(await schedule(name,input,()=>42,{file}),42);
+});
+
+test('partial cleanup through MCP invalidates previously queued deploy',async t=>{
+  const {file}=workspace(t);
+  const gate=Promise.withResolvers();
+  const first=schedule('apply_cleanup_batch',{},()=>gate.promise,{file});
+  const next=schedule('deploy_mods',{},assert.fail,{file});
+  gate.resolve({structuredContent:{status:'held'}});
+  await first;
+  await assert.rejects(next,/QUEUE_RECHECK_REQUIRED/);
+});
+
+test('two real bridge callers share the lane, read status during work and cancel waiting writes',async t=>{
+  const {root}=workspace(t);
+  const source=`
+    import assert from 'node:assert/strict';
+    import {handler,clientRemote} from '${new URL('./bridge.mjs',import.meta.url).href}';
+    import credential from '${new URL('./credential.cjs',import.meta.url).href}';
+    const entered=Promise.withResolvers(),release=Promise.withResolvers(),sent=[];
+    credential.readToken=async()=> 'test';
+    globalThis.fetch=async (_url,{body})=>{
+      const {name,arguments:args}=JSON.parse(body).params;
+      if(name!=='health') {
+        sent.push(args.requestId);
+        entered.resolve();
+        await release.promise;
+      }
+      return Response.json({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify({protocol:'vortex-agent/1'})}]}});
+    };
+    const a=handler(), b=handler();
+    const init={jsonrpc:'2.0',method:'initialize',id:0};
+    for (const handle of [a,b]) assert.ok((await handle(init)).result);
+    const call=(handle,id,name)=>handle({jsonrpc:'2.0',method:'tools/call',id,params:{name,arguments:{requestId:id}}});
+    const first=call(a,'request_first','deploy_mods');
+    await entered.promise;
+    const second=call(b,'request_second','set_mods_enabled');
+    const status=await clientRemote('tools/call',{name:'inspect_agent_queue'});
+    assert.deepEqual(status.structuredContent.active.map(r=>r.state),['running','waiting']);
+    assert.ok((await call(b,'read_only','health')).result);
+    await b({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:'request_second'}});
+    await second;
+    release.resolve();
+    await first;
+    assert.deepEqual(sent,['request_first']);
+  `;
+  const child=spawn(process.execPath,['--input-type=module','-e',source],
+    {env:{...process.env,NEXUS_WORKSPACE:root},windowsHide:true,stdio:['ignore','ignore','pipe']});
+  let errors='';
+  child.stderr.on('data',chunk=>{errors+=chunk;});
+  const code=await new Promise((resolve,reject)=>child.on('close',resolve).on('error',reject));
+  assert.equal(code,0,errors);
+});
+
+test('a cancelled v1 deployment waiting for admission has no native effects',async()=>{
+  const plan={version:1,context:{gameId:'cyberpunk2077',profileId:'fake',gamePath:'F:/Game',
+    stagingPath:'F:/Mods',downloadPath:'D:/Downloads',filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'2:4'}},
+    steps:[],deploy:{requestId:'shared_deploy'}};
+  const result=await clientRemote('tools/call',{name:'run_mod_plan',arguments:{plan,apply:true}},
+    undefined,{signal:AbortSignal.abort()});
+  assert.equal(result.structuredContent.code,'PLAN_CANCELLED');
+  assert.equal(result.structuredContent.nativeEffects,false);
+});

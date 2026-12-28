@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {retireReviewedDevs,validateDevPlan,devGroupRequest} from './dev-retirement-batch.mjs';
 import {compareLocalDownloadFingerprints} from './tracked-download-reconciliation.mjs';
+import {cleanUnusedReceipt,withAgentQueue} from './session.mjs';
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -62,10 +63,11 @@ export function shortlistCleanup(inventory,protectedIds=[]){
 
 // No automatic target selection. Keep the two existing authority boundaries:
 // unclaimed Nexus archives, and obsolete local installations with retained ZIPs.
-export async function reviewCleanup({context,devs=[],archives=[],protectedIds=[]},call){
+export async function reviewCleanup(input,call){
+  const {context,devs=[],archives=[],protectedIds=[]}=structuredClone(input);
   const {gameId,profileId}=context;
   assert(devs.length<=200 && archives.length<=32 && devs.length+archives.length>0);
-  if(devs.length)validateDevPlan(devs,8);
+  const groups=devs.length?validateDevPlan(devs,8):[];
   const scope={gameId,profileId};
   const inv=await call('read_cleanup_inventory',scope);
   assert(inv.gameId===gameId && inv.profileId===profileId);
@@ -84,8 +86,10 @@ export async function reviewCleanup({context,devs=[],archives=[],protectedIds=[]
       && row.archiveBytes===d.size && !protect.has(d.modId.toLowerCase()),'DEV_HELD');
     for(const key of Object.keys(context))assert.deepEqual(d[key],context[key]);
   }
-  for(const group of devs.length?validateDevPlan(devs,8):[]){
+  for(const group of groups){
     const devReview=devGroupRequest(group);
+    // Each group consumes exactly one request ID. Refuse prior attempts before recycling any ZIP.
+    cleanUnusedReceipt(await call('reconcile_operation',{requestId:devReview.requestId}));
     const result=await call('read_cleanup_inventory',{...scope,devReview});
     assert(result.nativeEffects===false && result.verified===true
       && result.requestId===devReview.requestId,'DEV_PREFLIGHT_FAILED');
@@ -102,7 +106,7 @@ export async function reviewCleanup({context,devs=[],archives=[],protectedIds=[]
     assert(result.status==='reviewed' && /^[a-f0-9]{64}$/.test(result.reviewSHA256));
     archiveReview=result.reviewSHA256;
   }
-  const plan=structuredClone({context,devs,archives,protectedIds,archiveReview});
+  const plan={context,devs,archives,protectedIds,archiveReview};
   return {plan,reviewSHA256:digest(plan)};
 }
 
@@ -110,6 +114,11 @@ export async function applyReviewedCleanup(review,{call,record,verify,externalIn
   assert(externalInputsAndRollbackExcluded===true);
   const {plan,reviewSHA256}=structuredClone(review);
   assert.equal(digest(plan),reviewSHA256);
+  return withAgentQueue(call,'reviewed_cleanup',{targets:[...plan.archives,...plan.devs]},
+    ()=>executeCleanup(plan,reviewSHA256,call,record,verify));
+}
+
+async function executeCleanup(plan,reviewSHA256,call,record,verify){
   const fresh=await reviewCleanup(plan,call);
   assert.equal(fresh.reviewSHA256,reviewSHA256);
   const {context,devs,archives,archiveReview}=plan;

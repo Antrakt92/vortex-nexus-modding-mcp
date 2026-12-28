@@ -14,7 +14,7 @@ import { createRequire, isBuiltin } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { handler, remote, clientRemote, runStdio } from './bridge.mjs';
-import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
+import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, INSPECT_QUEUE_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import {PassThrough} from 'node:stream';
 import {batchInventory, registerDispatchBoundaryTests} from './dispatch-boundary-fixture.mjs';
 import credential from './credential.cjs';
@@ -505,11 +505,11 @@ function assertClientInventory(adapter, client) {
   assert.equal(adapter.nextCursor, undefined);
   assert.equal(client.nextCursor, undefined);
   assert.equal(adapter.tools.length, 69);
-  const names = ['inspect_session','find_collection_downloads','run_mod_plan','preflight_mod_plan','inspect_mod_plan','run_collection_wizard'];
+  const names = ['inspect_session','find_collection_downloads','run_mod_plan','preflight_mod_plan','inspect_mod_plan','inspect_agent_queue','run_collection_wizard'];
   assert.deepEqual(client.tools.map(t=>t.name).sort(), [...adapter.tools.map(t=>t.name), ...names].sort());
   const tools = new Map(client.tools.map(t=>[t.name,t]));
-  assert.equal(tools.size, 75);
-  for (const tool of [...adapter.tools, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL])
+  assert.equal(tools.size, 76);
+  for (const tool of [...adapter.tools, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, INSPECT_QUEUE_TOOL, RUN_COLLECTION_WIZARD_TOOL])
     assert.deepEqual(tools.get(tool.name), tool, tool.name);
   for (const name of ['inspect_session','find_collection_downloads']) {
     assert.equal(tools.get(name).outputSchema, undefined);
@@ -1143,11 +1143,12 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     child.stdin.end(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'
       + JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }) + '\n'
       + JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params:{name:'read_native_preflight',arguments:{}} }) + '\n'
-      + JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params:{name:'inspect_session',arguments:{}} }) + '\n');
+      + JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params:{name:'inspect_session',arguments:{}} }) + '\n'
+      + JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params:{name:'inspect_agent_queue',arguments:{}} }) + '\n');
     const exit = await closed;
     assert.equal(exit, 0, error);
     const messages = output.trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(messages.length, 5); assert.equal(messages[0].error.code, -32700);
+    assert.equal(messages.length, 6); assert.equal(messages[0].error.code, -32700);
     assertClientInventory(list, messages.find(item => item.id === 5).result);
     const stdioInspection = messages.find(item => item.id === 7).result;
     assert.ok(!stdioInspection.isError);
@@ -1155,7 +1156,8 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
     assert.equal(inspection.status, 'ok');
     assert.equal(inspection.results.health.profileId, 'p');
     assert.ok(inspection.results.list_mods.some(row => row.id==='candidate' && row.enabled));
-    t.diagnostic('isolated stdio: 69 adapter + 6 local tools, exact schemas, inspect_session and missing session.mjs checked');
+    assert.deepEqual(messages.find(item => item.id === 8).result.structuredContent, {active:[],recent:[]});
+    t.diagnostic('isolated stdio: 69 adapter + 7 local tools, schemas, session and queue reads, missing session.mjs checked');
     const stdioNative=JSON.parse(messages.find(item=>item.id===6).result.content[0].text);
     assert.deepEqual(stdioNative.deploymentTargets.map(row=>row.typeId),['','own_alias']);
     assert.equal(stdioNative.updater.state,'idle');assert.equal(stdioNative.shutdownPermit,false);

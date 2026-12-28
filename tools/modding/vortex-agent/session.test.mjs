@@ -782,3 +782,25 @@ test('large dual responses keep JSON number equivalence and detect late contradi
   rows.at(-1).active = true;
   await assert.rejects(read('health'), /CONTRADICTORY_TOOL_RESPONSE/);
 });
+
+test('two approved group members preflight and execute against one journal and one deploy',async()=>{
+  const s=server();
+  const transport=async (_method,{name,arguments:args})=>reply(await s.call(name,args));
+  const a=plan(), b=plan();
+  a.steps.pop(); b.steps.shift();
+  const args={plan:a,additionalPlans:[b]};
+  const perform=async(name,input)=>(await clientRemote('tools/call',{name,arguments:input},transport)).structuredContent;
+  const dry=await perform('run_mod_plan',args);
+  assert.equal(dry.status,'validated');
+  assert.equal(s.calls.length,0);
+  const review=await perform('preflight_mod_plan',args);
+  assert.equal(review.status,'ready');
+  assert.equal(review.planId,dry.planId);
+  assert.equal(s.writes.length,0);
+  const result=await perform('run_mod_plan',{...args,apply:true});
+  assert.equal(result.status,'completed');
+  assert.equal(result.planId,dry.planId);
+  assert.deepEqual(result.members.map(row=>row.completedRequestIds),[
+    ['session_enable_0001','session_deploy_0003'],['session_disable_0002','session_deploy_0003']]);
+  assert.deepEqual(s.writes.map(row=>row.name),['set_mods_enabled','set_mods_enabled','deploy_mods']);
+});

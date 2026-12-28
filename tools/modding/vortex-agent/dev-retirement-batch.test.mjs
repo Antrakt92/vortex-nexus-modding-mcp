@@ -35,27 +35,32 @@ test('stop before next owner on any uncertain outcome',async()=>{
 });
 
 import {reviewCleanup,applyReviewedCleanup} from './reviewed-cleanup.mjs';
-function mixed(){
+const unused={protocol:'vortex-agent/1',receiptIssues:[],incompleteCompletionObserved:false,
+  adapterTerminalReceiptObserved:false,terminalOperationVerified:false,
+  attempt:null,completion:null,failure:null,interlock:null};
+const groupIds=row=>[row,...(row.additional??[])].map(r=>r.modId);
+function mixed(devs=rows){
   const context=Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds','manifestSHA256'].map(k=>[k,rows[0][k]]));
   const archives=[{downloadId:'unused',requestId:'free_archive',size:3,nexusModId:1,nexusFileId:2}];
-  const inv={...context,rows:rows.map(r=>({...r,status:'needs_dev_review',archiveBytes:1,reasons:[]})),
+  const inv={...context,rows:devs.map(r=>({...r,status:'needs_dev_review',archiveBytes:1,reasons:[]})),
     archives:[{...archives[0],status:'needs_review',archiveBytes:3,reasons:[]}]};
   const calls=[];
   let parameters;
   async function call(name,args){
     calls.push(name);
     if(name==='read_cleanup_inventory' && args.devReview)return {verified:true,nativeEffects:false,
-      requestId:args.devReview.requestId,modIds:rows.map(r=>r.modId)};
+      requestId:args.devReview.requestId,modIds:groupIds(args.devReview)};
     if(name==='read_cleanup_inventory')return inv;
     if(name==='read_cleanup_batch')return {status:'reviewed',reviewSHA256:'a'.repeat(64)};
     if(name==='apply_cleanup_batch')return {status:'completed',results:[{...archives[0],status:'verified'}]};
     if(name==='retire_local_dev'){parameters=args;throw Error('response lost');}
     assert.equal(name,'reconcile_operation');
-    return {completion:{...parameters,operation:'retire_local_dev',modIds:rows.map(r=>r.modId),
+    if(!parameters)return unused;
+    return {completion:{...parameters,operation:'retire_local_dev',modIds:groupIds(parameters),
       archiveSha256Verified:true,protectedStatePreserved:true},attempt:{parameters},
       terminalOperationVerified:true,interlock:null,receiptIssues:[]};
   }
-  return {input:{context,devs:rows,archives},inv,calls,call,verify:()=>context.manifestSHA256,
+  return {input:{context,devs,archives},inv,calls,call,verify:()=>context.manifestSHA256,
     record:()=>{},externalInputsAndRollbackExcluded:true};
 }
 test('mixed cleanup groups two DEV owners, separate archive, one lost response',async()=>{
@@ -64,6 +69,12 @@ test('mixed cleanup groups two DEV owners, separate archive, one lost response',
   assert.equal(report.retired.length,2);
   assert.equal(report.recycled.length,1);
   assert.equal(io.calls.filter(name=>name==='retire_local_dev').length,1);
+});
+test('review binds the original inputs across asynchronous reads',async()=>{
+  const io=mixed(structuredClone(rows));
+  const review=reviewCleanup(io.input,io.call);
+  io.input.devs[0].requestId='unchecked';
+  assert.equal((await review).plan.devs[0].requestId,rows[0].requestId);
 });
 test('refuse held rows, changed plans and protected inputs before any archive removal',async()=>{
   for(const change of [
@@ -140,4 +151,27 @@ test('a stale last DEV blocks the whole mixed plan before archive dispatch',asyn
   assert.equal(checked,1);
   assert(!io.calls.includes('apply_cleanup_batch'));
   assert(!io.calls.includes('retire_local_dev'));
+});
+
+test('preflight all DEV groups again before recycling, including the last request ID',async()=>{
+  const devs=Array.from({length:17},(_,i)=>({...rows[0],modId:'Clean-Inventory-DEV-'+i,
+    requestId:'cleanup_'+i,downloadId:'zip'+i}));
+  for(const fault of [null,{attempt:{}},{interlock:{}},{incompleteCompletionObserved:true},
+    {receiptIssues:['INVALID_RECEIPT']},{failure:{}},{completion:{}},{protocol:undefined}]){
+    const io=mixed(devs),reviewed=await reviewCleanup(io.input,io.call);
+    const inspected=[];
+    const call=async(name,args)=>{
+      if(args.devReview){
+        inspected.push(args.devReview.requestId);
+        if(!fault && args.devReview.requestId==='cleanup_16')throw Error('DEV_RETIRE_OWNER');
+      }
+      if(fault && name==='reconcile_operation' && args.requestId==='cleanup_16')return {...unused,...fault};
+      return io.call(name,args);
+    };
+    await assert.rejects(applyReviewedCleanup(reviewed,{...io,call}),
+      fault?/REQUEST_ID_USED_OR_RECEIPT_UNCERTAIN/:/DEV_RETIRE_OWNER/);
+    if(!fault)assert.deepEqual(inspected,['cleanup_0','cleanup_8','cleanup_16']);
+    assert(!io.calls.includes('apply_cleanup_batch'));
+    assert(!io.calls.includes('retire_local_dev'));
+  }
 });
