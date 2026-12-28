@@ -317,3 +317,16 @@ for (const [outcome, failsFinalProof, failsRelease] of [
     assert.equal(existsSync(receiptPath('mutation.lock')), false);
   });
 }
+
+for (const [phase,code] of [['validate','VALIDATION'],['click','CLICK'],['verifyTransition','TRANSITION']]) {
+  test('refuse a rejected promise during synchronous wizard '+phase,async t=>{
+    const f=await fixture(t);
+    f.wizard[phase]=async()=>{throw Error('rejected controller');};
+    await assert.rejects(f.ops.advance_collection_wizard(f.args),
+      new RegExp('COLLECTION_WIZARD_'+code+'_MUST_BE_SYNCHRONOUS'));
+    assert.equal(f.clicks,phase==='verifyTransition'?1:0);
+    const observed=await f.ops.reconcile_operation({requestId:f.args.requestId});
+    assert.equal(observed.completion,null);
+    assert.equal(observed.terminalOperationVerified,false);
+  });
+}

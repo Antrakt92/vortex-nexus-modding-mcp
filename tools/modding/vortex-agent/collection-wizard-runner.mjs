@@ -1,6 +1,6 @@
 import {isDeepStrictEqual} from 'node:util';
 import {validateContext} from './plan-contract.mjs';
-import receipts from './receipts.cjs';
+import {completedReceipt,unusedReceipt} from './receipt-observation.mjs';
 
 const operation = 'advance_collection_wizard';
 const identityKeys = ['modId', 'archiveId', 'collectionId', 'revisionId', 'revisionNumber'];
@@ -31,15 +31,8 @@ function prepare(input) {
 
 async function receipt(call, args) {
   const record = await call('reconcile_operation', {requestId: args.requestId});
-  if (record.protocol !== 'vortex-agent/1' || !Array.isArray(record.receiptIssues)
-    || record.receiptIssues.length || record.incompleteCompletionObserved !== false || record.interlock !== null
-    || record.failure !== null) return 'held';
-  if (record.terminalOperationVerified === false && record.adapterTerminalReceiptObserved === false
-    && record.attempt === null && record.completion === null) return 'unused';
-  const {attempt, completion} = record;
-  if (record.terminalOperationVerified === true && record.adapterTerminalReceiptObserved === true
-    && attempt?.operation === operation && isDeepStrictEqual(attempt.parameters, args)
-    && receipts.validCompletion(completion, attempt)) return 'verified';
+  if (unusedReceipt(record)) return 'unused';
+  if (completedReceipt(record,operation) && isDeepStrictEqual(record.attempt.parameters,args)) return 'verified';
   return 'held';
 }
 

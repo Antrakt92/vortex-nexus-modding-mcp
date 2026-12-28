@@ -848,16 +848,16 @@ export function handler(call = remote, {journal} = {}) {
       } else if (request.method === 'ping') result = {};
       else if (['tools/list', 'tools/call'].includes(request.method)) {
         if (!initialized) throw new Error('Initialize the bridge first');
-        if (isWorkflow) {
-          const controller = new AbortController(); entry.controller = controller;
-          try {result = await clientRemote(request.method, request.params, call, {signal: controller.signal, journal});}
-          finally {entry.controller = undefined;}
-        } else if (cancellable) {
-          const controller = new AbortController(); entry.controller = controller;
-          try {result = await clientRemote(request.method, request.params || {}, call, {readSignal: controller.signal, journal});}
-          catch (error) { if (!controller.signal.aborted) throw error; }
-          finally {entry.controller = undefined;}
-          if (controller.signal.aborted) return undefined;
+        if (isWorkflow || cancellable) {
+          const controller = new AbortController();
+          entry.controller = controller;
+          // A cancelled read can drop its reply. A workflow must still
+          // surface the outcome of any write that reached the adapter.
+          const options = isWorkflow ? {signal: controller.signal, journal} : {readSignal: controller.signal, journal};
+          try { result = await clientRemote(request.method, request.params || {}, call, options); }
+          catch (error) { if (isWorkflow || !controller.signal.aborted) throw error; }
+          finally { entry.controller = undefined; }
+          if (!isWorkflow && controller.signal.aborted) return undefined;
         } else result = await clientRemote(request.method, request.params || {}, call, {journal});
         if (request.method === 'tools/call' && !isToolResult(result)) throw new Error('Invalid Vortex tool result');
       } else return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };

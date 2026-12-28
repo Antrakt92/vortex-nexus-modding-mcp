@@ -161,3 +161,34 @@ test('private Done carries the exact reuse review digest from attempt to termina
   delete a.parameters.reuseReviewSHA256;
   assert.equal(R.validCompletion(legacyCompletion,a),true);
 });
+
+test('only consistent reconciliation records qualify as unused, complete or refused before effects',async()=>{
+  const {unusedReceipt,completedReceipt,refusedBeforeEffect}=await import('./receipt-observation.mjs');
+  const a=attempt(), {parameters,...identity}=a;
+  const unused={protocol:a.protocol,attempt:null,completion:null,failure:null,interlock:null,
+    receiptIssues:[],adapterTerminalReceiptObserved:false,incompleteCompletionObserved:false,terminalOperationVerified:false};
+  const terminal={...unused,attempt:a,adapterTerminalReceiptObserved:true};
+  const done={...terminal,terminalOperationVerified:true,completion:completion(a)};
+  const failure={...identity,operationCompleted:false,errorCode:'TEST_REFUSAL',effectsMayHaveOccurred:false,inspectBeforeRetry:false};
+  const refused={...terminal,failure};
+  const classify=row=>[unusedReceipt(row),completedReceipt(row,a.operation),refusedBeforeEffect(row,a.operation)];
+  const held=[false,false,false];
+  assert.deepEqual(classify(unused),[true,false,false]);
+  assert.deepEqual(classify(done),[false,true,false]);
+  assert.deepEqual(classify(refused),[false,false,true]);
+  assert.equal(completedReceipt(done,'deploy_mods'),false);
+  assert.equal(refusedBeforeEffect(refused,'deploy_mods'),false);
+  for(const record of [unused,done,refused]) {
+    for(const key of Object.keys(record)) {
+      const altered={...record};
+      delete altered[key];
+      assert.deepEqual(classify(altered),held,key);
+    }
+    for(const change of [{interlock:a},{receiptIssues:['INVALID_RECEIPT']},{incompleteCompletionObserved:true}])
+      assert.deepEqual(classify({...record,...change}),held);
+  }
+  for(const row of [null,undefined,terminal,{...done,failure},{...refused,completion:done.completion},
+    {...refused,failure:{...failure,effectsMayHaveOccurred:true,inspectBeforeRetry:true}},
+    {...done,attempt:{...a,parameters:{...parameters,requestId:'another_id'}}}])
+    assert.deepEqual(classify(row),held);
+});

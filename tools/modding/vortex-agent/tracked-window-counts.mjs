@@ -94,7 +94,6 @@ function countOwners(plan,held,original,pre,post,start,stock,pair){
   const {comparison,staging}=post;
   check(same(pre.comparison,comparison) && same(pre.staging,staging)
     && same(pre.snapshot.context,post.snapshot.context),'RESTART_DRIFT');
-  const {gameId,profileId}=plan;
   checkTrackedOrigin(plan,original,post,start);
   const supplemental=pair && inspectEnrichedRegistrationPair(plan,pair);
   if(supplemental){

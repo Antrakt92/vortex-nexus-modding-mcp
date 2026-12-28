@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import paths from './paths.cjs';
-import {createImmutableRecordIO, identity, generation} from './immutable-records.mjs';
+import {canonical, createImmutableRecordIO, identity, generation} from './immutable-records.mjs';
 import { validatePlan, planQueue, resolvePlanItem, validReviewedCounts } from './plan-contract.mjs';
 
 const MAX_PLAN_BYTES = 1024 * 1024, MAX_EVENTS = 205;
@@ -18,10 +18,6 @@ const code = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,99}$/.test
 function safe(fn) {
   try { return fn(); }
   catch (error) { throw Error(/^PLAN_JOURNAL_[A-Z_]+$/.test(error?.message || '') ? error.message : 'PLAN_JOURNAL_IO_FAILED'); }
-}
-function canonical(value) {
-  return Array.isArray(value) ? value.map(canonical) : object(value)
-    ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
 }
 function encoded(value, maxBytes = MAX_PLAN_BYTES) {
   const bytes = Buffer.from(JSON.stringify(canonical(value)) + '\n');

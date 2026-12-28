@@ -70,6 +70,10 @@ function gone(pid) {
   catch (error) { return error.code==='ESRCH'; }
 }
 
+function invalidateWaiters(db) {
+  db.prepare("UPDATE jobs SET state='recheck',finished=? WHERE state='waiting'").run(Date.now());
+}
+
 function pending(db) {
   const jobs=db.prepare('SELECT * FROM jobs WHERE '+openJobs+' ORDER BY ticket').all();
   const live=[];
@@ -79,7 +83,7 @@ function pending(db) {
       // A caller can die with a request still running in Vortex. Invalidate
       // already waiting approvals. The adapter owns the lock and interlock.
       db.prepare("UPDATE jobs SET state='interrupted',finished=? WHERE ticket=?").run(Date.now(),job.ticket);
-      db.prepare("UPDATE jobs SET state='recheck',finished=? WHERE state='waiting'").run(Date.now());
+      invalidateWaiters(db);
       return null;
     }
     db.prepare("UPDATE jobs SET state='abandoned',finished=? WHERE ticket=?").run(Date.now(),job.ticket);
@@ -101,48 +105,86 @@ export function inspectQueue(file=dbPath) {
   });
 }
 
-export async function schedule(name,args,execute,{signal,planId,file=dbPath}={}) {
-  const parent=active.getStore();
-  if (parent?.open && parent.file===file) return execute();
-  const task=describe(name,args??{},planId);
-  signal?.throwIfAborted();
+function enqueue(file,task) {
   const nonce=randomUUID();
-  const ticket=database(file,false,db=>{
+  const admission=database(file,false,db=>{
     const jobs=pending(db);
     if (!jobs) return null;
     if (jobs.length>=64) throw Error('QUEUE_FULL');
     const ids=new Set(task.requestIds.map(ownerKey)), resources=new Set(task.resources);
+    const overlaps=other=>other.requestIds.some(id=>ids.has(ownerKey(id)));
     for (const job of jobs) {
       const other=JSON.parse(job.details);
-      if (other.requestIds.some(id=>ids.has(ownerKey(id)))) throw Error('QUEUE_DUPLICATE_REQUEST');
+      if (overlaps(other)) throw Error('QUEUE_DUPLICATE_REQUEST');
       if (other.resources.some(id=>resources.has(id))) throw Error('QUEUE_TARGET_OVERLAP_REVIEW');
     }
     if (ids.size) {
       for (const row of db.prepare("SELECT details FROM jobs WHERE state='interrupted'").iterate()) {
         const previous=JSON.parse(row.details);
         if (task.resumeSHA256 && previous.operation===task.operation && previous.resumeSHA256===task.resumeSHA256) continue;
-        if (previous.requestIds.some(id=>ids.has(ownerKey(id)))) throw Error('QUEUE_INSPECT_INTERRUPTED_REQUEST');
+        if (overlaps(previous)) throw Error('QUEUE_INSPECT_INTERRUPTED_REQUEST');
       }
     }
-    return db.prepare("INSERT INTO jobs(pid,nonce,state,queued,details) VALUES(?,?,'waiting',?,?)")
-      .run(process.pid,nonce,Date.now(),JSON.stringify(task)).lastInsertRowid;
+    // Claim a vacant lane in the same transaction that checks for collisions.
+    const now=Date.now(), running=jobs.length===0;
+    const {lastInsertRowid:ticket}=db.prepare(
+      'INSERT INTO jobs(pid,nonce,state,queued,started,details) VALUES(?,?,?,?,?,?)')
+      .run(process.pid,nonce,running?'running':'waiting',now,running?now:null,JSON.stringify(task));
+    return {ticket,nonce,running};
   });
-  if (ticket===null) throw Error('QUEUE_RECHECK_REQUIRED');
+  // Commit recovery observations even when this particular caller must stop.
+  if (!admission) throw Error('QUEUE_RECHECK_REQUIRED');
+  return admission;
+}
+
+function claimHead(file,{ticket,nonce}) {
+  // A poll only needs the head and our ticket. Never reserve a write lock
+  // or load every client's resource digests just to wait for a live owner.
+  const due=database(file,true,db=>{
+    const own=db.prepare("SELECT 1 FROM jobs WHERE ticket=? AND nonce=? AND pid=? AND state='waiting'")
+      .get(ticket,nonce,process.pid);
+    if (!own) throw Error('QUEUE_RECHECK_REQUIRED');
+    const head=db.prepare('SELECT ticket,pid FROM jobs WHERE '+openJobs+' ORDER BY ticket LIMIT 1').get();
+    return head.ticket===ticket || gone(head.pid);
+  });
+  if (!due) return false;
+  const ready=database(file,false,db=>{
+    const jobs=pending(db);
+    if (!jobs) return null;
+    if (jobs[0]?.ticket!==ticket) return false;
+    const result=db.prepare("UPDATE jobs SET state='running',started=? WHERE ticket=? AND nonce=? AND pid=? AND state='waiting'")
+      .run(Date.now(),ticket,nonce,process.pid);
+    return result.changes===1 ? true : null;
+  });
+  if (ready===null) throw Error('QUEUE_RECHECK_REQUIRED');
+  return ready;
+}
+
+function finish(file,{ticket,nonce},state) {
+  database(file,false,db=>{
+    const result=db.prepare('UPDATE jobs SET state=?,finished=? WHERE ticket=? AND nonce=? AND finished IS NULL')
+      .run(state,Date.now(),ticket,nonce);
+    if (!result.changes) {
+      if (state==='cancelled') return;
+      throw Error('QUEUE_OWNERSHIP_CHANGED');
+    }
+    if (state==='inspect') invalidateWaiters(db);
+    db.prepare("DELETE FROM jobs WHERE finished IS NOT NULL AND ticket < ? AND state IN ('cancelled','returned','abandoned')").run(ticket-256);
+  });
+}
+
+export async function schedule(name,args,execute,{signal,planId,file=dbPath}={}) {
+  const parent=active.getStore();
+  if (parent?.open && parent.file===file) return execute();
+  const task=describe(name,args??{},planId);
+  signal?.throwIfAborted();
+  const admission=enqueue(file,task);
   const scope={open:true,file};
   let state='cancelled';
   try {
-    for (;;) {
-      signal?.throwIfAborted();
-      const ready=database(file,false,db=>{
-        const jobs=pending(db);
-        if (!jobs?.some(row=>row.ticket===ticket && row.nonce===nonce && row.pid===process.pid && row.state==='waiting')) return null;
-        if (jobs[0].ticket!==ticket) return false;
-        db.prepare("UPDATE jobs SET state='running',started=? WHERE ticket=?").run(Date.now(),ticket);
-        return true;
-      });
-      if (ready===null) throw Error('QUEUE_RECHECK_REQUIRED');
-      if (ready) break;
+    while (!admission.running && !claimHead(file,admission)) {
       await delay(120,undefined,{signal});
+      signal?.throwIfAborted();
     }
     state='inspect';
     const result=await active.run(scope,execute);
@@ -151,15 +193,6 @@ export async function schedule(name,args,execute,{signal,planId,file=dbPath}={})
     return result;
   } finally {
     scope.open=false;
-    database(file,false,db=>{
-      const result=db.prepare('UPDATE jobs SET state=?,finished=? WHERE ticket=? AND nonce=? AND finished IS NULL')
-        .run(state,Date.now(),ticket,nonce);
-      if (!result.changes) {
-        if (state==='cancelled') return;
-        throw Error('QUEUE_OWNERSHIP_CHANGED');
-      }
-      if (state==='inspect') db.prepare("UPDATE jobs SET state='recheck',finished=? WHERE state='waiting'").run(Date.now());
-      db.prepare("DELETE FROM jobs WHERE finished IS NOT NULL AND ticket < ? AND state IN ('cancelled','returned','abandoned')").run(ticket-256);
-    });
+    finish(file,admission,state);
   }
 }

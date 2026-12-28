@@ -26,6 +26,18 @@ const processes = Object.freeze({
   fallout4: ['Fallout4.exe', 'f4se_loader.exe'],
 });
 function insist(ok, code) { if (!ok) throw new Error(code); }
+
+// Dispatch and final verification must finish in the guarded call stack.
+// Observe a rejected promise without allowing an async controller to pass.
+function requireSynchronous(fn, code) {
+  const value = fn();
+  if (value && typeof value.then === 'function') {
+    void Promise.resolve(value).catch(() => {});
+    throw Error(code);
+  }
+  insist(value !== false, code);
+  return value;
+}
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 function observedEnabled(modState, modId) {
   if (modState === undefined) return false;
@@ -632,22 +644,28 @@ function createOperations(api, actions, selectors, options = {}) {
       }
     });
   }
+  async function clickAndVerify(controller, args, effect, beforeCompletion, prefix) {
+    check(args);
+    await effect(
+      () => requireSynchronous(() => controller.click(args), prefix + '_CLICK_MUST_BE_SYNCHRONOUS'),
+      () => requireSynchronous(() => controller.validate(args), prefix + '_VALIDATION_MUST_BE_SYNCHRONOUS'));
+    const result = await controller.waitForTransition(args);
+    beforeCompletion(() => requireSynchronous(() => controller.verifyTransition(args,result),
+      prefix + '_TRANSITION_MUST_BE_SYNCHRONOUS'));
+    return result;
+  }
+
   const respondBoundDialog = (name, dialog, args) => {
     insist(dialog && ['prepare','releasePrepared','validate','respond','waitForTransition','verifyTransition'].every(key => typeof dialog[key] === 'function'),
       'COLLECTION_DIALOG_CONTROLLER_UNAVAILABLE');
     return mutate(name,args,async (effect,beforeCompletion,_diagnostics,_check,_checkContext,onRelease) => {
-      const sync = (fn,code) => {
-        const value = fn();
-        if (value && typeof value.then === 'function') {void Promise.resolve(value).catch(() => {});throw Error(code);}
-        insist(value !== false,code);return value;
-      };
       await dialog.prepare(args);
       onRelease(() => dialog.releasePrepared(args.requestId));
       check(args);
-      await effect(() => sync(() => dialog.respond(args),'COLLECTION_DIALOG_RESPONSE_MUST_BE_SYNCHRONOUS'),
-        () => sync(() => dialog.validate(args),'COLLECTION_DIALOG_VALIDATION_MUST_BE_SYNCHRONOUS'));
+      await effect(() => requireSynchronous(() => dialog.respond(args),'COLLECTION_DIALOG_RESPONSE_MUST_BE_SYNCHRONOUS'),
+        () => requireSynchronous(() => dialog.validate(args),'COLLECTION_DIALOG_VALIDATION_MUST_BE_SYNCHRONOUS'));
       const result = await dialog.waitForTransition(args);
-      beforeCompletion(() => sync(() => dialog.verifyTransition(args,result),'COLLECTION_DIALOG_TRANSITION_MUST_BE_SYNCHRONOUS'));
+      beforeCompletion(() => requireSynchronous(() => dialog.verifyTransition(args,result),'COLLECTION_DIALOG_TRANSITION_MUST_BE_SYNCHRONOUS'));
       return {gameId:args.gameId,...result};
     });
   };
@@ -676,22 +694,9 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(wizard && ['prepare', 'validate', 'click', 'waitForTransition', 'verifyTransition'].every(key => typeof wizard[key] === 'function'),
         'COLLECTION_WIZARD_CONTROLLER_UNAVAILABLE');
       return mutate('advance_collection_wizard', args, async (effect, beforeCompletion) => {
-      const sync = (fn, code) => {
-        const value = fn();
-        if (value && typeof value.then === 'function') {
-          void Promise.resolve(value).catch(() => {});
-          throw Error(code);
-        }
-        insist(value !== false, code);
-        return value;
-      };
-      await wizard.prepare(args, ({ downloadId, size, sha256 }) => archive(api, { ...args, size, sha256 }, downloadId, selectors, catalog));
-      check(args);
-      await effect(() => sync(() => wizard.click(args), 'COLLECTION_WIZARD_CLICK_MUST_BE_SYNCHRONOUS'),
-        () => sync(() => wizard.validate(args), 'COLLECTION_WIZARD_VALIDATION_MUST_BE_SYNCHRONOUS'));
-      const result = await wizard.waitForTransition(args);
-      beforeCompletion(() => sync(() => wizard.verifyTransition(args, result), 'COLLECTION_WIZARD_TRANSITION_MUST_BE_SYNCHRONOUS'));
-      return result;
+        await wizard.prepare(args, ({downloadId,size,sha256}) =>
+          archive(api, {...args,size,sha256}, downloadId, selectors, catalog));
+        return clickAndVerify(wizard,args,effect,beforeCompletion,'COLLECTION_WIZARD');
       }).then(result => { wizard.committed?.(args); return result; });
     },
     set_deployment_automation: args => mutate('set_deployment_automation',args,(effect,beforeCompletion)=>{
@@ -756,13 +761,8 @@ function createOperations(api, actions, selectors, options = {}) {
       insist(prompt && ['prepare','validate','click','waitForTransition','verifyTransition'].every(key=>typeof prompt[key] === 'function'),
         'COLLECTION_UPDATE_PROMPT_CONTROLLER_UNAVAILABLE');
       return mutate('advance_collection_update_prompt',args,async(effect,beforeCompletion)=>{
-        const sync=(fn,code)=>{const value=fn();if(value&&typeof value.then==='function'){void Promise.resolve(value).catch(()=>{});throw Error(code);}insist(value!==false,code);return value;};
-        await prompt.prepare(args);check(args);
-        await effect(()=>sync(()=>prompt.click(args),'COLLECTION_UPDATE_PROMPT_CLICK_MUST_BE_SYNCHRONOUS'),
-          ()=>sync(()=>prompt.validate(args),'COLLECTION_UPDATE_PROMPT_VALIDATION_MUST_BE_SYNCHRONOUS'));
-        const result=await prompt.waitForTransition(args);
-        beforeCompletion(()=>sync(()=>prompt.verifyTransition(args,result),'COLLECTION_UPDATE_PROMPT_TRANSITION_MUST_BE_SYNCHRONOUS'));
-        return result;
+        await prompt.prepare(args);
+        return clickAndVerify(prompt,args,effect,beforeCompletion,'COLLECTION_UPDATE_PROMPT');
       }).then(result=>{prompt.committed?.(args);return result;});
     },
     respond_collection_dialog: args => respondBoundDialog('respond_collection_dialog',options.dialog,args),

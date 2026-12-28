@@ -63,14 +63,7 @@ def pack(files):
         raise ValueError("Start guide requires matching source and client")
     entries = {"Setup.py": launcher.encode(), "START HERE.txt": guide.replace("\n", "\r\n").encode(),
                **{"Files/" + key: data for key, data in files.items()}}
-    stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w") as target:
-        for name, data in sorted(entries.items()):
-            info = zipfile.ZipInfo(name)
-            info.create_system = 3
-            info.external_attr = 0o100644 << 16
-            target.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
-    return stream.getvalue()
+    return release.release_zip(sorted(entries.items()), deflate=True)
 
 
 def main():

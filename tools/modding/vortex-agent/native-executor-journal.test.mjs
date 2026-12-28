@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import crypto from 'node:crypto';
-import {createNativeExecutorJournal, INVENTORY_LIMITS} from './native-executor-journal.mjs';
+import {createNativeExecutorJournal, appendNativeExecutorTerminalAnchored, INVENTORY_LIMITS} from './native-executor-journal.mjs';
 import {createNativeIntentJournal} from './native-intent-journal.mjs';
 import job from './install-job-contract.cjs';
 import dispatch from './native-dispatch-contract.cjs';
@@ -117,6 +117,28 @@ test('pending preparation preserves existing closed history and refuses unresolv
   const pendingAnchor = trustedFixtureAnchor(store);
   assert.throws(() => store.reservePending(encode(request(3)), worker, packet, pendingAnchor), /PREDECESSOR_NOT_SEALED/);
   assert.equal(fs.existsSync(path.dirname(intentPath(root, request(3)))), false);
+});
+
+test('pending and terminal transitions preserve predecessor rows on both sides of the target', t => {
+  const {root, store} = fixture(t);
+  const closed = [request(3, 5), request(1, 4)];
+  for (const row of closed) {
+    store.begin(encode(row), worker, packet);
+    store.appendTerminal(binding(row), encode(evidence()));
+  }
+  const prior = closed.map(row => fs.readFileSync(terminalPath(root, row)));
+  const target = request(2, 6);
+  const pending = store.reservePending(encode(target), worker, packet, trustedFixtureAnchor(store));
+  const {releaseObservationSHA256, ...legacy} = evidence();
+  const retained = {...legacy, schema: 'native-executor-terminal-evidence/2', outcome: 'committed_adopted_worker_closed',
+    ownershipHoldObservationSHA256: '6'.repeat(64)};
+  const settled = appendNativeExecutorTerminalAnchored(store, binding(target), encode(retained), trustedFixtureAnchor(store));
+  assert.equal(settled.previousInventorySHA256, pending.transition.inventorySHA256);
+  const final = store.inventory({expectedRootId: settled.rootId, expectedInventorySHA256: settled.inventorySHA256});
+  assert.equal(final.historySealVerified, true);
+  assert.equal(final.closedCount, 3);
+  assert.deepEqual(final.records.map(row => row.operationId), [closed[1], target, closed[0]].map(row => row.operationId));
+  assert.deepEqual(closed.map(row => fs.readFileSync(terminalPath(root, row))), prior);
 });
 
 test('closed anchor input refuses malformed bytes and caller code before any reservation', t => {

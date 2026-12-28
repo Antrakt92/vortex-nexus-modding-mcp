@@ -22,14 +22,16 @@ function worker(root,id,crash=false,name='deploy_mods') {
       await delay(50);
     });
   `;
-  return new Promise((resolve,reject)=>{
-    const child=spawn(process.execPath,['--input-type=module','-e',source],
-      {env:{...process.env,NEXUS_WORKSPACE:root},windowsHide:true,stdio:['ignore','ignore','pipe']});
-    let errors='';
-    child.stderr.on('data',chunk=>{errors+=chunk;});
-    child.on('error',reject);
-    child.on('close',code=>code===(crash?35:0)?resolve():reject(Error(errors)));
-  });
+  return runClient(root,source,crash?35:0);
+}
+
+async function runClient(root,source,expected=0) {
+  const child=spawn(process.execPath,['--input-type=module','-e',source],
+    {env:{...process.env,NEXUS_WORKSPACE:root},windowsHide:true,stdio:['ignore','ignore','pipe']});
+  let errors='';
+  child.stderr.on('data',chunk=>{errors+=chunk;});
+  const code=await new Promise((resolve,reject)=>child.on('close',resolve).on('error',reject));
+  assert.equal(code,expected,errors);
 }
 
 for (const n of [2,5,10]) test('FIFO across '+n+' independent Node clients',async t=>{
@@ -158,12 +160,7 @@ test('two real bridge callers share the lane, read status during work and cancel
     await first;
     assert.deepEqual(sent,['request_first']);
   `;
-  const child=spawn(process.execPath,['--input-type=module','-e',source],
-    {env:{...process.env,NEXUS_WORKSPACE:root},windowsHide:true,stdio:['ignore','ignore','pipe']});
-  let errors='';
-  child.stderr.on('data',chunk=>{errors+=chunk;});
-  const code=await new Promise((resolve,reject)=>child.on('close',resolve).on('error',reject));
-  assert.equal(code,0,errors);
+  await runClient(root,source);
 });
 
 test('a cancelled v1 deployment waiting for admission has no native effects',async()=>{
@@ -174,4 +171,24 @@ test('a cancelled v1 deployment waiting for admission has no native effects',asy
     undefined,{signal:AbortSignal.abort()});
   assert.equal(result.structuredContent.code,'PLAN_CANCELLED');
   assert.equal(result.structuredContent.nativeEffects,false);
+});
+
+test('polling does not reserve a SQLite write transaction behind a live owner',async t=>{
+  const {file}=workspace(t), gate=Promise.withResolvers();
+  const first=schedule('deploy_mods',{},()=>gate.promise,{file});
+  const next=schedule('run_mod_plan',{},()=>42,{file});
+  const {DatabaseSync}=process.getBuiltinModule('node:sqlite');
+  const db=new DatabaseSync(file);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    // A competing write transaction here would synchronously block the
+    // poller until its busy timeout, then fail the pending request.
+    await delay(260);
+    assert.deepEqual(inspectQueue(file).active.map(r=>r.state),['running','waiting']);
+  } finally {
+    db.close();
+    gate.resolve();
+    await first;
+  }
+  assert.equal(await next,42);
 });

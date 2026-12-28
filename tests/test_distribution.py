@@ -23,6 +23,19 @@ import verify_mcpb
 
 
 class DistributionTests(unittest.TestCase):
+    def test_release_zip_preserves_order_metadata_and_payloads(self):
+        entries = [("z.txt", b"sample" * 100), ("a/empty", b"")]
+        for deflate, method in ((False, zipfile.ZIP_STORED), (True, zipfile.ZIP_DEFLATED)):
+            with self.subTest(deflate=deflate):
+                data = package.release_zip(iter(entries), deflate=deflate)
+                self.assertEqual(data, package.release_zip(entries, deflate=deflate))
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    self.assertEqual([(i.filename, archive.read(i)) for i in archive.infolist()], entries)
+                    for entry in archive.infolist():
+                        self.assertEqual(entry.compress_type, method)
+                        self.assertEqual(entry.date_time, (1980, 1, 1, 0, 0, 0))
+                        self.assertEqual((entry.create_system, entry.external_attr), (3, 0o100644 << 16))
+
     def setUp(self):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as z:
