@@ -67,6 +67,13 @@ export async function prepareTrackedOriginal(read,context,row,requestId){
   };
 }
 
+export async function readTrackedContext(read,context){
+  const h=await read('health',{});
+  assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
+    'TRACKED_MARKER_CONTEXT_CHANGED');
+  return h;
+}
+
 // Opt-in selections are part of the pinned baseline, including across restart.
 // Do not downgrade to a plain release snapshot if an older adapter ignores the IDs.
 export function trackedSnapshotReader(read,{gameId,profileId},baseline){
@@ -128,9 +135,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  const expectedMods=mods.length+rows.length,expectedIds=downloads.map(d=>d.id).sort();
  const snapshot=trackedSnapshotReader(read,context,baseline);
  const health=async()=>{
-  const h=await read('health',{});
-  assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
-    'TRACKED_MARKER_CONTEXT_CHANGED');
+  const h=await readTrackedContext(read,context);
   assert(downloadIdentity.validInventoryCapabilities(h),'TRACKED_MARKER_INVENTORY_CAPABILITIES');
   return {version:h.inventoryPageVersion,maximum:h.inventoryMaxPageSize};
  };

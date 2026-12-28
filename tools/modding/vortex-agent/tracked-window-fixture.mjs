@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
-import {dirname,join,win32} from 'node:path';
+import {VERIFICATION} from './receipts.cjs';
+import {cleanupInventory} from './cleanup-batch.cjs';
+import {dirname,join,resolve,win32} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import fixtures from './test-fixture-directory.cjs';
 import hosts from './official-vortex-hosts.cjs';
@@ -200,4 +202,65 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
   pins.completeSHA256=await archive('COMPLETE.json',{...scope,readbackSHA256,deploymentSHA256,
     ordinaryLockArchived:true,dialogLockArchived:true,installedDisabled:count});
   return {pins,file,settled,runtimeWorkspace};
+}
+
+export function withLocalEvidence({input,observation,native},localIds,{includeInventory=true}={}){
+  const context=input.before.context,{gameId,profileId}=context;
+  const {before,after,downloadMarkers}=input;
+  input.plan.filesystemIds=structuredClone(context.filesystemIds);
+  Object.assign(downloadMarkers,{inventoryCount:after.state.raw.downloads.length,inventorySHA256:after.stateSHA256,
+    source:'release-state+reconcile_operation+tracked-original+installed-markers'});
+  const proofs=[],logs=[],localInstalls=[];
+  for(const id of localIds){
+    const pin=x=>x.state.raw.downloads.find(row=>row.id===id).recordSHA256;
+    const {id:modId,enabled,attributes:{fileMD5:md5}}=before.state.raw.mods.find(mod=>mod.archiveId===id);
+    const {size}=native.persistent.downloads.files[id];
+    const item={id,owner:modId,md5,sha256:hash(id+'.zip'),files:3,
+      differences:[],before:pin(before),after:pin(after)};
+    proofs.push(item);
+    const common={gameId,profileId,protocol:'vortex-agent/1',receiptVersion:2,requestId:'install-'+id,
+      operation:'install_local_archive',at:'2026-01-01T10:00:00.000Z'};
+    const localInstall={modId,downloadId:id,installed:true,enabled,replayAllowed:false};
+    localInstalls.push({attempt:{...common,parameters:{...context,requestId:common.requestId,
+      archivePath:resolve(modId+'.zip'),sha256:item.sha256,size}},
+      completion:{...common,modId,downloadId:id,operationCompleted:true,installedRecordVerified:true,
+        enabled:false,diskDeploymentVerified:false,verificationRequired:VERIFICATION,archiveSha256Verified:true,
+        payloadFilesVerified:item.files},localInstall,terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
+      incompleteCompletionObserved:false,receiptIssues:[],failure:null,interlock:null,
+      download:[{id,state:'finished',terminalObserved:true}]});
+    logs.push(common.at+' [INFO] [RENDERER] lookup mod meta info '+JSON.stringify({dlId:id,md5}));
+  }
+  const archiveProofText=JSON.stringify(proofs.reverse());
+  if(includeInventory)input.inventory=cleanupInventory({getState:()=>native},
+    {activeGameId:()=>gameId,activeProfileId:()=>profileId},{testModReference:()=>false},{gameId,profileId});
+  return {native,observation,input:{...input,archiveProofText,
+    archiveProofSHA256:hash(archiveProofText),
+    rendererLog:logs.join('\n'),localInstalls}};
+}
+
+export function initialCacheFixture(gameId,profileId,{count=13,fingerprints=false,mutate=()=>{}}={}){
+  const ids=Array.from({length:count},(_,i)=>'dev-'+String(i).padStart(2,'0'));
+  return {
+    localIds:ids,
+    ids:fingerprints?ids:undefined,
+    prepare({mods,downloads,profiles}){
+      for(const [i,id] of ids.entries()){
+        const modId='Fixture-DEV-'+i,fileMD5=hash(id).slice(0,32),size=100+i;
+        mods[gameId][modId]={id:modId,archiveId:id,type:'',state:'installed',installationPath:modId,
+          attributes:{fileMD5,downloadGame:gameId}};
+        profiles[profileId].modState[modId]={enabled:i%2===0};
+        downloads.files[id]={state:'finished',game:[gameId],installed:{gameId,modId},
+          urls:[],localPath:modId+'.zip',fileMD5,fileTime:1,size,received:size,
+          modInfo:i%2?{source:'unknown'}:{}};
+      }
+    },
+    hydrate({downloads}){
+      for(const id of ids){
+        const file=downloads.files[id];
+        file.modInfo={source:'unknown',meta:{fileMD5:file.fileMD5,fileSizeBytes:file.size,
+          gameId,fileVersion:'',sourceURI:'',expires:1800000000000}};
+      }
+      mutate(downloads.files[ids.at(-1)]);
+    }
+  };
 }

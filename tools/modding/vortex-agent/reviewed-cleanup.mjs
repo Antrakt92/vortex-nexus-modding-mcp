@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {retireReviewedDevs,validateDevPlan,devGroupRequest} from './dev-retirement-batch.mjs';
-import {compareLocalDownloadFingerprints} from './tracked-download-reconciliation.mjs';
+import {compareLocalDownloadFingerprints,initialCacheFields} from './tracked-download-reconciliation.mjs';
 import {cleanUnusedReceipt,withAgentQueue} from './session.mjs';
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -26,10 +26,8 @@ export function compareCleanupSnapshots(before,after,{inventory,verifiedLocal=[]
         && verified[0].receiptVerified===true && verified[0].lookupVerified===true
         && verified[0].beforeSHA256===previous.recordSHA256 && verified[0].afterSHA256===row.recordSHA256);
       assert(before.raw.mods.some(m=>m.id===modId && m.archiveId===row.id));
-      assert(proof && proof.recordSHA256===row.recordSHA256 && /^[a-f0-9]{64}$/.test(previous.recordSHA256)
-        && [proof.initialSHA256,proof.unknownSHA256].includes(previous.recordSHA256),'UNREVIEWED_INITIAL_CACHE');
       refreshed.push({downloadId:row.id,beforeSHA256:previous.recordSHA256,afterSHA256:row.recordSHA256,
-        changedFields:previous.recordSHA256===proof.initialSHA256?['modInfo.source','modInfo.meta']:['modInfo.meta']});
+        changedFields:initialCacheFields(proof,previous.recordSHA256,row.recordSHA256)});
       row.recordSHA256=previous.recordSHA256;
       continue;
     }

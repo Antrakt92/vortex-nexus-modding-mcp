@@ -5,8 +5,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {reviewTrackedMetadata} from './tracked-metadata-review.mjs';
-import {VERIFICATION} from './receipts.cjs';
+import {reviewTrackedMetadata,inspectInitialCacheRegistration,inspectInitialCacheRegistrationPair} from './tracked-metadata-review.mjs';
+import {withLocalEvidence,initialCacheFixture} from './tracked-window-fixture.mjs';
 import { readTrackedOwnerMarkers, trackedSnapshotReader } from './tracked-owner-markers.mjs';
 import release from './collection-release-state.cjs';
 import candidate from './native-patches/vortex-2.12.0/update.json' with {type:'json'};
@@ -27,7 +27,7 @@ const plan = {schema:'tracked-owner-launch/1',gameId,profileId,rows,deploymentMa
   game:context.gamePath,stage:context.stagingPath,downloads:context.downloadPath};
 const profiles = [profileId,'dev','rollback'];
 
-function fixture(count=6,local=false,sources=rows) {
+function fixture(count=6,local=false,sources=rows,cache) {
   const mod = {id:'Old Mod',state:'installed',type:'',installationPath:'Old Mod',
     attributes:{modId:100,fileId:150,fileMD5:'a'.repeat(32),version:'1.0.0',source:'nexus',downloadGame:gameId}};
   const collection = {id:'Collection',type:'collection',state:'installed',
@@ -41,7 +41,8 @@ function fixture(count=6,local=false,sources=rows) {
       [selection.downloadId,{state:'finished',game:[gameId],size:selection.size,localPath:selection.fileName}]))}}}};
   const selectors = {activeGameId:()=>gameId,activeProfileId:()=>profileId};
   function observation(current) {
-    const state = release.readCollectionReleaseState({getState:()=>current},selectors,local?{...scope,localDownloadIds:["dev-id"]}:scope);
+    const localDownloadIds=local?['dev-id']:cache?.ids;
+    const state = release.readCollectionReleaseState({getState:()=>current},selectors,{...scope,localDownloadIds});
     return {context:structuredClone(context),state,stateSHA256:digest(state),deploymentManifestSHA256};
   }
   for(let i=6;i<count;i++) native.persistent.downloads.files['extra-'+i]={state:'finished',game:[gameId],size:i};
@@ -52,7 +53,9 @@ function fixture(count=6,local=false,sources=rows) {
       urls:[],localPath:'Dev.zip',fileMD5:'e'.repeat(32),fileTime:1,size:17,received:17,
       modInfo:{source:'unknown',meta:{fileMD5:'e'.repeat(32),fileSizeBytes:17,gameId,fileVersion:'',sourceURI:'',expires:1}}};
   }
+  cache?.prepare(native.persistent);
   const before = observation(native);
+  cache?.hydrate(native.persistent);
   if(local)native.persistent.downloads.files['dev-id'].modInfo.meta.expires=2;
   const files = sources.map(({selection:s})=>{
     native.persistent.mods[gameId][s.ownerId] = {id:s.ownerId,state:'installed',archiveId:s.downloadId,type:'',
@@ -1223,30 +1226,101 @@ test('review groups preserve the entire queue even if the caller truncates it',a
 });
 
 function metadataFixture(){
-  const {input,observation,native}=fixture(637,true);
-  const {before,after,downloadMarkers}=input;
-  input.plan.filesystemIds=structuredClone(context.filesystemIds);
-  Object.assign(downloadMarkers,{inventoryCount:after.state.raw.downloads.length,inventorySHA256:after.stateSHA256,
-    source:'release-state+reconcile_operation+tracked-original+installed-markers'});
-  const pin=x=>x.state.raw.downloads.find(row=>row.id==='dev-id').recordSHA256;
-  const item={id:'dev-id',owner:'Dev',md5:'e'.repeat(32),sha256:digest('dev-zip'),files:3,
-    differences:[],before:pin(before),after:pin(after)};
-  const archiveProofText=JSON.stringify([item]);
-  const common={gameId,profileId,protocol:'vortex-agent/1',receiptVersion:2,requestId:'dev-install',
-    operation:'install_local_archive',at:'2026-01-01T10:00:00.000Z'};
-  const localInstall={modId:'Dev',downloadId:item.id,installed:true,enabled:false,replayAllowed:false};
-  const receipt={attempt:{...common,parameters:{...context,requestId:common.requestId,
-      archivePath:path.resolve('Dev.zip'),sha256:item.sha256,size:17}},
-    completion:{...common,modId:'Dev',downloadId:item.id,operationCompleted:true,installedRecordVerified:true,
-      enabled:false,diskDeploymentVerified:false,verificationRequired:VERIFICATION,archiveSha256Verified:true,
-      payloadFilesVerified:item.files},localInstall,terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
-    incompleteCompletionObserved:false,receiptIssues:[],failure:null,interlock:null,
-    download:[{id:item.id,state:'finished',terminalObserved:true}]};
-  return {native,observation,input:{...input,archiveProofText,
-    archiveProofSHA256:createHash('sha256').update(archiveProofText).digest('hex'),
-    rendererLog:common.at+' [INFO] [RENDERER] lookup mod meta info '+JSON.stringify({dlId:item.id,md5:item.md5}),
-    localInstalls:[receipt]}};
+  return withLocalEvidence(fixture(637,true),['dev-id'],{includeInventory:false});
 }
+
+function firstLookupFixture(fingerprints=false,mutate=()=>{}){
+  const sources=rows.slice(0,2).map(row=>({...row,format:'zip'}));
+  const cache=initialCacheFixture(gameId,profileId,{fingerprints,mutate});
+  const {input}=withLocalEvidence(fixture(637,false,sources,cache),cache.localIds);
+  input.plan.appVersion='2.12.0';
+  return input;
+}
+
+test('first negative lookup on thirteen DEV archives retains the original strict refusal',()=>{
+  for(const fingerprints of [false,true]){
+    const input=firstLookupFixture(fingerprints);
+    assert.equal(input.inventory.rows.filter(row=>row.initialCacheProof).length,13);
+    assert.throws(()=>compareTrackedOwnerPersistedState(input),/TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED/);
+    assert.throws(()=>reviewTrackedMetadata(input),/TRACKED_DRIFT_LOCAL_UNEXPLAINED/);
+  }
+});
+
+test('first cache review joins all thirteen local receipts and both markers without rewriting snapshots',async()=>{
+  const {reviewOwnerInput}=await import('./owner-review.mjs');
+  for(const fingerprints of [false,true]){
+    const input=firstLookupFixture(fingerprints);
+    input.localInstalls.reverse();
+    const stock=structuredClone(input);
+    const result=inspectInitialCacheRegistration(input);
+    assert.equal(result.schema,'tracked-initial-cache-observation/1');
+    assert.equal(result.strictReadbackRefused,true);
+    for(const key of ['otherDownloadsUnchanged','retryAllowed','settlementAllowed'])assert.equal(result[key],false);
+    assert.deepEqual(result.installed.map(r=>[r.ownerId,r.enabled]),[['Fixture Mod 0',false],['Fixture Mod 1',false]]);
+    assert.equal(result.rows.length,13);
+    const changes=new Map(result.rows.map(row=>[row.downloadId,row.changedFields]));
+    assert.deepEqual(changes.get('dev-00'),['modInfo.source','modInfo.meta']);
+    assert.deepEqual(changes.get('dev-01'),['modInfo.meta']);
+    const bytes=Buffer.from(JSON.stringify(input));
+    const pin=createHash('sha256').update(bytes).digest('hex');
+    assert.deepEqual(await reviewOwnerInput(['initial-cache',pin],[bytes]),result);
+    assert.deepEqual(input,stock);
+    const pair=inspectInitialCacheRegistrationPair(input.plan,{candidate:input,stock});
+    assert.equal(pair.retryAllowed,false);
+    assert.equal(pair.settlementAllowed,false);
+  }
+});
+
+test('one unrelated change among thirteen local archives blocks the whole first cache review',()=>{
+  for(const edit of [
+    file=>file.fileTime++,
+    file=>file.modInfo.meta.modId=42,
+    file=>file.modInfo.meta.fileVersion='1.0',
+    file=>file.modInfo.meta.fileSizeBytes++,
+    file=>file.modInfo.meta.fileMD5='a'.repeat(32),
+    file=>file.modInfo.source='nexus',
+    file=>file.installed.modId='other',
+    file=>file.state='started',
+  ]){
+    const input=firstLookupFixture(false,edit);
+    assert.throws(()=>inspectInitialCacheRegistration(input),/^Error: TRACKED_/,String(edit));
+  }
+});
+
+test('initial cache review refuses missing, stale or contradictory evidence and mixed host observations',()=>{
+  const candidate=firstLookupFixture(true);
+  for(const edit of [
+    x=>x.inventory.rows.push(x.inventory.rows.find(row=>row.downloadId==='dev-12')),
+    x=>x.inventory.archives.find(row=>row.downloadId==='dev-12').nexusFileId=55,
+    x=>x.inventory.rows.find(row=>row.downloadId==='dev-12').archiveBytes++,
+    x=>x.inventory.profileId='other',
+    x=>x.localInstalls.at(-1).localInstall.enabled=false,
+    x=>x.localInstalls.at(-1).completion.payloadFilesVerified++,
+    x=>x.localInstalls.at(-1).attempt.parameters.sha256=digest('other'),
+    x=>x.localInstalls.at(-1).interlock={},
+    x=>x.localInstalls.pop(),
+    x=>x.rendererLog=x.rendererLog.split('\n').slice(0,-1).join('\n'),
+    x=>x.downloadMarkers.files[1].candidates[0].installedModId='other',
+    x=>x.downloadMarkers.files.pop(),
+    x=>x.plan.rows[1].format='rar5',
+    x=>x.plan.appVersion='2.11.0',
+    x=>delete x.after.state.localDownloadFingerprints,
+    x=>x.before.state.localDownloadFingerprints=x.after.state.localDownloadFingerprints=null,
+    x=>x.after.state.raw.mods.find(mod=>mod.id==='Fixture-DEV-12').recordSHA256=digest('changed'),
+  ]){
+    const stock=structuredClone(candidate);
+    edit(stock);
+    stock.before.stateSHA256=digest(stock.before.state);
+    stock.downloadMarkers.inventorySHA256=stock.after.stateSHA256=digest(stock.after.state);
+    assert.throws(()=>inspectInitialCacheRegistration(stock),/^Error: TRACKED_/,String(edit));
+  }
+  const stock=structuredClone(candidate);
+  stock.localInstalls.pop();
+  assert.throws(()=>inspectInitialCacheRegistrationPair(candidate.plan,{candidate,stock}));
+  const unselected=firstLookupFixture(false);
+  inspectInitialCacheRegistration(unselected);
+  assert.throws(()=>inspectInitialCacheRegistrationPair(candidate.plan,{candidate,stock:unselected}));
+});
 
 test('reconcile only an isolated expiry change with full local receipts and all fresh target markers',async()=>{
   const {input}=metadataFixture();

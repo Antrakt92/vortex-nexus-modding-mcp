@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {parseStrictJSON,parseStrictSnapshotGroup} from './strict-json.cjs';
 import {prepareSwitchScope,previewOwnerUpdate,previewOwnerRollback,previewInterruptedUpdate} from './owner-update-plan.mjs';
-import {reviewTrackedMetadata} from './tracked-metadata-review.mjs';
+import {reviewTrackedMetadata,inspectInitialCacheRegistration} from './tracked-metadata-review.mjs';
 import {diagnoseTrackedDownloadDrift} from './tracked-download-reconciliation.mjs';
 
 import {previewOwnerConflicts,previewSwitchConflicts,prepareSwitchSelection} from './owner-conflict-review.mjs';
@@ -44,6 +44,7 @@ const modes = new Map([
   ['metadata',['plan','before','after','downloadMarkers','archiveProofText','archiveProofSHA256','rendererLog','localInstalls']],
   ['drift',['plan','before','after','archiveProofText','archiveProofSHA256','rendererLog']],
 ]);
+modes.set('initial-cache',[...modes.get('metadata'),'inventory']);
 const limit=48*1024*1024;
 const parseLimits={maxBytes:limit,maxTokens:2000000,maxDepth:64};
 
@@ -53,7 +54,7 @@ const forward=['forward.before','forward.after'];
 const checked=['check.forward.before','check.forward.after'];
 const snapshots=new Map([
   ...['rollback','conflicts','interrupted','batch-progress','drift','metadata',
-    'missing-download','missing-download-defender'].map(mode=>[mode,['before','after']]),
+    'initial-cache','missing-download','missing-download-defender'].map(mode=>[mode,['before','after']]),
   ['deployed',['before','after','deployed']],
   ['restored',[...forward,'forward.deployed','restored']],
   ['deployed-check',[...forward,'capture.snapshot']],
@@ -91,6 +92,7 @@ export async function reviewOwnerInput(argv,stream) {
     const {prepareTrackedUpdate}=await import('./tracked-update-plan.mjs');
     return prepareTrackedUpdate(input).report;
   }
+  if (mode==='initial-cache') return inspectInitialCacheRegistration(input);
   if (mode==='metadata') return reviewTrackedMetadata(input);
   if (mode==='record-check') return reviewRecordInput(input);
   if (mode==='record-reopen') return reviewRecordReopen(input);
