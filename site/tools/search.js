@@ -6,7 +6,8 @@ function attachSearch(doc, location) {
   const input = get('query'), mode = get('mode'), topic = get('topic');
   const normalize = text => text.toLowerCase().replace(/[_-]/g, ' ').trim();
   const cards = [...doc.querySelectorAll('details.tool')].map(card => ({
-    card, text: normalize(card.textContent)
+    // Inline elements in the generated catalog share no whitespace.
+    card, text: normalize(Array.from(card.querySelectorAll('summary > *, dt, dd'), field => field.textContent).join(' '))
   }));
   const chart = doc.querySelector('[data-scene="tools"]');
   const points = chart && [...chart.querySelectorAll('.tool-dot')];

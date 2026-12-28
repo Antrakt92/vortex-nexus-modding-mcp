@@ -16,7 +16,26 @@ r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 
 
+def source_rows(data):
+    return [{'name': name, 'bundle': name + '.bundle', 'bytes': len(data),
+             'commit': 'a' * 40, 'sha256': r.digest(data),
+             'url': 'https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/test/' + name}
+            for name in ('first', 'second')]
+
+
 class RecoveryTests(unittest.TestCase):
+    def test_unusable_skill_inventory_cannot_report_successful_empty_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = Path(tmp)
+            dest = snapshot / 'destination'
+            for data in [None, {}, {'skills': {}}, {'skills': ''}, {'skills': None},
+                         {'skills': [None]}, {'skills': [{}]}, {'skills': [{'path': 'skills/example/file'}]}]:
+                (snapshot / 'manifest.json').write_text(json.dumps(data))
+                for apply in (False, True):
+                    with self.subTest(data=data, apply=apply), self.assertRaisesRegex(ValueError, 'skill snapshot'):
+                        r.restore_skills(snapshot, dest, apply)
+                    self.assertFalse(dest.exists())
+
     def test_interrupted_recovery_write_can_be_retried(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'template.json'
@@ -93,8 +112,7 @@ class RecoveryTests(unittest.TestCase):
             archive, workspace = root / 'bundles', root / 'workspace'
             archive.mkdir()
             data = b'pinned bundle'
-            rows = [{'name': name, 'bundle': name + '.bundle', 'bytes': len(data), 'sha256': r.digest(data)}
-                    for name in ('first', 'second')]
+            rows = source_rows(data)
             (root / 'source-lock.json').write_text(json.dumps({'upstreams': rows}))
             (archive / 'first.bundle').write_bytes(data)
             second = archive / 'second.bundle'
@@ -117,6 +135,137 @@ class RecoveryTests(unittest.TestCase):
                 git.assert_not_called()
                 fetch.assert_not_called()
             self.assertFalse(workspace.exists())
+
+    def test_default_cache_is_checked_as_a_batch_before_downloading_or_restoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / 'workspace'
+            cache = workspace / 'local-state/recovery-downloads'
+            cache.mkdir(parents=True)
+            data = b'fixture'
+            rows = source_rows(data)
+            (root / 'source-lock.json').write_text(json.dumps({'upstreams': rows}))
+            second = cache / 'second.bundle'
+            second.write_bytes(b'changed')
+            with mock.patch.object(r, 'ROOT', root), mock.patch.object(r, 'run_git', return_value='a' * 40) as git, \
+                 mock.patch.object(r.urllib.request, 'urlopen', return_value=io.BytesIO(data)) as fetch:
+                for apply in (True, False):
+                    with self.assertRaisesRegex(ValueError, 'Recovery bundle changed: second.bundle'):
+                        r.fetch_sources(workspace, apply=apply)
+                    fetch.assert_not_called()
+                    git.assert_not_called()
+                second.write_bytes(data)
+                result = r.fetch_sources(workspace)
+                self.assertNotIn('bundle_verification', result['sources'][0])
+                self.assertEqual(result['sources'][1]['bundle_verification'], 'size_and_sha256')
+                self.assertEqual(list(cache.iterdir()), [second])
+                self.assertFalse((workspace / 'local-state/upstream-sources').exists())
+
+    def test_ambiguous_source_lock_rejected_before_publication(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = b'source'
+            first = {'name': 'one', 'bundle': 'one.bundle', 'commit': 'a' * 40,
+                     'bytes': len(data), 'sha256': r.digest(data)}
+            for key, alias in [('name', 'ONE'), ('bundle', 'ONE.bundle')]:
+                second = {**first, 'name': 'two', 'bundle': 'two.bundle', key: alias}
+                (root / 'source-lock.json').write_text(json.dumps({'upstreams': [first, second]}))
+                for row in [first, second]:
+                    (root / row['bundle']).write_bytes(data)
+                with self.subTest(key=key), mock.patch.object(r, 'ROOT', root), mock.patch.object(r, 'run_git') as git:
+                    for apply in (False, True):
+                        with self.assertRaisesRegex(ValueError, 'Conflicting recovery'):
+                            r.fetch_sources(root / 'workspace', root, apply)
+                    git.assert_not_called()
+                    self.assertFalse((root / 'workspace').exists())
+
+    def test_missing_cache_after_preflight_does_not_trigger_a_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = root / 'local-state/recovery-downloads/source.bundle'
+            bundle.parent.mkdir(parents=True)
+            data = b'fixture'
+            bundle.write_bytes(data)
+            row = {'name': 'fixture', 'bundle': bundle.name, 'bytes': len(data),
+                   'commit': 'a' * 40, 'sha256': r.digest(data)}
+            (root / 'source-lock.json').write_text(json.dumps({'upstreams': [row]}))
+            verify = r.verify_bundle
+
+            def disappear(path, pin):
+                verified = verify(path, pin)
+                path.rename(root / 'displaced.bundle')
+                return verified
+
+            with mock.patch.object(r, 'ROOT', root), mock.patch.object(r, 'verify_bundle', side_effect=disappear), \
+                 mock.patch.object(r.urllib.request, 'urlopen') as fetch:
+                with self.assertRaisesRegex(ValueError, 'Missing supplied recovery bundle'):
+                    r.fetch_sources(root, apply=True)
+                fetch.assert_not_called()
+
+    def test_unusable_later_download_pin_stops_before_the_first_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = b'source'
+            first, second = source_rows(data)
+            for key, invalid in [('bytes', False), ('sha256', 'missing'), ('commit', ''), ('url', None)]:
+                (root / 'source-lock.json').write_text(json.dumps({'upstreams': [first, {**second, key: invalid}]}))
+                with self.subTest(key=key), mock.patch.object(r, 'ROOT', root), \
+                     mock.patch.object(r.urllib.request, 'urlopen', return_value=io.BytesIO(data)) as fetch, \
+                     mock.patch.object(r, 'run_git', return_value=first['commit']) as git:
+                    with self.assertRaises(ValueError):
+                        r.fetch_sources(root / key, apply=True)
+                    fetch.assert_not_called()
+                    git.assert_not_called()
+                    self.assertFalse((root / key).exists())
+
+    def test_later_release_url_requires_a_tag_and_asset_before_any_effect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = b'source'
+            first, second = source_rows(data)
+            prefix = first['url'].rsplit('/', 2)[0] + '/'
+            for suffix in ['', 'tag', '/asset', 'tag/', 'tag/extra/asset', 'tag/a b', 't\rag/asset',
+                           'tag/asset\n', 'tag/asset\x7f', 'tag/../asset', 'tag/asset?query']:
+                invalid = {**second, 'url': prefix + suffix}
+                (root / 'source-lock.json').write_text(json.dumps({'upstreams': [first, invalid]}))
+                with self.subTest(suffix=suffix), mock.patch.object(r, 'ROOT', root), \
+                     mock.patch.object(r.urllib.request, 'urlopen') as fetch, mock.patch.object(r, 'run_git') as git:
+                    for apply in (False, True):
+                        with self.assertRaisesRegex(ValueError, 'download origin'):
+                            r.fetch_sources(root / 'workspace', apply=apply)
+                    fetch.assert_not_called()
+                    git.assert_not_called()
+                    self.assertFalse((root / 'workspace').exists())
+
+    def test_recovery_documents_reject_duplicate_keys_at_every_level(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = b'code'
+            (root / 'code.py').write_bytes(data)
+            manifest = {'schema': 1, 'digest': 'SHA-256 after CRLF-to-LF normalization',
+                        'files': [{'path': 'code.py', 'sha256_lf': r.digest(data)}]}
+            for key in ['files', 'sha256_lf']:
+                duplicate = json.dumps(manifest).replace(f'"{key}":', f'"{key}": null, "{key}":')
+                (root / 'recovery-manifest.json').write_text(duplicate)
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'Duplicate'):
+                    r.verify(root)
+            lock = json.dumps({'upstreams': source_rows(data)}).replace('"commit":', '"commit": "", "commit":')
+            (root / 'source-lock.json').write_text(lock)
+            with mock.patch.object(r, 'ROOT', root), self.assertRaisesRegex(ValueError, 'Duplicate'):
+                r.fetch_sources(root / 'workspace')
+            (root / 'manifest.json').write_text('{"skills": null, "skills": []}')
+            with self.assertRaisesRegex(ValueError, 'Duplicate'):
+                r.restore_skills(root, root / 'output', True)
+            self.assertFalse((root / 'output').exists())
+
+    def test_apply_requires_the_full_cli_option(self):
+        with mock.patch.object(sys, 'argv', ['recovery.py', 'configure', '--ap']), \
+             mock.patch.object(sys, 'stderr', new_callable=io.StringIO), \
+             mock.patch.object(r, 'configure', return_value={}) as configure:
+            with self.assertRaises(SystemExit) as result:
+                r.main()
+            self.assertEqual(result.exception.code, 2)
+            configure.assert_not_called()
 
     def test_unused_cli_options_refuse_before_any_operation(self):
         for arguments in (['verify', '--workspace', 'elsewhere'], ['verify', '--apply'],

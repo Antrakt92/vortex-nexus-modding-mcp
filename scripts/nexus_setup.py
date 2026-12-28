@@ -156,7 +156,7 @@ def environment():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="verify the extracted kit only")
     mode.add_argument("--install", action="store_true", help="explicit first installation")

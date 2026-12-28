@@ -592,7 +592,7 @@
     },
     {
       "path": "scripts/bootstrap_pnpm.py",
-      "sha256_lf": "b97284c3688e703b478bdbd268e5c2d8e9d572f08c8fcedf91f59aea6d2fa30f"
+      "sha256_lf": "4d808f3f9fa03cc87ce8c4f55b6d93e586c4d1e650efc858fb9c1556ed34c395"
     },
     {
       "path": "scripts/build_mcpb.py",
@@ -608,7 +608,7 @@
     },
     {
       "path": "scripts/nexus_setup.py",
-      "sha256_lf": "2618a3fa9141858aebfeeb57d6e47e2cad6c9507eb3750e9c08fc09193794c55"
+      "sha256_lf": "e3f1db500174ecf8a01c7aae7b181593b1afe58626939f935842c0b67518974a"
     },
     {
       "path": "scripts/nexus_start.txt",
@@ -616,7 +616,7 @@
     },
     {
       "path": "scripts/recovery.py",
-      "sha256_lf": "38b1b5ccf6ee1b692cbc32946798dd7c9ef0294a826992b9aab7546beadcdd99"
+      "sha256_lf": "5d21830e08cbe4ab4282e2719e8338e0a089b8fb8181f34ce2f3f9c9d495ec50"
     },
     {
       "path": "scripts/registry_check.py",
@@ -632,7 +632,7 @@
     },
     {
       "path": "scripts/update_manifest.py",
-      "sha256_lf": "308bddd0a7d70ae0e05afa0a6857c9cb4c9371dcaa57f16a9a587e14588d555d"
+      "sha256_lf": "c9bd5fa4b39dd7c43af5772c50468f20d06150de559019c34996e6c033c835f1"
     },
     {
       "path": "scripts/verify_mcpb.py",
@@ -696,7 +696,7 @@
     },
     {
       "path": "site/site.js",
-      "sha256_lf": "75b5c379ba6a8b8f6120db6c686d485c8ba38c25fe1ac0096fd3e7e3f9631426"
+      "sha256_lf": "2ae77b8160eff4bef7e5b0acc70284dd0dd2c93d308d8507f6b2a2389a54ea44"
     },
     {
       "path": "site/sitemap.xml",
@@ -716,7 +716,7 @@
     },
     {
       "path": "site/tools/search.js",
-      "sha256_lf": "bee338381468279e8ad3729d625c5c0b710d10d40b540623cf261bbc0eba20ef"
+      "sha256_lf": "aeaa4713fa79e71f60f1c17fc0b7b5f678dd3d2a3f05636b4f7d79b95b3cdc62"
     },
     {
       "path": "site/valley.js",
@@ -728,7 +728,7 @@
     },
     {
       "path": "tests/catalog-search.test.cjs",
-      "sha256_lf": "5077fac442b5267ee6a74bda03c22b2f40f2adfd3d99bec56538619b3bce51dc"
+      "sha256_lf": "71ed5b3a9da761b0e25075e4c9df9599203fd7e8f7bba7b4abe54f6364f28bf8"
     },
     {
       "path": "tests/fixtures/native-runtime-work-products.py",
@@ -736,11 +736,11 @@
     },
     {
       "path": "tests/site-examples.test.cjs",
-      "sha256_lf": "8ba3028797b93db833a15f9fdff21d9d6c8360668443561ee5827f064d5cdd3a"
+      "sha256_lf": "a1cdb7671ded2ba87e18fa4c144bebfa8bc1a0575a3bdc2e6c0bf528bb63512a"
     },
     {
       "path": "tests/test_bootstrap.py",
-      "sha256_lf": "c84af61d2059011f9ea00d71b228224115bf95a5f4f75e554be4e7df2f380705"
+      "sha256_lf": "c558e5c321889518430b9361bf14682178245188a3af907ef11c25748e1fd1b6"
     },
     {
       "path": "tests/test_distribution.py",
@@ -752,7 +752,7 @@
     },
     {
       "path": "tests/test_nexus_kit.py",
-      "sha256_lf": "f800e22c5498b3946cdd6368d3f3a087ba2c81bf5582e52aa068b6641a51f867"
+      "sha256_lf": "347a54cf62f7e795273d48ee15f9c47939579dc6b166da84c912e6e97c1c5a5f"
     },
     {
       "path": "tests/test_pristine_cache.py",
@@ -760,7 +760,7 @@
     },
     {
       "path": "tests/test_recovery.py",
-      "sha256_lf": "2e8ae6563f83d3b3864ea05d46a309deb34a3fd939051f96bcd0d88cf97a0b5d"
+      "sha256_lf": "1cbe158edd0693ce1a14eabb49021f4365655fa4673de5e4144ce557ac02d7ef"
     },
     {
       "path": "tests/test_release_metadata.py",
@@ -768,11 +768,11 @@
     },
     {
       "path": "tests/test_retire_rusty_hooks.py",
-      "sha256_lf": "93a32ff00aa1f55d63e15e37e050cc903fb6447fc42e866b96d64e231033b2e6"
+      "sha256_lf": "85c5f328e7c439c6be77b5dfb4aee8be12185cc211c7b5c9cf471a6840d6e40c"
     },
     {
       "path": "tests/test_update_manifest.py",
-      "sha256_lf": "e0be47289c6d46847a6df0abaf105f75a331a93e33a9dcf4ced17f33c4fb1b19"
+      "sha256_lf": "4d6aefa82ed849308b9b909e85a98e319ed7a5aea194f03369dc8a70e7846b18"
     },
     {
       "path": "tools/modding/AGENT-TOOLS.md",
@@ -820,11 +820,11 @@
     },
     {
       "path": "tools/modding/nexus-cli/README.md",
-      "sha256_lf": "d39f9f5b595b822acb48853c1574857df3a6a58eb9638e26da48ade4f0c1cf5c"
+      "sha256_lf": "350069893c0c0e85968ab3ae178c540e653c3f38d48ef0a58a7c6cdb4b3ccc2b"
     },
     {
       "path": "tools/modding/nexus-cli/check_updates.py",
-      "sha256_lf": "1f4600ea33521a0d41df9651ce183e9c5c8947b7f9eb6bd15138bf6738258216"
+      "sha256_lf": "10d23f8805c270d40df6c2cd5a3c1da57632a2908e97463608ac984ab62feafc"
     },
     {
       "path": "tools/modding/nexus-cli/credential_setup.py",
@@ -840,7 +840,7 @@
     },
     {
       "path": "tools/modding/nexus-cli/test_check_updates.py",
-      "sha256_lf": "c930ad128ef40abbe1bc572f05f3e4e8a2a7fa5dcc4e20da0d38066f1c84bb74"
+      "sha256_lf": "79bb0b18fd3d4872c7faafc96fdcbe9e8ae1c2c2c92915fbc0e46e7ea7db5b6f"
     },
     {
       "path": "tools/modding/nexus-cli/test_credential_setup.py",
@@ -940,7 +940,7 @@
     },
     {
       "path": "tools/modding/retire-rusty-hooks.py",
-      "sha256_lf": "c9fbb1b5347baa3e1fd218c3109e72bc6ee043521dff5efc1967ad9574c7a727"
+      "sha256_lf": "0f3b7f65d9ee8a71792ec042c9d0c71d97f72d617dd0d14dfd2bb4fde9ad1f82"
     },
     {
       "path": "tools/modding/vortex-agent/LOCAL-PACKAGE-INSTALL-DESIGN.md",
@@ -968,7 +968,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge-audit.test.mjs",
-      "sha256_lf": "e8c3f26fea459881605e255891a75493bd115a386f68bc93cc02648374a793b8"
+      "sha256_lf": "bc96bf4aaf8adeac53c89a6f81892e6a63d1c20c7544ec5b6397ad4733ca50c4"
     },
     {
       "path": "tools/modding/vortex-agent/bridge-cli.test.mjs",
@@ -996,7 +996,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/bridge.mjs",
-      "sha256_lf": "6bd81964549972429e432f3580e59b92d81cfd39c032b744407cc1b1d80e9ea0"
+      "sha256_lf": "1bfd21d74341b88a7539a98efb79be03c933c850ec087546cf7936fe940566b0"
     },
     {
       "path": "tools/modding/vortex-agent/build.mjs",

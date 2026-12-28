@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import sys
 import tarfile
@@ -58,6 +59,25 @@ def fixture_workspace(root):
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_cli_rejects_abbreviated_apply_before_installing_from_offline_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vendor, data, lock = fixture_workspace(root)
+            script = root / 'scripts/bootstrap_pnpm.py'
+            script.parent.mkdir()
+            script.write_bytes((scripts / script.name).read_bytes())
+            archive = root / 'fixture.tgz'
+            archive.write_bytes(data)
+            with mock.patch.object(sys, 'argv', [str(script), '--app', '--archive', str(archive)]), \
+                 mock.patch.object(sys, 'stderr', new_callable=io.StringIO), \
+                 mock.patch.object(sys, 'stdout', new_callable=io.StringIO), \
+                 mock.patch.object(b.urllib.request, 'urlopen') as network:
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(str(script), run_name='__main__')
+                self.assertEqual(result.exception.code, 2)
+                network.assert_not_called()
+            self.assertFalse((vendor / lock['retainedUnderIgnored']).exists())
+
     def test_plan_rejects_inconsistent_source_and_destination_without_network(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

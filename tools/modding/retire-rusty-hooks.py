@@ -219,7 +219,7 @@ def apply(repository):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--repository', type=Path, required=True)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)

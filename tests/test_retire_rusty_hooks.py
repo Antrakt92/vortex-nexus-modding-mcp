@@ -14,6 +14,12 @@ m = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(m)
 
 
 class RetireRustyHooksTests(unittest.TestCase):
+    def test_abbreviated_apply_never_reaches_retirement(self):
+        with patch.object(m, 'apply', side_effect=AssertionError('retirement started')), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            m.main(['--repository', 'fixture', '--ap'])
+        self.assertEqual(failure.exception.code, 2)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name); self.git = self.root / '.git'; self.hooks = self.git / 'hooks'

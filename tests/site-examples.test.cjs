@@ -64,14 +64,30 @@ test('direct example links, clicks and back navigation expose one matching answe
   }
   shown(2);
   assert.equal(panel.visible, true);
+  const historyState = {retained: true};
+  view.history = {state: historyState, replaceState(state, title, hash) {
+    assert.equal(state, historyState);
+    view.location.hash = hash;
+  }};
   buttons[0].click();
   shown(0);
+  assert.equal(view.location.hash, '#downloads');
   view.location.hash = '#conflicts';
   view.hashchange();
   shown(1);
   view.location.hash = '#main';
   view.hashchange();
   shown(1);
+});
+
+test('example selection survives limited browser history access', () => {
+  const {view, buttons, scenes} = demo();
+  view.history = {replaceState() { throw new DOMException('Rate limit', 'SecurityError'); }};
+  buttons[0].click();
+  assert.equal(scenes[0].hidden, false);
+  assert.equal(buttons[0]['aria-pressed'], 'true');
+  view.history.replaceState = () => { throw Error('unrelated error'); };
+  assert.throws(() => buttons[1].click(), /unrelated error/);
 });
 
 test('missing panel or answer leaves the plain HTML readable', () => {
