@@ -1,15 +1,10 @@
 import {cancellationSource} from './native-cancellation-source-fixture.mjs';
 // Actual candidate preload in a pure Electron transport facade. No app/child/DB.
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import vm from 'node:vm';
 import {fileURLToPath} from 'node:url';
 import {types} from 'node:util';
-import {createHash} from 'node:crypto';
 import {stripTypeScriptTypes} from 'node:module';
-const sha=b=>createHash('sha256').update(b).digest('hex');
 export const tick=()=>new Promise(r=>setImmediate(r));
 export const stages=['prepare-inert-release','check-inert-after-close','check-inert-before-main-release','finalize-inert-release','hold'];
 export function cancellationChallenge(sequence=1,extra={}) {

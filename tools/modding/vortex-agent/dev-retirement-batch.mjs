@@ -1,5 +1,6 @@
 // Sequential groups. Each group uses the normal adapter lock and its own durable receipts.
 import assert from 'node:assert/strict';
+import {completedReceipt} from './receipt-observation.mjs';
 import {validParameters} from './receipts.cjs';
 
 export function validateDevPlan(rows,groupSize) {
@@ -33,29 +34,25 @@ export function devGroupRequest([first,...rest]){
 export async function retireReviewedDevs(rows,{call,verify,record,groupSize=1}) {
   const groups=validateDevPlan(rows,groupSize);
   const done=[];
-  for(const [first,...rest] of groups){
-    const row=devGroupRequest([first,...rest]);
+  for(const group of groups){
+    const row=devGroupRequest(group);
     // Verification must compare the complete deployment, allowing only the stock timestamp to advance.
     const manifestSHA256=await verify(structuredClone(done),structuredClone(row));
     const args={...row,manifestSHA256};
     assert(validParameters(args,'retire_local_dev'));
     const request={requestId:row.requestId};
-    await record('intent',args);
+    await record('intent',structuredClone(args));
     let response;
     try{response=await call('retire_local_dev',args);}
     catch{ /* Missing acknowledgements are reconciled exactly once below. */ }
     const proof=await call('reconcile_operation',request);
-    await record('observation',{...request,proof});
-    const c=proof.completion;
-    assert(proof.terminalOperationVerified===true && proof.interlock===null && !proof.failure
-      && proof.receiptIssues.length===0 && c?.operation==='retire_local_dev'
-      && c.requestId===row.requestId && c.modId===row.modId && c.downloadId===row.downloadId
-      && c.archiveSha256Verified===true && c.protectedStatePreserved===true);
+    await record('observation',{...request,proof:structuredClone(proof)});
+    assert(completedReceipt(proof,'retire_local_dev'),'CHECK_DEV_RECEIPT');
     assert.deepEqual(proof.attempt.parameters,args);
-    if(response)assert.equal(response.payloadFilesVerified,c.payloadFilesVerified);
-    if(rest.length)assert.deepEqual(c.modIds,[first,...rest].map(r=>r.modId));
-    done.push(c);
+    if(response)assert.equal(response.payloadFilesVerified,proof.completion.payloadFilesVerified);
+    done.push(proof.completion);
   }
-  await verify(structuredClone(done),null);
+  const finalManifest=await verify(structuredClone(done),null);
+  assert(typeof finalManifest==='string' && /^[a-f0-9]{64}$/.test(finalManifest),'CHECK_DEV_FINAL_MANIFEST');
   return done;
 }

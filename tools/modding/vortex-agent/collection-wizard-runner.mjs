@@ -31,9 +31,10 @@ function prepare(input) {
 
 async function receipt(call, args) {
   const record = await call('reconcile_operation', {requestId: args.requestId});
-  if (unusedReceipt(record)) return 'unused';
-  if (completedReceipt(record,operation) && isDeepStrictEqual(record.attempt.parameters,args)) return 'verified';
-  return 'held';
+  if (unusedReceipt(record)) return {status:'unused'};
+  if (completedReceipt(record,operation) && isDeepStrictEqual(record.attempt.parameters,args))
+    return {status:'verified', started:Date.parse(record.attempt.at), ended:Date.parse(record.completion.at)};
+  return {status:'held'};
 }
 
 async function waitReady(args, {read, signal, deadline}) {
@@ -87,26 +88,29 @@ export async function runCollectionWizard(input, {call, read = call, signal}) {
   const cancelled = () => signal?.aborted ? 'WIZARD_CANCELLED' : 'WIZARD_WAIT_EXPIRED';
   try {
     const [startState, doneState] = await Promise.all([receipt(observe, start), receipt(observe, done)]);
-    if (startState === 'held' || doneState === 'held' || doneState === 'verified' && startState !== 'verified') {
-      if (startState === 'verified') verified.push(start.action);
+    if (startState.status === 'held' || doneState.status === 'held'
+      || doneState.status === 'verified' && startState.status !== 'verified') {
+      if (startState.status === 'verified') verified.push(start.action);
       return result('stopped', 'WIZARD_RECEIPT_UNCERTAIN');
     }
+    let earliest = -Infinity;
     for (const [args, state] of [[start, startState], [done, doneState]]) {
-      if (state === 'verified') {
-        verified.push(args.action);
-        continue;
+      let current = state;
+      if (current.status === 'unused') {
+        const blocked = await waitReady(args, {read: observe, signal: observationSignal, deadline});
+        if (blocked) return result('stopped', observationSignal.aborted ? cancelled() : blocked);
+        current = await receipt(observe, args);
       }
-      const blocked = await waitReady(args, {read: observe, signal: observationSignal, deadline});
-      if (blocked) return result('stopped', observationSignal.aborted ? cancelled() : blocked);
-      const current = await receipt(observe, args);
-      if (current === 'held') return result('stopped', 'WIZARD_RECEIPT_UNCERTAIN');
-      if (current !== 'verified') {
+      const dispatch = current.status === 'unused';
+      if (dispatch) {
         if (observationSignal.aborted || performance.now() >= deadline) return result('stopped', cancelled());
         try { await call(operation, args); }
         catch { /* A lost acknowledgement is reconciled under the original ID. */ }
-        const terminal = await receipt(call, args).catch(() => 'held');
-        if (terminal !== 'verified') return result('stopped', 'WIZARD_EFFECT_UNVERIFIED');
+        current = await receipt(call, args).catch(() => ({status:'held'}));
       }
+      if (current.status !== 'verified' || !(current.started >= earliest))
+        return result('stopped', dispatch ? 'WIZARD_EFFECT_UNVERIFIED' : 'WIZARD_RECEIPT_UNCERTAIN');
+      earliest = current.ended;
       verified.push(args.action);
     }
     return result('complete');

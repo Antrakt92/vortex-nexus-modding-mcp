@@ -173,11 +173,19 @@ function finish(file,{ticket,nonce},state) {
   });
 }
 
+// Only a direct writer at its first dispatch boundary can certify no effect.
+// A transport error with the same message must still invalidate waiters.
+const unsent = new WeakSet();
+export function cancelledBeforeDispatch(result) {
+  unsent.add(result);
+  return result;
+}
+
 export async function schedule(name,args,execute,{signal,planId,file=dbPath}={}) {
+  signal?.throwIfAborted();
   const parent=active.getStore();
   if (parent?.open && parent.file===file) return execute();
   const task=describe(name,args??{},planId);
-  signal?.throwIfAborted();
   const admission=enqueue(file,task);
   const scope={open:true,file};
   let state='cancelled';
@@ -188,9 +196,16 @@ export async function schedule(name,args,execute,{signal,planId,file=dbPath}={})
     }
     state='inspect';
     const result=await active.run(scope,execute);
+    if (unsent.has(result)) {
+      state='cancelled';
+      return result;
+    }
     const status=result?.structuredContent?.status ?? result?.status;
     state=result?.isError || ['stopped','blocked','held','partial','failed'].includes(status) ? 'inspect' : 'returned';
     return result;
+  } catch (error) {
+    if (unsent.has(error)) state='cancelled';
+    throw error;
   } finally {
     scope.open=false;
     finish(file,admission,state);

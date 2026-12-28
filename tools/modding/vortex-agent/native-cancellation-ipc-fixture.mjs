@@ -2,8 +2,6 @@ import {applyRendererCancellationStage} from './native-cancellation-source-fixtu
 // Actual complete candidate IPC source. Electron/Main work are explicit facades.
 // Import starts no actor/process; Root alone calls this factory in serial tests.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import {types} from 'node:util';
 import {EventEmitter} from 'node:events';

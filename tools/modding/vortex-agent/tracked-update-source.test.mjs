@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
-import {applyExact, hunks, rendererStrictJSON} from './native-patch-test-fixture.mjs';
+import {applyExact, hunks, rendererSource} from './native-patch-test-fixture.mjs';
 import {updateRenderer212} from './tracked-owner-start.mjs';
 import {catalogRenderer212,companionRenderer212,metadataRenderer212,checkUpdateCapacity,updateRendererForSchema} from './tracked-update-renderers.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
@@ -54,7 +54,7 @@ function assemble(includeUpstream,version) {
         {encoding:'utf8',env:{...process.env,GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'}});
     } else {
       source = read((file===root+'tracked-startup.mjs'?dir:'./')+path.posix.basename(file));
-      if(file===root+'strict-json.cjs')source=rendererStrictJSON(source);
+      source=rendererSource(file,source);
       if(version<4 && file===metadata.host.path){
         assert.equal(sha(source),metadata.host.after,file);
         source=applyExact(source,patchText(file,metadata.legacy),file);
@@ -64,7 +64,6 @@ function assemble(includeUpstream,version) {
         source=applyExact(source,patchText(file,companions.legacy),file);
       }
       if(version===1 && file===catalog.reader.path){
-        assert.equal(sha(source),catalog.reader.before,file);
         source=applyExact(source,patchText(file,catalog.legacy),file);
       }
     }

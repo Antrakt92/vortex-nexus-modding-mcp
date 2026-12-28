@@ -1,7 +1,5 @@
 import {applyRendererCancellationStage} from './native-cancellation-source-fixture.mjs';
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import vm from 'node:vm';
 import path from 'node:path';
 import {readFileSync,readdirSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
@@ -14,14 +12,11 @@ const base=new URL('./native-patches/vortex-persistence-2.9.1/',import.meta.url)
 const m=JSON.parse(readFileSync(new URL('renderer-target-fence.json',base)));
 const bm=JSON.parse(readFileSync(new URL('renderer-store-binding.json',base)));
 const bp=readFileSync(new URL('renderer-store-binding.patch',base),'utf8');
-const im=JSON.parse(readFileSync(new URL('renderer-store-initialization.json',base)));
 const am=JSON.parse(readFileSync(new URL('renderer-owned-mod-adoption.json',base))),mm=JSON.parse(readFileSync(new URL('renderer-persistence-adoption.json',base)));
 const ap=readFileSync(new URL('renderer-owned-mod-adoption.patch',base),'utf8'),mp=readFileSync(new URL('renderer-persistence-adoption.patch',base),'utf8');
-const ip=readFileSync(new URL('renderer-store-initialization.patch',base),'utf8');
 const patch=readFileSync(new URL('renderer-target-fence.patch',base),'utf8');
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const repo=process.env.VORTEX_EXTENSION_ADMISSION_REPO,deps=process.env.VORTEX_EXTENSION_ADMISSION_DEPS;
-const integration=(name,fn)=>test(name,{timeout:10000,skip:repo&&deps?false:'Set VORTEX_EXTENSION_ADMISSION_REPO and VORTEX_EXTENSION_ADMISSION_DEPS'},fn);
 let cached;
 function inputs(){
  if(cached)return cached;

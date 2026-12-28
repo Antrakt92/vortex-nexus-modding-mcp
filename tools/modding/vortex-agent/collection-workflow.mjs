@@ -319,6 +319,19 @@ async function recheckBeforeIntent(call,context,privateRootCheckVersion) {
   need(health.privateRootCheckVersion === privateRootCheckVersion,'RELEASE_CAPTURE_PRIVATE_ROOT_VERSION');
 }
 
+// Downloads precede every dialog. A later journal record rules out treating
+// a missing intent as a fresh step after a partial restore.
+function requireJournalEnd(directory,pins,kind,slot,code) {
+  io.sameAncestry(directory,pins);
+  const gap = fs.readdirSync(directory).some(name => {
+    const match = /^(archive|dialog)-(\d+)\.(intent|terminal)\.json$/i.exec(name);
+    if (!match) return false;
+    return match[1].toLowerCase() === kind ? Number(match[2]) >= slot : kind === 'archive';
+  });
+  io.sameAncestry(directory,pins);
+  need(!gap,code);
+}
+
 async function prepareDownloads({workflowId,workflow,workspace,directory,pins,context,call,write,privateRootCheckVersion}) {
   if (!workflow.plan.downloadApprovals?.length) return {};
   const {required,candidateArchiveSHA256} = workflowReview(workspace,workflow.plan);
@@ -350,7 +363,10 @@ async function prepareDownloads({workflowId,workflow,workspace,directory,pins,co
       if (actual.completion.reused === false) createdDownloadIds.push(actual.completion.downloadId);
       continue;
     }
-    if (intent === undefined && !write) return {waiting:args.requestId};
+    if (intent === undefined) {
+      requireJournalEnd(directory,pins,'archive',index,'COLLECTION_WORKFLOW_DOWNLOAD_INTENT_INVALID');
+      if (!write) return {waiting:args.requestId};
+    }
     if (intent !== undefined) need(compare(intent,args),'COLLECTION_WORKFLOW_DOWNLOAD_INTENT_INVALID');
     let response;
     try { response = await call('reconcile_operation',{requestId:args.requestId}); }
@@ -363,6 +379,7 @@ async function prepareDownloads({workflowId,workflow,workspace,directory,pins,co
       await recheckBaseline();
       workflowReview(workspace,workflow.plan);
       workflow.verify();
+      requireJournalEnd(directory,pins,'archive',index,'COLLECTION_WORKFLOW_DOWNLOAD_INTENT_INVALID');
       try { io.publish(directory,intentName,bytes(args),pins,() => io.sameAncestry(directory,pins)); }
       catch (error) { if (error.code !== 'EEXIST') throw error; return {held:args.requestId}; }
       try { await call('download_nexus',args); }
@@ -399,13 +416,7 @@ async function observeDialogJournal({workflowId, workflow, directory, pins, cont
     io.sameAncestry(directory,pins);
     const intent = optionalRecord(path.join(directory,journalName(slot,'intent')));
     if (intent === undefined) {
-      // A partial journal restore can leave later responses without the preceding intent.
-      const gap = fs.readdirSync(directory).some(name => {
-        const match = /^dialog-(\d+)\.(intent|terminal)\.json$/i.exec(name);
-        return match && Number(match[1]) >= slot;
-      });
-      io.sameAncestry(directory,pins);
-      need(!gap,'COLLECTION_WORKFLOW_DIALOG_INTENT_INVALID');
+      requireJournalEnd(directory,pins,'dialog',slot,'COLLECTION_WORKFLOW_DIALOG_INTENT_INVALID');
       return {slot,used};
     }
     const index = validateDialogArgs(intent?.args,workflow,workflowId,context,continuation);

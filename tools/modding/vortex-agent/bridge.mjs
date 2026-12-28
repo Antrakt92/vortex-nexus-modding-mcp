@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {inspectQueue, schedule} from './agent-queue.mjs';
+import {cancelledBeforeDispatch, inspectQueue, schedule} from './agent-queue.mjs';
 import {combinePlans, groupResults} from './plan-group.mjs';
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
@@ -762,7 +762,8 @@ async function callClientTool(method, params, transport, signal, readSignal, jou
     // or fall back to an unguarded install when the client is newer.
     params=structuredClone(params);
     const write=tracked && params.name===tracked.install || switching && params.name==='set_mods_enabled';
-    const cancelled=()=>localToolResult({status:'stopped',code:'TRACKED_INSTALL_CANCELLED_BEFORE_DISPATCH',nativeEffects:false,applied:false});
+    const cancelled=()=>cancelledBeforeDispatch(localToolResult({status:'stopped',
+      code:'TRACKED_INSTALL_CANCELLED_BEFORE_DISPATCH',nativeEffects:false,applied:false}));
     let inventory;
     if (tracked && write && signal) {
       // Only discovery is cancellable. Never abandon the writer's receipt.
@@ -796,6 +797,13 @@ async function callClientTool(method, params, transport, signal, readSignal, jou
   if (method === 'tools/call' && params.name === 'read_tracked_nexus_install_readiness' && jinguji.matches(params.arguments))
     return jingujiReadiness(params.arguments,read,readSignal);
   if (method === 'tools/call' && CANCELLABLE_READS.has(params.name)) return read(method, params);
+  if (transport===remote && signal && queuedCall(method, params)) {
+    // Cancellation after admission still counts until dispatch. Never
+    // attach the caller's signal to an in-flight mutation.
+    return remote(method,params,undefined,undefined,undefined,()=>{
+      if (signal.aborted) throw cancelledBeforeDispatch(Error('QUEUE_CANCELLED_BEFORE_DISPATCH'));
+    });
+  }
   return transport(method, params);
 }
 

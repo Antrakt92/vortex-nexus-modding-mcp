@@ -282,6 +282,39 @@ for(const [change,problem] of [
   assert.equal(fs.existsSync(path.join(f.journal(workflowId),'archive-1.intent.json')),false);
 });
 
+test('a later archive or dialog intent blocks a missing earlier download on inspection and resume', async t => {
+  for (const file of ['archive-1.intent.json','archive-1.terminal.json','dialog-0.intent.json']) {
+    const f=fixture(t);
+    const {workflowId}=await f.registration({...f.plan,downloadApprovals:['tag','other']});
+    fs.mkdirSync(f.journal(workflowId));
+    fs.writeFileSync(path.join(f.journal(workflowId),file),'{}');
+    const calls=[];
+    const options={workflowId,workspace:f.workspace,call:async name=>{
+      calls.push(name);
+      return name==='health'?f.health:empty;
+    }};
+    for (const invoke of [collectionWorkflowStatus,runCollectionWorkflow])
+      await assert.rejects(invoke(options),/COLLECTION_WORKFLOW_DOWNLOAD_INTENT_INVALID/);
+    assert.ok(calls.every(name=>name==='health'));
+    assert.deepEqual(fs.readdirSync(f.journal(workflowId)),[file]);
+  }
+});
+
+test('a later archive intent appearing during reconciliation blocks publication', async t => {
+  const f=fixture(t);
+  const {workflowId}=await f.registration({...f.plan,downloadApprovals:['tag','other']});
+  const dir=f.journal(workflowId);
+  const call=async name=>{
+    if(name==='health')return f.health;
+    assert.equal(name,'reconcile_operation');
+    fs.writeFileSync(path.join(dir,'archive-1.intent.json'),'{}',{flag:'wx'});
+    return empty;
+  };
+  await assert.rejects(runCollectionWorkflow({workflowId,workspace:f.workspace,call}),
+    /COLLECTION_WORKFLOW_DOWNLOAD_INTENT_INVALID/);
+  assert.deepEqual(fs.readdirSync(dir),['archive-1.intent.json']);
+});
+
 test('one approved dialog with a verified lost reply advances, then rechecks the native journal on resume', async t => {
   const f = fixture(t);
   const {workflowId} = await f.registration();
