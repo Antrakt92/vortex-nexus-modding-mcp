@@ -7,7 +7,7 @@ Generated from [the reviewed registry](mcp-capabilities.json). Run commands from
 - `node mcp-capabilities.mjs` checks source registrations and this guide offline. Use `--live` only in the configured workspace with running Vortex. It initializes the bridge and lists tools. It never submits a plan.
 - For changes review the source, loaded schemas, host restrictions and affected scenarios. Edit the registry, then run `--write-guide` and repeat both checks. Do not refresh pins on an unexplained difference.
 
-75 operations. 48 carry the read-only hint. The other 27 can have effects, including commands that default to validation.
+76 operations. 49 carry the read-only hint. The other 27 can have effects, including commands that default to validation.
 Skill names route work and grant no permission. Use [the workflow](../../../docs/AGENT-WORKFLOW.md) and [tool guide](../AGENT-TOOLS.md) for cross-skill tasks. A listed tool still requires the correct running adapter, active profile, live readiness and user scope. The generic install_download route is disabled. A missing output schema promises no particular response shape.
 
 ## Session and host
@@ -80,7 +80,8 @@ Skill names route work and grant no permission. Use [the workflow](../../../docs
 | --- | --- | --- | --- | --- | --- |
 | `read_installed_switch_plan` | Read | Review switching installed alternatives | On admitted 2.12.0 require automatic deployment off, idle host and verified prior owner | Keep both switchGuard steps and independent disk proof. Deploy separately | Stop on changed files, flags or pending work outside the reviewed transition |
 | `preflight_mod_plan` | Read | Check a reviewed plan against live state | Validate the complete plan offline first | Checks context, unused IDs and interlocks without reserving them | Reconcile any existing plan or request before proposing changes |
-| `run_mod_plan` | Effect possible | Validate or execute the exact plan | Default offline. Only apply an authorized plan after preflight | Check terminal receipts per step. A v2 batch stays disabled with no deploy | Use inspect_mod_plan and the original request IDs. Never replay a batch |
+| `run_mod_plan` | Effect possible | Validate or execute a plan or explicit compatible v1 group | Default offline. Only apply an authorized plan after preflight | Check terminal receipts per step. A v2 batch stays disabled with no deploy | Use inspect_mod_plan and the original request IDs. Never replay a batch |
+| `inspect_agent_queue` | Read | Inspect the shared local queue | Use the same workspace as the other clients | Queue status only. Check actual effects in journals and receipts | Reconcile interrupted requests by their original IDs. Never clear locks or replay |
 | `inspect_mod_plan` | Read | Read an interrupted plan by full ID | Use the original workspace. Only eligible stopped v2 batches support reviewRemaining | A review_required result proposes an independent plan for untouched steps only | Hold uncertain steps. Preserve original IDs and revalidate the proposed plan |
 | `reconcile_operation` | Read | Resolve a missing or ambiguous receipt | Use the original stable request ID | Inspect the exact terminal state and current evidence. This does not clear locks | Keep uncertain effects held without inventing a new ID |
 | `set_mods_enabled` | Effect possible | Apply explicit profile flags | Check existing flags and preserve any supplied switchGuard inside the full switch plan | Verify every flag. No automatic deployment implied | Reconcile the original request and reread flags |

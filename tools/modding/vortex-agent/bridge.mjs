@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import {inspectQueue, schedule} from './agent-queue.mjs';
+import {combinePlans, groupResults} from './plan-group.mjs';
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import jinguji from './tracked-jinguji.cjs';
@@ -9,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import credential from './credential.cjs';
-import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
+import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, INSPECT_QUEUE_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import diagnostics from './install-diagnostics.cjs';
 import {hasSwitchGuard} from './plan-contract.mjs';
 import strictJSON from './strict-json.cjs';
@@ -353,6 +355,13 @@ async function observeLateInstall(args, dispatchedAt, fetcher, tokenProvider, si
   return localToolResult(ack);
 }
 export async function remote(method, params = {}, fetcher = fetch, tokenProvider = credential.readToken, readSignal, beforeSend) {
+  if (fetcher === fetch && tokenProvider === credential.readToken && queuedCall(method, params)) {
+    const pinned = structuredClone(params);
+    return schedule(pinned.name,pinned.arguments,()=>sendRemote(method,pinned,fetcher,tokenProvider,readSignal,beforeSend),{signal:readSignal});
+  }
+  return sendRemote(method,params,fetcher,tokenProvider,readSignal,beforeSend);
+}
+async function sendRemote(method,params,fetcher,tokenProvider,readSignal,beforeSend) {
   let dispatched = false;
   const started = performance.now();
   let dispatchedAt;
@@ -532,7 +541,7 @@ const COLLECTION_DOWNLOADS_TOOL = {
   }},
   annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false},
 };
-const LOCAL_TOOLS = [INSPECT_TOOL, COLLECTION_DOWNLOADS_TOOL, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, RUN_COLLECTION_WIZARD_TOOL];
+const LOCAL_TOOLS = [INSPECT_TOOL, COLLECTION_DOWNLOADS_TOOL, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, INSPECT_QUEUE_TOOL, RUN_COLLECTION_WIZARD_TOOL];
 function localToolResult(result) {
   return {content: [{type: 'text', text: JSON.stringify(result)}], structuredContent: result, ...(['partial', 'stopped'].includes(result.status) ? {isError: true} : {})};
 }
@@ -540,7 +549,7 @@ function localToolResult(result) {
 // Only known observational calls may drop their response after dispatch.
 // Mutations still settle through the original response or durable receipts.
 const CANCELLABLE_READS = new Set([
-  INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, PREFLIGHT_PLAN_TOOL.name, INSPECT_PLAN_TOOL.name,
+  INSPECT_TOOL.name, COLLECTION_DOWNLOADS_TOOL.name, PREFLIGHT_PLAN_TOOL.name, INSPECT_PLAN_TOOL.name, INSPECT_QUEUE_TOOL.name,
   'health', 'read_local_install_readiness', 'read_native_preflight', 'read_native_host_activity',
   'read_inventory_page', 'reconcile_operation', 'list_profiles', 'list_mods', 'list_downloads', 'list_mod_rules',
   'find_mod_dependents', 'read_mod_lifecycle', 'read_mod_record_fingerprints', 'assess_installed_candidates',
@@ -553,6 +562,12 @@ const CANCELLABLE_READS = new Set([
   'read_tracked_nexus_original', 'read_tracked_nexus_install_readiness', TRACKED_BATCH_READ, ...TRACKED_ARCHIVES.map(route=>route.plan), SWITCH_READ, 'read_reviewed_after_rule',
   'list_dialogs', 'read_native_dialog', 'read_native_dialog_operation', 'list_external_changes',
 ]);
+// Unknown tools default to the write lane. Native dialog replies must
+// remain reachable while a waiting installer owns the plan ticket.
+function queuedCall(method,params) {
+  return method==='tools/call' && !CANCELLABLE_READS.has(params?.name)
+    && !['respond_native_dialog','respond_collection_dialog','respond_private_collection_dialog'].includes(params?.name);
+}
 export async function cancellableRead(transport, method, params, signal) {
   signal.throwIfAborted();
   let abort;
@@ -632,6 +647,17 @@ async function jingujiReadiness(input, read, signal) {
 
 // Compose existing guarded operations; their native eligibility/receipt guards remain authoritative.
 export async function clientRemote(method, params = {}, transport = remote, {signal, readSignal, journal} = {}) {
+  if (method==='tools/call' && params?.name===INSPECT_QUEUE_TOOL.name) {
+    const args=params.arguments===undefined ? {} : params.arguments;
+    if (!args || typeof args!=='object' || Array.isArray(args) || Object.keys(args).length)
+      return localToolResult({status:'stopped',code:'INVALID_QUEUE_REQUEST'});
+    return localToolResult(inspectQueue());
+  }
+  if (transport===remote && queuedCall(method,params) && params.name!==RUN_PLAN_TOOL.name
+      && (params.name!==RUN_COLLECTION_WIZARD_TOOL.name || params.arguments?.apply===true)) {
+    const pinned=structuredClone(params);
+    return schedule(pinned.name,pinned.arguments,()=>callClientTool(method,pinned,transport,signal,readSignal,journal),{signal});
+  }
   if (method === 'tools/call' && ['inspect_session','find_collection_downloads'].includes(params?.name))
     return withTransportDeadline(readSignal,
       deadline => callClientTool(method, params, transport, signal, deadline, journal));
@@ -678,13 +704,17 @@ async function callClientTool(method, params, transport, signal, readSignal, jou
     const preflight = params.name === PREFLIGHT_PLAN_TOOL.name;
     const args = params.arguments;
     if (!args || typeof args !== 'object' || Array.isArray(args) || !Object.hasOwn(args, 'plan')
-      || Object.keys(args).some(key => key !== 'plan' && (preflight || key !== 'apply'))
+      || Object.keys(args).some(key => key !== 'plan' && key !== 'additionalPlans' && (preflight || key !== 'apply'))
       || args.apply !== undefined && typeof args.apply !== 'boolean')
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_REQUEST', diskDeploymentVerified: false});
     const readPreflight = signal ? createToolCaller((method, params) => cancellableRead(transport, method, params, signal)) : undefined;
     try {
       const apply=args.apply??false;
-      let plan=args.plan;
+      let plan=args.plan, members;
+      if (Object.hasOwn(args,'additionalPlans')) {
+        if (!Array.isArray(args.additionalPlans) || args.additionalPlans.length>9) throw Error('PLAN_GROUP_SIZE');
+        ({plan,members}=combinePlans([plan,...args.additionalPlans]));
+      }
       const switching=hasSwitchGuard(plan);
       if ((plan?.version===2 || switching) && (preflight || apply)) {
         plan=validatePlan(plan);
@@ -692,12 +722,17 @@ async function callClientTool(method, params, transport, signal, readSignal, jou
         if (!(switching ? supportsSwitch(inventory) : supportsTrackedBatch(inventory,true))) return localToolResult({status:preflight?'blocked':'stopped',
           code:switching?'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED':'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED',applied:false,nativeEffects:false,diskDeploymentVerified:false});
       }
-      if (preflight) return localToolResult(await preflightPlan(plan, {call: createToolCaller(read), journal}));
-      return localToolResult(await runPlan(plan, {apply, call: createToolCaller(transport),
-        read: readPreflight, signal, journal}));
+      if (preflight) {
+        const result=await preflightPlan(plan, {call: createToolCaller(read), journal});
+        return localToolResult(members ? {...result,members} : result);
+      }
+      const result=await runPlan(plan, {apply, call: createToolCaller(transport),
+        read: readPreflight, signal, journal});
+      return localToolResult(members ? {...result,members:groupResults(members,result)} : result);
     }
     catch (error) {
       const code = signal?.aborted && (args.plan?.version===2 || hasSwitchGuard(args.plan)) ? 'PLAN_CANCELLED'
+        : /^(?:QUEUE_|PLAN_GROUP_)[A-Z_]+$/.test(error?.message) ? error.message
         : /^(?:INVALID_PLAN(?:_CONTEXT|_STEPS|_STEP|_SIGNAL)?|INVALID_SWITCH_PLAN|INVALID_TRACKED_BATCH|TRACKED_BATCH_DUPLICATE|TRACKED_BATCH_SIZE_LIMIT|INVALID_DEPLOY_STEP|INVALID_APPLY_FLAG|DUPLICATE_REQUEST_ID|EMPTY_PLAN)$/.test(error?.message)
         ? error.message : 'PLAN_VALIDATION_FAILED';
       return localToolResult({status: 'stopped', code, diskDeploymentVerified: false});
@@ -783,7 +818,8 @@ export function handler(call = remote, {journal} = {}) {
     }
     const isPlan = request.method === 'tools/call' && request.params?.name === 'run_mod_plan';
     const isWizard = request.method === 'tools/call' && request.params?.name === RUN_COLLECTION_WIZARD_TOOL.name;
-    const isWorkflow = isPlan || isWizard || !!trackedWrite(request.method,request.params);
+    const isWorkflow = isPlan || isWizard || !!trackedWrite(request.method,request.params)
+      || (call===remote && queuedCall(request.method,request.params));
     const existing = active.get(request.id);
     // A collision cannot be attributed to the original pending response.
     if (existing) return {jsonrpc: '2.0', id: null, error: {code: -32600,

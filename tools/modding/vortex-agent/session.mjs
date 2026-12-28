@@ -1,3 +1,4 @@
+import {schedule} from './agent-queue.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -36,8 +37,13 @@ function parseToolText(text, name) {
   catch {throw Error('INVALID_TOOL_RESPONSE');}
 }
 
+const liveCallers = new WeakSet();
+export function withAgentQueue(call,name,args,execute,options) {
+  return liveCallers.has(call) ? schedule(name,args,execute,options) : execute();
+}
+
 export function createToolCaller(transport = remote) {
-  return async (name, args = {}, beforeSend) => {
+  const caller = async (name, args = {}, beforeSend) => {
     const params={name,arguments:args};
     const response=transport===remote && typeof beforeSend==='function'
       ? await remote('tools/call',params,undefined,undefined,undefined,beforeSend)
@@ -68,6 +74,8 @@ export function createToolCaller(transport = remote) {
     insist(texts?.length === 1, 'INVALID_TOOL_RESPONSE');
     return parseToolText(texts[0].text, name);
   };
+  if (transport===remote) liveCallers.add(caller);
+  return caller;
 }
 
 function freshContext(health, expected) {
@@ -240,7 +248,7 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
   return expectedGameId === undefined ? boundedInspection(snapshot) : snapshot;
 }
 
-function cleanUnusedReceipt(value) {
+export function cleanUnusedReceipt(value) {
   insist(object(value) && value.protocol === PROTOCOL && Array.isArray(value.receiptIssues)
     && value.receiptIssues.length === 0 && value.incompleteCompletionObserved === false
     && value.adapterTerminalReceiptObserved === false && value.terminalOperationVerified === false
@@ -576,6 +584,22 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
   const queue = planQueue(plan), planId = canonicalPlanId(plan);
   if (!apply) return {status: 'validated', planId, applied: false, operationCount: queue.length, requestIds: queue.map(item => item.args.requestId),
     diskDeploymentVerified: false, message: 'Offline validation only. Apply the exact reviewed plan explicitly; no Vortex calls were made.'};
+  let admitted=false;
+  try {
+    return await withAgentQueue(call,'run_mod_plan',plan,()=>{
+      admitted=true;
+      return executePlan(plan,queue,planId,call,read,signal,journal);
+    },{signal,planId});
+  } catch (error) {
+    // Cancellation while waiting has no journal yet. Never classify a
+    // settlement/storage failure after admission as a pre-dispatch abort.
+    if (admitted || !signal?.aborted || (error!==signal.reason && error?.name!=='AbortError')) throw error;
+    return {status:'stopped',planId,completed:[],code:'PLAN_CANCELLED',
+      applied:false,nativeEffects:false,diskDeploymentVerified:false};
+  }
+}
+
+async function executePlan(plan,queue,planId,call,read,signal,journal) {
   const completed = []; let current, execution;
   const checkCancellation = () => insist(!signal?.aborted, 'PLAN_CANCELLED');
   function readBeforeEffect(name, args) {

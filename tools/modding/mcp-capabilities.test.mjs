@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {INSPECT_QUEUE_TOOL, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL} from './vortex-agent/plan-tool.mjs';
 import { checkCatalog, checkSource, collectPages, compareTools, loadCatalog, renderGuide,
   sourceContract, toolSchema } from './mcp-capabilities.mjs';
 
@@ -12,10 +13,15 @@ test('complete source and guide agree with the reviewed registry', () => {
   assert.deepEqual(checkSource(catalog), []);
   assert.deepEqual(checkCatalog(catalog), []);
   assert.equal(renderGuide(catalog), read('tools/modding/references/mcp-capabilities.md').replaceAll('\r\n', '\n'));
-  assert.equal(catalog.tools.length, 75);
-  assert.equal(catalog.tools.filter(t => t.annotations.readOnlyHint).length, 48);
+  assert.equal(catalog.tools.length, 76);
+  assert.equal(catalog.tools.filter(t => t.annotations.readOnlyHint).length, 49);
   for (const name of ['run_mod_plan', 'run_collection_wizard'])
     assert.equal(catalog.tools.find(t => t.name === name).annotations.readOnlyHint, false);
+  for (const tool of [INSPECT_QUEUE_TOOL, RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL]) {
+    const card = catalog.tools.find(t => t.name === tool.name);
+    assert.deepEqual(tool.inputSchema, card.inputSchema);
+    assert.deepEqual(tool.annotations, card.annotations);
+  }
   assert.deepEqual(compareTools(catalog, snapshot().reverse()), []);
 });
 

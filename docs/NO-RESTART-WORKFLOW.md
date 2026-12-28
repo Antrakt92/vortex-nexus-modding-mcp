@@ -11,6 +11,58 @@ profiles, native incoming requirements and archive references without scanning
 staging files. Check the loaded adapter for each required capability.
 Offline plan validation needs only the matching client.
 
+## Coordinate several clients
+
+Use Node.js 24 and the same local `NEXUS_WORKSPACE` for all updated bridges.
+Each process can inspect Vortex and prepare plans independently. Treat reads
+during writes as provisional. The clients serialize changes in arrival order
+across the whole workspace, including the final receipt checks of an applied
+`run_mod_plan`. A standalone command reserves only its own turn. Put related
+steps in one plan. The reviewed cleanup helper also reserves one turn when
+using the standard `createToolCaller()`.
+
+Call `inspect_agent_queue` without arguments. `active` lists waiting and running
+tickets. `recent` lists the last 20 inactive tickets by ticket number. The PID
+identifies the local client process. Request IDs and the combined plan ID link
+to operation receipts and the plan journal. Use distinct request prefixes per
+task. `waitMs` and `runMs` measure the client lane, including any adapter wait.
+`returned` only means the call returned normally. Verify actual effects with
+`inspect_mod_plan` or `reconcile_operation` and the relevant disk checks.
+
+- The queue admits up to 64 active jobs. Duplicate active request IDs and
+  overlapping known owner, archive, download or Nexus identities require a
+  fresh review. Other clients can wait without using the HTTP request budget.
+  Cancel an unwanted wait before it starts. Never assume transport loss
+  cancelled a native call.
+- A dead waiting client loses its ticket. If a running client exits or a
+  request returns an uncertain result, waiting work stops for revalidation.
+  Inspect `ownerExited`, `interrupted`, `inspect` and `recheck` before proceeding.
+  The local queue stores routing data in `local-state/vortex-agent-build/agent-queue-v1.sqlite`.
+  It never restarts a dead process or reconstructs a write. Only the existing
+  resumable archive batch and collection wizard can resubmit identical input
+  after an interrupted ticket, subject to their own receipt checks.
+- Native dialog responses retain their own guarded control path. Do not mix
+  older clients, raw HTTP writers or external helpers into an active plan.
+  Host restarts still require the [exclusive restart procedure](AUTHORIZED-RESTART.md).
+  The queue does not authorize restarts, bypass the adapter lock, or settle
+  unresolved operations.
+
+### Share one deployment
+
+Supply `plan` and an optional `additionalPlans` array of one to nine other
+authorized version 1 plans. Validate with `run_mod_plan` (omit `apply`), then
+pass the identical inputs to `preflight_mod_plan`. Verify the same combined
+`planId` and all request IDs. Only then call `run_mod_plan` with `apply: true`.
+
+All plans need the same context and disjoint targets. Each must authorize
+the same final deploy request ID, or all must omit deployment with `deploy: null`.
+The group preserves each member's order, places installations before flag
+changes, and uses one journal and at most one deployment. Review `members`
+for each source plan's confirmed request IDs. This is sequential execution
+with a verified prefix, not automatic rollback. Tracked batches, version
+switches and recovery plans stay separate. Independent callers never have
+their deployment consent combined implicitly.
+
 ## Inspect
 
 `health.rendererAppVersion` reports a numeric version from renderer state when

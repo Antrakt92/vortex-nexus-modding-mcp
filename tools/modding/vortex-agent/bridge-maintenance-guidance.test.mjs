@@ -39,7 +39,7 @@ test('HTTP metadata guidance survives client composition once and retains unsupp
  assert.equal(fetchCalls,2);
 });
 test('stdio tool discovery includes bridge tools once across resident cursor pages',async()=>{
- const localNames=['inspect_session','find_collection_downloads','run_mod_plan','preflight_mod_plan','inspect_mod_plan'];
+ const localNames=['inspect_session','find_collection_downloads','run_mod_plan','preflight_mod_plan','inspect_mod_plan','inspect_agent_queue','run_collection_wizard'];
  const write={name:'resident_write',inputSchema:{type:'object'},
   annotations:{readOnlyHint:false,destructiveHint:true}};
  const shadow={name:'run_mod_plan',description:'resident shadow'};
@@ -64,6 +64,7 @@ test('stdio tool discovery includes bridge tools once across resident cursor pag
   assert.deepEqual(first.tools.filter(tool=>localNames.includes(tool.name)).map(tool=>tool.name),localNames);
   assert.equal(first.tools.find(tool=>tool.name==='run_mod_plan').annotations.readOnlyHint,false);
   assert.equal(first.tools.find(tool=>tool.name==='inspect_mod_plan').annotations.readOnlyHint,true);
+  assert.equal(first.tools.find(tool=>tool.name==='inspect_agent_queue').annotations.readOnlyHint,true);
   assert(!first.tools.some(tool=>tool.description==='resident shadow'||tool.name==='install_download'));
   const second=(await call(3,'tools/list',{cursor:first.nextCursor})).result;
   assert.deepEqual(second,{tools:[write]});
