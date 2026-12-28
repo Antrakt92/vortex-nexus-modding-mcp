@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.30.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.30.0) | 2026-12-28 | [Coordinate agents, review overlapping changes and verify cleanup plans](#0300--2026-12-28) |
 | [0.29.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.29.0) | 2026-12-27 | [Review cleanup batches, preserve local ZIPs and verify every group before removal](#0290--2026-12-27) |
 | [0.28.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.28.0) | 2026-12-26 | [Review large download catalogs, recover interrupted updates and detect changes during collection checks](#0280--2026-12-26) |
 | [0.27.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.27.0) | 2026-12-25 | [Install Nexus ZIPs and RAR5 files from Downloads, switch versions and recover interrupted batches](#0270--2026-12-25) |
@@ -52,7 +53,34 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.29.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.29.0...main).
+[Compare the current source with 0.30.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.30.0...main).
+
+## 0.30.0 — 2026-12-28
+
+Coordinate changes from multiple MCP clients sharing a Windows workspace. Read operations can continue while another client is working. Update the Vortex adapter and reconnect each client to use the full set of 76 tools.
+
+### Multiple agents
+
+- Use `inspect_agent_queue` to see active and recent requests, wait times and interrupted work. Clients using the same workspace share a local SQLite queue. The adapter still serializes writes.
+- Independent writes wait their turn. Overlapping owners, rules and downloads require review. Cancelling a direct write before dispatch preserves independent waiting requests. A lost response after dispatch still requires reconciliation.
+- Supply `additionalPlans` to review or run up to ten compatible plans together with one agreed deployment. The client preserves individual results. It does not silently combine requests from separate chats or replay interrupted writes.
+
+### Cleanup and collections
+
+- Check all reviewed development builds and archive receipts before the first removal. Reject incomplete completion evidence before advancing to the next group and require a final deployment manifest check.
+- Stop on gaps in collection download journals and reject Done receipts that precede completion of Start. Share receipt checks across workflows and retain the original evidence for recovery.
+
+### Setup, diagnostics and guides
+
+- Reject malformed MCP calls before queue admission. Require full action flags for installation, recovery and maintenance. Check cached source bundles, destination names and release links before restoring.
+- Report incomplete Nexus listings when labels are missing or invalid. Reject malformed JSON numbers. Preserve valid results from other projects where possible.
+- Keep the selected guide example on reload and avoid false matches across adjacent tool labels. Restore exact offline checks for the reviewed Vortex 2.12 renderer variants.
+
+### Windows downloads
+
+The MCPB contains the stdio client. The source ZIP includes the adapter build instructions and notices. Follow the [setup guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.30.0/docs/GETTING-STARTED.md) and verify the downloads against `SHA256SUMS`. Keep the existing adapter workspace and its operation history.
+
+[Compare 0.29.0 with 0.30.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.29.0...v0.30.0).
 
 ## 0.29.0 — 2026-12-27
 
