@@ -75,6 +75,22 @@ test('lost acknowledgements and a repeated client invocation reconcile both orig
   assert.equal(f.writes.length, 2);
 });
 
+test('Done cannot precede the verified Start completion, either on dispatch or resume', async () => {
+  const f = fixture();
+  const call = async (name, input) => {
+    const response = await f.call(name, input);
+    if (name === operation && input.action === 'install_now')
+      f.records.get(input.requestId).completion.at = '2026-01-01T00:00:00.001Z';
+    return response;
+  };
+  for (const code of ['WIZARD_EFFECT_UNVERIFIED', 'WIZARD_RECEIPT_UNCERTAIN']) {
+    const result = await runCollectionWizard(args, {call});
+    assert.equal(result.code, code);
+    assert.deepEqual(result.verified, ['install_now']);
+    assert.deepEqual(f.writes, ['install_now', 'done']);
+  }
+});
+
 const trackedPreflightRequired = 'COLLECTION_WIZARD_REQUIRED_TRACKED_DISK_PROOF_REQUIRED';
 
 function trackedFixture() {

@@ -76,6 +76,40 @@ test('FIFO cancellation, duplicate IDs, same Windows owner and redacted status',
   } finally { ready.resolve(); await first; }
 });
 
+test('nested admission observes cancellation even inside the running ticket',async t=>{
+  const {file}=workspace(t);
+  await schedule('run_mod_plan',{},async()=>{
+    await assert.rejects(schedule('deploy_mods',{},assert.fail,{file,signal:AbortSignal.abort()}),{name:'AbortError'});
+  },{file});
+  assert.equal(inspectQueue(file).recent.length,1);
+});
+
+for (const [operation,args,owners] of [
+  ['add_reviewed_after_rule',{priorId:'Old',ruleOwnerId:'New',targetId:'Other'},['old','new','other']],
+  ['rebind_private_collection_ordering',{ruleOwnerId:'Root',oldTargetIds:['One','Two']},['root','one','two']],
+  ['advance_collection_update_prompt',{oldModId:'Root'},['root']],
+  ['set_mods_enabled',{modIds:['Old'],switchGuard:{pairs:[{priorId:'Old',nextId:'New'}]}},['new']],
+  ['advance_collection_wizard',{archiveId:'LocalDownload'},[]]
+]) test(operation+' claims its related resources before other clients can queue',async t=>{
+  const {file}=workspace(t), gate=Promise.withResolvers();
+  const first=schedule(operation,args,()=>gate.promise,{file});
+  const checks=owners.map(id=>schedule('set_mods_enabled',{modIds:[id]},assert.fail,{file}));
+  if (args.archiveId) checks.push(schedule('retire_download',{downloadId:'localdownload'},assert.fail,{file}));
+  gate.resolve();
+  await Promise.all([first,...checks.map(call=>assert.rejects(call,/QUEUE_TARGET_OVERLAP_REVIEW/))]);
+  assert.equal(inspectQueue(file).recent.length,1);
+});
+
+test('matching cancellation text from a transport cannot authorize the next write',async t=>{
+  const {file}=workspace(t);
+  await assert.rejects(schedule('deploy_mods',{},()=>{throw Error('QUEUE_CANCELLED_BEFORE_DISPATCH');},{file}),
+    /QUEUE_CANCELLED_BEFORE_DISPATCH/);
+  await schedule('install_tracked_nexus_zip',{},()=>({structuredContent:{
+    status:'stopped',code:'TRACKED_INSTALL_CANCELLED_BEFORE_DISPATCH',nativeEffects:false,applied:false
+  }}),{file});
+  assert.deepEqual(inspectQueue(file).recent.map(job=>job.state),['inspect','inspect']);
+});
+
 test('nested work shares one ticket, exceptions stop pending approvals',async t=>{
   const {file}=workspace(t);
   const gate=Promise.withResolvers();
@@ -159,6 +193,27 @@ test('two real bridge callers share the lane, read status during work and cancel
     release.resolve();
     await first;
     assert.deepEqual(sent,['request_first']);
+    const lookup=Promise.withResolvers(),token=Promise.withResolvers();
+    credential.readToken=()=>{lookup.resolve();return token.promise;};
+    const admitted=call(a,'cancel_before_send','deploy_mods');
+    await lookup.promise;
+    const queued=call(b,'request_still_waiting','set_mods_enabled');
+    await a({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:'cancel_before_send'}});
+    token.resolve('fixture');
+    const stopped=await admitted;
+    assert.ok((await queued).result);
+    assert.deepEqual(sent,['request_first','request_still_waiting']);
+    assert.equal(stopped.error.message,'QUEUE_CANCELLED_BEFORE_DISPATCH');
+    const discovery=Promise.withResolvers(),pending=Promise.withResolvers();
+    credential.readToken=()=>{discovery.resolve();return pending.promise;};
+    const tracked=call(a,'cancel_discovery','install_tracked_nexus_zip');
+    await discovery.promise;
+    const next=call(b,'request_after_discovery','deploy_mods');
+    await a({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:'cancel_discovery'}});
+    pending.resolve('fixture');
+    assert.equal((await tracked).result.structuredContent.code,'TRACKED_INSTALL_CANCELLED_BEFORE_DISPATCH');
+    assert.ok((await next).result);
+    assert.deepEqual(sent,['request_first','request_still_waiting','request_after_discovery']);
   `;
   await runClient(root,source);
 });

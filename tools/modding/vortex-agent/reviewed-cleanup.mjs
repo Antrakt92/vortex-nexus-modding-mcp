@@ -127,16 +127,16 @@ async function executeCleanup(plan,reviewSHA256,call,record,verify){
   let recycled=[];
   if(archives.length){
     const args={context,targets:archives,reviewSHA256:archiveReview,externalInputsAndRollbackExcluded:true};
-    await record('archive-intent',args);
+    await record('archive-intent',structuredClone(args));
     const result=await call('apply_cleanup_batch',args);
-    await record('archive-result',result);
+    await record('archive-result',structuredClone(result));
     assert(result.status==='completed' && result.results.length===archives.length
       && result.results.every((r,i)=>r.status==='verified' && r.downloadId===archives[i].downloadId
         && r.requestId===archives[i].requestId),'CHECK_ARCHIVE_RECEIPTS');
     recycled=result.results;
   }
   const groups=devs.length?await retireReviewedDevs(devs,{call,record,verify,groupSize:8}):[];
-  if(!devs.length)await verify([],null);
+  if(!devs.length)assert.equal(await verify([],null),context.manifestSHA256);
   return {recycled,groups,retired:groups.flatMap(g=>(g.modIds??[g.modId]).map(modId=>({
     modId,requestId:g.requestId,downloadId:devs.find(d=>d.modId===modId).downloadId,zipRetained:true})))};
 }

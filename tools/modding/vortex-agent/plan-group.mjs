@@ -11,10 +11,19 @@ export function resourceKeys(step) {
   const claim=(kind,value)=>{
     if (typeof value==='string' && value) keys.push(kind+':'+ownerKey(value));
   };
-  claim('owner',step.modId);
-  if (Array.isArray(step.modIds)) for (const id of step.modIds) claim('owner',id);
+  // A rule review and an installed-version switch depend on every endpoint,
+  // even when this particular action only mutates one of the owners.
+  for (const id of [step.modId,step.oldModId,step.priorId,step.ruleOwnerId,step.targetId]) claim('owner',id);
+  for (const ids of [step.modIds,step.oldTargetIds]) {
+    if (Array.isArray(ids)) for (const id of ids) claim('owner',id);
+  }
+  if (Array.isArray(step.switchGuard?.pairs)) for (const pair of step.switchGuard.pairs) {
+    claim('owner',pair?.priorId);
+    claim('owner',pair?.nextId);
+  }
   if (typeof step.archivePath==='string') claim('owner',win32.parse(step.archivePath).name);
   claim('download',step.downloadId);
+  claim('download',step.archiveId); // Collection wizard's Vortex download key.
   claim('sha',step.sha256);
   if (Number.isSafeInteger(step.nexusModId)) claim('mod',String(step.nexusModId));
   if (Number.isSafeInteger(step.nexusFileId)) claim('file',String(step.nexusFileId));

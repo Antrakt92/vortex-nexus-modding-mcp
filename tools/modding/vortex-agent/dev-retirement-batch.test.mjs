@@ -15,8 +15,7 @@ function mock(fault={}){
     call:(name,a)=>{
       if(name==='retire_local_dev'){effects.push(a.modId);throw Error('timeout');}
       const parameters=rows.find(r=>r.requestId===a.requestId);
-      return {attempt:{parameters},receiptIssues:[],terminalOperationVerified:true,interlock:null,
-        completion:{...parameters,operation:'retire_local_dev',archiveSha256Verified:true,protectedStatePreserved:true},...fault};
+      return {...devProof(parameters),...fault};
     }};
 }
 test('lost response uses original proof without a second removal',async()=>{
@@ -39,6 +38,16 @@ const unused={protocol:'vortex-agent/1',receiptIssues:[],incompleteCompletionObs
   adapterTerminalReceiptObserved:false,terminalOperationVerified:false,
   attempt:null,completion:null,failure:null,interlock:null};
 const groupIds=row=>[row,...(row.additional??[])].map(r=>r.modId);
+function devProof(parameters){
+  const {requestId,gameId,profileId,modId,downloadId,additional}=parameters;
+  const identity={protocol:unused.protocol,receiptVersion:VERSION,requestId,gameId,profileId,
+    operation:'retire_local_dev',at:'2026-01-01T00:00:00.000Z'};
+  return {...unused,adapterTerminalReceiptObserved:true,terminalOperationVerified:true,
+    attempt:{...identity,parameters},
+    completion:{...identity,operationCompleted:true,diskDeploymentVerified:false,verificationRequired:VERIFICATION,
+      modId,downloadId,...(additional?{modIds:groupIds(parameters)}:{}),payloadFilesVerified:1,
+      archiveSha256Verified:true,protectedStatePreserved:true}};
+}
 function mixed(devs=rows){
   const context=Object.fromEntries(['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds','manifestSHA256'].map(k=>[k,rows[0][k]]));
   const archives=[{downloadId:'unused',requestId:'free_archive',size:3,nexusModId:1,nexusFileId:2}];
@@ -56,9 +65,7 @@ function mixed(devs=rows){
     if(name==='retire_local_dev'){parameters=args;throw Error('response lost');}
     assert.equal(name,'reconcile_operation');
     if(!parameters)return unused;
-    return {completion:{...parameters,operation:'retire_local_dev',modIds:groupIds(parameters),
-      archiveSha256Verified:true,protectedStatePreserved:true},attempt:{parameters},
-      terminalOperationVerified:true,interlock:null,receiptIssues:[]};
+    return devProof(parameters);
   }
   return {input:{context,devs,archives},inv,calls,call,verify:()=>context.manifestSHA256,
     record:()=>{},externalInputsAndRollbackExcluded:true};
@@ -114,7 +121,7 @@ test('exact first negative lookup only, no extra changes, no missing external ev
 
 import {shortlistCleanup} from './reviewed-cleanup.mjs';
 import {validateDevPlan} from './dev-retirement-batch.mjs';
-import {validParameters} from './receipts.cjs';
+import {validParameters,VERSION,VERIFICATION} from './receipts.cjs';
 test('duplicate hints never override protected inputs or dependencies',()=>{
   const io=mixed();
   io.inv.rows[0].sameMD5Count=4;
@@ -173,5 +180,63 @@ test('preflight all DEV groups again before recycling, including the last reques
     if(!fault)assert.deepEqual(inspected,['cleanup_0','cleanup_8','cleanup_16']);
     assert(!io.calls.includes('apply_cleanup_batch'));
     assert(!io.calls.includes('retire_local_dev'));
+  }
+});
+
+test('never start a second DEV group on incomplete or contradictory terminal evidence',async()=>{
+  for(const fault of [{incompleteCompletionObserved:true},{adapterTerminalReceiptObserved:false},
+    {protocol:undefined},{completion:{...devProof(rows[0]).completion,payloadFilesVerified:0}}]){
+    const io=mock(fault);
+    await assert.rejects(retireReviewedDevs(rows,io));
+    assert.deepEqual(io.effects,[rows[0].modId]);
+  }
+});
+test('journaling may redact its own copy without altering the reviewed targets or proof',async()=>{
+  const io=mixed(), reviewed=await reviewCleanup(io.input,io.call);
+  io.record=(phase,data)=>{
+    if(phase==='archive-intent')data.targets.length=0;
+    if(phase==='intent')delete data.additional;
+    if(phase==='observation')delete data.proof.completion;
+  };
+  const report=await applyReviewedCleanup(reviewed,io);
+  assert.equal(report.retired.length,2);
+  assert.equal(report.recycled.length,1);
+});
+test('archive-only final verification must retain the deployment manifest',async()=>{
+  const io=mixed([]), reviewed=await reviewCleanup(io.input,io.call);
+  io.verify=()=>io.calls.includes('apply_cleanup_batch')?'e'.repeat(64):io.input.context.manifestSHA256;
+  await assert.rejects(applyReviewedCleanup(reviewed,io));
+  assert.equal(io.calls.filter(name=>name==='apply_cleanup_batch').length,1);
+});
+
+test('a partial archive batch stops before DEV dispatch even if the logger changes its copy',async()=>{
+  const io=mixed(), reviewed=await reviewCleanup(io.input,io.call);
+  const call=async(name,args)=>{
+    const result=await io.call(name,args);
+    if(name==='apply_cleanup_batch'){
+      result.status='held';
+      result.results[0].status='uncertain';
+    }
+    return result;
+  };
+  io.record=(phase,data)=>{
+    if(phase==='archive-result'){
+      data.status='completed';
+      data.results[0].status='verified';
+    }
+  };
+  await assert.rejects(applyReviewedCleanup(reviewed,{...io,call}),/CHECK_ARCHIVE_RECEIPTS/);
+  assert.equal(io.calls.filter(name=>name==='apply_cleanup_batch').length,1);
+  assert(!io.calls.includes('retire_local_dev'));
+});
+
+test('DEV verification requires a fresh final manifest digest and permits a new timestamp',async()=>{
+  for(const final of [undefined,42,'invalid','3'.repeat(64)]) {
+    const io=mock();
+    io.verify=(_,item)=>item ? rows[0].manifestSHA256 : final;
+    const run=retireReviewedDevs(rows,io);
+    if(final==='3'.repeat(64))assert.equal((await run).length,2);
+    else await assert.rejects(run,/CHECK_DEV_FINAL_MANIFEST/);
+    assert.deepEqual(io.effects,rows.map(r=>r.modId));
   }
 });

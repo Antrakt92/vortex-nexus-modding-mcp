@@ -1,5 +1,4 @@
 import {applyRendererCancellationStage} from './native-cancellation-source-fixture.mjs';
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,12 +11,11 @@ import {performance as nativeReadinessClock} from 'node:perf_hooks';
 import {EventEmitter} from 'node:events';
 import {applyExact} from './native-patch-test-fixture.mjs';
 import {createRendererInertReleaseFixture as createRendererRegistrationReleaseFixture} from './native-cancellation-renderer-release-fixture.mjs';
-const repo=process.env.VORTEX_EXTENSION_ADMISSION_REPO,deps=process.env.VORTEX_EXTENSION_ADMISSION_DEPS;
+const repo=process.env.VORTEX_EXTENSION_ADMISSION_REPO;
 const HERE=path.dirname(fileURLToPath(import.meta.url)),packet=path.join(HERE,'native-patches/vortex-persistence-2.9.1');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const integration=(name,fn)=>test(name,{timeout:10000,skip:repo&&deps?false:'Set VORTEX_EXTENSION_ADMISSION_REPO and VORTEX_EXTENSION_ADMISSION_DEPS'},fn);
 const stage=(name,folder=packet)=>({m:JSON.parse(fs.readFileSync(path.join(folder,name+'.json'))),patch:fs.readFileSync(path.join(folder,name+'.patch'),'utf8')});
 function composed(file,until){
   const graph=JSON.parse(fs.readFileSync(path.join(HERE,'native-source-series.json'))),row=graph.files.find(row=>row.path===file);assert(row);
