@@ -1,5 +1,5 @@
 """Original pixel landscape for the guides. Render with the Python standard library."""
-from math import hypot, sin
+from math import hypot
 from random import Random
 from struct import pack
 from zlib import compress, crc32

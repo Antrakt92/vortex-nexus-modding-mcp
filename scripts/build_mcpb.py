@@ -28,7 +28,7 @@ agent-queue.mjs bridge.mjs collection-downloads.mjs collection-wizard-runner.mjs
 download-identity.cjs immutable-records.mjs install-diagnostics.cjs
 installed-candidate-assessment.cjs local-archive-policy.cjs official-vortex-hosts.cjs
 own-zip.cjs owner-switch.cjs paths-core.cjs paths.cjs plan-contract.mjs plan-group.mjs plan-journal.mjs
-plan-tool.mjs receipts.cjs serialization.cjs session.mjs strict-json.cjs tracked-batch.cjs
+plan-tool.mjs receipt-observation.mjs receipts.cjs serialization.cjs session.mjs strict-json.cjs tracked-batch.cjs
 tracked-jinguji.cjs tracked-native-payload.mjs tracked-rar5.cjs
 stock-vortex-2.9.1-admission.json stock-vortex-2.10.1-admission.json
 stock-vortex-2.11.0-admission.json stock-vortex-2.12.0-admission.json
@@ -83,6 +83,19 @@ def descriptor(digest):
     }
 
 
+def release_zip(entries, *, deflate=False):
+    """Write ordered (path, bytes) pairs with identical metadata on every builder."""
+    stream = io.BytesIO()
+    compression = zipfile.ZIP_DEFLATED if deflate else zipfile.ZIP_STORED
+    with zipfile.ZipFile(stream, "w") as target:
+        for name, data in entries:
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            target.writestr(info, data, compress_type=compression, compresslevel=9 if deflate else None)
+    return stream.getvalue()
+
+
 def source_archive():
     """Reconstruct the exact release from a trusted checkout, independently of downloads."""
     inventory = (ROOT / "recovery-manifest.json").read_bytes()
@@ -91,8 +104,8 @@ def source_archive():
     if len(names) != len(rows) or "recovery-manifest.json" in names:
         raise ValueError("Duplicate source entry")
     names["recovery-manifest.json"] = sha(inventory)
-    stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as target:
+
+    def verified_entries():
         for name, expected in sorted(names.items()):
             file = ROOT / name
             if (not file.resolve().is_relative_to(ROOT) or file.resolve() != file
@@ -104,11 +117,9 @@ def source_archive():
                 data = data.replace(b"\r\n", b"\n")
             if sha(data.replace(b"\r\n", b"\n")) != expected:
                 raise ValueError(f"Unverified release source: {name}")
-            info = zipfile.ZipInfo(f"{BASE}/{name}")
-            info.create_system = 3
-            info.external_attr = 0o100644 << 16
-            target.writestr(info, data)
-    return stream.getvalue()
+            yield f"{BASE}/{name}", data
+
+    return release_zip(verified_entries())
 
 
 def build(source, checksum):
@@ -126,14 +137,7 @@ def build(source, checksum):
         f"([SHA-256]({DOWNLOAD}{SOURCE}.sha256)) · "
         f"[Provenance and licenses]({URL}/blob/v{VERSION}/docs/LICENSES.md)\n"
     ).encode()
-    stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as target:
-        for name, data in sorted(files.items()):
-            info = zipfile.ZipInfo(name)  # Constant ZIP time and platform on every builder.
-            info.create_system = 3
-            info.external_attr = 0o100644 << 16
-            target.writestr(info, data)
-    bundle = stream.getvalue()
+    bundle = release_zip(sorted(files.items()))
     assets = {BUNDLE: bundle, "server.json": encode(descriptor(sha(bundle)))}
     all_assets = {SOURCE: source, SOURCE + ".sha256": checksum, **assets}
     assets["SHA256SUMS"] = "".join(

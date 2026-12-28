@@ -8,7 +8,7 @@ import {indexReleaseRows} from './release-inventory.mjs';
 import {createToolCaller, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {createImmutableRecordIO} from './immutable-records.mjs';
-import receipts from './receipts.cjs';
+import {completedReceipt,unusedReceipt,refusedBeforeEffect} from './receipt-observation.mjs';
 
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -297,13 +297,9 @@ const requestForStep = (requests, step, recovery, startFallback) =>
 async function observePreEffectRefusal({originalId, expected, operation, codes, time, call, observation}) {
   const row = observation ?? await call('reconcile_operation', {requestId:originalId});
   const {attempt, failure} = row ?? {};
-  if (!(row?.protocol === 'vortex-agent/1' && row.completion === null && row.interlock === null
-    && row.incompleteCompletionObserved === false && row.adapterTerminalReceiptObserved === true
-    && row.terminalOperationVerified === false && Array.isArray(row.receiptIssues) && !row.receiptIssues.length
-    && receipts.validAttempt(attempt) && attempt.operation === operation
+  if (!(refusedBeforeEffect(row,operation)
     && Object.keys(attempt.parameters).length === Object.keys(expected).length
     && Object.keys(expected).every(key => same(attempt.parameters[key],expected[key]))
-    && receipts.validFailure(failure,attempt) && failure.effectsMayHaveOccurred === false
     && codes.includes(failure.errorCode) && Date.parse(attempt.at) >= time
     && Date.parse(failure.at) >= Date.parse(attempt.at))) return null;
   return {originalRequestId:originalId, originalAttemptSHA256:sha(JSON.stringify(attempt)),
@@ -386,17 +382,11 @@ async function observeReleaseChain(initial, requests, call, recovery, startFallb
         time,call,observation:row});
       if (startRefusal) { next = key; continue; }
     }
-    const clean = row?.protocol === 'vortex-agent/1' && row.incompleteCompletionObserved === false
-      && row.failure === null && row.interlock === null && Array.isArray(row.receiptIssues) && !row.receiptIssues.length;
-    if (clean && attempt === null && completion === null && row.terminalOperationVerified === false
-      && row.adapterTerminalReceiptObserved === false) {
+    if (unusedReceipt(row)) {
       next ??= key;
       continue;
     }
-    need(clean && next === null && row.terminalOperationVerified === true
-      && row.adapterTerminalReceiptObserved === true
-      && attempt?.operation === operation && attempt.requestId === requestId
-      && receipts.validCompletion(completion,attempt)
+    need(next === null && completedReceipt(row,operation) && attempt.requestId === requestId
       && same(Object.fromEntries(CONTEXT_KEYS.map(field => [field,attempt.parameters[field]])), context)
       && Date.parse(attempt.at) >= time,
     'RELEASE_CAPTURE_OPERATION_UNVERIFIED');

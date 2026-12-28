@@ -6,14 +6,14 @@ import downloadIdentity from './download-identity.cjs';
 import {isDeepStrictEqual as same} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {readStableInputFile} from './bridge.mjs';
-import {createImmutableRecordIO} from './immutable-records.mjs';
+import {canonical,createImmutableRecordIO} from './immutable-records.mjs';
 import {createToolCaller, readInventoryPages, validateContext} from './session.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {inspectReleaseCapture, readExpectedReleaseDeployment, readPinnedReleaseFile, reviewApprovedDownloadBaseline,
   runReleaseInstallation, validateDownloadBaseline} from './collect-release-state.mjs';
 import paths from './paths.cjs';
 import tracked from './collection-wizard-tracked.cjs';
-import receipts from './receipts.cjs';
+import {completedReceipt,unusedReceipt,refusedBeforeEffect} from './receipt-observation.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -22,8 +22,6 @@ const id = value => typeof value === 'string' && /^[^\x00-\x1f\x7f]{1,512}$/.tes
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const only = (value, names) => object(value) && Object.keys(value).every(key => names.includes(key));
-const canonical = value => Array.isArray(value) ? value.map(canonical) : object(value)
-  ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const bytes = value => Buffer.from(JSON.stringify(canonical(value)));
 const idsFor = workflowId => Object.fromEntries(['stage','start','finish','deploy','conflicts']
   .map(step => [step, `cw_${workflowId}_${step}`]));
@@ -295,12 +293,7 @@ function dialogTerminal(receipt,args) {
 }
 
 function operationTerminal(receipt,operation,args) {
-  const {attempt,completion} = receipt ?? {};
-  return receipt?.protocol === 'vortex-agent/1' && receipt.terminalOperationVerified === true
-    && receipt.adapterTerminalReceiptObserved === true && receipt.incompleteCompletionObserved === false
-    && receipt.interlock === null && receipt.failure === null && Array.isArray(receipt.receiptIssues)
-    && receipt.receiptIssues.length === 0 && attempt?.operation === operation
-    && compare(attempt.parameters,args) && receipts.validCompletion(completion,attempt);
+  return completedReceipt(receipt,operation) && compare(receipt.attempt.parameters,args);
 }
 const terminalPins = receipt => pick(receipt,['attempt','completion']);
 function currentDownloadTerminal(receipt,args) {
@@ -309,12 +302,8 @@ function currentDownloadTerminal(receipt,args) {
     && receipt.download[0].terminalObserved === true;
 }
 function noEffectCode(receipt,operation,args) {
-  const {attempt,failure} = receipt ?? {};
-  return receipt?.protocol === 'vortex-agent/1' && receipt.completion === null && receipt.interlock === null
-    && receipt.terminalOperationVerified === false && receipt.adapterTerminalReceiptObserved === true
-    && receipt.incompleteCompletionObserved === false && Array.isArray(receipt.receiptIssues) && receipt.receiptIssues.length === 0
-    && receipts.validAttempt(attempt) && attempt.operation === operation && compare(attempt.parameters,args)
-    && receipts.validFailure(failure,attempt) && failure.effectsMayHaveOccurred === false ? failure.errorCode : undefined;
+  return refusedBeforeEffect(receipt,operation) && compare(receipt.attempt.parameters,args)
+    ? receipt.failure.errorCode : undefined;
 }
 
 const heldFields = (kind, requestId, code) => ({requestId,
@@ -367,7 +356,7 @@ async function prepareDownloads({workflowId,workflow,workspace,directory,pins,co
     try { response = await call('reconcile_operation',{requestId:args.requestId}); }
     catch { return {held:args.requestId}; }
     if (intent === undefined) {
-      if (!unused(response)) return {held:args.requestId};
+      if (!unusedReceipt(response)) return {held:args.requestId};
       recheckBaseline ??= await validateDownloadBaseline(workflow.plan.before,candidateArchiveSHA256,
         privateRootCheckVersion,workflow.plan.deployment);
       await recheckBeforeIntent(call,context,privateRootCheckVersion);
@@ -386,13 +375,6 @@ async function prepareDownloads({workflowId,workflow,workspace,directory,pins,co
     if (write) save(directory,terminalName,bytes(response),pins);
   }
   return {createdDownloadIds};
-}
-
-function unused(receipt) {
-  return receipt?.protocol === 'vortex-agent/1' && receipt.terminalOperationVerified === false
-    && receipt.adapterTerminalReceiptObserved === false && receipt.incompleteCompletionObserved === false
-    && receipt.attempt === null && receipt.completion === null && receipt.failure === null
-    && receipt.interlock === null && Array.isArray(receipt.receiptIssues) && receipt.receiptIssues.length === 0;
 }
 
 function optionalRecord(file) {
@@ -540,7 +522,7 @@ export async function runCollectionWorkflow({workflowId, continuationId, restart
       'sessionId','dialogId','fingerprint','action']),requestId:dialogIdFor(workflowId,index)};
     if (validateDialogArgs(args,workflow,workflowId,context,continuation) !== index || journal.used.has(index))
       return resultFor('dialog_needs_review',{release,observation:ready});
-    if (!unused(await call('reconcile_operation',{requestId:args.requestId})))
+    if (!unusedReceipt(await call('reconcile_operation',{requestId:args.requestId})))
       return resultFor('dialog_reconciliation_required',{requestId:args.requestId});
     const recheck = await validateDownloadBaseline(before,workflowReview(workspace,plan).candidateArchiveSHA256,
       privateRootCheckVersion,plan.deployment);

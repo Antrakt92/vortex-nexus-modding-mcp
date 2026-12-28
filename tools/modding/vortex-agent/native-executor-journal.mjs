@@ -2,17 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {types} from 'node:util';
-import paths from './paths-core.cjs';
 import dispatch from './native-dispatch-contract.cjs';
-import {createNativeIntentJournal} from './native-intent-journal.mjs';
+import {createNativeIntentJournal, entryNames, exact, journalRoot, readPinnedRecord} from './native-intent-journal.mjs';
 import {createImmutableRecordIO, identity, generation} from './immutable-records.mjs';
 import strictJSON from './strict-json.cjs';
 
 const need = (ok, code) => {if (!ok) throw Error('NATIVE_EXECUTOR_' + code);};
 const id = (value, prefix) => typeof value === 'string' && new RegExp('^' + prefix + '_[a-f0-9]{32}$').test(value);
 const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const BINDING_KEYS = ['schema', 'operationId', 'nativeJobId', 'requestSHA256', 'packetSHA256',
   'workerLifetime', 'rootId', 'jobsRootId', 'directoryId'];
 const io = createImmutableRecordIO({maxBytes: 8192, prefix: 'NATIVE_EXECUTOR_'});
@@ -84,23 +81,26 @@ function bindingSnapshot(value) {
     && sha(result.requestSHA256) && sha(result.packetSHA256), 'INVALID_BINDING');
   return Object.freeze(result);
 }
-function evidenceSnapshot(bytes) {
+function canonicalSnapshot(bytes, limits, code, validate) {
   try {
-    need(types.isUint8Array(bytes) && !types.isProxy(bytes), 'INVALID_TERMINAL');
+    need(types.isUint8Array(bytes) && !types.isProxy(bytes), code);
     const prototype = Object.getPrototypeOf(Uint8Array.prototype);
     const size = Object.getOwnPropertyDescriptor(prototype, 'byteLength').get.call(bytes);
     const backing = Object.getOwnPropertyDescriptor(prototype, 'buffer').get.call(bytes);
-    need(size > 0 && size <= 8192 && !types.isSharedArrayBuffer(backing), 'INVALID_TERMINAL');
+    need(size > 0 && size <= limits.maxBytes && !types.isSharedArrayBuffer(backing), code);
     const copy = new Uint8Array(size); Uint8Array.prototype.set.call(copy, bytes);
-    const value = strictJSON.parseStrictJSON(copy, {maxBytes: 8192, maxDepth: 4, maxTokens: 100});
+    const result = validate(strictJSON.parseStrictJSON(copy, limits));
+    need(Buffer.from(copy).equals(Buffer.from(JSON.stringify(result))), code);
+    return Object.freeze(result);
+  } catch {throw Error('NATIVE_EXECUTOR_' + code);}
+}
+function evidenceSnapshot(bytes) {
+  return canonicalSnapshot(bytes, {maxBytes: 8192, maxDepth: 4, maxTokens: 100}, 'INVALID_TERMINAL', value => {
     const format = TERMINAL_FORMATS.find(row => row.evidenceSchema === value?.schema);
     need(format !== undefined && exact(value, format.evidenceKeys) && value.outcome === format.outcome
       && format.evidenceKeys.slice(2).every(key => sha(value[key])), 'INVALID_TERMINAL');
-    const keys = format.evidenceKeys;
-    const result = Object.fromEntries(keys.map(key => [key, value[key]]));
-    need(Buffer.from(copy).equals(Buffer.from(JSON.stringify(result))), 'INVALID_TERMINAL');
-    return Object.freeze(result);
-  } catch {throw Error('NATIVE_EXECUTOR_INVALID_TERMINAL');}
+    return Object.fromEntries(format.evidenceKeys.map(key => [key, value[key]]));
+  });
 }
 // V2 records installation completion with retained ownership; v3 records inert
 // cancellation without registration/adoption/release claims. No version grants authority.
@@ -113,20 +113,31 @@ function terminalEvidence(record) {
   need(hash(Buffer.from(JSON.stringify(evidence))) === record.evidenceSHA256, 'TERMINAL_CORRUPT');
 }
 function anchorSnapshot(bytes) {
-  try {
-    need(types.isUint8Array(bytes) && !types.isProxy(bytes), 'INVALID_ANCHOR');
-    const prototype = Object.getPrototypeOf(Uint8Array.prototype);
-    const size = Object.getOwnPropertyDescriptor(prototype, 'byteLength').get.call(bytes);
-    const backing = Object.getOwnPropertyDescriptor(prototype, 'buffer').get.call(bytes);
-    need(size > 0 && size <= 1024 && !types.isSharedArrayBuffer(backing), 'INVALID_ANCHOR');
-    const copy = new Uint8Array(size); Uint8Array.prototype.set.call(copy, bytes);
-    const value = strictJSON.parseStrictJSON(copy, {maxBytes: 1024, maxDepth: 2, maxTokens: 20});
+  return canonicalSnapshot(bytes, {maxBytes: 1024, maxDepth: 2, maxTokens: 20}, 'INVALID_ANCHOR', value => {
     need(exact(value, ['schema', 'rootId', 'inventorySHA256']) && value.schema === 'native-executor-anchor/1'
       && rootId(value.rootId) && sha(value.inventorySHA256), 'INVALID_ANCHOR');
-    const result = {schema: value.schema, rootId: value.rootId, inventorySHA256: value.inventorySHA256};
-    need(Buffer.from(copy).equals(Buffer.from(JSON.stringify(result))), 'INVALID_ANCHOR');
-    return Object.freeze(result);
-  } catch {throw Error('NATIVE_EXECUTOR_INVALID_ANCHOR');}
+    return {schema: value.schema, rootId: value.rootId, inventorySHA256: value.inventorySHA256};
+  });
+}
+
+// Compare the entire predecessor once, even when the new operation sorts
+// before existing rows. The caller separately verifies the one permitted delta.
+function verifyCensusTransition(before, after, terminalOperation) {
+  const terminal = terminalOperation !== undefined;
+  const code = terminal ? 'TERMINAL_TRANSITION_CHANGED' : 'RESERVATION_TRANSITION_CHANGED';
+  const addedIndexes = terminal ? ['terminals'] : ['operations', 'jobs'];
+  const indexes = [...new Set([...before.indexes, ...addedIndexes])].sort();
+  need(JSON.stringify(after.indexes) === JSON.stringify(indexes)
+    && after.records.length === before.records.length + (terminal ? 0 : 1), code);
+  const byOperation = new Map(after.records.map(row => [row.operationId, row]));
+  need(byOperation.size === after.records.length, code);
+  for (const prior of before.records) {
+    const current = byOperation.get(prior.operationId);
+    need(current !== undefined, code);
+    const compare = prior.operationId === terminalOperation ? {...current, terminalRecordSHA256: null} : current;
+    need(JSON.stringify(compare) === JSON.stringify(prior), code);
+  }
+  return byOperation;
 }
 
 function safe(fn) {
@@ -139,25 +150,11 @@ function checked(bytes) {
   try {return dispatch.parseDispatchRequest(bytes);}
   catch {throw Error('NATIVE_EXECUTOR_INVALID_REQUEST');}
 }
-function names(dir) {
-  const handle = fs.opendirSync(dir), entries = [];
-  try {
-    let entry;
-    while ((entry = handle.readSync()) !== null) {
-      entries.push(entry.name); if (entries.length > 1) break;
-    }
-  } finally {handle.closeSync();}
-  return entries;
-}
-
 // Both indexes are permanent holds. Observation is never a dispatch or cleanup
 // permit, including when only one side survived an interrupted publication.
 export function createNativeExecutorJournal(options = {}) {
-  need(exact(options, []) || exact(options, ['root']), 'INVALID_OPTIONS');
-  const candidate = options.root ?? path.join(paths.resolvePaths().build, 'native-install-executor');
-  need(typeof candidate === 'string' && candidate.length <= 4096 && path.isAbsolute(candidate)
-    && !/[\x00-\x1f]/.test(candidate), 'INVALID_ROOT');
-  const root = path.resolve(candidate), jobsRoot = path.join(root, 'jobs'), terminalsRoot = path.join(root, 'terminals');
+  const root = journalRoot(options, 'native-install-executor', need);
+  const jobsRoot = path.join(root, 'jobs'), terminalsRoot = path.join(root, 'terminals');
   const intents = createNativeIntentJournal({root: path.join(root, 'operations')});
   const seenJobs = new Set();
   let rootPins, jobsPins, terminalsPins, pendingReservationInProgress = false;
@@ -219,21 +216,16 @@ export function createNativeExecutorJournal(options = {}) {
     const pins = io.ancestry(dir);
     // Do not adopt replacement ancestors discovered while finding the child.
     io.sameAncestry(root, rootPins); io.sameAncestry(jobsRoot, jobsPins);
-    need(JSON.stringify(names(dir)) === '["binding.json"]', 'CORRUPT');
-    const observations = new Map(), file = path.join(dir, 'binding.json');
-    const record = io.readJSON(file, observations);
-    need(exact(record, BINDING_KEYS) && record.schema === 'native-executor-binding/1'
-      && id(record.operationId, 'op') && id(record.nativeJobId, 'exec')
-      && id(record.workerLifetime, 'worker') && sha(record.requestSHA256) && sha(record.packetSHA256)
-      && record.rootId === rootPins.get(root) && record.jobsRootId === jobsPins.get(jobsRoot)
-      && record.directoryId === identity(stat), 'CORRUPT');
-    need(record.operationId === operationId && record.nativeJobId === nativeJobId
-      && record.requestSHA256 === requestSHA256 && record.packetSHA256 === packetSHA256, 'BINDING_MISMATCH');
-    io.sameAncestry(dir, pins);
-    need(JSON.stringify(names(dir)) === '["binding.json"]'
-      && generation(fs.lstatSync(file, {bigint: true})) === observations.get(file), 'CHANGED');
-    io.sameAncestry(dir, pins);
-    return record;
+    return readPinnedRecord(io, need, dir, pins, 'binding.json', record => {
+      need(exact(record, BINDING_KEYS) && record.schema === 'native-executor-binding/1'
+        && id(record.operationId, 'op') && id(record.nativeJobId, 'exec')
+        && id(record.workerLifetime, 'worker') && sha(record.requestSHA256) && sha(record.packetSHA256)
+        && record.rootId === rootPins.get(root) && record.jobsRootId === jobsPins.get(jobsRoot)
+        && record.directoryId === identity(stat), 'CORRUPT');
+      need(record.operationId === operationId && record.nativeJobId === nativeJobId
+        && record.requestSHA256 === requestSHA256 && record.packetSHA256 === packetSHA256, 'BINDING_MISMATCH');
+      return record;
+    });
   }
   function read(operationId, expectedRequestSHA256, expectedNativeJobId, expectedPacketSHA256) {
     return safe(() => {
@@ -277,7 +269,7 @@ export function createNativeExecutorJournal(options = {}) {
       need(bytes.length <= 8192, 'LIMIT');
       const guard = () => {
         io.sameAncestry(root, rootPins); io.sameAncestry(jobsRoot, jobsPins);
-        io.sameAncestry(dir, pins); need(names(dir).length === 0, 'CHANGED');
+        io.sameAncestry(dir, pins); need(entryNames(dir).length === 0, 'CHANGED');
       };
       io.publish(dir, 'binding.json', bytes, pins, guard);
       const observed = read(request.operationId, requestSHA256, request.nativeJobId, packetSHA256);
@@ -292,27 +284,25 @@ export function createNativeExecutorJournal(options = {}) {
     else if (current) terminalsPins = current;
     return current;
   }
-  function terminalRecord(binding, job, reader = (file, observations) => io.readJSON(file, observations)) {
+  function terminalRecord(binding, job) {
     if (!terminals(false)) return null;
     const dir = path.join(terminalsRoot, binding.operationId); let stat;
     try {stat = fs.lstatSync(dir, {bigint: true});}
     catch (error) {if (error.code === 'ENOENT') return null; throw error;}
     need(stat.isDirectory() && !stat.isSymbolicLink(), 'UNSAFE_PATH');
-    const pins = io.ancestry(dir), observations = new Map(), file = path.join(dir, 'terminal.json');
+    const pins = io.ancestry(dir);
     io.sameAncestry(root, rootPins); io.sameAncestry(terminalsRoot, terminalsPins);
-    need(JSON.stringify(names(dir)) === '["terminal.json"]', 'TERMINAL_CORRUPT');
-    const record = reader(file, observations);
-    terminalEvidence(record);
-    need(Object.keys(binding).every(key => record[key] === binding[key])
-      && record.rootId === rootPins.get(root) && record.jobsRootId === jobsPins.get(jobsRoot)
-      && record.jobDirectoryId === job.directoryId && record.terminalsRootId === terminalsPins.get(terminalsRoot)
-      && record.directoryId === identity(stat) && sha(record.evidenceSHA256), 'TERMINAL_BINDING_MISMATCH');
-    io.sameAncestry(dir, pins);
-    need(JSON.stringify(names(dir)) === '["terminal.json"]'
-      && generation(fs.lstatSync(file, {bigint: true})) === observations.get(file), 'CHANGED');
-    io.sameAncestry(dir, pins); io.sameAncestry(root, rootPins);
+    const result = readPinnedRecord(io, need, dir, pins, 'terminal.json', record => {
+      terminalEvidence(record);
+      need(Object.keys(binding).every(key => record[key] === binding[key])
+        && record.rootId === rootPins.get(root) && record.jobsRootId === jobsPins.get(jobsRoot)
+        && record.jobDirectoryId === job.directoryId && record.terminalsRootId === terminalsPins.get(terminalsRoot)
+        && record.directoryId === identity(stat) && sha(record.evidenceSHA256), 'TERMINAL_BINDING_MISMATCH');
+      return record;
+    }, 'TERMINAL_CORRUPT');
+    io.sameAncestry(root, rootPins);
     io.sameAncestry(terminalsRoot, terminalsPins); io.sameAncestry(jobsRoot, jobsPins);
-    return record;
+    return result;
   }
   function appendTerminal(originalBinding, evidenceBytes) {
     return writeTerminal(originalBinding, evidenceBytes);
@@ -339,7 +329,7 @@ export function createNativeExecutorJournal(options = {}) {
         evidenceSHA256: hash(Buffer.from(JSON.stringify(evidence)))};
       const guard = () => {
         io.sameAncestry(dir, pins); io.sameAncestry(root, rootPins); io.sameAncestry(jobsRoot, jobsPins);
-        io.sameAncestry(terminalsRoot, terminalsPins); need(names(dir).length === 0, 'CHANGED');
+        io.sameAncestry(terminalsRoot, terminalsPins); need(entryNames(dir).length === 0, 'CHANGED');
         const current = read(binding.operationId, binding.requestSHA256, binding.nativeJobId, binding.packetSHA256);
         need(current.state === 'reserved' && current.workerLifetime === binding.workerLifetime, 'TERMINAL_BINDING_MISMATCH');
       };
@@ -554,15 +544,8 @@ export function createNativeExecutorJournal(options = {}) {
         need(observed.state === 'historical_closed' && observed.evidenceSHA256 === evidenceSHA256, 'TERMINAL_TRANSITION_CHANGED');
         const after = inspectInventory({expectedRootId: anchor.rootId}); current();
         need(after.observation.complete && after.observation.unresolvedCount === 0 && after.census !== null, 'TERMINAL_TRANSITION_CHANGED');
-        const indexes = [...new Set([...before.census.indexes, 'terminals'])].sort();
-        need(JSON.stringify(after.census.indexes) === JSON.stringify(indexes) && after.census.records.length === before.census.records.length, 'TERMINAL_TRANSITION_CHANGED');
-        for (const prior of before.census.records) {
-          const next = after.census.records.find(row => row.operationId === prior.operationId);
-          if (prior.operationId === binding.operationId) {
-            need(next && next.terminalRecordSHA256 === written.terminalRecordSHA256
-              && JSON.stringify({...next, terminalRecordSHA256: null}) === JSON.stringify(prior), 'TERMINAL_TRANSITION_CHANGED');
-          } else need(next && JSON.stringify(next) === JSON.stringify(prior), 'TERMINAL_TRANSITION_CHANGED');
-        }
+        const records = verifyCensusTransition(before.census, after.census, binding.operationId);
+        need(records.get(binding.operationId)?.terminalRecordSHA256 === written.terminalRecordSHA256, 'TERMINAL_TRANSITION_CHANGED');
         const target = after.observation.records.find(row => row.operationId === binding.operationId);
         need(target && target.state === 'historical_closed' && target.evidenceSHA256 === evidenceSHA256
           && Object.keys(binding).every(key => target[key] === binding[key])
@@ -594,14 +577,8 @@ export function createNativeExecutorJournal(options = {}) {
         const reservation = begin(Buffer.from(JSON.stringify(request)), workerLifetime, packetSHA256);
         const after = inspectInventory({expectedRootId: anchor.rootId});
         need(after.observation.complete && after.census !== null, 'RESERVATION_TRANSITION_CHANGED');
-        const expectedIndexes = [...new Set([...before.census.indexes, 'operations', 'jobs'])].sort();
-        need(JSON.stringify(after.census.indexes) === JSON.stringify(expectedIndexes)
-          && after.census.records.length === before.census.records.length + 1, 'RESERVATION_TRANSITION_CHANGED');
-        for (const prior of before.census.records) {
-          const current = after.census.records.find(row => row.operationId === prior.operationId);
-          need(current && JSON.stringify(current) === JSON.stringify(prior), 'RESERVATION_TRANSITION_CHANGED');
-        }
-        const added = after.census.records.find(row => row.operationId === request.operationId);
+        const records = verifyCensusTransition(before.census, after.census);
+        const added = records.get(request.operationId);
         need(added && added.nativeJobId === request.nativeJobId && added.requestSHA256 === reservation.requestSHA256
           && added.packetSHA256 === packetSHA256 && added.workerLifetime === workerLifetime
           && sha(added.intentRecordSHA256) && sha(added.jobRecordSHA256) && added.terminalRecordSHA256 === null,
@@ -651,7 +628,7 @@ export function createNativeExecutorJournal(options = {}) {
           && second.census !== null && second.census.indexes.length === 0 && second.census.records.length === 0,
         'PROVISION_CENSUS_FAILED');
         io.sameAncestry(parent, parentPins); io.sameAncestry(root, pins); current();
-        need(generation(fs.lstatSync(root, {bigint: true})) === madeGeneration && names(root).length === 0,
+        need(generation(fs.lstatSync(root, {bigint: true})) === madeGeneration && entryNames(root).length === 0,
           'PROVISION_CHANGED');
         io.sameAncestry(parent, parentPins); io.sameAncestry(root, pins); current();
         need(generation(fs.lstatSync(root, {bigint: true})) === madeGeneration, 'PROVISION_CHANGED');

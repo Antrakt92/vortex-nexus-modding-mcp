@@ -1,3 +1,5 @@
+import {canonical} from './immutable-records.mjs';
+import {completedReceipt,unusedReceipt} from './receipt-observation.mjs';
 import {schedule} from './agent-queue.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
@@ -14,8 +16,6 @@ export {validateContext, validatePlan} from './plan-contract.mjs';
 
 const PROTOCOL = 'vortex-agent/1';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const canonical = value => Array.isArray(value) ? value.map(canonical) : object(value)
-  ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 const normalized = value => path.win32.normalize(value).toLowerCase();
 function insist(value, code) { if (!value) throw new Error(code); }
@@ -249,11 +249,7 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
 }
 
 export function cleanUnusedReceipt(value) {
-  insist(object(value) && value.protocol === PROTOCOL && Array.isArray(value.receiptIssues)
-    && value.receiptIssues.length === 0 && value.incompleteCompletionObserved === false
-    && value.adapterTerminalReceiptObserved === false && value.terminalOperationVerified === false
-    && value.attempt === null && value.completion === null && value.failure === null && value.interlock === null,
-  'REQUEST_ID_USED_OR_RECEIPT_UNCERTAIN');
+  insist(unusedReceipt(value), 'REQUEST_ID_USED_OR_RECEIPT_UNCERTAIN');
 }
 const ACK_FIELDS = ['protocol', 'requestId', 'operation', 'operationCompleted', 'diskDeploymentVerified', 'verificationRequired'];
 const SWITCH_ACK_FIELDS = new Set([...ACK_FIELDS,'previousStateSHA256','stateSHA256','modIds','enabled','enabledFlagsVerified']);
@@ -289,11 +285,7 @@ export function validateLocalInstallAcknowledgement(value, args) {
   verifiedAcknowledgement(value, 'install_local_archive', args);
 }
 function verifiedReceipt(value, {operation,args,archiveGenerationSHA256,reviewedCounts}, acknowledgement, priorState) {
-  insist(object(value) && value.protocol === PROTOCOL && value.terminalOperationVerified === true
-    && value.adapterTerminalReceiptObserved === true && value.incompleteCompletionObserved === false
-    && Array.isArray(value.receiptIssues) && value.receiptIssues.length === 0 && value.failure === null && value.interlock === null
-    && value.attempt?.operation === operation && same(value.attempt.parameters, args)
-    && receipts.validCompletion(value.completion, value.attempt), 'TERMINAL_RECEIPT_UNCERTAIN');
+  insist(completedReceipt(value,operation) && same(value.attempt.parameters,args), 'TERMINAL_RECEIPT_UNCERTAIN');
   if (args.switchGuard) {
     if (priorState!==undefined) insist(value.completion.previousStateSHA256===priorState,'OWNER_SWITCH_CHAIN_CHANGED');
   } else if (priorState!==undefined) {
@@ -605,17 +597,12 @@ async function executePlan(plan,queue,planId,call,read,signal,journal) {
   function readBeforeEffect(name, args) {
     checkCancellation();
     if (!signal) return read(name, args);
-    let onAbort;
-    return new Promise((resolve, reject) => {
-      onAbort = () => reject(Error('PLAN_CANCELLED'));
-      signal.addEventListener('abort', onAbort, {once: true});
-      // The transport may still settle after cancellation. Observe its result
-      // without allowing it to restart the plan or leave an unhandled error.
-      void Promise.resolve().then(() => {
-        checkCancellation();
-        return read(name, args);
-      }).then(resolve, reject);
-    }).finally(() => signal.removeEventListener('abort', onAbort));
+    // Only the pre-effect reads can be cancelled. Keep private abort
+    // reasons out of the durable plan journal.
+    return cancellableRead(read,name,args,signal).catch(error=>{
+      if (signal.aborted && error===signal.reason) throw Error('PLAN_CANCELLED');
+      throw error;
+    });
   }
   try {
     const store=journal??createPlanJournal();

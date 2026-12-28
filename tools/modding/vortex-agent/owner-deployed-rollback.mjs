@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import {win32} from 'node:path';
 import {isDeepStrictEqual as same} from 'node:util';
+import {unusedReceipt} from './receipt-observation.mjs';
 import schema from './receipts.cjs';
 import {planQueue,groupedReviewReads} from './plan-contract.mjs';
 import {ownerKey,safeComponent} from './owner-context.mjs';
@@ -382,10 +383,7 @@ function interruptionEvidence(forward,inverse,capture,snapshot,proof) {
 }
 
 function unused(reply) {
-  need(reply?.protocol==='vortex-agent/1' && reply.attempt===null && reply.completion===null
-    && reply.failure===null && reply.interlock===null && reply.interlockCleared===false
-    && same(reply.receiptIssues,[]) && reply.incompleteCompletionObserved===false
-    && reply.adapterTerminalReceiptObserved===false && reply.terminalOperationVerified===false
+  need(unusedReceipt(reply) && reply.interlockCleared===false && same(reply.receiptIssues,[])
     && same(reply.enabledFlags,[]) && same(reply.download,[]) && reply.deployment===null,'UNUSED');
 }
 

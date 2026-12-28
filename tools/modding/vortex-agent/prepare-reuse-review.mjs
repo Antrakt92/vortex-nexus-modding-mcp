@@ -13,7 +13,7 @@ import paths from './paths.cjs';
 import activation from './private-collection-activation.cjs';
 import tracked from './collection-wizard-tracked.cjs';
 import ownZip from './own-zip.cjs';
-import receipts from './receipts.cjs';
+import {completedReceipt} from './receipt-observation.mjs';
 
 const protocol = 'vortex-agent/1';
 const maxMembers = 20;
@@ -70,11 +70,8 @@ async function loadProof(file, digestPin, approvedRoots) {
 async function readStart(call, original, receiptsDir, receiptsPins) {
   const read = await call('reconcile_operation', {requestId:original});
   const {attempt, completion} = read ?? {};
-  need(read?.protocol === protocol && read.terminalOperationVerified === true
-    && read.adapterTerminalReceiptObserved === true && read.incompleteCompletionObserved === false
-    && read.failure === null && read.interlock === null && Array.isArray(read.receiptIssues) && read.receiptIssues.length === 0
-    && attempt?.requestId === original && attempt.operation === 'start_reviewed_private_collection'
-    && receipts.validAttempt(attempt) && receipts.validCompletion(completion, attempt), 'REUSE_PREPARE_START_UNVERIFIED');
+  need(completedReceipt(read,'start_reviewed_private_collection') && attempt.requestId === original,
+    'REUSE_PREPARE_START_UNVERIFIED');
   io.sameAncestry(receiptsDir, receiptsPins);
   for (const [phase, record] of Object.entries({attempt, completion})) {
     const local = io.readJSON(path.join(receiptsDir, original + '.' + phase + '.json'));
