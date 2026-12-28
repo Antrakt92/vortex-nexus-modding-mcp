@@ -83,6 +83,9 @@ has a separate serialized budget below 8 MiB.
 - `newerUploads` compares positive integer Unix seconds. Equal timestamps are
   excluded. Values past year 9999 UTC (such as modern millisecond timestamps)
   and blank names, versions or categories invalidate that project's listing.
+  Each label must contain a letter, number, punctuation mark or symbol.
+  NUL and unpaired surrogates invalidate only the affected listing. Invalid
+  JSON, including literal NaN or Infinity, invalidates the response batch.
   Later uploads can be optional files, other branches or older
   versions. Check group, category and version, then inspect candidate
   requirements and file dependencies through the wrapper. A null size is

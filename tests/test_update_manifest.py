@@ -17,6 +17,16 @@ spec.loader.exec_module(u)
 
 
 class UpdateManifestTests(unittest.TestCase):
+    def test_abbreviated_write_does_not_create_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(SCRIPTS, root / 'scripts', ignore=shutil.ignore_patterns('__pycache__'))
+            self.stage_sources(root)
+            result = subprocess.run([sys.executable, '-B', root / 'scripts/update_manifest.py', '--wr'],
+                                    cwd=root, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertFalse((root / 'recovery-manifest.json').exists())
+
     def stage_sources(self, root):
         paths = [part.name for part in root.iterdir()]
         for args in [('init', '--quiet'), ('add', '--', *paths)]:

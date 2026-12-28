@@ -210,6 +210,33 @@ class UpdateChecks(unittest.TestCase):
         self.assertEqual([row["nexusModId"] for row in report["results"]], [4])
         self.assertEqual(report["results"][0]["newerUploads"][0]["name"], " optional branch ")
 
+    def test_invisible_or_invalid_branch_text_cannot_mask_valid_sibling_projects(self):
+        for text in ("\u200b \ufeff", "\u2060", "\ufe0f", "\u0301", "\x00", "v1\ud800", "\udfff", "a\x00b"):
+            for key in ("name", "category", "version"):
+                with self.subTest(key=key, text=ascii(text)):
+                    envelope = response([1, 2])
+                    envelope["data"]["m1"][1][key] = text
+                    visible = " \u041c\u043e\u0434 \U0001f469\u200d\U0001f4bb "
+                    envelope["data"]["m2"][1]["name"] = visible
+                    with patch.object(checker, "fetch", return_value=envelope):
+                        report = checker.check(request(2), apply_read=True)
+                    self.assertEqual(report["status"], "partial")
+                    self.assertEqual(report["issues"], [dict(modIds=[1], reason="missing_or_invalid_files")])
+                    self.assertEqual([r["nexusModId"] for r in report["results"]], [2])
+                    self.assertEqual(report["results"][0]["newerUploads"][0]["name"], visible)
+
+    def test_non_json_numbers_in_an_http_reply_invalidate_only_that_batch(self):
+        for invalid in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(invalid=invalid):
+                first = json.dumps(response(range(1, 9)))[:-1] + ',"extensions":{"cost":' + invalid + '}}'
+                second = json.dumps(response([9]))
+                with patch.object(checker.urllib.request, "build_opener") as build:
+                    build.return_value.open.side_effect = [http_reply(data.encode()) for data in (first, second)]
+                    result = checker.check(request(9), apply_read=True)
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual(result["issues"], [dict(modIds=list(range(1, 9)), reason="invalid_response_or_transport")])
+                self.assertEqual([r["nexusModId"] for r in result["results"]], [9])
+
     def test_errors_are_scoped_to_projects_without_extra_requests(self):
         for paths, failed in [
                 ([["p3"]], [3]), ([["m3", 0, "name"], ["p3"], ["p1", "status"]], [1, 3]),

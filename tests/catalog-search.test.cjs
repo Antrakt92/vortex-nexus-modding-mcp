@@ -11,7 +11,10 @@ function fixture(hash = '', pointCount = tools.length) {
       focus() { this.focused = true; }};
   }
   const cards = tools.map(t => element({
-    id: t.name, textContent: [t.name, t.purpose, ...Object.keys(t.inputSchema.properties)].join(' '),
+    id: t.name,
+    querySelectorAll: () => [t.name, t.annotations.readOnlyHint ? 'Read only' : 'Possible changes',
+      t.purpose, ...Object.keys(t.inputSchema.properties)].map(textContent => ({textContent})),
+    get textContent() { return this.querySelectorAll().map(part => part.textContent).join(''); },
     dataset: {mode: t.annotations.readOnlyHint ? 'read' : 'effect', topic: t.topic},
     matches: selector => selector === 'details.tool',
     scrollIntoView() { this.scrolled = true; }
@@ -72,4 +75,13 @@ test('direct links open the right tool even after a filter hides the card', () =
   ui.link.click();
   assert.ok(ui.visible().some(t => t.id === 'reconcile_operation' && t.open && t.scrolled));
   assert.doesNotThrow(() => fixture('#unrecognized'));
+});
+
+test('search never manufactures matches across adjacent label and tool fields', () => {
+  const ui = fixture();
+  for (const [term, expected] of [['healthRead', false], ['HEALTH read-only', true]]) {
+    ui.query.value = term;
+    ui.query.input();
+    assert.equal(ui.visible().some(t => t.id === 'health'), expected);
+  }
 });

@@ -38,6 +38,13 @@ def fixture():
 
 
 class WindowsKitTests(unittest.TestCase):
+    def test_require_full_install_flag_before_reading_kit(self):
+        with patch.object(sys, "argv", ["setup", "--inst", "--game-root", "fixture"]), \
+                patch.object(setup, "read_files", side_effect=AssertionError("setup started")), \
+                patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as failure:
+            setup.main()
+        self.assertEqual(failure.exception.code, 2)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

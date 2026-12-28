@@ -20,6 +20,30 @@ const context = {gameId: 'cyberpunk2077', profileId: 'test-profile', gamePath: '
 const unused = () => ({protocol: 'vortex-agent/1', attempt: null, completion: null, failure: null, interlock: null,
   receiptIssues: [], incompleteCompletionObserved: false, adapterTerminalReceiptObserved: false, terminalOperationVerified: false});
 
+test('malformed tool envelopes never enter the transport, and corrected requests can reuse the ID', async () => {
+  const calls=[];
+  const handle=handler(async (method,params)=>{
+    calls.push(method);
+    return method==='tools/list' ? {tools:[]} : reply({protocol:'vortex-agent/1'});
+  });
+  const request=(method,params)=>handle({jsonrpc:'2.0',id:1,method,params});
+  assert.ok((await request('initialize')).result);
+  for(const params of [undefined,null,[],{}, {name:42},{name:['deploy_mods']},{name:''},{name:'  '},
+    {name:' deploy_mods'}, {name:'deploy_mods\n'}, {name:'health',arguments:[]},
+    {name:'health',arguments:null},{name:'health',arguments:false},{name:'health',arguments:'{}'}]){
+    const response=await request('tools/call',params);
+    assert.equal(response.error?.code,-32602,JSON.stringify(params));
+    assert.equal(response.id,1);
+  }
+  for(const params of [null,[],false,{cursor:42},{cursor:null}]){
+    assert.equal((await request('tools/list',params)).error?.code,-32602);
+  }
+  assert.deepEqual(calls,['tools/call']);
+  assert.ok((await request('tools/list')).result);
+  assert.ok((await request('tools/call',{name:'health',_meta:{progressToken:1}})).result);
+  assert.deepEqual(calls,['tools/call','tools/list','tools/call']);
+});
+
 test('bridge CLI rejects invalid arguments before reading the Vortex credential', async t => {
   const tokenReads = t.mock.method(credential, 'readToken', async () => {throw Error('unexpected credential read');});
   for (const argv of [['--health', 'extra'], ['--call', 'health', '{}', 'extra']]) {

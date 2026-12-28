@@ -67,10 +67,19 @@ def absolute(value):
     return p.resolve()
 
 
+def read_inventory(path):
+    def unique_keys(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('Duplicate JSON key in ' + path.name)
+        return obj
+
+    no_links(path)
+    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
+
+
 def verify(root=ROOT):
-    manifest_path = root / 'recovery-manifest.json'
-    no_links(manifest_path)
-    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    manifest = read_inventory(root / 'recovery-manifest.json')
     if (not isinstance(manifest, dict) or set(manifest) != {'schema', 'digest', 'files'}
             or type(manifest['schema']) is not int or manifest['schema'] != 1
             or manifest['digest'] != 'SHA-256 after CRLF-to-LF normalization'
@@ -143,12 +152,14 @@ def configure(workspace, apply=False, source=ROOT):
 
 def restore_skills(snapshot, destination, apply=False):
     snapshot, destination = absolute(snapshot), absolute(destination)
-    manifest_path = snapshot / 'manifest.json'
-    no_links(manifest_path)
-    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    manifest = read_inventory(snapshot / 'manifest.json')
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('skills'), list):
+        raise ValueError('Invalid skill snapshot inventory')
     plan = []
     files, directories = set(), {}
     for row in manifest['skills']:
+        if not isinstance(row, dict) or not isinstance(row.get('path'), str) or not isinstance(row.get('sha256'), str):
+            raise ValueError('Invalid skill snapshot entry')
         rel = relative(row['path'])
         if rel.parts[0] != 'skills' or len(rel.parts) < 3:
             raise ValueError('Unexpected skill snapshot scope')
@@ -176,7 +187,7 @@ def run_git(args, cwd=None):
 
 
 def bundle_size(row):
-    size = row['bytes']
+    size = row.get('bytes')
     if type(size) is not int or not 0 < size < sys.maxsize:
         raise ValueError('Invalid recovery bundle size pin')
     return size
@@ -233,16 +244,29 @@ def publish_checkout(source, target):
 
 def fetch_sources(workspace, archive_dir=None, apply=False):
     workspace = absolute(workspace)
-    lock = json.loads((ROOT / 'source-lock.json').read_text(encoding='utf-8'))
+    lock = read_inventory(ROOT / 'source-lock.json')
+    if not isinstance(lock, dict) or not isinstance(lock.get('upstreams'), list) or not lock['upstreams']:
+        raise ValueError('Invalid source recovery inventory')
     results, pending = [], []
     archive_root = None
+    checkout_names, bundle_names = set(), set()
     for row in lock['upstreams']:
-        name = relative(row['name']).as_posix()
+        if not isinstance(row, dict):
+            raise ValueError('Invalid source recovery entry')
+        name = relative(row.get('name')).as_posix()
         if '/' in name:
             raise ValueError('Invalid upstream name')
-        bundle_name = relative(row['bundle']).as_posix()
+        bundle_name = relative(row.get('bundle')).as_posix()
         if '/' in bundle_name:
             raise ValueError('Invalid recovery bundle name')
+        # Plan for case-insensitive destinations even on a case-sensitive host.
+        for value, seen in ((name, checkout_names), (bundle_name, bundle_names)):
+            key = ntpath.normcase(value)
+            if key in seen:
+                raise ValueError('Conflicting recovery destinations: ' + value)
+            seen.add(key)
+        if not isinstance(row.get('commit'), str) or not re.fullmatch(r'[a-f0-9]{40}', row['commit']):
+            raise ValueError('Invalid upstream commit pin')
         target = workspace / 'local-state/upstream-sources' / name
         no_links(target)
         if target.exists():
@@ -255,32 +279,39 @@ def fetch_sources(workspace, archive_dir=None, apply=False):
             continue
         result = {'name': name, 'state': 'would_restore'}
         results.append(result)
+        size = bundle_size(row)
+        if not isinstance(row.get('sha256'), str) or not re.fullmatch(r'[a-f0-9]{64}', row['sha256']):
+            raise ValueError('Invalid recovery bundle hash pin')
         if archive_dir is not None:
             if archive_root is None:
                 archive_root = absolute(archive_dir)
             bundle = archive_root / bundle_name
+        else:
+            bundle = workspace / 'local-state/recovery-downloads' / bundle_name
+            no_links(bundle)
+        url = None
+        if archive_dir is not None or bundle.exists():
             verify_bundle(bundle, row)
             result['bundle_verification'] = 'size_and_sha256'
         else:
-            bundle = workspace / 'local-state/recovery-downloads' / bundle_name
-        pending.append((row, target, bundle, result))
+            url = row.get('url')
+            if not isinstance(url, str) or not re.fullmatch(
+                    r'https://github\.com/Antrakt92/(?:vortex-nexus-modding-mcp|Nexus-Modding-Tools)'
+                    r'/releases/download/(?!\.{1,2}/)[A-Za-z0-9._+@~-]+/(?!\.{1,2}$)[A-Za-z0-9._+@~-]+', url):
+                raise ValueError('Unexpected recovery download origin')
+        pending.append((row, target, bundle, result, url, size))
 
     report = {'mode': 'apply' if apply else 'plan', 'sources': results,
               'vortex_restarted': False, 'credentials_included': False}
     if not apply:
         return report
 
-    # A bad supplied bundle must block the batch before any checkout is made.
-    for row, target, bundle, result in pending:
+    # Recheck the reviewed inputs at use. Losing a reviewed cache file
+    # must not silently turn an offline restore into a download.
+    for row, target, bundle, result, url, size in pending:
         no_links(bundle)
-        if archive_dir is None and not bundle.exists():
-            size = bundle_size(row)
+        if url is not None and not bundle.exists():
             bundle.parent.mkdir(parents=True, exist_ok=True)
-            url = row['url']
-            if not url.startswith((
-                    'https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/',
-                    'https://github.com/Antrakt92/Nexus-Modding-Tools/releases/download/')):
-                raise ValueError('Unexpected recovery download origin')
             with urllib.request.urlopen(url, timeout=90) as response:
                 data = response.read(size + 1)
             if len(data) != size or digest(data) != row['sha256']:
@@ -359,7 +390,7 @@ def fetch_sources(workspace, archive_dir=None, apply=False):
 def main():
     options = {'verify': set(), 'configure': {'workspace', 'apply'},
                'sources': {'workspace', 'apply', 'archive_dir'}, 'skills': {'snapshot', 'skills_home', 'apply'}}
-    p = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
+    p = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS, allow_abbrev=False)
     p.add_argument('command', choices=options)
     p.add_argument('--workspace')
     p.add_argument('--apply', action='store_true')

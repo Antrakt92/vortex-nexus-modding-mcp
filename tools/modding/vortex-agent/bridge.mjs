@@ -103,6 +103,14 @@ function isLocalArchiveInstall(method, params) {
   return method === 'tools/call' && params?.name === 'install_local_archive';
 }
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// Validate the MCP envelope before queue admission. Individual tools own
+// their argument schemas and older clients may omit an empty arguments object.
+function validToolParams(method, params) {
+  if (method === 'tools/list')
+    return params === undefined || isObject(params) && (params.cursor === undefined || typeof params.cursor === 'string');
+  return isObject(params) && typeof params.name === 'string' && params.name.length > 0
+    && params.name.trim() === params.name && (params.arguments === undefined || isObject(params.arguments));
+}
 function requireToolInventory(result) {
   if (!isObject(result) || !Array.isArray(result.tools)
     || result.tools.some(tool => !isObject(tool) || typeof tool.name !== 'string' || tool.name.length === 0)
@@ -856,6 +864,8 @@ export function handler(call = remote, {journal} = {}) {
       } else if (request.method === 'ping') result = {};
       else if (['tools/list', 'tools/call'].includes(request.method)) {
         if (!initialized) throw new Error('Initialize the bridge first');
+        if (!validToolParams(request.method,request.params))
+          return {jsonrpc:'2.0',id:request.id,error:{code:-32602,message:'Invalid tool request parameters'}};
         if (isWorkflow || cancellable) {
           const controller = new AbortController();
           entry.controller = controller;

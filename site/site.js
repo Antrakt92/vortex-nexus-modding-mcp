@@ -46,7 +46,18 @@ function attachExamples(doc, view) {
     select(index);
     panel.scrollIntoView({block: 'start'});
   }
-  buttons.forEach((button, i) => button.addEventListener('click', () => select(i)));
+  buttons.forEach((button, i) => button.addEventListener('click', () => {
+    select(i);
+    // Keep a shared or reloaded link on this answer, without jumping the
+    // viewport or adding a browser history entry for every button press.
+    const hash = '#' + scenes[i].id;
+    if (view.location.hash === hash) return;
+    try { view.history.replaceState(view.history.state, '', hash); }
+    catch (error) {
+      // Sandbox restrictions or rapid taps can prevent history changes.
+      if (error.name !== 'SecurityError') throw error;
+    }
+  }));
   select(0);
   panel.hidden = false;
   followHash();

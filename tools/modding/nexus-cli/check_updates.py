@@ -8,12 +8,14 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 
 
 URL = "https://api.nexusmods.com/v2/graphql"
 FIELDS = "modId fileId name version date category groupId sizeInBytes"
+FILE_FIELDS = frozenset(FIELDS.split())
 # Bound diagnostics to known Nexus values. Never infer publication from a file category.
 MOD_STATUSES = frozenset({"published", "under_moderation", "not_published", "publish_with_game",
                           "removed", "wastebinned", "hidden"})
@@ -36,8 +38,13 @@ def unique_object(items):
     return result
 
 
+def reject_non_json_number(_):
+    raise ValueError("invalid numeric literal")
+
+
 def decode(data):
-    return json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object)
+    return json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object,
+                      parse_constant=reject_non_json_number)
 
 
 def valid_id(value):
@@ -122,18 +129,32 @@ def mod_status(page, mod):
     return status if isinstance(status, str) and status in MOD_STATUSES else "unknown"
 
 
+def valid_label(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 512 or "\x00" in value:
+        return False
+    if value.isascii() and value.isprintable():
+        return bool(value.strip())
+    # JSON escape sequences may decode to unpaired UTF-16 surrogates.
+    # Preserve legitimate joiners in visible text such as emoji sequences.
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    # Joiners and combining marks alone do not identify an upload.
+    return any(unicodedata.category(char)[0] in "LNPS" for char in value)
+
+
 def index_files(rows, mod):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 5000:
         return None
     files = {}
     for row in rows:
-        if (not isinstance(row, dict) or set(row) != set(FIELDS.split())
+        if (not isinstance(row, dict) or row.keys() != FILE_FIELDS
                 or not same_mod(row["modId"], mod)
                 or not valid_id(row["fileId"]) or row["fileId"] in files
                 or type(row["date"]) is not int or not 0 < row["date"] <= MAX_UPLOAD_SECOND
                 or (row["groupId"] is not None and not valid_id(row["groupId"]))
-                or not all(isinstance(row[k], str) and len(row[k]) <= 512 and row[k].strip()
-                           for k in ("name", "version", "category"))
+                or not all(valid_label(row[k]) for k in ("name", "version", "category"))
                 or not valid_size(row["sizeInBytes"])):
             return None
         files[row["fileId"]] = {k: v for k, v in row.items() if k != "modId"}
@@ -177,7 +198,7 @@ def failed_projects(envelope, batch):
                 if len(tail) != 1 or tail[0] not in ("modId", "status"):
                     return batch
             elif (len(tail) > 2 or type(tail[0]) is not int or tail[0] < 0
-                  or (len(tail) == 2 and tail[1] not in FIELDS.split())):
+                  or (len(tail) == 2 and tail[1] not in FILE_FIELDS)):
                 return batch
         failed.add(aliases[alias])
     return [mod for mod in batch if mod in failed]

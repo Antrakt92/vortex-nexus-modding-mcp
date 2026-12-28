@@ -123,7 +123,7 @@ def bootstrap(apply=False, archive_path=None):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--archive', type=Path)
     args = parser.parse_args()
