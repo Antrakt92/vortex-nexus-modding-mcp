@@ -89,8 +89,8 @@ After the terminal health check works, choose one of the following options.
 
 ### Import the Windows MCPB
 
-For version 0.31.0, download the matching `.mcpb` and `SHA256SUMS` from the
-[release](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.31.0).
+For version 0.32.0, download the matching `.mcpb` and `SHA256SUMS` from the
+[release](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.0).
 Compare `Get-FileHash -Algorithm SHA256` for the bundle with the matching line.
 You can also [verify it against the release source](DISTRIBUTION.md).
 Import it into a compatible client that can run Node.js 24. Choose the existing
