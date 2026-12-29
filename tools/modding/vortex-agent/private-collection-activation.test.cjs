@@ -601,6 +601,43 @@ for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion+' a stale matchi
   await assert.rejects(inspect('canonical'),/AMBIGUOUS/);
   delete files.other;
   await assert.rejects(inspect('canonical',undefined,[200],async () => {throw Error('ARCHIVE_CHANGED')}),/ARCHIVE_CHANGED/);
+  if (hostVersion === '2.12.0') {
+    const {safe}=require('./serialization.cjs');
+    const check=(overrides={})=>readPrivateCollectionPatchTargets(f.api,f.selectors,
+      {...args,selectionFileIds:[200],checkDependencies:true},admit,
+      {...util,findDownloadByRef:()=> 'canonical',findModByRef:()=>undefined,
+        lookupFromDownload:d=>d.modInfo.nexus.ids,
+        testModReference:(m,ref)=>ref.id===m.id&&!!m.id||ref.files?.includes(m.attributes?.fileId??m.fileId)===true,...overrides},
+      root,async()=>()=>true);
+    mods[old].attributes={modId:100,fileId:101,newestFileId:200};
+    const dep=(files,ignored=false)=>({type:'requires',reference:{files},ignored});
+    for(let i=0;i<9;i++)mods['legacy'+i]={id:'legacy'+i,type:'collection',rules:[dep([101],true),dep([101]),dep([101])]};
+    mods.idOnly={rules:[{type:'requires',reference:{id:old,versionMatch:'*',idHint:old}}]};
+    mods.compatible={rules:[dep([101,200]),dep([101])]};
+    mods.optional={rules:[{...dep([101]),type:'recommends'}]};
+    const profile={gameId,modState:Object.fromEntries([0,1,2,3].map(i=>['legacy'+i,{enabled:true}]))};
+    f.state.persistent.profiles.historical=profile;
+    const before=structuredClone(f.state);
+    const report=await check();
+    assert.equal(report.dependencyRisks.length,9);
+    await assert.rejects(check({lookupFromDownload:undefined}),/DEPENDENCY_MATCHER_UNAVAILABLE/);
+    await assert.rejects(check({lookupFromDownload:()=>({fileId:201,modId:100})}),/DEPENDENCY_DOWNLOAD_MISMATCH/);
+    await assert.rejects(check({findDownloadByRef:()=> 'local'}),/DEPENDENCY_DOWNLOAD_MISMATCH/);
+    assert.deepEqual((await check({findModByRef:()=>mods[old]})).dependencyRisks,[]);
+    assert.equal(report.dependencyRisks.filter(r=>r.enabledProfiles===1).length,4);
+    assert.equal(report.dependencyRisks[0].previousFileId,101);
+    assert.equal(report.dependencyRisks[0].ownerId,'legacy0');
+    assert.equal(report.dependencyRisks[0].ruleIndex,1);
+    assert.equal(report.dependencyRisks[0].byNewestFileId,true);
+    assert.deepEqual(safe(report,f.api,'read_private_collection_patch_readiness'),report);
+    assert.deepEqual(f.state,before);
+    delete mods[old].attributes.newestFileId;
+    assert.equal((await check()).dependencyRisks[0].byNewestFileId,false);
+    delete mods[old].attributes;
+    assert.deepEqual((await check()).dependencyRisks,[]);
+    delete f.state.persistent.profiles.historical;
+    for(const id of Object.keys(mods))if(id.startsWith('legacy')||['idOnly','compatible','optional'].includes(id))delete mods[id];
+  }
   delete files.canonical; delete files.local;
   const prepared = await preparePrivateCollectionActivation(f.api,f.selectors,args,admit,async () => () => {},root,util);
   assert.equal(prepared.hostVersion,hostVersion);

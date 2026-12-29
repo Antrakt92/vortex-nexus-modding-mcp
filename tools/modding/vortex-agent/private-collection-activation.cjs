@@ -350,6 +350,55 @@ const privatePatchTargets = (api, args, review, rules, util) => assessPrivatePat
   readInstalledMods:() => api.getState().persistent.mods[args.gameId],
 });
 
+// Stock 2.12 InstallManager checks the first matching requires per owner.
+// Final logical names are resolved at install time, so include all possible
+// same-page predecessors when no newestFileId has priority.
+function dependencyRisks(state, args, util, bindings, selection) {
+  need(typeof util.lookupFromDownload === 'function' && typeof util.testModReference === 'function',
+    'DEPENDENCY_MATCHER_UNAVAILABLE');
+  const mods = Object.entries(state.mods[args.gameId]);
+  const profiles = Object.values(state.profiles).filter(p=>p.gameId === args.gameId);
+  const candidates = mods.map(([,m])=>m).filter(m=>m.type !== 'collection');
+  const risks = [];
+  let checks = 0;
+  const matches = (item,ref) => {
+    need(++checks <= 200000, 'DEPENDENCY_SCAN_LIMIT');
+    const result = util.testModReference(item,structuredClone(ref));
+    need(typeof result === 'boolean','DEPENDENCY_MATCHER_UNAVAILABLE');
+    return result;
+  };
+  for (const [i,{modId,fileId,downloadId}] of bindings.entries()) {
+    if (selection[i].existingOwner) continue;
+    need(selection[i].nativeDownloadMatches,'DEPENDENCY_DOWNLOAD_MISMATCH');
+    const lookup = util.lookupFromDownload(state.downloads.files[downloadId]);
+    need(lookup && Number(lookup.modId) === modId && Number(lookup.fileId) === fileId,
+      'DEPENDENCY_DOWNLOAD_MISMATCH');
+    const newest = candidates.find(({attributes:a})=>a?.newestFileId === fileId && a.fileId !== fileId);
+    const previous = newest ? [newest] : candidates.filter(({attributes:a})=>
+      Number(a?.modId) === modId && a.fileId !== fileId);
+    need(previous.length <= 64,'DEPENDENCY_SCAN_LIMIT');
+    for (const old of previous) {
+      for (const [ownerId,owner] of mods) {
+        if (ownerId === args.modId) continue;
+        const rules = owner.rules ?? [];
+        const ruleIndex = rules.findIndex(rule=>rule.type === 'requires' && rule.ignored !== true
+          && matches(old,rule.reference));
+        if (ruleIndex < 0) continue;
+        const ref = rules[ruleIndex].reference;
+        if (ref.id !== undefined && Object.keys(ref).every(k=>['id','archiveId','versionMatch','idHint'].includes(k))) continue;
+        if (matches(lookup,ref)) continue;
+        need(risks.length < 100,'DEPENDENCY_RISK_LIMIT');
+        const prior = Number(old.attributes?.fileId);
+        risks.push({nexusFileId:fileId,previousFileId:Number.isSafeInteger(prior) && prior > 0 ? prior : null,
+          byNewestFileId:!!newest,ownerId,ruleIndex,
+          enabledProfiles:profiles.filter(p=>p.modState?.[ownerId]?.enabled === true).length,
+          active:state.profiles[args.profileId].modState?.[ownerId]?.enabled === true});
+      }
+    }
+  }
+  return risks;
+}
+
 async function inspectSelection(api, selectors, args, util, rules, originals, review, proveArchive) {
   const ids = args.selectionFileIds;
   need(Array.isArray(ids) && ids.length > 0 && ids.length <= 16 && new Set(ids).size === ids.length
@@ -373,6 +422,7 @@ async function inspectSelection(api, selectors, args, util, rules, originals, re
     return {nexusFileId:expected.fileId,nativeDownloadMatches:download === expected.downloadId,
       existingOwner:owner !== undefined,existingUsesOriginal:owner?.archiveId === expected.downloadId};
   });
+  const risks = args.checkDependencies ? dependencyRisks(initial,args,util,proof.bindings,selection) : undefined;
   proof.revalidate();
   rootProof();
   staged();
@@ -380,7 +430,7 @@ async function inspectSelection(api, selectors, args, util, rules, originals, re
   const current = api.getState().persistent;
   need(current.mods[args.gameId] === mods && current.downloads.files === files
     && current.profiles === initial.profiles, 'SELECTION_CHANGED');
-  return {selection,selectionClear:selection.every(row=>row.nativeDownloadMatches && !row.existingOwner)};
+  return {selection,...(risks && {dependencyRisks:risks}),selectionClear:selection.every(row=>row.nativeDownloadMatches && !row.existingOwner)};
 }
 
 async function readPrivateCollectionPatchTargets(api, selectors, args, admit, util, root = build, proveArchive) {
@@ -392,6 +442,8 @@ async function readPrivateCollectionPatchTargets(api, selectors, args, admit, ut
   const rules = structuredClone(state.persistent.mods[args.gameId][args.modId].rules);
   const originals = new Map(reviewedTrackedPins(review,rules).map(row => [row.tag,row]));
   const proof = await privatePatchTargets(api,args,review,rules,util);
+  if (args.checkDependencies) need(admission.hostVersion === '2.12.0' && args.selectionFileIds !== undefined,
+    'DEPENDENCY_SELECTION_REQUIRED');
   const prediction = args.selectionFileIds === undefined ? {}
     : await inspectSelection(api,selectors,args,util,rules,originals,review,proveArchive);
   const current = api.getState();

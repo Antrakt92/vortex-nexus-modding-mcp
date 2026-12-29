@@ -445,6 +445,22 @@ selected member. It is a point-in-time prediction for fresh installations only.
 The patch `status` and Start admission are separate checks. An ambiguous download
 or changed proof stops the read. Never retry by changing owner metadata.
 
+On Vortex 2.12.0, pass `checkDependencies: true` together with
+`selectionFileIds` to preview the **Updating may break dependencies** question
+before Start. Inspect `dependencyRisks` even if `selectionClear` is true.
+For every fresh install the check uses the native download lookup and matcher.
+It excludes the source collection, examines the first matching non-ignored
+requirement per owner and skips ID-only or still-compatible references.
+Each result gives the incoming and previous Nexus file IDs, rule owner,
+zero-based rule index, active flag and number of profiles enabling that owner.
+
+A `byNewestFileId` match takes precedence. Otherwise the final logical filename
+may depend on metadata available only during installation. The preview includes
+possible same-page predecessors, so some warnings may not occur. The read fails
+on mismatched downloads or exceeded scan limits. It cannot authorize Ignore.
+Ignore changes stored rules globally, including rules on disabled collections.
+A profile clone alone does not preserve those rules.
+
 For `isolated_clean_install_required`, use a separate Vortex user-data, staging
 and deployment instance with the exact canonical originals and immutable
 review. Verify their hashes and the new postimages there before considering a
