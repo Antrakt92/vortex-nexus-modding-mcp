@@ -10,7 +10,7 @@ const { validDownloadId } = require('./download-identity.cjs');
 const { readCollectionReleaseState, fitsReleaseCapture, modRecordDigest } = require('./collection-release-state.cjs');
 const {
   readTrackedReview, reviewedTrackedPins, proveStagedReview, proveTrackedPatchTargets,
-  trackedSessionMismatch,
+  trackedSessionMismatch, proveTrackedDownloads,
 } = require('./collection-wizard-tracked.cjs');
 const { matchesPrivateRootDownload, verifyRootInventory } = require('./private-collection-stage.cjs');
 const {assessPrivatePatchTargets} = require('./private-collection-patch-check.cjs');
@@ -314,7 +314,40 @@ const privatePatchTargets = (api, args, review, rules, util) => assessPrivatePat
   readInstalledMods:() => api.getState().persistent.mods[args.gameId],
 });
 
-async function readPrivateCollectionPatchTargets(api, selectors, args, admit, util, root = build) {
+async function inspectSelection(api, selectors, args, util, rules, originals, review, proveArchive) {
+  const ids = args.selectionFileIds;
+  need(Array.isArray(ids) && ids.length > 0 && ids.length <= 16 && new Set(ids).size === ids.length
+    && ids.every(id => Number.isSafeInteger(id) && id > 0), 'SELECTION_SCOPE');
+  const selected = rules.filter(rule => ids.includes(originals.get(rule.reference.tag)?.fileId));
+  const pins = selected.map(rule => originals.get(rule.reference.tag));
+  need(selected.length === ids.length && new Set(pins.map(pin => pin.fileId)).size === ids.length, 'SELECTION_SCOPE');
+  need(['findModByRef','ruleInstallSpec','findDownloadByRef'].every(key => typeof util[key] === 'function')
+    && typeof proveArchive === 'function', 'SELECTION_UNAVAILABLE');
+  const initial = api.getState().persistent;
+  const rootProof = await proveArchive({downloadId:args.downloadId,size:review.candidateArchiveBytes,sha256:review.candidateArchiveSHA256});
+  const staged = await proveStagedReview(args.stagingPath,args.modId,review);
+  const proof = await proveTrackedDownloads({rules:selected,pins,readState:()=>api.getState(),selectors,util,proveArchive});
+  const mods = initial.mods[args.gameId], files = initial.downloads.files;
+  const selection = selected.map((rule,i) => {
+    const ref = structuredClone(rule.reference);
+    const download = util.findDownloadByRef(ref,files);
+    const owner = util.findModByRef(ref,mods,undefined,util.ruleInstallSpec(structuredClone(rule)));
+    const expected = proof.bindings[i];
+    need(expected.tag === rule.reference.tag && (owner === undefined || (owner?.id && mods[owner.id] === owner)), 'SELECTION_INVALID');
+    return {nexusFileId:expected.fileId,nativeDownloadMatches:download === expected.downloadId,
+      existingOwner:owner !== undefined,existingUsesOriginal:owner?.archiveId === expected.downloadId};
+  });
+  proof.revalidate();
+  rootProof();
+  staged();
+  verifyRootInventory(path.join(args.stagingPath,args.modId),review.stagedRootFiles);
+  const current = api.getState().persistent;
+  need(current.mods[args.gameId] === mods && current.downloads.files === files
+    && current.profiles === initial.profiles, 'SELECTION_CHANGED');
+  return {selection,selectionClear:selection.every(row=>row.nativeDownloadMatches && !row.existingOwner)};
+}
+
+async function readPrivateCollectionPatchTargets(api, selectors, args, admit, util, root = build, proveArchive) {
   const admission = await admit();
   need(supportsPrivateCollection(admission.hostVersion), 'HOST_UNREVIEWED');
   const review = readTrackedReview(path.join(root,'collection-review'),args.trackedReviewSHA256);
@@ -323,6 +356,8 @@ async function readPrivateCollectionPatchTargets(api, selectors, args, admit, ut
   const rules = structuredClone(state.persistent.mods[args.gameId][args.modId].rules);
   const originals = new Map(reviewedTrackedPins(review,rules).map(row => [row.tag,row]));
   const proof = await privatePatchTargets(api,args,review,rules,util);
+  const prediction = args.selectionFileIds === undefined ? {}
+    : await inspectSelection(api,selectors,args,util,rules,originals,review,proveArchive);
   const current = api.getState();
   need(matchesPrivateOrigin(current,selectors,args)
     && isDeepStrictEqual(current.persistent.mods[args.gameId][args.modId].rules,rules), 'PATCH_PREFLIGHT_CONTEXT_CHANGED');
@@ -331,7 +366,7 @@ async function readPrivateCollectionPatchTargets(api, selectors, args, admit, ut
   if (blocked.length === 0) proof.revalidate();
   const remediation = blocked.length === 0 ? undefined : blocked.every(row => row.status === 'stale')
     ? 'isolated_clean_install_required' : 'verify_candidate_owner';
-  return {status:blocked.length ? 'held' : 'ready',nativeEffects:false,
+  return {...prediction,status:blocked.length ? 'held' : 'ready',nativeEffects:false,
     checkedTargets:proof.rows.length,blockingTargets:blocked.length,truncated:proof.rows.length > 100,
     rows:[...blocked,...proof.rows.filter(patchRowReady)].slice(0,100).map(row => {
       const original = originals.get(row.tag);

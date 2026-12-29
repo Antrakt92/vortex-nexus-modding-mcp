@@ -581,6 +581,27 @@ for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion+' a stale matchi
   assert.equal(fs.readFileSync(payload,'utf8'),'old postimage');
   fs.writeFileSync(payload,'reviewed postimage');
   assert.equal((await ready()).status,'ready');
+  const files=f.state.persistent.downloads.files;
+  files.canonical={state:'finished',game:[gameId],size:42,fileMD5:md5,localPath:'canonical.zip',
+    modInfo:{nexus:{ids:{gameId,modId:100,fileId:200}}}};
+  files.local={state:'finished',game:[gameId],size:42,fileMD5:md5,localPath:'local.zip',modInfo:{}};
+  const inspect=(selected,owner,ids=[200],prove=async () => () => true) =>
+    readPrivateCollectionPatchTargets(f.api,f.selectors,{...args,selectionFileIds:ids},admit,
+      {...util,findDownloadByRef:ref=>{ref.idHint='temporary';return selected;},
+        findModByRef:(_ref,_mods,_game,spec)=>spec?.patches?owner:undefined},root,prove);
+  const observed=await inspect('canonical');
+  assert.equal(observed.selectionClear,true);
+  assert.deepEqual(observed.selection,[{nexusFileId:200,nativeDownloadMatches:true,existingOwner:false,existingUsesOriginal:false}]);
+  assert.equal(mods[modId].rules[0].reference.idHint,undefined);
+  assert.equal((await inspect('local')).selectionClear,false);
+  assert.equal((await inspect('canonical',mods[old])).selectionClear,false);
+  await assert.rejects(inspect('canonical',undefined,[200,200]),/SELECTION_SCOPE/);
+  await assert.rejects(inspect('canonical',undefined,[201]),/SELECTION_SCOPE/);
+  files.other=structuredClone(files.canonical);
+  await assert.rejects(inspect('canonical'),/AMBIGUOUS/);
+  delete files.other;
+  await assert.rejects(inspect('canonical',undefined,[200],async () => {throw Error('ARCHIVE_CHANGED')}),/ARCHIVE_CHANGED/);
+  delete files.canonical; delete files.local;
   const prepared = await preparePrivateCollectionActivation(f.api,f.selectors,args,admit,async () => () => {},root,util);
   assert.equal(prepared.hostVersion,hostVersion);
   fs.writeFileSync(payload,'later drift');

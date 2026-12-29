@@ -1168,4 +1168,4 @@ function createOperations(api, actions, selectors, options = {}) {
   };
   return operations;
 }
-module.exports = { PROTOCOL, RECEIPTS, safe, processNames, stopped, stoppedAsync, context, assertContext, exclusive, createOperations, insist, normalized, identity, durable, commitCompletion };
+module.exports = { archive, PROTOCOL, RECEIPTS, safe, processNames, stopped, stoppedAsync, context, assertContext, exclusive, createOperations, insist, normalized, identity, durable, commitCompletion };
