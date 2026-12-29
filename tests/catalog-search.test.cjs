@@ -4,6 +4,11 @@ const assert = require('node:assert/strict');
 const attachSearch = require('../site/tools/search.js');
 const {tools} = require('../tools/modding/references/mcp-capabilities.json');
 
+test('search catalog matches the registered MCP tools', async () => {
+  const {checkSource, loadCatalog} = await import('../tools/modding/mcp-capabilities.mjs');
+  assert.deepEqual(checkSource(loadCatalog()), []);
+});
+
 function fixture(hash = '', pointCount = tools.length) {
   function element(extra = {}) {
     return {value: '', className: '', hidden: false, ...extra,

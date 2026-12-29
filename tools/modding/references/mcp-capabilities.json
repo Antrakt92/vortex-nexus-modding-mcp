@@ -1,6 +1,6 @@
 {
   "pins": {
-    "register": "5e23c3fba0b13f80756ca7dcf3562767c209e3508ab892fe2ce959806c7f6db1",
+    "register": "246301ba328f2b56fcfd5300b83048f66d7da74629d034c07e726ace02b55172",
     "archives": "8093c9f442c4fb73afe5da3ea88ffcf8c937fcd916a13dd5e5987681eb7abc3a",
     "local": "20f5c4aeb431146272d0af5b3ff2979f1e9fa96b3f2c78b455c5ee5e99e7ec53",
     "plans": "73b3ef130640789f6d6ddeab6fd5937465db48dae9e6d7beb69fbcd53e49ef77",
@@ -871,7 +871,7 @@
       "result": "Inspect each expected postimage and all unavailable targets",
       "onFailure": "Hold stale patches and unknown providers",
       "annotations": {"readOnlyHint":true,"destructiveHint":false},
-      "inputSchema": {"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"gameId":{"type":"string","const":"cyberpunk2077"},"profileId":{"type":"string","minLength":1,"maxLength":200},"modId":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},"downloadId":{"type":"string","minLength":1,"maxLength":512},"trackedReviewSHA256":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"required":["gameId","profileId","modId","downloadId","trackedReviewSHA256"],"additionalProperties":false},
+      "inputSchema": {"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"gameId":{"type":"string","const":"cyberpunk2077"},"profileId":{"type":"string","minLength":1,"maxLength":200},"modId":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},"downloadId":{"type":"string","minLength":1,"maxLength":512},"trackedReviewSHA256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"checkDependencies":{"type":"boolean"},"selectionFileIds":{"minItems":1,"maxItems":16,"type":"array","items":{"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991}}},"required":["gameId","profileId","modId","downloadId","trackedReviewSHA256"],"additionalProperties":false},
       "output": null
     },
     {
