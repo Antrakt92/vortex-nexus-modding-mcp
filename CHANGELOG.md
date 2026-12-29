@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.32.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.1) | 2026-12-29 | [Align the tool catalog with live collection previews](#0321--2026-12-29) |
 | [0.32.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.0) | 2026-12-29 | [Preview collection choices and protect rollback versions](#0320--2026-12-29) |
 | [0.31.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.31.0) | 2026-12-29 | [Verify large libraries and review collection variants before installation](#0310--2026-12-29) |
 | [0.30.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.30.0) | 2026-12-28 | [Coordinate agents, review overlapping changes and verify cleanup plans](#0300--2026-12-28) |
@@ -55,7 +56,18 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.32.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.32.0...main).
+[Compare the current source with 0.32.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.32.1...main).
+
+## 0.32.1 — 2026-12-29
+
+The offline tool catalog now recognizes the two optional collection preview inputs added in 0.32.0.
+
+- The catalog and local routing checks accept `selectionFileIds` and `checkDependencies` for `read_private_collection_patch_readiness`. The bridge and adapter already accepted them. No permissions changed.
+- The site catalog test now checks the registration contract before validating search behavior.
+
+Use the 0.32.1 source for offline checks. The Vortex adapter binary is identical to 0.32.0 for the same workspace. Existing 0.32.0 installations can keep that adapter.
+
+[Compare 0.32.0 with 0.32.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.32.0...v0.32.1).
 
 ## 0.32.0 — 2026-12-29
 
