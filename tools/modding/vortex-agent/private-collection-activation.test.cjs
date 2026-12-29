@@ -720,6 +720,7 @@ test('retained rollback covers inactive canonical groups and an independent loca
   const gameId = 'cyberpunk2077', args = {gameId,profileId:'live',stagingPath};
   const mods = {}, files = {}, bindings = [], patchRows = [], rules = [], patches = [], workingOwners = new Map();
   const profiles = {live:{gameId,modState:{}},backup:{gameId,modState:{}},other:{gameId,modState:{}}};
+  for(const [id,p] of Object.entries(profiles)) p.id=id;
   const state = {settings:{automation:{deploy:false}},persistent:{profiles,mods:{[gameId]:mods}}};
   const api = {getState:()=>state};
   function add(id,archiveId,n) {
@@ -740,7 +741,7 @@ test('retained rollback covers inactive canonical groups and an independent loca
     if(index===1) { add('sibling1',downloadId,n); add('sibling2',downloadId,n); }
     const working=index<5?add('local'+index,'zip'+index,n):primary;
     profiles.backup.modState[working.modId]={enabled:true};
-    if(index<4) profiles.other.modState[primary.modId]={enabled:true};
+    if(index<5) profiles.other.modState[primary.modId]={enabled:true};
     bindings.push({tag,downloadId});
     rules.push({reference:{tag}});
     for(const destination of Object.keys(working.files)){
@@ -769,9 +770,13 @@ test('retained rollback covers inactive canonical groups and an independent loca
   const before=structuredClone(state);
   const result=await prove();
   assert.equal(result.ownerIds.length,14);
-  assert.deepEqual(result.disableIds,[]);
+  assert.deepEqual([...result.disableIds].sort(),Object.keys(mods).filter(id=>id.startsWith('old')||id.startsWith('sibling')).sort());
   result.verifyBefore();result.verifyRetained();result.verifyAfter();(await result.proveOld())();
   assert.deepEqual(state,before);
+  profiles.other.modState.old4.enabled=false;
+  await assert.rejects(prove(),/VARIANT_CANONICAL_RETENTION_UNPROVEN/);
+  assert.throws(result.verifyBefore,/VARIANT_CANONICAL_RETENTION_UNPROVEN/);
+  profiles.other.modState.old4.enabled=true;
   profiles.copy=structuredClone(profiles.backup);
   variantMigration[0].rollbackProfileId='copy';
   await assert.rejects(prove(),/VARIANT_COMMON_ROLLBACK_REQUIRED/);

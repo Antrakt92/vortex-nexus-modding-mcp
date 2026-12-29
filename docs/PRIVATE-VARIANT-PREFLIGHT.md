@@ -105,6 +105,13 @@ A null draft means stop and read the blockers. A draft supplies only the
 staged root. Retain the old root and use a distinct reviewed Stage identity.
 The planner checks metadata only. It cannot grant permission to start.
 
+Stop on `VARIANT_CANONICAL_RETENTION_UNPROVEN`. Vortex 2.12 can replace an
+unused archive owner before Done. When the working owner uses a different
+archive, retaining that working version alone does not protect the original.
+At least one installed canonical owner must be enabled in another same-game
+profile. The guard deliberately does not rely on inferred collection membership.
+Do not enable a mod in somebody else's profile to satisfy this check.
+
 Each `retainedRollback` pins the working mod ID, archive ID, complete file
 map, record digest and rollback profile digest. The common profile must keep
 that version enabled with no canonical sibling enabled. The working version
@@ -116,8 +123,14 @@ working file, reactivation or profile drift holds the operation. Reconcile
 the existing request after any uncertain result. Never replay Start.
 
 Use the [private workflow](BACKGROUND-COLLECTION-WIZARD.md) for native patch
-readiness and independent Start and Done checks. This route needs isolated
-host qualification before use on a working profile.
+readiness and independent Start and Done checks. Two isolated Vortex 2.12.0 runs verified a single synthetic patched
+member through Stage, Start, Done, Deploy and conflict refresh. One used
+the canonical owner in rollback with a disabled sibling. The other used a
+local replacement in rollback and a canonical owner enabled in a separate
+profile. Both retained the old files. Stock recorded a redundant disable
+timestamp on canonical owners. The comparison allows this only for reviewed
+canonical owners in the target profile. Neither run tested an entire real
+collection or authenticated Nexus downloads.
 
 Run the synthetic checks with
 `node --test tools/modding/vortex-agent/private-variant-preflight.test.mjs tools/modding/vortex-agent/private-collection-activation.test.cjs`.

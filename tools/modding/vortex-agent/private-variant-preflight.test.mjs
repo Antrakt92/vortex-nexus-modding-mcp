@@ -154,6 +154,9 @@ test('retained draft binds a shared backup, inactive siblings and a separate wor
   const options={rollbackProfileId:'backup',workingOwners:new Map([['member','other']]),
     trees:new Map(['old','legacy','other'].map(id=>[id,files]))};
   const inspect=()=>planRetainedVariants({...input,state:readCollectionReleaseState(api,selectors,{gameId,profileId})},options);
+  assert.equal(inspect().draft,null);
+  assert.equal(inspect().blockers[0].code,'VARIANT_CANONICAL_RETENTION_UNPROVEN');
+  native.profiles.witness={id:'witness',gameId,modState:{old:{enabled:true}}};
   const result=inspect();
   assert.equal(result.startApproved,false);
   assert.equal(result.draft[0].retainedRollback.modId,'other');

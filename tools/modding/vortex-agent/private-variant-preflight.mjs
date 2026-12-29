@@ -103,6 +103,10 @@ export function planRetainedVariants(input, {rollbackProfileId, workingOwners, t
     if (owner.type === 'collection' && owner.enabled)
       report.blockers.push({code:'COMPETING_COLLECTION_ENABLED',modId:owner.id});
   }
+  for (const row of report.rows) {
+    if (row.reason === 'DISABLED_ONLY')
+      report.blockers.push({code:'VARIANT_CANONICAL_RETENTION_UNPROVEN',tag:row.tag});
+  }
   const rollback = raw.profiles.find(p=>p.id === rollbackProfileId);
   if (!rollback || rollback.gameId !== input.gameId || rollback.id === input.profileId)
     return hold('COMMON_ROLLBACK_REQUIRED');

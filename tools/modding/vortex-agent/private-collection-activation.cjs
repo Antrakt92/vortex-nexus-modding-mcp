@@ -112,6 +112,11 @@ function checkRetention(row,mods,profiles,profileId) {
   const owner = mods[pin.modId];
   const ids = [row.modId,...(row.legacyOwners ?? []).map(o=>o.modId)];
   const same = row.modId === pin.modId;
+  // Stock 2.12 queryUserReplace may remove a disabled variant before Done.
+  // A working copy on a different archive does not protect the canonical one.
+  need(Object.entries(profiles).some(([id,p])=>id !== profileId && p?.id === id
+    && p.gameId === profiles[profileId]?.gameId && ids.some(key=>p.modState?.[key]?.enabled === true)),
+  'VARIANT_CANONICAL_RETENTION_UNPROVEN');
   need(profiles[profileId]?.gameId && rollback?.gameId === profiles[profileId].gameId
     && rollback.modState?.[pin.modId]?.enabled === true && modRecordDigest(rollback) === pin.profileSHA256
     && ids.every(id=>id === pin.modId || rollback.modState[id]?.enabled !== true),
@@ -273,7 +278,9 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   const verifyRetained = await proveOld();
   const verifyBefore = () => { verifyCollisions(); verifyRetained(); };
   const ownerIds = [...owners.keys()];
-  const disableIds = planned.filter(row=>!row.retainedRollback)
+  // Stock can timestamp a redundant disable on any canonical sibling,
+  // including an absent prior flag. Never normalize a separate local ZIP.
+  const disableIds = planned
     .flatMap(row=>[row.modId,...(row.legacyOwners ?? []).map(o=>o.modId)]);
   const verifyAfter = () => {
     requireManualDeployment();
