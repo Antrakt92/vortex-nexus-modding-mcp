@@ -8,6 +8,7 @@ import {pathToFileURL} from 'node:url';
 import {readStableInputFile} from './bridge.mjs';
 import {canonical,createImmutableRecordIO} from './immutable-records.mjs';
 import {createToolCaller, readInventoryPages, validateContext} from './session.mjs';
+import {settleReviewReads} from './settle-review-reads.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {inspectReleaseCapture, readExpectedReleaseDeployment, readPinnedReleaseFile, reviewApprovedDownloadBaseline,
   runReleaseInstallation, validateDownloadBaseline} from './collect-release-state.mjs';
@@ -218,7 +219,7 @@ export async function preflightCollectionWorkflow({workflowId, workspace = defau
     : call('list_downloads',{gameId:context.gameId,limit:500,states:[...downloadIdentity.INVENTORY_STATES]});
   const patchState = async () => review.patches.length
     ? call('read_collection_release_state',{gameId:context.gameId,profileId:context.profileId}) : null;
-  const [inventoryRead,patchRead] = await Promise.allSettled([downloads(),patchState()]);
+  const [inventoryRead,patchRead] = await settleReviewReads([downloads(),patchState()]);
   if (inventoryRead.status==='rejected') throw inventoryRead.reason;
   const inventory=inventoryRead.value;
   need(paged || inventory?.length !== 500,'INVENTORY_LIMIT_REACHED');

@@ -11,6 +11,15 @@ import {updateSchema} from './tracked-update-212.mjs';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 export const id=n=>({schema:'win-file-id128/1',volumeSerialNumber:'763',fileId:String(n)});
 export const generation=utc=>String((BigInt(Date.parse(utc))+11644473600000n)*10000n);
+export function cacheHost(stock=false){
+  const exe=stock?'C:\\Program Files\\Vortex\\Vortex.exe':'D:\\Synthetic\\Candidate\\Vortex.exe';
+  const process=(pid,parent,role,second)=>{
+    const creationCim=new Date(Date.UTC(2026,0,1,0,0,second)).toISOString();
+    return {name:'Vortex.exe',pid,parent,role,exe,creationCim,generation:generation(creationCim)};
+  };
+  const main=process(stock?421:325,12,'main',stock?64:5);
+  return {main,renderer:process(stock?450:350,main.pid,'renderer',stock?65:6)};
+}
 const official=hosts.officialLocalInstallHost('2.12.0');
 
 const workspaces=new WeakMap();

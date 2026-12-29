@@ -6,6 +6,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {captureReleaseDiskBaseline, LIMITS, proveCurrentDeployment} from './capture-disk-baseline.mjs';
 import {indexReleaseRows} from './release-inventory.mjs';
 import {createToolCaller, validateContext} from './session.mjs';
+import {settleReviewReads} from './settle-review-reads.mjs';
 import {CONTEXT_KEYS} from './plan-contract.mjs';
 import {createImmutableRecordIO} from './immutable-records.mjs';
 import {completedReceipt,unusedReceipt,refusedBeforeEffect} from './receipt-observation.mjs';
@@ -350,7 +351,7 @@ async function observeReleaseChain(initial, requests, call, recovery, startFallb
     if (paired && (key === 'stage' || key === 'finish')) {
       const other = key === 'stage' ? 'start' : 'deploy';
       const batch = [requestId, requests[other]];
-      const replies = await Promise.allSettled(batch.map(async id => call('reconcile_operation',{requestId:id})));
+      const replies = await settleReviewReads(batch.map(async id => call('reconcile_operation',{requestId:id})));
       for (const [i,reply] of replies.entries()) prefetched.set(batch[i],reply);
     }
     const reply = prefetched.get(requestId);
@@ -386,10 +387,13 @@ async function observeReleaseChain(initial, requests, call, recovery, startFallb
       next ??= key;
       continue;
     }
-    need(next === null && completedReceipt(row,operation) && attempt.requestId === requestId
-      && same(Object.fromEntries(CONTEXT_KEYS.map(field => [field,attempt.parameters[field]])), context)
-      && Date.parse(attempt.at) >= time,
-    'RELEASE_CAPTURE_OPERATION_UNVERIFIED');
+    const refusal = 'RELEASE_CAPTURE_OPERATION_UNVERIFIED_' + key.toUpperCase();
+    need(next === null, refusal + '_GAP');
+    need(completedReceipt(row,operation), refusal + '_RECEIPT');
+    need(attempt.requestId === requestId, refusal + '_REQUEST');
+    need(same(Object.fromEntries(CONTEXT_KEYS.map(field => [field,attempt.parameters[field]])), context),
+      refusal + '_CONTEXT');
+    need(Date.parse(attempt.at) >= time, refusal + '_TIME');
     observed[key] = {attempt, completion};
     time = Date.parse(completion.at);
   }
@@ -640,10 +644,11 @@ function membersReadyForFinish(session) {
 }
 
 export async function runReleaseInstallation({before, requests, root, deployment, after, reuseReviewSHA256, finishRecovery,
-    startFallback, restartConfirmed = false,
+    startFallback, restartConfirmed = false, stopAfterStage = false,
     call = createToolCaller(), takeSnapshot = collectReleaseState}) {
   before = structuredClone(before);
   deployment = structuredClone(deployment);
+  need(typeof stopAfterStage === 'boolean', 'RELEASE_INSTALL_STAGE_BOUNDARY_INVALID');
   const {snapshot:initial,physical} = await validatedSnapshot(before);
   need(typeof root?.modId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(root.modId)
     && digest(root.trackedReviewSHA256), 'RELEASE_INSTALL_ROOT_REQUIRED');
@@ -674,6 +679,8 @@ export async function runReleaseInstallation({before, requests, root, deployment
     const storedRoot = observed.stage?.completion;
     need(!storedRoot || storedRoot.modId === root.modId && storedRoot.trackedReviewSHA256 === root.trackedReviewSHA256,
       'RELEASE_INSTALL_ROOT_CHANGED');
+    if (stopAfterStage) need(next === 'stage' || next === 'start' && !startRefusal && !startFallback,
+      'RELEASE_INSTALL_ALREADY_BEYOND_STAGE');
     const planRecord={before,requests,root};
     if (!existing || existing.schema) Object.assign(planRecord,{schema:'collection-release-install-plan/2',
       historicalSteps:existing?.historicalSteps ?? Object.keys(observed).length});
@@ -710,6 +717,7 @@ export async function runReleaseInstallation({before, requests, root, deployment
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     await checkReleaseHost(initial,call);
 
+    if (stopAfterStage && next === 'start') return result('staged',observed,next);
     let pins = root, revalidateDeployment;
     if (storedRoot) pins = {modId:root.modId,trackedReviewSHA256:root.trackedReviewSHA256,downloadId:storedRoot.downloadId};
     let restartRequired = false;

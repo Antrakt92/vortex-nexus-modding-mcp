@@ -77,6 +77,28 @@ test('mixed cleanup groups two DEV owners, separate archive, one lost response',
   assert.equal(report.recycled.length,1);
   assert.equal(io.calls.filter(name=>name==='retire_local_dev').length,1);
 });
+test('DEV review requires the exact shared context before any adapter read',async()=>{
+  for(const withArchives of [false,true]){
+    const io=mixed();
+    const input=structuredClone(io.input);
+    if(!withArchives)input.archives=[];
+    const {context}=input;
+    const invalid=['filesystemIds','gamePath','downloadPath','stagingPath','manifestSHA256','gameId','profileId'].map(key=>{
+      const partial={...context};
+      delete partial[key];
+      return partial;
+    });
+    invalid.push({...context,keepArchive:true},
+      {...context,filesystemIds:{...context.filesystemIds,stagingPath:'1:4'}},
+      {...context,manifestSHA256:'a'.repeat(64)});
+    for(const changed of invalid){
+      await assert.rejects(reviewCleanup({...input,context:changed},io.call),/DEV_CONTEXT_MISMATCH/);
+      assert.deepEqual(io.calls,[]);
+    }
+    await reviewCleanup(input,io.call);
+    assert.equal(io.calls[0],'read_cleanup_inventory');
+  }
+});
 test('review binds the original inputs across asynchronous reads',async()=>{
   const io=mixed(structuredClone(rows));
   const review=reviewCleanup(io.input,io.call);

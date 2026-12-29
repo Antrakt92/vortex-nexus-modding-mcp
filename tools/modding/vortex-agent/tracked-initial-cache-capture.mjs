@@ -5,6 +5,7 @@ import {validCompletion} from './receipts.cjs';
 import {validateLocalArchiveName} from './local-archive-policy.cjs';
 import {packageProof,verifyStagedPayload} from './local-archive-install.cjs';
 import {assertTrackedOwnerRoots} from './tracked-owner-host.mjs';
+import {readTrackedStockHost} from './tracked-owner-start.mjs';
 import {readTrackedContext,trackedSnapshotReader} from './tracked-owner-markers.mjs';
 import {inspectDriftedRegistration} from './tracked-owner-persisted-readback.mjs';
 import {inspectInitialCacheRegistration} from './tracked-metadata-review.mjs';
@@ -14,7 +15,7 @@ const check=(ok,code)=>{if(!ok)throw Error('TRACKED_DRIFT_'+code);};
 // Trusted SDK only. The offline stdin command never opens supplied paths.
 // Use only the approved roots and the managed copy, never the source path
 // recorded in the historical local installer request.
-export async function captureInitialCacheRegistration(read,packet){
+export async function captureInitialCacheRegistration(read,packet,{run}={}){
   const {plan,before,after,downloadMarkers,rendererLog,requestIds}=structuredClone(packet);
   const input={plan,before,after,downloadMarkers,rendererLog,localInstalls:[]};
   const {downloadDrift:{rows}}=inspectDriftedRegistration(input);
@@ -24,6 +25,16 @@ export async function captureInitialCacheRegistration(read,packet){
     && Array.isArray(requestIds) && requestIds.length===rows.length
     && requestIds.every(id=>typeof id==='string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id))
     && new Set(requestIds).size===rows.length,'CAPTURE_SCOPE');
+  const sample=()=>{
+    const {listenerPid,processes}=readTrackedStockHost({run});
+    const main=processes.find(p=>p.role==='main');
+    const renderer=processes.find(p=>p.pid===listenerPid);
+    check(main && renderer?.role==='renderer' && renderer.parent===main.pid
+      && processes.every(p=>p.exe===main.exe && (p.role!=='main' || p===main))
+      && BigInt(renderer.generation)>=BigInt(main.generation),'CAPTURE_HOST');
+    return {main,renderer};
+  };
+  input.host=sample();
   const snapshot=trackedSnapshotReader(read,before.context,before);
   const stable=async()=>{
     check(same(await snapshot(),after.state),'CAPTURE_CHANGED');
@@ -63,5 +74,6 @@ export async function captureInitialCacheRegistration(read,packet){
   await stable();
   for(const verify of recheck)verify();
   assertTrackedOwnerRoots(plan);
+  check(same(input.host,sample()),'CAPTURE_HOST_CHANGED');
   return {input,comparison};
 }

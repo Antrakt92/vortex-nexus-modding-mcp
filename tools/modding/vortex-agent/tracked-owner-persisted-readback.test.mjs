@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {reviewTrackedMetadata,inspectInitialCacheRegistration,inspectInitialCacheRegistrationPair} from './tracked-metadata-review.mjs';
-import {withLocalEvidence,initialCacheFixture} from './tracked-window-fixture.mjs';
+import {withLocalEvidence,initialCacheFixture,cacheHost} from './tracked-window-fixture.mjs';
 import { readTrackedOwnerMarkers, trackedSnapshotReader } from './tracked-owner-markers.mjs';
 import release from './collection-release-state.cjs';
 import candidate from './native-patches/vortex-2.12.0/update.json' with {type:'json'};
@@ -1234,6 +1234,8 @@ function firstLookupFixture(fingerprints=false,mutate=()=>{}){
   const cache=initialCacheFixture(gameId,profileId,{fingerprints,mutate});
   const {input}=withLocalEvidence(fixture(637,false,sources,cache),cache.localIds);
   input.plan.appVersion='2.12.0';
+  input.host=cacheHost();
+  input.plan.exe=input.host.main.exe;
   return input;
 }
 
@@ -1254,6 +1256,9 @@ test('first cache review joins all thirteen local receipts and both markers with
     const stock=structuredClone(input);
     const result=inspectInitialCacheRegistration(input);
     assert.equal(result.schema,'tracked-initial-cache-observation/1');
+    assert.equal(result.host.mainPid,input.host.main.pid);
+    assert.equal(result.host.mainGeneration,input.host.main.generation);
+    assert.equal(JSON.stringify(result).includes('Vortex.exe'),false);
     assert.equal(result.strictReadbackRefused,true);
     for(const key of ['otherDownloadsUnchanged','retryAllowed','settlementAllowed'])assert.equal(result[key],false);
     assert.deepEqual(result.installed.map(r=>[r.ownerId,r.enabled]),[['Fixture Mod 0',false],['Fixture Mod 1',false]]);
@@ -1265,10 +1270,22 @@ test('first cache review joins all thirteen local receipts and both markers with
     const pin=createHash('sha256').update(bytes).digest('hex');
     assert.deepEqual(await reviewOwnerInput(['initial-cache',pin],[bytes]),result);
     assert.deepEqual(input,stock);
+    assert.throws(()=>inspectInitialCacheRegistrationPair(input.plan,{candidate:input,stock}),/INITIAL_HOST_PAIR/);
+    stock.host=cacheHost(true);
     const pair=inspectInitialCacheRegistrationPair(input.plan,{candidate:input,stock});
     assert.equal(pair.retryAllowed,false);
     assert.equal(pair.settlementAllowed,false);
   }
+});
+
+test('a pinned selection must cover every changed local archive',()=>{
+  const input=firstLookupFixture(true);
+  for(const sample of [input.before,input.after]){
+    sample.state.localDownloadFingerprints.rows.pop();
+    sample.stateSHA256=digest(sample.state);
+  }
+  input.downloadMarkers.inventorySHA256=input.after.stateSHA256;
+  assert.throws(()=>inspectInitialCacheRegistration(input),/TRACKED_DRIFT_LOCAL_SELECTION/);
 });
 
 test('one unrelated change among thirteen local archives blocks the whole first cache review',()=>{
@@ -1318,6 +1335,7 @@ test('initial cache review refuses missing, stale or contradictory evidence and 
   stock.localInstalls.pop();
   assert.throws(()=>inspectInitialCacheRegistrationPair(candidate.plan,{candidate,stock}));
   const unselected=firstLookupFixture(false);
+  unselected.host=cacheHost(true);
   inspectInitialCacheRegistration(unselected);
   assert.throws(()=>inspectInitialCacheRegistrationPair(candidate.plan,{candidate,stock:unselected}));
 });

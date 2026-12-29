@@ -11,7 +11,7 @@ import {ownerKey,reviewContext,safeComponent} from './owner-context.mjs';
 import {retainedUtcNs,validRetainedMember} from './tracked-prestart-review.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
 import {inspectEnrichedRegistrationPair,updateOwnerRecordSHA256} from './tracked-owner-persisted-readback.mjs';
-import {inspectInitialCacheRegistrationPair} from './tracked-metadata-review.mjs';
+import {initialCacheHostBinding,inspectInitialCacheRegistrationPair} from './tracked-metadata-review.mjs';
 import hosts from './official-vortex-hosts.cjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_COUNTS_'+code);};
@@ -93,10 +93,17 @@ export function checkTrackedOrigin(plan,original,post,start){
 
 function countOwners(plan,held,original,pre,post,start,stock,supplement){
   const {comparison,staging}=post;
-  check(same(pre.comparison,comparison) && same(pre.staging,staging)
+  const initial=supplement?.initialCache===true;
+  if(!supplement)check(comparison.schema==='tracked-owner-persisted-readback/1'
+    && !Object.hasOwn(comparison,'strictReadbackRefused'),'READBACK');
+  if(initial){
+    const {candidate,stock:restored}=supplement.pair;
+    check(same(candidate.host?.main,pre.snapshot.main) && same(restored.host?.main,post.snapshot.main)
+      && same(pre.comparison.host,initialCacheHostBinding(candidate.host)),'INITIAL_HOST');
+  }
+  check(same(initial?{...pre.comparison,host:comparison.host}:pre.comparison,comparison) && same(pre.staging,staging)
     && same(pre.snapshot.context,post.snapshot.context),'RESTART_DRIFT');
   checkTrackedOrigin(plan,original,post,start);
-  const initial=supplement?.initialCache===true;
   const supplemental=initial?inspectInitialCacheRegistrationPair(plan,supplement.pair,supplement.window)
     :supplement && inspectEnrichedRegistrationPair(plan,supplement.pair);
   if(supplemental){
@@ -104,9 +111,6 @@ function countOwners(plan,held,original,pre,post,start,stock,supplement){
     check(same(comparison,supplemental)
       && same(post.snapshot.context,sample.after.context)
       && post.snapshot.inventoryCount===sample.downloadMarkers.inventoryCount,initial?'INITIAL_CACHE':'ENRICHMENT');
-  }else{
-    check(comparison.schema==='tracked-owner-persisted-readback/1'
-      && !Object.hasOwn(comparison,'strictReadbackRefused'),'READBACK');
   }
   check(comparison.profileId===plan.profileId && comparison.gameId===plan.gameId
     && comparison.deploymentManifestSHA256===plan.deploymentManifestSHA256
@@ -249,6 +253,8 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
   const baseline=await read('PROTECTED-DEPLOY-BASELINE.json',disk.baselineSHA256);
   checkTrackedDeployment(plan,disk,baseline);
   if(supplement?.initialCache){
+    const renderer=supplement.pair.candidate.host?.renderer;
+    check(renderer?.pid===intent.rendererPid && renderer?.generation===intent.rendererGeneration,'INITIAL_RENDERER');
     supplement.window={start:filetimeMs(intent.rendererGeneration),end:Date.parse(exit.intent.atUTC)};
   }
   const counts=countOwners(plan,heldReceipts,original,pre,post,start,stock,supplement);

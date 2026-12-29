@@ -520,15 +520,19 @@ Do not install any of them again.
    });
    ```
 
-   Each capture checks the active roots and snapshots, reads the current
+   Each capture uses the native process census and listener owner before and
+   after the reads. It checks the active roots and snapshots, reads the current
    cleanup inventory, reconciles each receipt and checks the managed ZIP and
    staged files twice. Retain the private input independently. To reproduce the
    comparison offline, pipe its exact JSON bytes into
    `node owner-review.mjs initial-cache INPUT_SHA256`. This uses the metadata
-   fields above plus `inventory`. Offline review reads no disk paths from
+   fields above plus `inventory` and the captured `host`. Offline review reads no disk paths from
    stdin and cannot independently attest to file contents.
-3. Save the supplementary comparison in the new candidate and stock
-   readbacks alongside the usual staging proofs. Preserve existing receipts.
+3. Save each host's own comparison in its candidate or stock readback
+   alongside the usual staging proofs. The host bindings differ. Each main
+   PID and creation time must match its recorded startup and snapshot.
+   The candidate listener must match the renderer in the window intent.
+   Never copy a capture across the restart. Preserve existing receipts.
    Use [inspectInitialCacheWindowEvidence](../tools/modding/vortex-agent/tracked-window-counts.mjs)
    with the ordinary count pins and `{candidate: candidateInput, stock: stockInput}`.
    It recomputes both comparisons, checks the complete ledger and protected
@@ -536,8 +540,10 @@ Do not install any of them again.
    Call the returned `revalidate()` before relying on the result.
 
 The renderer must reproduce the exact earlier record digest from empty
-`modInfo` or the sole source `unknown`. Preselected field fingerprints must
-match on both sides when present. A missing receipt, a shared archive,
+`modInfo` or the sole source `unknown`. If preflight selected local download
+fingerprints, keep that selection on both sides. It must include every changed
+local ZIP. A partial selection stays held with `TRACKED_DRIFT_LOCAL_SELECTION`.
+Do not drop the selection or rewrite the baseline. A missing receipt, a shared archive,
 a different owner, any positive Nexus identity, an unexplained difference,
 a mixed expiry refresh or more than 32 changed records keeps the operation
 held. A single capture cannot replace a missing candidate observation.

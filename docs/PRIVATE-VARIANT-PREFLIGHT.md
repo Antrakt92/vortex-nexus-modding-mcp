@@ -1,0 +1,82 @@
+# Check private collection variants before Stage
+
+Use the [offline SDK helper](../tools/modding/vortex-agent/private-variant-preflight.mjs)
+to find installed variants sharing a patched member's canonical archive. It
+only examines supplied data. Every result has `nativeEffects:false` and
+`startApproved:false`.
+
+Use the full, unmodified `read_collection_release_state` result for the
+intended Cyberpunk profile. For a capture, pass the state inside the capture.
+Supply one entry per distinct reviewed patch tag with an independently
+confirmed `no_reuse` result for the exact rule and owner inventory. Bind its
+canonical download ID independently to the reviewed original. A release
+snapshot alone cannot prove that binding or reproduce the native matcher.
+Never infer it from an owner name, a Nexus mod ID or an empty archive field.
+If those observations are unavailable before Stage, leave the question open.
+
+Example from the repository root using a local snapshot and synthetic IDs
+
+```js
+import {readFileSync} from 'node:fs';
+import {preflightPrivateVariants} from './tools/modding/vortex-agent/private-variant-preflight.mjs';
+
+const state = JSON.parse(readFileSync('release-state.json', 'utf8'));
+const report = preflightPrivateVariants({
+  state, gameId:'cyberpunk2077', profileId:'current',
+  reviewed:[{tag:'member', status:'no_reuse', canonicalDownloadId:'exact',
+    rollbackProfileId:'backup'}],
+});
+console.dir(report, {depth:null});
+```
+
+Keep the report local. Each row lists every exact `archiveId` match in this
+game and the same-game profiles that enable each owner. An empty profile
+list includes owners without an explicit flag. A rollback profile is optional
+for diagnosis. The helper never chooses one from the other profiles.
+
+| Reason | Interpretation |
+|---|---|
+| `NO_ARCHIVE_COLLISION` | No owner in this snapshot shares the download ID. |
+| `DISABLED_ONLY` | All matching owners remain registered. None is enabled in a same-game profile. |
+| `OTHER_PROFILES_ONLY` | Another profile uses a matching owner, but the active profile has none enabled. |
+| `MULTIPLE_ACTIVE_OWNERS` | The current profile enables several variants. Review each before planning a migration. |
+| `ROLLBACK_OWNER_UNCONFIRMED` | The same active owner must also be enabled in the named rollback profile. |
+| `ACTIVE_AND_ROLLBACK_REVIEW_REQUIRED` | The flags match. Review the migration, legacy owners, files and native rollback selection separately. |
+| `INELIGIBLE_ARCHIVE_OWNER` | A collection or an owner outside the installed state shares this archive. |
+| `CANONICAL_DOWNLOAD_UNCONFIRMED` or `INVALID_ROLLBACK_PROFILE` | Recheck the archive inventory or the supplied profile. |
+
+Read `blockers` alongside the individual reasons. It lists additional
+constraints for a migration covering every supplied collision. Each matching
+tag needs one primary owner and all remaining owners as legacy variants.
+
+| Blocker | Current Start limit |
+|---|---|
+| `LEGACY_OWNER_LIMIT` | At most 8 legacy owners per tag in addition to its primary owner. |
+| `MIGRATION_LIMIT` | At most 8 tags requiring migration. Tags without collisions do not count. |
+| `TOTAL_OWNER_LIMIT` | At most 20 primary and legacy owners combined. |
+| `VARIANT_AUTODEPLOY_ENABLED` | A migration requires automatic deployment to be off. This check leaves the setting unchanged. |
+
+An empty list does not clear a row-level issue or authorize Start.
+The release projection exposes each store key as the mod ID. It can flag
+a conflicting native ID but cannot prove that the native record contains
+an ID at all. It also omits the native install specification, the full
+file list and staged file contents. Start independently checks owner IDs,
+matcher results, rollback rules or file-list evidence, and file proofs.
+
+`incomplete` means the input could not support the comparison. Check the
+top-level reason or individual rows. Obtain a fresh full snapshot if the
+context changed, records were omitted or flags disagree. The SDK cannot
+detect every omission from a hand-edited snapshot. `observed` covers only
+the supplied tags.
+
+The [Start guard](../tools/modding/vortex-agent/private-collection-activation.cjs)
+checks every matching owner, including disabled ones, because profiles share
+staging. With collisions it requires a reviewed migration whose primary
+old owner is enabled in both the current and rollback profiles. A disabled
+legacy owner can accompany that primary owner. A set of disabled owners
+alone cannot satisfy the requirement. Preserve the existing flags and use
+the [private workflow](BACKGROUND-COLLECTION-WIZARD.md) for native patch
+readiness after staging and the independent Start checks.
+
+Run the synthetic checks with
+`node --test tools/modding/vortex-agent/private-variant-preflight.test.mjs`.

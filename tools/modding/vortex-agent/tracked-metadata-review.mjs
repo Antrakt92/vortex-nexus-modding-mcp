@@ -4,6 +4,7 @@ import {validCompletion} from './receipts.cjs';
 import {LOCAL_DOWNLOAD,releaseRulesSHA256 as canonicalHash} from './collection-release-state.cjs';
 import {diagnoseTrackedDownloadDrift,initialCacheFields} from './tracked-download-reconciliation.mjs';
 import {inspectDriftedRegistration} from './tracked-owner-persisted-readback.mjs';
+import {parseTrackedStartupCensus} from './tracked-owner-start.mjs';
 
 const check=(ok,code)=>{if(!ok)throw Error('TRACKED_DRIFT_'+code);};
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -61,7 +62,7 @@ function review(input,initial,window){
   }
   check(!pending.size,'RECEIPTS');
   if(initial)return {
-    schema:'tracked-initial-cache-observation/1',status:'evidence_only',
+    schema:'tracked-initial-cache-observation/1',status:'evidence_only',host:initialCacheHostBinding(input.host),
     gameId:before.context.gameId,profileId:before.context.profileId,
     beforeStateSHA256:before.stateSHA256,afterStateSHA256:after.stateSHA256,
     deploymentManifestSHA256:after.deploymentManifestSHA256,installed,rows,
@@ -108,6 +109,19 @@ function verifyInitial({before,after,inventory},owner,row,attempt,completion){
   row.installSHA256=canonicalHash({attempt,completion,proof:ref.initialCacheProof});
 }
 
+// Keep absolute executable paths in the private input only.
+export function initialCacheHostBinding(host){
+  const {main,renderer}=host??{};
+  check(main && renderer && same(host,{main,renderer}),'INITIAL_HOST');
+  const processes=parseTrackedStartupCensus(JSON.stringify({schema:'tracked-owner-process-census/1',rows:[main,renderer]}));
+  check(main.role==='main' && renderer.role==='renderer' && renderer.parent===main.pid && renderer.exe===main.exe
+    && BigInt(renderer.generation)>=BigInt(main.generation)
+    && processes.every(p=>Date.parse(p.creationCim)<=Date.now() && Date.parse(p.creationCim)===Number(BigInt(p.generation)/10000n)-11644473600000),
+  'INITIAL_HOST');
+  return {mainPid:main.pid,mainGeneration:main.generation,rendererPid:renderer.pid,
+    rendererGeneration:renderer.generation,censusSHA256:canonicalHash(host)};
+}
+
 export function inspectInitialCacheRegistration(input,window){
   const {plan,inventory,before,after,downloadMarkers}=input;
   check(plan.schema==='tracked-owner-launch/1' && plan.appVersion==='2.12.0'
@@ -125,7 +139,9 @@ export function inspectInitialCacheRegistrationPair(plan,{candidate,stock},windo
   check(same(plan,candidate.plan) && same(plan,stock.plan),'INITIAL_PLAN');
   const first=inspectInitialCacheRegistration(candidate,window);
   const second=inspectInitialCacheRegistration(stock,window);
-  check(same(first,second) && same(candidate.before,stock.before) && same(candidate.after,stock.after)
+  check(candidate.host.main.exe===plan.exe && candidate.host.main.exe.toLowerCase()!==stock.host.main.exe.toLowerCase()
+    && BigInt(first.host.rendererGeneration)<BigInt(second.host.mainGeneration),'INITIAL_HOST_PAIR');
+  check(same({...first,host:second.host},second) && same(candidate.before,stock.before) && same(candidate.after,stock.after)
     && same(candidate.downloadMarkers,stock.downloadMarkers),'INITIAL_CHANGED');
-  return first;
+  return second;
 }

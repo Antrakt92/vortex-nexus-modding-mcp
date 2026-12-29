@@ -1,3 +1,4 @@
+import {settleReviewReads} from './settle-review-reads.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -171,7 +172,7 @@ export async function verifyPriorReplays(deltas) {
   const entries = [...groups];
   for (let i=0; i<entries.length; i+=2) {
     // Drain both readers before raising the first failure in report order.
-    const pair = await Promise.allSettled(entries.slice(i,i+2).map(verify));
+    const pair = await settleReviewReads(entries.slice(i,i+2).map(verify));
     for (const result of pair) if (result.status === 'rejected') throw result.reason;
   }
 }

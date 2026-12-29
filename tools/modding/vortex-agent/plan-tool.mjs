@@ -1,3 +1,5 @@
+import {TRACKED_ARCHIVES} from './receipts.cjs';
+
 const requestId = {type: 'string', pattern: '^[a-zA-Z0-9_-]{8,80}$'};
 const id = {type: 'string', minLength: 1, maxLength: 200};
 const positive = {type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER};
@@ -32,7 +34,7 @@ const legacySteps = [
     size: positive, sha256: digest, reuseOnly: {type: 'boolean'}}),
   strict({operation: {const: 'install_local_archive'}, requestId, archivePath, size: archiveSize, sha256: digest}),
 ];
-const trackedSteps = ['install_tracked_nexus_zip', 'install_tracked_nexus_rar5'].map(operation =>
+const trackedSteps = TRACKED_ARCHIVES.map(({install: operation}) =>
   strict({operation: {const: operation}, requestId, downloadId: {type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$'},
     nexusModId: positive, nexusFileId: positive, size: archiveSize, sha256: digest,
     modId: {type: 'string', pattern: '^[A-Za-z0-9](?:[A-Za-z0-9 ._()+-]{0,178}[A-Za-z0-9_()+-])?$', maxLength: 180},

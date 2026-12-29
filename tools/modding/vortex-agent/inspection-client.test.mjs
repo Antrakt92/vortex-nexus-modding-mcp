@@ -9,6 +9,16 @@ const health = () => ({protocol: 'vortex-agent/1', gameId: 'cyberpunk2077', prof
 const collection = completeCollection;
 const content = value => ({content: [{type: 'text', text: JSON.stringify(value)}]});
 
+test('inventory discovery separates bounded samples from full paged observations', async () => {
+  const names=['list_mods','list_downloads','read_inventory_page'];
+  const tools=names.map(name=>({name,description:'Host description.'}));
+  const discover=async rows=>(await clientRemote('tools/list',{},async()=>({tools:rows}))).tools.slice(0,3);
+  const once=await discover(tools);
+  assert.deepEqual(await discover(once),once);
+  for(const tool of once.slice(0,2))assert.match(tool.description,/Host description.*500.*inspect_session.*read_inventory_page/);
+  assert.deepEqual(once[2],tools[2]);
+});
+
 test('bridge advertises each local tool once and keeps unsupported installation hidden', async () => {
   const calls = [];
   const transport = async (method, params) => {

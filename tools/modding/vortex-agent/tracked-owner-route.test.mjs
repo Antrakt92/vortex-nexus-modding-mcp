@@ -15,7 +15,21 @@ import {readCollectionReleaseState} from './collection-release-state.cjs';
 import {inventoryPage,listDownloads} from './inspection.cjs';
 import {inspectTrackedOwnerWindow} from './tracked-owner-preflight.mjs';
 import {storedZip} from './stored-zip-test-fixture.mjs';
-import {bindZipReview} from './tracked-zip-review.mjs';
+import {bindZipReview,inspectArchivePairs} from './tracked-zip-review.mjs';
+
+test('a renderer inspection cannot hide the second archive refusal',async t=>{
+  t.mock.method(Promise,'allSettled',reads=>Promise.all(reads.map(async read=>{
+    try { const value=await read; return {isFulfilled:()=>true,value:()=>value}; }
+    catch (reason) { return {isFulfilled:()=>false,reason:()=>reason}; }
+  })));
+  const seen=[];
+  await assert.rejects(inspectArchivePairs([1,2,3],'ZIP',async n=>{
+    seen.push(n);
+    if(n===2) throw Error('TRACKED_ARCHIVE_CHANGED');
+    return n;
+  }),/TRACKED_ZIP_1_TRACKED_ARCHIVE_CHANGED/);
+  assert.deepEqual(seen,[1,2]);
+});
 import {row as rar} from './jinguji-test-fixture.mjs';
 
 const windows=process.platform==='win32';

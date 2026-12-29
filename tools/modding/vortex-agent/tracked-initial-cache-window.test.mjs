@@ -8,9 +8,16 @@ import {appendFile,mkdir,stat,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import test from 'node:test';
 import {readCollectionReleaseState} from './collection-release-state.cjs';
-import {fixture,initialCacheFixture,withLocalEvidence} from './tracked-window-fixture.mjs';
-import {inspectInitialCacheRegistration} from './tracked-metadata-review.mjs';
+import {cacheHost,fixture,initialCacheFixture,withLocalEvidence} from './tracked-window-fixture.mjs';
+import {inspectInitialCacheRegistration,initialCacheHostBinding} from './tracked-metadata-review.mjs';
 import {inspectInitialCacheWindowEvidence,inspectTrackedWindowCounts} from './tracked-window-counts.mjs';
+
+test('a stock renderer cannot report a consistent creation time in the future',()=>{
+  const host=cacheHost(true),future=Date.now()+86400000;
+  host.renderer.creationCim=new Date(future).toISOString();
+  host.renderer.generation=String((BigInt(future)+11644473600000n)*10000n);
+  assert.throws(()=>initialCacheHostBinding(host),/INITIAL_HOST/);
+});
 
 // Produce the two observations with the actual projection readers. The only
 // older owner remains active while both new Nexus owners register disabled.
@@ -45,7 +52,7 @@ function observations(plan,{scope,context,manifest},zip){
     return {nexusModId,nexusFileId,availability:'finished',duplicateCandidates:false,
       candidates:[{downloadId,state:'finished',size,installedModId:ownerId}]};
   });
-  const packet={plan,before,after:observe(),
+  const packet={plan,before,after:observe(),host:cacheHost(),
     downloadMarkers:{status:'ok',observationComplete:true,context,gameId,errors:[],files:markers}};
   const {input}=withLocalEvidence({input:packet,native},cache.localIds);
   // A prior local install, then a lookup inside the candidate's process window.
@@ -56,22 +63,23 @@ function observations(plan,{scope,context,manifest},zip){
 }
 
 async function retained(t,edit=()=>{},stamp){
-  let plan,input;
+  let plan,input,stock;
   const pins=await fixture(t,2,{edit(name,row){
     if(name==='LAUNCH.json')plan=JSON.parse(JSON.stringify(row));
     if(name==='before-native.json'){
       input=observations(plan,row);
       if(stamp)input.rendererLog=stamp+input.rendererLog.slice(24);
+      stock={...structuredClone(input),host:cacheHost(true)};
       row.stateSHA=input.before.stateSHA256;
     }
     if(row?.comparison){
       row.snapshot.stateSHA=input.after.stateSHA256;
       row.snapshot.inventoryCount=input.downloadMarkers.inventoryCount;
-      row.comparison=inspectInitialCacheRegistration(input);
+      row.comparison=inspectInitialCacheRegistration(name==='restore/PERSISTED-READBACK.json'?stock:input);
       edit(row);
     }
   }});
-  return {pins,pair:{candidate:input,stock:structuredClone(input)}};
+  return {pins,pair:{candidate:input,stock}};
 }
 
 test('a complete plain ZIP window admits first cache evidence only with both observations',async t=>{
@@ -91,6 +99,16 @@ test('a complete plain ZIP window admits first cache evidence only with both obs
   assert.equal(counts.settlementAllowed,false);
   await revalidate();
   await assert.rejects(inspectInitialCacheWindowEvidence(pins,{stock:pair.stock}),/TRACKED_COUNTS_INITIAL_CACHE/);
+  for(const edit of [
+    x=>x.stock=structuredClone(x.candidate),
+    x=>x.candidate.host.renderer.pid++,
+    x=>x.candidate.host.main.pid++,
+    x=>x.stock.host.main.generation=String(BigInt(x.stock.host.main.generation)+1n),
+  ]){
+    const changed=structuredClone(pair);
+    edit(changed);
+    await assert.rejects(inspectInitialCacheWindowEvidence(pins,changed),/TRACKED_COUNTS_INITIAL_(HOST|RENDERER)/);
+  }
   const swapped=structuredClone(pair);
   const rec=swapped.stock.localInstalls[0];
   rec.attempt.requestId=rec.completion.requestId=rec.attempt.parameters.requestId='install-alt-01';
@@ -144,24 +162,41 @@ test('capture reads only local proofs, rechecks actual ZIP and staged bytes and 
     observationsRead++;
     return after.state;
   };
-  const result=await captureInitialCacheRegistration(read,packet);
+  let samples=0;
+  const capture=(reader,packet,edit=()=>{})=>captureInitialCacheRegistration(reader,packet,{run(){
+    const {main,renderer}=cacheHost();
+    edit(++samples,main,renderer);
+    return [renderer.pid,JSON.stringify({schema:'tracked-owner-process-census/1',rows:[main,renderer]}),renderer.pid].join('\n');
+  }});
+  const result=await capture(read,packet);
+  assert.equal(samples,2);
+  assert.deepEqual(result.input.host,cacheHost());
   assert.equal(result.comparison.installed.length,1);
   assert.equal(observationsRead,2);
   assert.deepEqual(inspectInitialCacheRegistration(result.input),result.comparison);
-  await assert.rejects(captureInitialCacheRegistration(async(...args)=>{
+  await assert.rejects(capture(async(...args)=>{
     const value=await read(...args);
     return observationsRead===4?{...value,profileId:'elsewhere'}:value;
   },packet),/CAPTURE_CHANGED/);
   let healthReads=0;
-  await assert.rejects(captureInitialCacheRegistration(async(name,args)=>{
+  await assert.rejects(capture(async(name,args)=>{
     const value=await read(name,args);
     return name==='health' && ++healthReads===2?{...value,downloadPath:root}:value;
   },packet),/CONTEXT_CHANGED/);
+  for(const edit of [
+    (main,renderer)=>{renderer.parent=++main.pid;},
+    main=>main.generation=String(BigInt(main.generation)+1n),
+    (_,renderer)=>renderer.pid++,
+    (_,renderer)=>renderer.parent++,
+  ]){
+    samples=0;
+    await assert.rejects(capture(read,packet,(n,...args)=>{if(n===2)edit(...args);}),/CAPTURE_HOST/);
+  }
   await writeFile(staged,'changed');
-  await assert.rejects(captureInitialCacheRegistration(read,packet),/STAGED_BYTES/);
+  await assert.rejects(capture(read,packet),/STAGED_BYTES/);
   await writeFile(staged,content);
   await appendFile(archive,'!');
-  await assert.rejects(captureInitialCacheRegistration(read,packet),/SIZE_MISMATCH/);
+  await assert.rejects(capture(read,packet),/SIZE_MISMATCH/);
 });
 
 test('a genuine local lookup outside the registering process window stays held',async t=>{

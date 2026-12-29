@@ -28,7 +28,7 @@ agent-queue.mjs bridge.mjs collection-downloads.mjs collection-wizard-runner.mjs
 download-identity.cjs immutable-records.mjs install-diagnostics.cjs
 installed-candidate-assessment.cjs local-archive-policy.cjs official-vortex-hosts.cjs
 own-zip.cjs owner-switch.cjs paths-core.cjs paths.cjs plan-contract.mjs plan-group.mjs plan-journal.mjs
-plan-tool.mjs receipt-observation.mjs receipts.cjs serialization.cjs session.mjs strict-json.cjs tracked-batch.cjs
+plan-tool.mjs receipt-observation.mjs receipts.cjs serialization.cjs session.mjs settle-review-reads.mjs strict-json.cjs tracked-batch.cjs
 tracked-jinguji.cjs tracked-native-payload.mjs tracked-rar5.cjs
 stock-vortex-2.9.1-admission.json stock-vortex-2.10.1-admission.json
 stock-vortex-2.11.0-admission.json stock-vortex-2.12.0-admission.json

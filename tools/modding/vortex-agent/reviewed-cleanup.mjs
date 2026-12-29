@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {retireReviewedDevs,validateDevPlan,devGroupRequest} from './dev-retirement-batch.mjs';
+import {retireReviewedDevs,validateDevPlan,devGroupRequest,devContext} from './dev-retirement-batch.mjs';
 import {compareLocalDownloadFingerprints,initialCacheFields} from './tracked-download-reconciliation.mjs';
 import {cleanUnusedReceipt,withAgentQueue} from './session.mjs';
 
@@ -63,9 +63,10 @@ export function shortlistCleanup(inventory,protectedIds=[]){
 // unclaimed Nexus archives, and obsolete local installations with retained ZIPs.
 export async function reviewCleanup(input,call){
   const {context,devs=[],archives=[],protectedIds=[]}=structuredClone(input);
-  const {gameId,profileId}=context;
   assert(devs.length<=200 && archives.length<=32 && devs.length+archives.length>0);
   const groups=devs.length?validateDevPlan(devs,8):[];
+  if(groups.length)assert.deepEqual(context,devContext(groups[0][0]),'DEV_CONTEXT_MISMATCH');
+  const {gameId,profileId}=context;
   const scope={gameId,profileId};
   const inv=await call('read_cleanup_inventory',scope);
   assert(inv.gameId===gameId && inv.profileId===profileId);
@@ -82,7 +83,6 @@ export async function reviewCleanup(input,call){
     const row=inv.rows.find(r=>r.modId===d.modId);
     assert(row?.status==='needs_dev_review' && !row.reasons.length && row.downloadId===d.downloadId
       && row.archiveBytes===d.size && !protect.has(d.modId.toLowerCase()),'DEV_HELD');
-    for(const key of Object.keys(context))assert.deepEqual(d[key],context[key]);
   }
   for(const group of groups){
     const devReview=devGroupRequest(group);

@@ -50,6 +50,14 @@ test('accepts a stock trailing-dot version only with the exact matching normaliz
   assert.equal(f.inspect(), null);
 });
 
+test('a first-lookup cache cannot turn a local import into a Nexus original', () => {
+  const f = fixture();
+  f.download.modInfo.source = 'unknown';
+  assert.equal(f.inspect(), 'REQUIRED_TRACKED_DOWNLOAD_AMBIGUOUS');
+  f.download.modInfo.source = 'nexus';
+  assert.equal(f.inspect(), 'REQUIRED_TRACKED_DISK_PROOF_REQUIRED');
+});
+
 test('distinguishes missing, non-final, conflicting and metadata-only records', () => {
   const cases = [
     [f => { delete f.files.exact; }, 'REQUIRED_TRACKED_DOWNLOAD_MISSING'],

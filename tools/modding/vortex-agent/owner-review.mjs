@@ -44,7 +44,7 @@ const modes = new Map([
   ['metadata',['plan','before','after','downloadMarkers','archiveProofText','archiveProofSHA256','rendererLog','localInstalls']],
   ['drift',['plan','before','after','archiveProofText','archiveProofSHA256','rendererLog']],
 ]);
-modes.set('initial-cache',[...modes.get('metadata'),'inventory']);
+modes.set('initial-cache',[...modes.get('metadata'),'inventory','host']);
 const limit=48*1024*1024;
 const parseLimits={maxBytes:limit,maxTokens:2000000,maxDepth:64};
 

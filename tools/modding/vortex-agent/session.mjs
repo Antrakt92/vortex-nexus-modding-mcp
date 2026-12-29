@@ -148,6 +148,12 @@ function checkInventoryRows(rows, kind, gameId, ids, code) {
 }
 
 export async function readInventoryPages(call, gameId, kind, maximum) {
+  return (await readInventorySnapshot(call, gameId, kind, maximum)).rows;
+}
+
+// Retain the host's opaque generation for callers that compare complete
+// inventories. It binds pre-redaction names and cannot be rebuilt from rows.
+export async function readInventorySnapshot(call, gameId, kind, maximum) {
   let expanded=maximum===2000;
   insist(kind === 'list_mods' || kind === 'list_downloads', 'INVALID_INVENTORY_KIND');
   insist(downloadIdentity.validInventoryCapabilities({inventoryPageVersion: 1, inventoryMaxPageSize: maximum}),
@@ -177,7 +183,7 @@ export async function readInventoryPages(call, gameId, kind, maximum) {
     checkInventoryRows(batch, kind, gameId, ids, 'INVALID_INVENTORY_RESPONSE');
     rows.push(...batch);
   } while (rows.length < total);
-  return rows;
+  return {rows, total, generationSHA256};
 }
 
 function boundedInspection(snapshot) {
