@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
 import ownZip from './own-zip.cjs';
 import receipts from './receipts.cjs';
+import {validInventoryCapabilities} from './download-identity.cjs';
 import {parseStrictJSON} from './strict-json.cjs';
 import {createPlanJournal,canonicalPlanId} from './plan-journal.mjs';
 
@@ -622,12 +623,30 @@ export function ordinaryProcessesPreserved(before, after) {
     .every(key => row[key] === observed.get(row.pid)?.[key]));
 }
 
-export function assertOrdinaryModSnapshot(mods) {
+// The host cursor covers the original names. Bind the actual returned
+// projection to it separately so the privacy filter can redact display names.
+export function ordinaryModProof({gameId,profileId},{rows,total,generationSHA256}) {
+  const projectionSHA256=crypto.createHash('sha256').update(JSON.stringify(
+    ['list_mods',gameId,profileId,generationSHA256,total,rows])).digest('hex');
+  return {total,generationSHA256,projectionSHA256};
+}
+
+export function assertOrdinaryModSnapshot(mods,health,generation) {
   if (!Array.isArray(mods) || mods.some(mod => !mod || typeof mod !== 'object'
       || Array.isArray(mod) || typeof mod.id !== 'string' || !mod.id)
       || new Set(mods.map(mod => mod.id)).size !== mods.length)
     throw Error('ORDINARY_MOD_INVENTORY_INVALID');
-  if (mods.length >= ORDINARY_MOD_LIMIT)
+  if (health !== undefined && !validInventoryCapabilities(health))
+    throw Error('ORDINARY_MOD_CAPABILITIES_INVALID');
+  if (generation !== undefined || health?.inventoryPageVersion === 1) {
+    if (health?.inventoryPageVersion !== 1 || health.gameId !== 'cyberpunk2077'
+        || typeof health.profileId !== 'string' || !health.profileId || mods.length > 10000
+        || generation?.total !== mods.length || typeof generation.generationSHA256 !== 'string'
+        || !/^[a-f0-9]{64}$/.test(generation.generationSHA256)
+        || generation.projectionSHA256 !== ordinaryModProof(health,{
+          rows:mods,total:mods.length,generationSHA256:generation.generationSHA256}).projectionSHA256)
+      throw Error('ORDINARY_MOD_GENERATION_CHANGED');
+  } else if (mods.length >= ORDINARY_MOD_LIMIT)
     throw Error('ORDINARY_MOD_INVENTORY_INCOMPLETE');
 }
 

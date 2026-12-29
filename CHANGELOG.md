@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.31.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.31.0) | 2026-12-29 | [Verify large libraries and review collection variants before installation](#0310--2026-12-29) |
 | [0.30.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.30.0) | 2026-12-28 | [Coordinate agents, review overlapping changes and verify cleanup plans](#0300--2026-12-28) |
 | [0.29.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.29.0) | 2026-12-27 | [Review cleanup batches, preserve local ZIPs and verify every group before removal](#0290--2026-12-27) |
 | [0.28.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.28.0) | 2026-12-26 | [Review large download catalogs, recover interrupted updates and detect changes during collection checks](#0280--2026-12-26) |
@@ -53,7 +54,30 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.30.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.30.0...main).
+[Compare the current source with 0.31.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.31.0...main).
+
+## 0.31.0 — 2026-12-29
+
+Inspect large mod libraries without losing entries at the 500-row boundary. Check for collection variants that already share an archive before starting an installation. The Windows client still exposes 76 tools.
+
+### Large libraries and cleanup
+
+- Use `inspect_session` for the full inventory. The client and test harness now share page validation and check the total, generation and returned rows. The descriptions of `list_mods` and `list_downloads` explain their sample limits.
+- Cleanup checks compare the complete profile, paths, filesystem identities and deployment manifest across reviewed development builds.
+- A [first lookup review](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.31.0/docs/TRACKED-UPDATE-PLAN.md#first-negative-lookup) can distinguish a new negative Nexus metadata cache entry from an unrelated change to a local ZIP. It requires the original receipts and checks on both sides of the restart. Keep the original refusal and avoid repeating the installation.
+
+### Collections and archive checks
+
+- The [offline variant check](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.31.0/docs/PRIVATE-VARIANT-PREFLIGHT.md) identifies owners of the same archive across profiles. It never authorizes switching a disabled owner.
+- SDK callers can set `stopAfterStage: true` to stop after the disabled collection is staged. Further installation requires a separate call. Private collection diagnostics now point to the correct session and dialog checks.
+- Parallel reviews preserve errors in request order even when Vortex 2.12 returns nonstandard promise results. A failed second archive stops the batch. Receipt checks distinguish missing steps, context changes and out-of-order results.
+- The native test harness waits for the correct collection control, checks for unexpected Start attempts and stops on uncertain wizard outcomes.
+
+### Upgrade
+
+Install the matching adapter from the source ZIP and reconnect the Windows client. Keep your existing workspace and receipts. See the [setup guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.31.0/docs/GETTING-STARTED.md) and verify downloads against `SHA256SUMS`.
+
+[Compare 0.30.0 with 0.31.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.30.0...v0.31.0).
 
 ## 0.30.0 — 2026-12-28
 

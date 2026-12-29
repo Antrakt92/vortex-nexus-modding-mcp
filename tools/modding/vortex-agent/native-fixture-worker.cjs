@@ -910,8 +910,12 @@ function rpc(token, name, args = {}, acceptedToolErrors = [], requireStructuredR
           const resultText = payload.result?.content?.[0]?.text;
           must(!payload.error && typeof resultText === 'string', 'FIXTURE_TOOL_ERROR_' + name + '_RPC');
           if (payload.result.isError) {
-            const refused = JSON.parse(resultText)?.error;
-            must(acceptedToolErrors.includes(refused), 'FIXTURE_TOOL_ERROR_' + name + '_' + resultText);
+            let refused;
+            try { refused = JSON.parse(resultText)?.error; }
+            catch { throw Error('FIXTURE_TOOL_ERROR'); }
+            // Session journals admit uppercase codes only. Never persist an RPC body.
+            must(acceptedToolErrors.includes(refused),
+              typeof refused === 'string' && /^[A-Z][A-Z0-9_]{1,99}$/.test(refused) ? refused : 'FIXTURE_TOOL_ERROR');
             resolve({ refused });
           } else {
             const result = JSON.parse(resultText);
@@ -931,6 +935,13 @@ module.exports = context => {
   context.once(() => { setTimeout(() => { void run(context.api); }, 3000); });
   return true;
 };
+// A synthetic Nexus origin must survive the stock first-lookup cache on restart.
+function markFixtureOriginal(api, actions, archiveId, ids) {
+  for (const [key,value] of Object.entries({...ids,source:'nexus',ids,
+    'nexus.ids':{...ids,gameId:G},meta:{domainName:G,details:ids}}))
+    api.store.dispatch(actions.setDownloadModInfo(archiveId,key,value));
+}
+
 function fixtureRepository(api, source, boundary) {
   let lookups = 0;
   must(typeof api.registerRepositoryLookup === 'function', 'FIXTURE_REPOSITORY_LOOKUP_UNAVAILABLE');
@@ -1023,9 +1034,7 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
       }
     }
   }
-  for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
-    'nexus.ids':{...fixtureIds,gameId:G},meta:{domainName:G,details:fixtureIds}}))
-    api.store.dispatch(actions.setDownloadModInfo(selectedArchiveId,key,value));
+  markFixtureOriginal(api,actions,selectedArchiveId,fixtureIds);
   const lookups = fixtureRepository(api,source,boundary);
   const request = suffix => input.runId + '_same_renderer_' + suffix;
   const memberInstallEvents=[];
@@ -1101,6 +1110,18 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
     variantBaseline = {owner:structuredClone(readPatchOwner()),legacy:structuredClone(mods[patchVariant.legacyModId]),profile:structuredClone(state().persistent.profiles[patchVariant.profileId]),
       rules:structuredClone(mods[probe.modId].rules),files,legacyFiles,oldRule};
   }
+  const readinessArgs = {gameId:G,profileId:P,...rootPins,downloadId:stage.downloadId,stageRequestId:request('stage')};
+  const readinessDeadline = Date.now() + 15000;
+  let readiness;
+  for (;;) {
+    readiness = await rpc(token,'read_private_collection_start',readinessArgs);
+    must(readiness.nativeEffects === false && Object.keys(readinessArgs).every(key=>readiness[key]===readinessArgs[key]),
+      'FIXTURE_SAME_RENDERER_READINESS_SCOPE_CHANGED');
+    if (readiness.status === 'ready') break;
+    must(readiness.status === 'pending' && Date.now() < readinessDeadline,
+      'FIXTURE_SAME_RENDERER_READINESS_' + readiness.status + '_' + readiness.reason);
+    await new Promise(resolve=>setTimeout(resolve,200));
+  }
   if (stalePatch && !patchVariant) {
     const members = state().persistent.mods[G];
     const rule = members[probe.modId].rules.find(rule => rule.reference.tag === source.tag);
@@ -1139,18 +1160,6 @@ async function sameRendererPrivateProbe(api, token, health, boundary, note) {
       stageRequestId:request('stage'),startRequestId,directRequestId,nativeMatcherSelectedOwner:staleOwnerId,
       rootDownloadId:stage.downloadId});
     return;
-  }
-  const readinessArgs = {gameId:G,profileId:P,...rootPins,downloadId:stage.downloadId,stageRequestId:request('stage')};
-  const readinessDeadline = Date.now() + 15000;
-  let readiness;
-  for (;;) {
-    readiness = await rpc(token,'read_private_collection_start',readinessArgs);
-    must(readiness.nativeEffects === false && Object.keys(readinessArgs).every(key=>readiness[key]===readinessArgs[key]),
-      'FIXTURE_SAME_RENDERER_READINESS_SCOPE_CHANGED');
-    if (readiness.status === 'ready') break;
-    must(readiness.status === 'pending' && Date.now() < readinessDeadline,
-      'FIXTURE_SAME_RENDERER_READINESS_' + readiness.status + '_' + readiness.reason);
-    await new Promise(resolve=>setTimeout(resolve,200));
   }
   const {stageRequestId,gameId,profileId,...origin} = readinessArgs;
   const start = await rpc(token,'start_reviewed_private_collection',{...context,...origin,stageRequestId,requestId:request('start')});
@@ -1574,7 +1583,8 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       if (name === 'advance_collection_wizard') {
         boundary();
         if (paramsArgs.action === 'done') session = await recordHealth();
-        const acknowledgement = await rpc(token, name, paramsArgs);
+        const acknowledgement = await rpc(token, name, paramsArgs, ['GAME_RUNNING']);
+        if (acknowledgement.refused === 'GAME_RUNNING') throw Error('GAME_RUNNING');
         acknowledgements.set(paramsArgs.requestId, acknowledgement);
         // Lose the start acknowledgement after the real host accepted it.
         if (paramsArgs.action === 'install_now') throw Error('FIXTURE_LOST_ACKNOWLEDGEMENT');
@@ -1603,9 +1613,10 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
       collectionId: ids.collectionId, revisionId: ids.revisionId, revisionNumber: ids.revisionNumber, apply: true,
       startRequestId: input.runId + '_wizard_install_now', doneRequestId: input.runId + '_wizard_done'}};
     const first = (await clientRemote('tools/call', request, transport)).structuredContent;
+    must(first.status === 'complete' && finished?.transition === 'finished',
+      'WIZARD_RUNNER_NATIVE_UNVERIFIED_' + (first.observedRefusal ?? first.code));
     const resumed = (await clientRemote('tools/call', request, transport)).structuredContent;
-    must(first.status === 'complete' && isDeepStrictEqual(first, resumed) && finished?.transition === 'finished',
-      'WIZARD_RUNNER_NATIVE_UNVERIFIED_' + first.code);
+    must(isDeepStrictEqual(first, resumed), 'WIZARD_RUNNER_RESUME_MISMATCH');
     note('required-wizard-runner-verified', { first, resumed, discardedStartAcknowledgement: true });
   } else {
     const installCursor = await waitForRendererMarker('installNow');
@@ -1694,9 +1705,7 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
         && sha(contained(path.join(input.downloads,file.localPath))) === source.archiveSHA256
         && file.localPath === source.archiveName, 'FIXTURE_PRIVATE_ORIGINAL_UNVERIFIED');
       const fixtureIds = {modId:source.modId,fileId:source.fileId};
-      for (const [key,value] of Object.entries({...fixtureIds,ids:fixtureIds,
-        'nexus.ids':{...fixtureIds,gameId:G},meta:{domainName:G,details:fixtureIds}}))
-        api.store.dispatch(actions.setDownloadModInfo(originalArchiveId,key,value));
+      markFixtureOriginal(api,actions,originalArchiveId,fixtureIds);
       for (const [key,value] of Object.entries({...fixtureIds,...(!privateProbe.reuse ? {fileMD5:source.md5} : {}),source:'nexus'}))
         api.store.dispatch(actions.setModAttribute(G,member.id,key,value));
       if (privateProbe.lifecycle) {
@@ -1761,15 +1770,13 @@ async function requiredWizardProbe(api, token, health, boundary, note) {
         && sha(manifestFile) === before.releaseBaseline.manifestSHA256,
       'WIZARD_PRIVATE_STAGE_DRIFT_NOT_REFUSED');
       let discardedResponse = false;
-      const automated = await runReleaseInstallation({...plan,call:async (name,args) => {
-        if (name === 'read_private_collection_start' && privateProbe.restart)
-          return {...args,status:'restart_required',nativeEffects:false};
+      const automated = await runReleaseInstallation({...plan,stopAfterStage:true,call:async (name,args) => {
         const response = await rpc(token,name,args);
         if (name !== 'stage_reviewed_collection') return response;
         discardedResponse = true;
         throw Error('FIXTURE_STAGE_RESPONSE_DISCARDED');
       }});
-      must(discardedResponse && automated.status === 'restart_required' && isDeepStrictEqual(automated.completed,['stage']),
+      must(discardedResponse && automated.status === 'staged' && isDeepStrictEqual(automated.completed,['stage']),
         'WIZARD_PRIVATE_AUTOMATED_STAGE_UNVERIFIED');
       note('required-wizard-private-automated-stage', {automated,discardedResponse});
       const observed = await rpc(token, 'reconcile_operation', {requestId});
@@ -2123,7 +2130,7 @@ async function run(api) {
         const info = narrowed?.modInfo;
         const ids = value => ({modId:value?.modId ?? null,fileId:value?.fileId ?? null,gameId:value?.gameId ?? null});
         note('private-release-fixture-original-readback', {game:narrowed?.game ?? null,
-          providerDomain:util.getGame(G)?.details?.nexusPageId ?? null,metaDomain:info?.meta?.domainName ?? null,
+          source:info?.source ?? null,providerDomain:util.getGame(G)?.details?.nexusPageId ?? null,metaDomain:info?.meta?.domainName ?? null,
           top:ids(info),nexus:ids(info?.nexus?.ids),native:ids(info?.ids),details:ids(info?.meta?.details),
           metaGame:info?.meta?.gameId ?? null,downloadCount:Object.keys(state.persistent.downloads.files).length});
         // Stock dependency gathering awaits its repository provider even when the member
@@ -2171,6 +2178,9 @@ async function run(api) {
           receipt.status='passed';
           return;
         }
+        const [shape] = await Promise.allSettled([Promise.resolve(true)]);
+        note('private-release-host-promises',{standard:shape?.status === 'fulfilled' && shape.value === true,
+          inspection:typeof shape?.isFulfilled === 'function'});
         let reuseAcknowledgement;
         const options = {...plan,restartConfirmed:true,call:async (name,args) => {
           if (name === 'finish_reviewed_private_collection') {

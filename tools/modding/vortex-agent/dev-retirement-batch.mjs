@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 import {completedReceipt} from './receipt-observation.mjs';
 import {validParameters} from './receipts.cjs';
 
+export function devContext({gameId,profileId,gamePath,stagingPath,downloadPath,filesystemIds,manifestSHA256}){
+  return {gameId,profileId,gamePath,stagingPath,downloadPath,filesystemIds,manifestSHA256};
+}
+
 export function validateDevPlan(rows,groupSize) {
   assert(Array.isArray(rows) && rows.length>0 && rows.length<=200);
   const plan=structuredClone(rows);
   for(const key of ['modId','downloadId','requestId'])assert.equal(new Set(plan.map(r=>r[key].toLowerCase())).size,plan.length);
+  const context=devContext(plan[0]);
   for(const row of plan){
     assert(validParameters(row,'retire_local_dev'));
-    for(const key of ['gameId','profileId','filesystemIds','gamePath','stagingPath','downloadPath','manifestSHA256'])
-      assert.deepEqual(row[key],plan[0][key]);
+    assert.deepEqual(devContext(row),context,'DEV_CONTEXT_MISMATCH');
   }
   assert(Number.isInteger(groupSize) && groupSize>=1 && groupSize<=8);
   const groups=[];

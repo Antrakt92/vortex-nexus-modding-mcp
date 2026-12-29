@@ -104,9 +104,15 @@ export async function runCollectionWizard(input, {call, read = call, signal}) {
       const dispatch = current.status === 'unused';
       if (dispatch) {
         if (observationSignal.aborted || performance.now() >= deadline) return result('stopped', cancelled());
+        let observedRefusal;
         try { await call(operation, args); }
-        catch { /* A lost acknowledgement is reconciled under the original ID. */ }
+        catch (error) {
+          // Never return arbitrary transport text or infer a safe retry from it.
+          if (error?.message === 'GAME_RUNNING') observedRefusal = 'GAME_RUNNING';
+        }
         current = await receipt(call, args).catch(() => ({status:'held'}));
+        if (observedRefusal && current.status === 'unused')
+          return {...result('stopped','WIZARD_EFFECT_UNVERIFIED'),observedRefusal};
       }
       if (current.status !== 'verified' || !(current.started >= earliest))
         return result('stopped', dispatch ? 'WIZARD_EFFECT_UNVERIFIED' : 'WIZARD_RECEIPT_UNCERTAIN');

@@ -129,6 +129,41 @@ test('collection diagnosis preserves exact next reads, states and IDs while scru
     assert.throws(() => safe({...diagnosis, ...invalid}, api(), kind), /OPERATIONAL_VALUE_NOT_CURATED/);
 });
 
+test('only a committed matching private Start directs diagnosis to private dialog and Done reads', () => {
+  const { diagnoseCollectionInstall } = require('./inspection.cjs');
+  const args = {gameId:'cyberpunk2077', profileId:'profile', collectionModId:'root'};
+  const active = {gameId:args.gameId, profileId:args.profileId, collectionId:'root', sessionId:'session',
+    totalRequired:1, totalOptional:0, mods:{requires_tag:{type:'requires', status:'installed', modId:'owner'}}};
+  const owner = {state:'installed', archiveId:'archive'};
+  const state = {persistent:{profiles:{profile:{gameId:args.gameId, modState:{owner:{enabled:true}}}},
+    mods:{cyberpunk2077:{owner}}}, session:{collections:{activeSession:active}, notifications:{dialogs:[]}}};
+  const selectors = {activeGameId:()=>args.gameId, activeProfileId:()=>args.profileId};
+  const document = {documentElement:{}, defaultView:{MutationObserver:function () {}},
+    querySelector:key=>key === '#install-finished-dialog' ? {} : null};
+  const binding = {requestId:'private-start', committed:true, matchesActiveSession:row=>row === active,
+    prepared:{review:{}}, plan:{bindings:[{tag:'tag', downloadId:'archive'}]}, doneControlReady:()=>true};
+  const diagnose = () => diagnoseCollectionInstall({getState:()=>state}, selectors, args, document, binding);
+  const check = (reason, ...readTools) => {
+    const report = diagnose();
+    assert.deepEqual(report.next, {reason, readTools});
+    assert.equal(report.installationCompleted, false);
+    assert.equal(report.nativeEffects, false);
+    assert.deepEqual(safe(report, api(), 'diagnose_collection_install').next, report.next);
+  };
+  state.session.notifications.dialogs.push({id:'question', title:'Unclassified'});
+  check('dialog_observed', 'read_private_collection_dialog', 'read_native_dialog');
+  binding.committed = false;
+  check('dialog_observed', 'read_collection_dialog', 'read_native_dialog');
+  binding.committed = true;
+  state.session.notifications.dialogs.pop();
+  check('done_prompt_observed', 'reconcile_operation', 'read_collection_health');
+  assert.equal(diagnose().privateReview.startRequestId, binding.requestId);
+  owner.archiveId = 'different';
+  check('private_archive_bindings_need_review');
+  state.session.collections.activeSession = structuredClone(active);
+  check('done_prompt_observed', 'read_collection_wizard');
+});
+
 test('private archive diagnosis preserves operational IDs but refuses secret overlap and paths', () => {
   const kind = 'diagnose_collection_install';
   const row = {tag:'required-tag', installedModId:'stock-owner',

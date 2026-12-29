@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSession, inspectDownloadSession, readInventoryPages} from './session.mjs';
+import {inspectSession, inspectDownloadSession, readInventoryPages, readInventorySnapshot} from './session.mjs';
 
 const gameId = 'cyberpunk2077';
 const health = {protocol: 'vortex-agent/1', gameId, inventoryPageVersion: 1, profileId: 'active',
@@ -23,6 +23,19 @@ function fixture(total, mutate = () => {}) {
   }
   return {call, calls, gameId};
 }
+
+test('snapshot consumers share the complete generation and never expose a partial page set', async () => {
+  for(const kind of ['list_mods','list_downloads']){
+    const source=fixture(503);
+    const snapshot=await readInventorySnapshot(source.call,gameId,kind,500);
+    assert.equal(snapshot.total,503);
+    assert.equal(snapshot.generationSHA256,generationSHA256);
+    assert.equal(snapshot.rows.at(-1).id,'item-502');
+    assert.deepEqual(source.calls.map(r=>r.offset),[0,500]);
+    const changed=fixture(503,page=>{if(page.offset)page.generationSHA256='b'.repeat(64);});
+    await assert.rejects(readInventorySnapshot(changed.call,gameId,kind,500),/INVENTORY_GENERATION_CHANGED/);
+  }
+});
 
 test('complete paged inventories include the boundary row without an extra request', async () => {
   for (const total of [0, 499, 500, 501, 605, 1000, 10000]) {

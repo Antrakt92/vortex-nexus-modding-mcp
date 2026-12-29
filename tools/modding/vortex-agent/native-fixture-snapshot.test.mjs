@@ -11,7 +11,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 import { storedZip } from './stored-zip-test-fixture.mjs';
 import receipts from './receipts.cjs';
-import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeFixtureTerminal,
+import {readInventorySnapshot} from './session.mjs';
+import { ORDINARY_MOD_LIMIT, ordinaryModProof, assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeFixtureTerminal,
   assertIsolatedSupportCopy, residentFixtureSource, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot,
   verifyOwnerSwitch, verifyTrackedBatch, verifyTrackedRemainder, verifyTrackedFixtureDisk,
   observeOrdinaryHold, ordinaryProcessesPreserved, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
@@ -166,6 +167,27 @@ function stagedScripts(t) {
   entries.push(['ReadMe.txt', Buffer.from('Synthetic archive-only document\n')]);
   return {input, modId, entries, dst};
 }
+
+test('fixture RPC preserves a typed stop without copying response text into journals', async () => {
+  const source = fs.readFileSync(new URL('./native-fixture-worker.cjs', import.meta.url), 'utf8');
+  const start = source.indexOf('function rpc(');
+  const body = source.slice(start,source.indexOf('module.exports = context',start));
+  let text;
+  const http = {request:(_url,_options,receive)=>({
+    setTimeout(){},on(){},end(){
+      receive({statusCode:200,on(event,cb){
+        if(event==='data') cb(JSON.stringify({result:{isError:true,content:[{text}]}}));
+        if(event==='end') cb();
+      }});
+    }
+  })};
+  const rpc = vm.compileFunction(body+'return rpc;', ['http','must'])(http,(ok,code)=>{if(!ok)throw Error(code);});
+  text=JSON.stringify({error:'GAME_RUNNING',detail:'not for journals'});
+  await assert.rejects(rpc('','health'),{message:'GAME_RUNNING'});
+  assert.deepEqual(await rpc('','health',{},['GAME_RUNNING']),{refused:'GAME_RUNNING'});
+  for(text of ['not json',JSON.stringify({error:'message with private details'})])
+    await assert.rejects(rpc('','health'),{message:'FIXTURE_TOOL_ERROR'});
+});
 
 function trackedWorker(bindings = {}) {
   const source = fs.readFileSync(new URL('./native-fixture-worker.cjs', import.meta.url), 'utf8');
@@ -863,19 +885,44 @@ test('ordinary process preservation rejects PID reuse, missing generations and c
   assert.equal(ordinaryProcessesPreserved([],[]),false);
 });
 
-function runnerSnapshot(count) {
+function runnerSnapshot(count, paged=false) {
   const source = fs.readFileSync(new URL('./native-fixture.mjs', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('async function snapshot()'), source.indexOf('async function main()'));
   const mods = Array.from({ length: count }, (_, index) => ({ id: 'mod_' + index }));
   const context = {
-    tool: async name => name === 'health' ? { gamePath: 'C:/synthetic-game' }
-      : name === 'list_mods' ? mods : [],
+    tool: async (name,args) => {
+      if(name==='health')return {gamePath:'C:/synthetic-game',...(paged?{
+        gameId:'cyberpunk2077',profileId:'fixture',inventoryPageVersion:1,inventoryMaxPageSize:500}: {})};
+      if(name==='list_mods')return mods;
+      if(name!=='read_inventory_page')return [];
+      const {kind,gameId,offset}=args;
+      const rows=mods.map(mod=>({...mod,enabled:false,installed:true}));
+      const generationSHA256=crypto.createHash('sha256').update(JSON.stringify([kind,gameId,'fixture',rows])).digest('hex');
+      if(offset)assert.equal(args.generationSHA256,generationSHA256);
+      // The generation includes private names that the response can redact.
+      if(rows.length)rows[0].name='[redacted] DLC';
+      return {kind,gameId,offset,total:count,generationSHA256,rows:rows.slice(offset,offset+500)};
+    },
     fs: { readFileSync: () => Buffer.from('synthetic manifest') }, path,
     sha: () => 'synthetic hash', processes: () => [],
-    ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot,
+    ORDINARY_MOD_LIMIT, ordinaryModProof, assertOrdinaryModSnapshot, readInventorySnapshot,
   };
   return vm.runInNewContext(body + '; snapshot()', context);
 }
+
+test('paired fixture verifies the full mod inventory and rejects a different profile or truncated record', async () => {
+  for(const count of [500,503,2001]){
+    const {mods,health,modGeneration}=await runnerSnapshot(count,true);
+    assert.equal(mods.length,count);
+    assert.throws(()=>assertOrdinaryModSnapshot(mods.slice(0,1),{...health,inventoryPageVersion:2}),/CAPABILITIES_INVALID/);
+    assert.throws(()=>assertOrdinaryModSnapshot(mods.slice(0,1),health),/GENERATION_CHANGED/);
+    assert.throws(()=>assertOrdinaryModSnapshot(mods,health,{...modGeneration,generationSHA256:'b'.repeat(64)}));
+    assert.throws(()=>assertOrdinaryModSnapshot(mods.toReversed(),health,modGeneration));
+    assertOrdinaryModSnapshot(mods,health,modGeneration);
+    assert.throws(()=>assertOrdinaryModSnapshot(mods,{...health,profileId:'other'},modGeneration));
+    assert.throws(()=>assertOrdinaryModSnapshot(mods.slice(1),health,modGeneration));
+  }
+});
 
 test('native fixture refuses capped ordinary inventories before claiming preservation', async () => {
   for (const count of [500, 501]) {
@@ -1043,6 +1090,14 @@ test('fixture runner records ordinary and terminal evidence even if the worker r
   assert.equal(result.nativeReceiptError, 'NATIVE_FIXTURE_WORKER_RECEIPT_UNREADABLE');
   assert.equal(result.ordinaryUnchanged, true);
   assert.equal(result.remainingFixturePids.length, 0);
+
+  // A name can be redacted identically on both sides of a real change.
+  before.mods=[{id:'one',name:'[redacted]'}];
+  before.modGeneration={generationSHA256:'a'.repeat(64)};
+  fixtures.readOrdinary=async()=>({...before,modGeneration:{generationSHA256:'b'.repeat(64)}});
+  records.clear();
+  await assert.rejects(run(...Object.values(fixtures)), /NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS/);
+  assert.equal(records.get('runner-result.json').ordinaryUnchanged,false);
 });
 
 test('stopped ordinary admits only no host or the separately spawned fixture cohort', () => {

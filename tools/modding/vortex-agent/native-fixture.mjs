@@ -10,7 +10,8 @@ import paths from './paths.cjs';
 import credential from './credential.cjs';
 import ownZip from './own-zip.cjs';
 import { makeOwnedBinaryPatchCollection, makeOwnedBinaryPatchFixture } from './native-collection-patch-fixture.mjs';
-import { ORDINARY_MOD_LIMIT, assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeFixtureTerminal,
+import {readInventorySnapshot} from './session.mjs';
+import { ORDINARY_MOD_LIMIT, ordinaryModProof, assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeFixtureTerminal,
   assertIsolatedSupportCopy, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot,
   observeOrdinaryHold, ordinaryProcessesPreserved, pinOrdinaryFile, residentFixtureSource, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
@@ -212,10 +213,13 @@ async function pairedSnapshot(config) {
 }
 async function snapshot() {
   const health = await tool('health'), profiles = await tool('list_profiles', { gameId: 'cyberpunk2077' });
-  const mods = await tool('list_mods', { gameId: 'cyberpunk2077', limit: ORDINARY_MOD_LIMIT });
-  assertOrdinaryModSnapshot(mods);
+  const page = health.inventoryPageVersion === 1
+    ? await readInventorySnapshot(tool,'cyberpunk2077','list_mods',health.inventoryMaxPageSize) : null;
+  const mods = page?.rows ?? await tool('list_mods', { gameId: 'cyberpunk2077', limit: ORDINARY_MOD_LIMIT });
+  const modGeneration = page ? ordinaryModProof(health,page) : undefined;
+  assertOrdinaryModSnapshot(mods,health,modGeneration);
   const manifestPath = path.join(health.gamePath, 'vortex.deployment.json');
-  return { health, profiles, mods, manifestPath, manifestSha256: sha(fs.readFileSync(manifestPath)), processes: processes() };
+  return { health, profiles, mods, modGeneration, manifestPath, manifestSha256: sha(fs.readFileSync(manifestPath)), processes: processes() };
 }
 async function main() {
   must(process.platform === 'win32' && process.argv[2] === '--run', 'USAGE_native-fixture.mjs_--run_--support-extension_PATH_--support-index-sha256_SHA');
@@ -787,7 +791,7 @@ async function main() {
   const baselineMatched = after !== null && (before.mode === 'isolated-only' ? JSON.stringify(before) === JSON.stringify(after)
     : stopped ? fixtureObserved && !stoppedObservationFailure
     && JSON.stringify(before) === JSON.stringify(after)
-    : ['health', 'profiles', 'mods', 'manifestSha256', 'executable', 'appAsar', 'manifest', 'hold'].every(same)
+    : ['health', 'profiles', 'mods', 'modGeneration', 'manifestSha256', 'executable', 'appAsar', 'manifest', 'hold'].every(same)
       && ordinaryProcessesPreserved(before.processes, after.processes)
       && (!stockReview || before.processes.length === after.processes.length));
   const result = { root, fixturePid: child.pid, nativeStatus: receipt.status, fixtureExited: fixtureTerminal?.event === 'exit', fixtureTerminal,

@@ -426,11 +426,11 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
   interlock = null;
   retained = ['stage','finish'];
-  await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
+  await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED_FINISH_GAP/);
   retained = Object.keys(requests);
   for (const mismatch of [{profileId:'other'}, {diskDeploymentVerified:true}, {operationCompleted:false}]) {
     malformedCompletion = mismatch;
-    await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED/);
+    await assert.rejects(inspectReleaseCapture({before,requests,call}),/OPERATION_UNVERIFIED_DEPLOY_RECEIPT/);
     await assert.rejects(fs.stat(path.join(output,'RELEASE-NATIVE-CHAIN.json')), {code:'ENOENT'});
   }
   malformedCompletion = {};
@@ -537,7 +537,9 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
     times.sort((a,b)=>a-b);
     t.diagnostic(JSON.stringify({medianMs:(times[4]+times[5])/2,times}));
   }
-  const done=await measure();
+  // A renderer may not expose standard allSettled results.
+  t.mock.method(Promise,'allSettled',()=>{ throw Error('NONSTANDARD_HOST_PROMISE'); });
+  const done = await measure();
   assert.equal(done.peak,2);
   assert.deepEqual(done.ids,Object.values(requests));
   for (const id of [requests.stage,requests.start,requests.finish,requests.deploy]) {
@@ -555,7 +557,7 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
   await assert.rejects(finalizeReleaseCapture({before,after:mismatchedAfter,requests,call}), /DISK_CONTEXT_DIFFERS/);
 });
 
-for (const mode of ['changed stage receipt','foreign start parameters','manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
+for (const mode of ['stage boundary','changed stage receipt','foreign start parameters','manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
   'unavailable deployment dialog queue','missing receipt','reviewed archive reuse','prior archive refusal',
   'same renderer start','staged start no-effect fallback','finish blockers','unresolved conflicts']) test(`release recovery with ${mode}`, async t => {
   const lostBeforeReceipt = mode === 'missing receipt';
@@ -678,6 +680,18 @@ for (const mode of ['changed stage receipt','foreign start parameters','manual c
     }}),/RELEASE_CAPTURE_PRIVATE_ROOT_VERSION/);
     assert.deepEqual(writes,[]);
     await assert.rejects(fs.stat(path.join(output,'RELEASE-INTENT-'+requests.stage+'.json')),{code:'ENOENT'});
+  }
+  if (mode === 'stage boundary') {
+    startReadiness = 'ready';
+    await assert.rejects(runReleaseInstallation({...options,stopAfterStage:'false'}),/STAGE_BOUNDARY_INVALID/);
+    assert.deepEqual(writes,[]);
+    const stage = () => runReleaseInstallation({...options,stopAfterStage:true,restartConfirmed:true});
+    const result = await stage();
+    assert.deepEqual(result,{status:'staged',completed:['stage'],next:{step:'start',requestId:requests.start},replayAllowed:false});
+    assert.deepEqual(await stage(),result);
+    assert.deepEqual(writes,['stage']);
+    await assert.rejects(fs.stat(path.join(output,'RELEASE-INTENT-'+requests.start+'.json')),{code:'ENOENT'});
+    return;
   }
   const first = await runReleaseInstallation(options);
   const rounds = count => Array.from({length:count},()=>Object.values(requests)).flat();
@@ -843,6 +857,7 @@ for (const mode of ['changed stage receipt','foreign start parameters','manual c
     await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.start}.json`)),{code:'ENOENT'});
     stalePatch = false;
     assert.equal((await runReleaseInstallation(options)).status,'waiting_for_members');
+    await assert.rejects(runReleaseInstallation({...options,stopAfterStage:true}),/ALREADY_BEYOND_STAGE/);
     membersReady = true;
     privateReview.archiveMismatchCount = 0;
     privateReview.doneControlReady = false;

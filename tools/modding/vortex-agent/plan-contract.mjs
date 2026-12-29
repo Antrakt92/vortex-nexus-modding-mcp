@@ -1,3 +1,4 @@
+import {settleReviewReads} from './settle-review-reads.mjs';
 import path from 'node:path';
 import { TRACKED_ARCHIVES } from './receipts.cjs';
 import {validSwitchPlan} from './owner-switch.cjs';
@@ -139,7 +140,7 @@ export async function groupedReviewReads(items,first,second) {
   items=items.slice();
   const values=[];
   async function phase(group,offset,read) {
-    const settled=await Promise.allSettled(group.map(async(item,i)=>read(item,offset+i)));
+    const settled=await settleReviewReads(group.map(async(item,i)=>read(item,offset+i)));
     const failure=settled.find(row=>row.status==='rejected');
     if(failure) throw failure.reason;
     return settled.map(row=>row.value);

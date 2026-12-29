@@ -1,3 +1,4 @@
+import {settleReviewReads} from './settle-review-reads.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -372,7 +373,7 @@ export async function runOfflineCollectionHdiff({ planPath, planSHA256,
         diagnostics:details, previous:jobs[0], paired}));
     }
     // Drain both workers before returning or emitting a failure receipt, even on timeout.
-    const settled = await Promise.allSettled(jobs);
+    const settled = await settleReviewReads(jobs);
     for (const [index, outcome] of settled.entries()) {
       if (outcome.status === 'fulfilled') {
         results.push(outcome.value);

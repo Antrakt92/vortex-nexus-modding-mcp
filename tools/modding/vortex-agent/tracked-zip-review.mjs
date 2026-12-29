@@ -1,3 +1,4 @@
+import {settleReviewReads} from './settle-review-reads.mjs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
@@ -72,7 +73,7 @@ export async function inspectZipReview(downloadPath,planned,rows,signal){
 export async function inspectArchivePairs(rows,scope,inspect,signal){
   const summaries=[];
   for(let offset=0;offset<rows.length;offset+=2){
-    const results=await Promise.allSettled(rows.slice(offset,offset+2).map(async(row,j)=>inspect(row,offset+j)));
+    const results=await settleReviewReads(rows.slice(offset,offset+2).map(async(row,j)=>inspect(row,offset+j)));
     signal?.throwIfAborted();
     for(const [j,out] of results.entries()){
       if(out.status==='rejected'){

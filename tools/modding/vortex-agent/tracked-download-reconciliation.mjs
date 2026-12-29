@@ -46,26 +46,49 @@ export function validateLocalDownloadFingerprints(state, ids) {
 // A diagnosis, never authority to accept changed bytes, authorize replay or
 // settle a registration. Different source/game fields always stay protected.
 export function compareLocalDownloadFingerprints({before,after,downloadId}) {
+  return compareSelection(before,after)(downloadId);
+}
+
+// Validate the two complete inventories once per review, even for 32 lookups.
+function compareSelection(before,after) {
   const rows = before?.localDownloadFingerprints?.rows;
   need(Array.isArray(rows) && rows.length <= LOCAL_DOWNLOAD.limit, 'LOCAL_PROJECTION');
   const ids = rows.map(row=>row?.downloadId);
   validateLocalDownloadFingerprints(before,ids);
   validateLocalDownloadFingerprints(after,ids);
-  const index = ids.indexOf(downloadId);
-  need(index >= 0 && before.profileId === after.profileId, 'LOCAL_SELECTION');
-  for (const [i,oldRow] of rows.entries()) {
-    const newRow = after.localDownloadFingerprints.rows[i];
-    const unchanged = oldRow.remainderSHA256 === newRow.remainderSHA256
-      && same(oldRow.fieldSHA256,newRow.fieldSHA256);
-    need((oldRow.recordSHA256 === newRow.recordSHA256) === unchanged, 'LOCAL_INCONSISTENT');
+  need(before.profileId === after.profileId, 'LOCAL_SELECTION');
+  const pairs = new Map();
+  for (const [i,previous] of rows.entries()) {
+    const current = after.localDownloadFingerprints.rows[i];
+    const change = fingerprintChange(previous,current);
+    need((previous.recordSHA256 === current.recordSHA256) ===
+      (!change.remainderChanged && change.changedFields.length === 0), 'LOCAL_INCONSISTENT');
+    pairs.set(previous.downloadId,change);
   }
-  const previous = rows[index], current = after.localDownloadFingerprints.rows[index];
+  return id=>{
+    need(pairs.has(id),'LOCAL_SELECTION');
+    return pairs.get(id);
+  };
+}
+
+function fingerprintChange(previous,current) {
+  const {downloadId}=previous;
   const changedFields = LOCAL_DOWNLOAD.fields.filter(key => previous.fieldSHA256[key] !== current.fieldSHA256[key]);
   const remainderChanged = previous.remainderSHA256 !== current.remainderSHA256;
   const expiry = 'modInfo.meta.expires';
   return {downloadId,beforeSHA256:previous.recordSHA256,afterSHA256:current.recordSHA256,
     changedFields,remainderChanged,metadataOnly:!remainderChanged && same(changedFields,[expiry])
       && sha(previous.fieldSHA256[expiry]) && sha(current.fieldSHA256[expiry])};
+}
+
+// The renderer reconstructs both permitted pre-cache records from the current
+// local download. Matching the entire old digest protects every other field.
+export function initialCacheFields(proof,before,after) {
+  need(sha(before) && sha(after) && before!==after && proof?.recordSHA256===after
+    && sha(proof.initialSHA256) && sha(proof.unknownSHA256)
+    && new Set([proof.initialSHA256,proof.unknownSHA256,after]).size===3
+    && [proof.initialSHA256,proof.unknownSHA256].includes(before),'UNREVIEWED_INITIAL_CACHE');
+  return before===proof.initialSHA256?['modInfo.source','modInfo.meta']:['modInfo.meta'];
 }
 
 function archiveRows(bytes, pin, count) {
@@ -89,7 +112,7 @@ function archiveRows(bytes, pin, count) {
 }
 
 // Accept only the stock renderer's lookup event. Never expose arbitrary log text.
-function lookupIds(log, proofs, installedAt) {
+function lookupIds(log, proofs, installedAt, window) {
   need(typeof log === 'string' && log.length <= 32 * 1024 * 1024, 'LOG_SIZE');
   const found = new Set();
   for (const match of log.matchAll(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \[(?:INFO|\x1b\[32mINFO\x1b\[39m)\] \[RENDERER\] lookup mod meta info (.*)$/gm)) {
@@ -100,7 +123,8 @@ function lookupIds(log, proofs, installedAt) {
     if (installedAt) {
       const stamp=match[0].slice(0,24), prior=installedAt.get(row[1]);
       need(Number.isFinite(Date.parse(stamp)) && new Date(stamp).toISOString()===stamp
-        && Date.parse(stamp)>=Date.parse(prior) && Date.parse(stamp)<=Date.now(),'LOOKUP_TIME');
+        && Date.parse(stamp)>=Date.parse(prior) && Date.parse(stamp)<=Date.now()
+        && (!window || Date.parse(stamp)>=window.start && Date.parse(stamp)<=window.end),'LOOKUP_TIME');
     }
     found.add(row[1]);
   }
@@ -116,7 +140,7 @@ function lookupIds(log, proofs, installedAt) {
  * A match cannot verify target markers, attest to current disk bytes, prove
  * the cause, authorize a retry or advance an interlock.
  */
-export function diagnoseTrackedDownloadDrift({plan, before, after, archiveProof, archiveProofSHA256, rendererLog}, installedAt) {
+export function diagnoseTrackedDownloadDrift({plan, before, after, archiveProof, archiveProofSHA256, rendererLog}, installedAt, window) {
   let drift;
   try {
     compareTrackedOwnerPersistedState({plan, before, after});
@@ -126,8 +150,10 @@ export function diagnoseTrackedDownloadDrift({plan, before, after, archiveProof,
   }
   need(drift && !drift.truncated && drift.rows.length === drift.count && drift.count > 0, 'INCOMPLETE');
   const proofs = archiveRows(archiveProof, archiveProofSHA256, drift.count);
-  const lookups = lookupIds(rendererLog, proofs, installedAt);
+  const lookups = lookupIds(rendererLog, proofs, installedAt, window);
   const initial = before.state.raw, current = after.state.raw;
+  const selected = before.state.localDownloadFingerprints || after.state.localDownloadFingerprints
+    ? compareSelection(before.state,after.state) : null;
   const rows = drift.rows.map(({downloadId, beforeSHA256, afterSHA256, opaqueOnly}) => {
     const proof = proofs.get(downloadId);
     need(downloadId && opaqueOnly && proof && proof.before === beforeSHA256 && proof.after === afterSHA256
@@ -141,9 +167,7 @@ export function diagnoseTrackedDownloadDrift({plan, before, after, archiveProof,
       && owner.id === proof.owner && owner.state === 'installed'
       && owner.attributes?.downloadGame === plan.gameId && owner.attributes.fileMD5 === proof.md5,
       'OWNER');
-    const pair = before.state.localDownloadFingerprints || after.state.localDownloadFingerprints
-      ? compareLocalDownloadFingerprints({before:before.state,after:after.state,downloadId})
-      : {downloadId,beforeSHA256,afterSHA256};
+    const pair = selected ? selected(downloadId) : {downloadId,beforeSHA256,afterSHA256};
     return {...pair, reportedArchiveSHA256:proof.sha256, reportedFiles:proof.files};
   });
   return {status:'held', reason:'TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED', retryAuthorized:false,

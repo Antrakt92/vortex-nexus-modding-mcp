@@ -246,12 +246,19 @@ function diagnoseCollectionInstall(api, selectors, {gameId, profileId, collectio
   const requiredIssues = issues.filter(row => row.type === 'requires');
   const requiresAttention = requiredIssues.some(row => priority[row.issue] <= priority.required_flag_unknown);
   let guidance = next('observe_progress', 'wait_for_collection_activity');
-  if (front) guidance = next('dialog_observed', 'read_collection_dialog', 'read_native_dialog');
+  if (front) guidance = next('dialog_observed',
+    privateReview ? 'read_private_collection_dialog' : 'read_collection_dialog', 'read_native_dialog');
   else if (renderer.prompts.downloadUpdate) guidance = next('update_prompt_observed', 'read_collection_update_prompt');
   else if (renderer.prompts.installNow) guidance = next('wizard_prompt_observed', 'read_collection_wizard');
   else if (archiveIssues?.length) guidance = next('private_archive_bindings_need_review');
   else if (requiresAttention) guidance = next('required_members_need_review', 'read_collection_health');
-  else if (requiredIssues.length === 0 && Array.isArray(dialogs) && renderer.prompts.done) guidance = next('done_prompt_observed', 'read_collection_wizard');
+  else if (requiredIssues.length === 0 && Array.isArray(dialogs) && renderer.prompts.done) {
+    // Private roots can lack a public revision. Reconcile privateReview.startRequestId
+    // and inspect the session independently of the renderer marker.
+    guidance = privateReview
+      ? next('done_prompt_observed', 'reconcile_operation', 'read_collection_health')
+      : next('done_prompt_observed', 'read_collection_wizard');
+  }
   else if (session.stalled) guidance = next('native_stall_observed', 'wait_for_collection_activity');
   return {...base, status: 'observed', collectionModId: diagnosisId(session.collectionId), sessionId: diagnosisId(session.sessionId),
     memberCounts: {...session.statuses, total: session.totalMembers}, issueCount: issues.length,

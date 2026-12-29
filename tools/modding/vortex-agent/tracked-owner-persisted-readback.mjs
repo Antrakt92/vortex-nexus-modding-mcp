@@ -383,7 +383,7 @@ function verifyOwnerReadback({plan,before,after,downloadMarkers},inspectDrift,me
       && same(marker.candidates,[{downloadId,state:'finished',size,installedModId:ownerId}]),
     'TRACKED_READBACK_ARCHIVE_MARKER_MISMATCH');
   }
-  if(inspectDrift)return {status:'held',strictReadbackRefused:true,downloadDrift:drift,
+  if(inspectDrift)return {status:'held',strictReadbackRefused:true,downloadDrift:drift,installed,
     selectedMarkersVerified:installed.length,nativeEffects:false};
   return {schema:'tracked-owner-persisted-readback/1', gameId, profileId:plan.profileId,
     beforeStateSHA256:before.stateSHA256, afterStateSHA256:after.stateSHA256,

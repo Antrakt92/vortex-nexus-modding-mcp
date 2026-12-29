@@ -469,6 +469,10 @@ the old command or change its launch document.
   unexplained field or uncertain receipt remains held. The original strict
   refusal stands. No interlock is removed.
 
+* If the strict comparison rejects the **first** negative lookup after a
+  complete plain ZIP registration, use the [first-cache review](#first-negative-lookup)
+  below. Keep the refusal and the original snapshots. Do not replay the install.
+
 For a stock close that lacked the final DuckDB log record, review the
 unchanged original ledger and independent later stock capture. This requires
 a distinct proposed session and no evidence that the candidate started.
@@ -490,3 +494,58 @@ The timing intervals include any waits between recorded events. These two
 commands produce historical evidence only. They neither certify a missing
 shutdown event nor start a process, settle locks or rewrite old receipts.
 Retain the original refusal and reconcile disk state separately.
+
+### First negative lookup
+
+On Vortex 2.12.0, an existing local ZIP may acquire an empty Nexus lookup
+result while a new owner is being registered. Use this review only for
+`tracked-owner-launch/1` ZIP rows after `TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED`.
+For example, two newly installed originals and thirteen older local archives
+need two new installed markers and thirteen original local install receipts.
+Do not install any of them again.
+
+1. Keep the approved plan, baseline, first refusal and complete release
+   observations. Pin the exact candidate renderer lookup lines locally. Use
+   the same lines after returning to stock. The operator verifies their origin.
+   The paired window checks the event times against renderer creation and
+   the candidate close intent. Never publish private input packets.
+2. In the trusted controller, collect [selected markers](TRACKED-NEXUS-HELPER-REVIEW.md#selected-archive-markers-in-large-inventories)
+   and call the [read-only capture](../tools/modding/vortex-agent/tracked-initial-cache-capture.mjs)
+   once per host. Supply an authenticated read function and the original
+   `install_local_archive` request IDs for the changed ZIPs only.
+
+   ```js
+   const {input, comparison} = await captureInitialCacheRegistration(read, {
+     plan, before, after, downloadMarkers, rendererLog, requestIds
+   });
+   ```
+
+   Each capture uses the native process census and listener owner before and
+   after the reads. It checks the active roots and snapshots, reads the current
+   cleanup inventory, reconciles each receipt and checks the managed ZIP and
+   staged files twice. Retain the private input independently. To reproduce the
+   comparison offline, pipe its exact JSON bytes into
+   `node owner-review.mjs initial-cache INPUT_SHA256`. This uses the metadata
+   fields above plus `inventory` and the captured `host`. Offline review reads no disk paths from
+   stdin and cannot independently attest to file contents.
+3. Save each host's own comparison in its candidate or stock readback
+   alongside the usual staging proofs. The host bindings differ. Each main
+   PID and creation time must match its recorded startup and snapshot.
+   The candidate listener must match the renderer in the window intent.
+   Never copy a capture across the restart. Preserve existing receipts.
+   Use [inspectInitialCacheWindowEvidence](../tools/modding/vortex-agent/tracked-window-counts.mjs)
+   with the ordinary count pins and `{candidate: candidateInput, stock: stockInput}`.
+   It recomputes both comparisons, checks the complete ledger and protected
+   deployment, and reports `initialCaches` separately from `installedDisabled`.
+   Call the returned `revalidate()` before relying on the result.
+
+The renderer must reproduce the exact earlier record digest from empty
+`modInfo` or the sole source `unknown`. If preflight selected local download
+fingerprints, keep that selection on both sides. It must include every changed
+local ZIP. A partial selection stays held with `TRACKED_DRIFT_LOCAL_SELECTION`.
+Do not drop the selection or rewrite the baseline. A missing receipt, a shared archive,
+a different owner, any positive Nexus identity, an unexplained difference,
+a mixed expiry refresh or more than 32 changed records keeps the operation
+held. A single capture cannot replace a missing candidate observation.
+The result is evidence only. It never grants lock removal, activation,
+deployment or retry authority.

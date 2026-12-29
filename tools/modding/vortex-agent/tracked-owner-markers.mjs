@@ -67,6 +67,13 @@ export async function prepareTrackedOriginal(read,context,row,requestId){
   };
 }
 
+export async function readTrackedContext(read,context){
+  const h=await read('health',{});
+  assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
+    'TRACKED_MARKER_CONTEXT_CHANGED');
+  return h;
+}
+
 // Opt-in selections are part of the pinned baseline, including across restart.
 // Do not downgrade to a plain release snapshot if an older adapter ignores the IDs.
 export function trackedSnapshotReader(read,{gameId,profileId},baseline){
@@ -128,9 +135,7 @@ export async function readTrackedOwnerMarkers(read,plan,baseline,requestIds){
  const expectedMods=mods.length+rows.length,expectedIds=downloads.map(d=>d.id).sort();
  const snapshot=trackedSnapshotReader(read,context,baseline);
  const health=async()=>{
-  const h=await read('health',{});
-  assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
-    'TRACKED_MARKER_CONTEXT_CHANGED');
+  const h=await readTrackedContext(read,context);
   assert(downloadIdentity.validInventoryCapabilities(h),'TRACKED_MARKER_INVENTORY_CAPABILITIES');
   return {version:h.inventoryPageVersion,maximum:h.inventoryMaxPageSize};
  };
@@ -198,7 +203,7 @@ export function captureTrackedOwnerProgress(read,{plan,before,expectedStateSHA25
 
 async function observeProgress(read,plan,before,after,expectedStateSHA256){
   const {diagnoseTrackedOwnerProgress}=await import('./tracked-owner-persisted-readback.mjs');
-  const {readInventoryPages}=await import('./session.mjs');
+  const {readInventorySnapshot}=await import('./session.mjs');
   // The persisted projection hash binds the original JSON key order.
   const context=structuredClone(validateContext(after ? after.context : before.context));
   const {gameId,profileId}=context;
@@ -219,12 +224,7 @@ async function observeProgress(read,plan,before,after,expectedStateSHA256){
     assert(expectedStateSHA256===undefined || expectedStateSHA256===stateSHA256,'TRACKED_REMAINING_CURRENT_DRIFT');
     after={context,state,stateSHA256,deploymentManifestSHA256:plan.deploymentManifestSHA256};
   }
-  let generationSHA256,total;
-  const visible=await readInventoryPages(async(tool,args)=>{
-    const page=structuredClone(await read(tool,args));
-    if(args.offset===0)({generationSHA256,total}=page);
-    return page;
-  },gameId,'list_downloads',maximum);
+  const {rows:visible,generationSHA256,total}=await readInventorySnapshot(read,gameId,'list_downloads',maximum);
   assert(digest(JSON.stringify(await observe()))===stateSHA256,'TRACKED_READBACK_PROGRESS_CHANGED');
   assert.equal(await health(),maximum,'TRACKED_READBACK_PROGRESS_CONTEXT');
   // The host cursor hashes pre-redaction names. Bind the exact private

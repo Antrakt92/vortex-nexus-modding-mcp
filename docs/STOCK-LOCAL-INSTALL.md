@@ -281,6 +281,21 @@ and run `node --test tools/modding/vortex-agent/wire.test.mjs` with the built
 artifact and prepared vendor tree. This test exercises modeled Cancel, Ignore
 and Update current profile callbacks through the compiled MCP and its receipts.
 
+## Complete inventories in paired tests
+
+Use `inspect_session` for the active game and check the returned status.
+`list_mods` and `list_downloads` are bounded samples. A sample cannot
+establish that a particular owner or archive is absent.
+
+Paired fixtures use the same paged reader as the session client. They retain
+the host generation, total and a separate digest of the returned mod rows.
+The host can redact display names after computing its generation. Both the
+generation and the returned projection must match after shutdown. A missing
+page, changed generation, duplicate ID or missing proof stops verification.
+Re-run a paired fixture if its adapter advertised paging but an earlier runner
+saved no proof. Older adapters without paging still require fewer than 500
+mods. A failed page never triggers a fallback to a sample.
+
 ## Verify official Vortex 2.12.0
 
 Use the paired fixture with `--host-version 2.12.0` and the executable digest

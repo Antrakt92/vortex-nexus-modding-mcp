@@ -1,5 +1,6 @@
 // Trusted source controller only. Never accept an approved plan or interpreter
 // from MCP arguments. The ordinary client supplies the authenticated read path.
+import {settleReviewReads} from './settle-review-reads.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createHash} from 'node:crypto';
@@ -120,7 +121,7 @@ export function stockSession({signal,transport=remote,observeHost=observeStock}=
       return value;
     };
     const native=await readTrackedNativeStatus(expected?nativeRead:call,context,true,async promises=>{
-      const settled=await Promise.allSettled(promises);
+      const settled=await settleReviewReads(promises);
       const failure=settled.find(item=>item.status==='rejected');
       if(failure)throw failure.reason;
       return settled.map(item=>item.value);

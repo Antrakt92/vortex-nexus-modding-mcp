@@ -14,7 +14,8 @@ const COLLECTION_DIAGNOSIS_REASONS = ['session_unavailable', 'update_prompt_obse
   'member_metadata_unavailable', 'observe_progress', 'required_members_need_review', 'done_prompt_observed', 'native_stall_observed',
   'private_archive_bindings_need_review'];
 const COLLECTION_DIAGNOSIS_READS = ['health', 'read_collection_update_prompt', 'read_collection_wizard', 'read_native_dialog',
-  'wait_for_collection_activity', 'read_collection_health', 'read_collection_dialog'];
+  'wait_for_collection_activity', 'read_collection_health', 'read_collection_dialog',
+  'read_private_collection_dialog', 'reconcile_operation'];
 function insist(ok, code) { if (!ok) throw new Error(code); }
 
 // Policies apply to exact positions in outputs of named curated producers. They

@@ -435,7 +435,10 @@ function assertAdapterInventory(raw, exposed) {
   assert.equal(tools.size, raw.length);
   for (const tool of exposed) {
     const original = tools.get(tool.name);
-    if (['health','read_deployment_automation','read_native_host_activity'].includes(tool.name)) {
+    if (['list_mods','list_downloads'].includes(tool.name)) {
+      const expected = 'Filtered sample only (default 100, maximum 500). For a complete inventory use inspect_session and check status, or read_inventory_page. A missing row in a sample does not prove absence.';
+      assert.deepEqual(tool,{...original,description:[original.description,expected].filter(Boolean).join(' ')});
+    } else if (['health','read_deployment_automation','read_native_host_activity'].includes(tool.name)) {
       assert.ok(tool.description.startsWith(original.description));
       assert.deepEqual({...tool,description:original.description}, original, tool.name);
     } else assert.deepEqual(tool, original, tool.name);

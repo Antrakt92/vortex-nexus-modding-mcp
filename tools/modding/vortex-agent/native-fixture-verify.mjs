@@ -402,8 +402,9 @@ if (input.ownLocalPlan) {
 }
 const before = read('ordinary-before.json'), after = read('ordinary-after.json');
 if (before.mode !== 'stopped' && before.mode !== 'isolated-only') {
-  assertOrdinaryModSnapshot(before.mods);
-  assertOrdinaryModSnapshot(after.mods);
+  assertOrdinaryModSnapshot(before.mods,before.health,before.modGeneration);
+  assertOrdinaryModSnapshot(after.mods,after.health,after.modGeneration);
+  assert.deepEqual(before.modGeneration,after.modGeneration);
 }
 const fixtureProcess = read('process.json');
 assert.ok(Number.isSafeInteger(fixtureProcess.pid) && fixtureProcess.pid > 0, 'Expected an owned fixture PID');
@@ -997,10 +998,14 @@ if (input.wizardProbe) {
         assert.deepEqual(plan.before, {path:before.file,sha256:before.sha256});
         assert.equal(plan.requests.stage, requestId);
         assert.equal(plan.requests.start, input.runId + '_private_start');
+        if (!probe.privateStage.restart) {
+          assert.ok(!fs.readdirSync(path.join(root,'private-stage-before')).includes('RELEASE-INTENT-'+plan.requests.start+'.json'));
+          assert.ok(!fs.readdirSync(path.join(root,stem)).some(name=>name.startsWith(plan.requests.start+'.')));
+        }
         if (plan.root) {
           const {automated,discardedResponse} = event('required-wizard-private-automated-stage');
           assert.equal(discardedResponse, true);
-          assert.deepEqual(automated, {status:'restart_required',completed:['stage'],
+          assert.deepEqual(automated, {status:'staged',completed:['stage'],
             next:{step:'start',requestId:plan.requests.start},replayAllowed:false});
           assert.deepEqual(read(`private-stage-before/RELEASE-INTENT-${requestId}.json`), {
             schema:'collection-release-install-intent/1',before:plan.before,requestId,step:'stage',root:plan.root});

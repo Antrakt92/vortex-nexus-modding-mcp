@@ -75,6 +75,40 @@ test('lost acknowledgements and a repeated client invocation reconcile both orig
   assert.equal(f.writes.length, 2);
 });
 
+test('a known host refusal is diagnostic only after an unused readback, without a second dispatch', async () => {
+  for(const reason of ['GAME_RUNNING','untrusted transport text']){
+    const f=fixture();
+    let attempts=0, reads=0;
+    const call=async(name,input)=>{
+      if(name===operation){attempts++;throw Error(reason);}
+      if(name==='reconcile_operation'&&attempts)reads++;
+      return f.call(name,input);
+    };
+    const result=await runCollectionWizard(args,{call});
+    assert.equal(result.code,'WIZARD_EFFECT_UNVERIFIED');
+    assert.equal(result.observedRefusal,reason==='GAME_RUNNING'?reason:undefined);
+    assert.deepEqual(result.verified,[]);
+    assert.equal(attempts,1);
+    assert.equal(reads,1);
+  }
+});
+
+test('a late game refusal cannot override a held or completed receipt',async()=>{
+  for(const hold of [true,false]){
+    const f=fixture();
+    f.state.hold=hold;
+    const call=async(name,input)=>{
+      const value=await f.call(name,input);
+      if(name===operation)throw Error('GAME_RUNNING');
+      return value;
+    };
+    const result=await runCollectionWizard(args,{call});
+    assert.equal(result.observedRefusal,undefined);
+    assert.equal(result.status,hold?'stopped':'complete');
+    assert.deepEqual(f.writes,hold?['install_now']:['install_now','done']);
+  }
+});
+
 test('Done cannot precede the verified Start completion, either on dispatch or resume', async () => {
   const f = fixture();
   const call = async (name, input) => {
