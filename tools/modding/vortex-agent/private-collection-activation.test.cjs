@@ -904,3 +904,17 @@ test('retained rollback covers inactive canonical groups and an independent loca
   assert.throws(result.verifyRetained,/TRACKED_REVIEW_STAGED_CHANGED/);
   await assert.rejects(result.proveOld(),/TRACKED_REVIEW/);
 });
+
+test('private Done compares normalized rendered labels without converting empty version to zero', async t => {
+  const f = await finishFixture();
+  t.after(f.releaseFinish);
+  const owner = f.state.persistent.mods[f.args.gameId][f.args.modId];
+  owner.attributes = {...owner.attributes, version:''};
+  f.api.translate = (_, {replace}) => 'Revision ' + replace.number;
+  const observe = () => privateFinishControl(f.api, {renderModName:()=>f.view.name}, f.args, {inspectDOM:()=>f.view});
+  assert.equal(observe().button, undefined);
+  f.view.revisionLabel = 'Revision';
+  assert.equal(observe().button, f.view.candidate.element);
+  assert.equal((await f.finish()).transition, 'finished');
+  assert.equal(f.clicks, 1);
+});

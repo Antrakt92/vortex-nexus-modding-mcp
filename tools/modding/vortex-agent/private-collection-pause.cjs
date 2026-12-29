@@ -6,7 +6,7 @@ const { isDeepStrictEqual: same } = require('node:util');
 const { normalizeSession } = require('./collection-wizard-native.cjs');
 const { inspect } = require('./collection-wizard-dom.cjs');
 const { ACTIVE, TERMINAL } = require('./download-identity.cjs');
-const { matchesPrivateOrigin } = require('./private-collection-activation.cjs');
+const { matchesPrivateOrigin, privateRevisionLabel } = require('./private-collection-activation.cjs');
 const { validEarlyPause } = require('./receipts.cjs');
 
 const EVENT = 'pause-collection';
@@ -104,9 +104,7 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
   const t = (...input) => api.translate(...input);
   const dom = () => inspectDOM(getDocument(), { t });
   const originalOwner = state.persistent.mods[gameId][modId];
-  const finishLabel = t('Revision {{number}}{{forceRevision}}', {
-    replace:{ number:originalOwner.attributes?.version ?? '0', forceRevision:'' },
-  });
+  const finishLabel = privateRevisionLabel(t, originalOwner);
   let completed = 0;
   let dispatching = false;
   let dispatchTime;
@@ -202,7 +200,7 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
     need(same(sample().collections, sessionBefore), 'SESSION_CHANGED');
     const view = dom();
     need(view.status === 'observed' && view.phase === 'finish' && view.name === util.renderModName(originalOwner,{ version:false })
-      && view.revisionLabel === finishLabel && view.buttons?.length === 1 && view.buttons[0].action === 'done'
+      && finishLabel !== '' && view.revisionLabel === finishLabel && view.buttons?.length === 1 && view.buttons[0].action === 'done'
       && view.buttons[0].enabled === true, 'DONE_REVIEW_SURFACE_UNPROVEN');
   }
 
