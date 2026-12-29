@@ -14,7 +14,7 @@ from contextlib import contextmanager
 ROOT = Path('D:/Modding/Nexus')
 STATE = ROOT / 'local-state/agent-tooling-setup'
 SOURCE = ROOT / 'local-state/vortex-agent-build/plugin/vortex-agent'
-PLUGINS = Path('C:/Users/Dima/AppData/Roaming/Vortex/plugins')
+PLUGINS = Path(os.environ['APPDATA']) / 'Vortex/plugins'
 RECEIPTS = ROOT / 'local-state/vortex-agent-build/receipts'
 UPGRADES = ROOT / 'local-state/vortex-agent-build/upgrades'
 

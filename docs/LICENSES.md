@@ -41,7 +41,10 @@ upstream project; its unrestricted tools are **not** the guarded adapter's API.
 exclude local working-tree modifications, account state and credentials. The
 root source manifest verifies the public project, while
 `recovery/accepted-adapter/provenance.json` describes a historical native-tested
-adapter source snapshot. These records serve different purposes.
+adapter source snapshot. The historical hashes describe the original files.
+Starting with 0.32.0, the archived `build.mjs` and `manage-install.py` use
+`CODEX_HOME` and `APPDATA` in place of personal paths. Verify the distributed
+copies with the root manifest. Use [the current build](RESTORE.md) for installs.
 
 No Nexus/Vortex application binaries, game files, third-party mod archives or
 private instruction collection are included in the Git source tree. The project

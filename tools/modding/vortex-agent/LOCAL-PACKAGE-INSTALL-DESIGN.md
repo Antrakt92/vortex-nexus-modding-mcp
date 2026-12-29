@@ -25,7 +25,7 @@ SHA-256: `1faeab9820c3a7314cd2a2c3e4adfa855ea5980c2f849a1174ed5ed76b49ed85`.
 
 Its embedded source maps were read as context, without running Vortex code or
 changing the installed archive. Relevant extracted sources are under
-`F:/AI/Codex/home/agent-context/repos/vortex-v2.9.0-installed-20261025/`.
+`$CODEX_HOME/agent-context/repos/vortex-v2.9.0-installed-20261025/`.
 
 Native `start-install-download(downloadId, {allowAutoEnable:false, profileId}, cb)`
 does not accept an enforced expected-new-mod ID or a no-replacement requirement.

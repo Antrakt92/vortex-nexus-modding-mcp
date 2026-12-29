@@ -74,6 +74,8 @@ Check which Nexus download Vortex would choose and which older collections could
 
 ### Upgrade
 
+The source ZIP replaces personal paths in two historical recovery scripts with environment variables. The original provenance hashes remain available.
+
 Install the matching adapter from the source ZIP and reconnect the Windows client. Keep your existing workspace and receipts. See the [setup guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.32.0/docs/GETTING-STARTED.md) and verify downloads against `SHA256SUMS`.
 
 [Compare 0.31.0 with 0.32.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.31.0...v0.32.0).

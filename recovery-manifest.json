@@ -48,7 +48,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "6191d363e178fdd00b5401dd4f59b159f9ce480496c90084ca1826b1a0d66c0c"
+      "sha256_lf": "5e05823b97f8bcb3da190a4e957602256ac45bb2eaa344990cd4df431aa7fc7e"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -284,7 +284,7 @@
     },
     {
       "path": "docs/LICENSES.md",
-      "sha256_lf": "5df923077b05c5d025ffa9094e44a2a4c4867b777b5a4615fd193e99f3b23d19"
+      "sha256_lf": "08ddfed2f8036e60c7a245dae42c255f789e383c017f7668bcdd7acb7316ad0f"
     },
     {
       "path": "docs/LIFECYCLE-IMPLEMENTATION.md",
@@ -548,7 +548,7 @@
     },
     {
       "path": "recovery/accepted-adapter/build.mjs",
-      "sha256_lf": "c3392a20e16356d433606ddbdd3d707fb54932ce698af77ea05dac20b957eed0"
+      "sha256_lf": "01d653881302007ece05d540eb8b1aa16adc8f4f4512b268cef620d40f05bdf8"
     },
     {
       "path": "recovery/accepted-adapter/credential.cjs",
@@ -576,7 +576,7 @@
     },
     {
       "path": "recovery/accepted-adapter/manage-install.py",
-      "sha256_lf": "82e6b10b90833f2fdb212279226f5ad1c52a7196cf6a481fa4681146a8bbd101"
+      "sha256_lf": "20142a11be27249359e8b3b42caae7d53b8ccd28923ca7e7169a70f507b0c7bb"
     },
     {
       "path": "recovery/accepted-adapter/provenance.json",
@@ -948,7 +948,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/LOCAL-PACKAGE-INSTALL-DESIGN.md",
-      "sha256_lf": "4c2d55725b08104b05fee5fb62fbaa039b5b8d649c72686fff9553e00e39930e"
+      "sha256_lf": "fc63fc4636a8163ae3234255cad2777734aca9c39d7bbf9cc97df7e8d2401aac"
     },
     {
       "path": "tools/modding/vortex-agent/README.md",
