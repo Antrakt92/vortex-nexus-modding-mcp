@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 export const PIN = 'd10277b8858ad6d411765aa93131219f4a24533e';
-const CACHE = 'C:/Users/Dima/.codex/agent-context/repos/vortex-mcp';
+const CACHE = path.join(process.env.CODEX_HOME, 'agent-context/repos/vortex-mcp');
 const BUILD = 'D:/Modding/Nexus/local-state/vortex-agent-build';
 const source = path.dirname(fileURLToPath(import.meta.url));
 const modules = ['guard.cjs', 'extension.cjs', 'credential.cjs', 'inspection.cjs', 'serialization.cjs', 'download-identity.cjs', 'receipts.cjs', 'http-ingress.cjs'];
