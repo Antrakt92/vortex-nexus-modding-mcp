@@ -236,7 +236,7 @@
     },
     {
       "path": "docs/COLLECTION-RELEASES.md",
-      "sha256_lf": "bebf5507e188ffdb8a30f3dd608ea57f8b9e1f64259e00c2124d590984fb00ef"
+      "sha256_lf": "09a65eef30abac9b967fcec491810e468fce07c9d55be0d71522b0f0046e5b74"
     },
     {
       "path": "docs/CONFIGURATION.md",
@@ -936,11 +936,11 @@
     },
     {
       "path": "tools/modding/references/mcp-capabilities.json",
-      "sha256_lf": "aca323eea8c8d9c5f025f95dba4beb1dc2368f3af6364e1187913a9cd221fc2b"
+      "sha256_lf": "ec543cc23a75ac66e9187a8e558946a80abd77031c8e8231f82c16fe66a99511"
     },
     {
       "path": "tools/modding/references/mcp-capabilities.md",
-      "sha256_lf": "a728c9a60dad56beafc137bcbd30cd948ec41bc1f4d349c97c123e66f1ed543c"
+      "sha256_lf": "68f615a276067a4bcb8b54d1d5fb14402f3125341f77c231416b5f18ee2eb104"
     },
     {
       "path": "tools/modding/retire-rusty-hooks.py",
@@ -1284,11 +1284,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/extension-collection-wizard.test.cjs",
-      "sha256_lf": "de04948eabda9ffebedaef00a310c37186d7abd8bd9aa2728d5e0ea621cc6cf9"
+      "sha256_lf": "fc99ef15cb9296a163867886a902a2f199e1888541385b418887c787afa70e23"
     },
     {
       "path": "tools/modding/vortex-agent/extension.cjs",
-      "sha256_lf": "c8a259c6ecac20bb6382ecd3ac43ded844af3fed35a863159a65b96d1c96c362"
+      "sha256_lf": "e794ffbf866a6c36b33c1d38e487adecbc39b08f3494bff74b4031a0871360c0"
     },
     {
       "path": "tools/modding/vortex-agent/file-proof-backend.cjs",
@@ -3876,11 +3876,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/private-order-rebind.cjs",
-      "sha256_lf": "8c6d8342e7df103fb076fbe71f3831319745f0e4f46f4f6a3fd089d01b236e45"
+      "sha256_lf": "c5786f70b641d67dfc8f647f0c623897de41b9a58c106e66cb2f9decfcebfcda"
     },
     {
       "path": "tools/modding/vortex-agent/private-order-rebind.test.cjs",
-      "sha256_lf": "c807b2f48e8ab8398411f534ecc95b838d90110c99fcdf43da905e4be436930c"
+      "sha256_lf": "75c91368d0b5e6fbfae6b86812a86e1ae69b5be44841b41a20975c8232ba50c8"
     },
     {
       "path": "tools/modding/vortex-agent/private-variant-preflight.mjs",
@@ -3944,7 +3944,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/receipts.cjs",
-      "sha256_lf": "1c5f9481c2061b0660facd9091bc8f22dc618b63be394a30ac900bd42481e77a"
+      "sha256_lf": "0bfa05249cb66c8a8833323c79cd954e033d33437d9f3e16a506b9b1287ccda2"
     },
     {
       "path": "tools/modding/vortex-agent/regression.test.ts",

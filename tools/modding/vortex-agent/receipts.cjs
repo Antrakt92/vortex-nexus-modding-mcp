@@ -62,10 +62,11 @@ function validDownloadRetirementParameters(a) {
 }
 function validRebindParameters({ruleOwnerId,expectedRulesSHA256,manifestSHA256,edgeIndexes,oldTargetIds}) {
   return orderId(ruleOwnerId) && digest(expectedRulesSHA256) && digest(manifestSHA256)
-    && Array.isArray(edgeIndexes) && edgeIndexes.length===2
-    && edgeIndexes.every(index=>Number.isSafeInteger(index)&&index>=0&&index<512)
-    && edgeIndexes[0]<edgeIndexes[1] && Array.isArray(oldTargetIds) && oldTargetIds.length===2
-    && oldTargetIds[0]!==oldTargetIds[1] && oldTargetIds.every(orderId);
+    && Array.isArray(edgeIndexes) && [2,3].includes(edgeIndexes.length)
+    && Array.from(edgeIndexes).every((index,i)=>Number.isSafeInteger(index)&&index>=0&&index<512
+      && (i===0 || edgeIndexes[i-1]<index))
+    && Array.isArray(oldTargetIds) && oldTargetIds.length===edgeIndexes.length
+    && new Set(oldTargetIds).size===oldTargetIds.length && Array.from(oldTargetIds).every(orderId);
 }
 function at(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)) return false;
@@ -316,7 +317,7 @@ function validCompletion(value, attempt) {
     && digest(value.rulesSHA256) && digest(value.manifestSHA256) && value.profilesPreserved===true && value.enabled===false;
   if (value.operation === 'rebind_private_collection_ordering') return keys(value,[...fields,'ruleOwnerId','replacedCount',
     'previousRulesSHA256','rulesSHA256','manifestSHA256','profilesPreserved'])
-    && value.ruleOwnerId===a.ruleOwnerId && value.replacedCount===2 && value.previousRulesSHA256===a.expectedRulesSHA256
+    && value.ruleOwnerId===a.ruleOwnerId && value.replacedCount===a.edgeIndexes.length && value.previousRulesSHA256===a.expectedRulesSHA256
     && digest(value.rulesSHA256) && value.rulesSHA256!==value.previousRulesSHA256
     && value.manifestSHA256===a.manifestSHA256 && value.profilesPreserved===true;
   if (value.operation==='retire_local_dev') return keys(value,[...fields,'modId','downloadId','archiveSha256Verified',
