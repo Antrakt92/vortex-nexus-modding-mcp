@@ -127,18 +127,19 @@ test('only colliding tags count toward migration limits and manual deployment', 
   assert.deepEqual(migrationReport([9,5,1,1,1,1,1,1,0]).blockers,[]);
   assert.deepEqual(migrationReport([10]).blockers,
     [{code:'LEGACY_OWNER_LIMIT',tag:'tag-0',count:9,limit:8}]);
-  assert.deepEqual(migrationReport(Array(9).fill(1)).blockers,
-    [{code:'MIGRATION_LIMIT',count:9,limit:8}]);
+  assert.deepEqual(migrationReport(Array(9).fill(1)).blockers,[]);
+  assert.deepEqual(migrationReport(Array(10).fill(1)).blockers,
+    [{code:'MIGRATION_LIMIT',count:10,limit:9}]);
   assert.deepEqual(migrationReport([9,9,3]).blockers,
     [{code:'TOTAL_OWNER_LIMIT',count:21,limit:20}]);
   assert.deepEqual(migrationReport([1],true).blockers,[{code:'VARIANT_AUTODEPLOY_ENABLED'}]);
 });
 
 test('multiple migration blockers preserve all owners and per-tag observations', () => {
-  const report = migrationReport([10,10,1,1,1,1,1,1,1],true);
+  const report = migrationReport([10,10,1,1,1,1,1,1,1,1],true);
   assert.deepEqual(report.blockers.map(row=>row.code),[
     'LEGACY_OWNER_LIMIT','LEGACY_OWNER_LIMIT','MIGRATION_LIMIT','TOTAL_OWNER_LIMIT','VARIANT_AUTODEPLOY_ENABLED']);
-  assert.equal(report.rows.flatMap(row=>row.owners).length,27);
+  assert.equal(report.rows.flatMap(row=>row.owners).length,28);
   assert.equal(report.rows.every(row=>row.reason==='ACTIVE_AND_ROLLBACK_REVIEW_REQUIRED'),true);
   assert.equal(report.startApproved,false);
 });

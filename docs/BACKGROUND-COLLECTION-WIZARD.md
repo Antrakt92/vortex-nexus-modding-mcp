@@ -424,6 +424,15 @@ canonical archive's installed variants. If a `no_reuse` member has an existing
 owner for that archive, Start requires a reviewed variant migration with a
 rollback profile before sending any native request.
 
+A retained plan accepts up to nine migration groups, including at most eight
+patched groups. For an unpatched group the stock matcher must find no reusable
+owner under the exact reviewed file list. The one canonical installed owner
+must be disabled in the active profile and enabled in the common rollback
+profile. The complete old tree must match every reviewed path and member MD5
+as well as the retained SHA-256 values. Finish checks the same tree on the
+distinct new owner. Extra files, local substitutes, siblings and reuse overrides
+are refused for these unpatched groups.
+
 For a staged collection with duplicate downloads, optionally pass
 `selectionFileIds` with 1 to 16 distinct reviewed Nexus file IDs. The adapter
 proves the staged root and selected archives, then runs the stock download

@@ -52,7 +52,7 @@ function matchesPrivateOrigin(state, selectors, args) {
     && privateRootDownloadProjection(state, args).ambiguous === false;
 }
 
-async function provePrivateReusedOwners(stagingPath, review, readMods) {
+async function provePrivateReusedOwners(stagingPath, review, readMods, memberDigests) {
   const rows = review.reusedOwners;
   if (rows === undefined) return { owners: new Map(), revalidate() {} };
   need(Array.isArray(rows) && rows.length > 0 && rows.length <= 20, 'REUSED_OWNERS_INVALID');
@@ -80,7 +80,7 @@ async function provePrivateReusedOwners(stagingPath, review, readMods) {
       return owner;
     };
     const { installationPath } = readOwner();
-    const verifyFiles = await proveStagedReview(stagingPath, installationPath, { stagedRootFiles: row.files });
+    const verifyFiles = await proveStagedReview(stagingPath, installationPath, { stagedRootFiles: row.files }, memberDigests?.get(row.tag));
     const verify = () => {
       need(readOwner().installationPath === installationPath, 'REUSED_OWNER_CHANGED');
       verifyFiles();
@@ -154,7 +154,7 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   const {review,rules,patchRows} = prepared;
   const planned = review.variantMigration === undefined ? [] : review.variantMigration;
   need(Array.isArray(planned) && (planned.length > 0 || review.variantMigration === undefined)
-    && planned.length <= 8 && planned.every(row => row &&
+    && planned.length <= 9 && planned.every(row => row &&
     Object.keys(row).every(key=>['files','legacyOwners','modId','retainedRollback','rollbackProfileId','rollbackRootId','rollbackTag','tag'].includes(key))
     && validDownloadId(row.modId) && validDownloadId(row.tag) && row.files && typeof row.files === 'object'
     && validRetention(row) && validDownloadId(row.rollbackProfileId) && row.rollbackProfileId !== args.profileId
@@ -165,6 +165,24 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   const migrated = new Map(planned.map(row=>[row.tag,row]));
   need(migrated.size === planned.length, 'VARIANT_PLAN_INVALID');
   const newTags = new Set(patchRows.filter(row=>row.status === 'no_reuse').map(row=>row.tag));
+  // Unpatched file lists are admitted only for an explicitly retained canonical
+  // owner with a complete unchanged tree. Never infer eligibility from MD5 alone.
+  const listOnly = new Map();
+  for (const row of planned) {
+    if (newTags.has(row.tag)) continue;
+    const rule = rules.find(r=>r.reference.tag === row.tag);
+    const list = rule?.fileList;
+    need(row.retainedRollback?.modId === row.modId && !row.legacyOwners?.length
+      && !patchRows.some(r=>r.tag === row.tag) && !review.patches?.some(p=>p.tag === row.tag)
+      && !Object.keys(rule?.patches ?? {}).length && Array.isArray(list) && list.length > 0
+      && list.length === Object.keys(row.files).length, 'VARIANT_FILE_LIST_REQUIRED');
+    const digests = new Map(list.map(f=>[f.path.replaceAll('\\','/'),f.md5]));
+    need(digests.size === list.length && Object.keys(row.files).every(k=>digests.has(k))
+      && !review.reusedOwners?.some(o=>o.tag === row.tag), 'VARIANT_FILE_LIST_MISMATCH');
+    listOnly.set(row.tag,digests);
+    newTags.add(row.tag);
+  }
+  need(planned.length - listOnly.size <= 8, 'VARIANT_PLAN_INVALID');
   const readState = () => api.getState().persistent;
   const readMods = () => readState().mods[args.gameId];
   const rollbackRules = new Map(planned.filter(row=>row.rollbackRootId !== undefined).map(row=>{
@@ -195,6 +213,10 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
     }
     const profiles = readState().profiles;
     const rule = rules.find(candidate=>candidate.reference.tag === row.tag);
+    if (listOnly.has(row.tag)) {
+      need(util.findModByRef(structuredClone(rule.reference),mods,undefined,util.ruleInstallSpec(structuredClone(rule))) === undefined,
+        'VARIANT_FILE_LIST_OWNER_EXISTS');
+    }
     const old = mods[row.modId];
     const oldList = old?.attributes?.fileList;
     const newList = rule?.fileList;
@@ -252,7 +274,7 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   for (const {tag,modId,retainedRollback:pin} of retained) {
     const targets = review.patches?.filter(p=>p.tag === tag);
     const paths = new Set(Object.keys(pin.files).map(name=>name.toLowerCase()));
-    need(targets?.length && targets.every(p=>paths.has(p.destination.replaceAll('\\','/').toLowerCase())),
+    if (!listOnly.has(tag)) need(targets?.length && targets.every(p=>paths.has(p.destination.replaceAll('\\','/').toLowerCase())),
       'VARIANT_RETAINED_TARGET_MISSING');
     if (modId !== pin.modId) {
       need(!bindings.some(b=>b.downloadId === pin.archiveId), 'VARIANT_RETAINED_ARCHIVE_SHARED');
@@ -262,9 +284,13 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   const owners = new Map(proofs.map(row=>[row.modId,structuredClone(readMods()[row.modId])]));
   need(owners.size === proofs.length && proofs.length <= 20,'VARIANT_PLAN_INVALID');
   const proofRows = proofs.map((row,index)=>({...row,tag:`retained-${index}`}));
+  const memberDigests = new Map();
+  for (const {tag,modId} of planned) {
+    if (listOnly.has(tag)) memberDigests.set(proofRows.find(row=>row.modId===modId).tag,listOnly.get(tag));
+  }
   const oldReview = {required:proofRows.map(({tag})=>({tag})),reusedOwners:proofRows};
   const proveOld = async () => {
-    const proof = await provePrivateReusedOwners(args.stagingPath,oldReview,readMods);
+    const proof = await provePrivateReusedOwners(args.stagingPath,oldReview,readMods,memberDigests);
     const verify = () => {
       const mods = readMods();
       need([...owners].every(([id,owner])=>isDeepStrictEqual(mods[id],owner)), 'VARIANT_OWNER_CHANGED');
@@ -290,7 +316,17 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
     need(flags && ownerIds.every(id=>flags[id]?.enabled !== true), 'VARIANT_OLD_OWNER_ENABLED');
   };
   verifyBefore();
-  return {verifyBefore,verifyRetained,verifyAfter,proveOld,ownerIds,disableIds};
+  const proveNew = async session => {
+    const rows = planned.filter(row=>listOnly.has(row.tag)).map(({tag,files,modId})=>{
+      const id = session.mods['requires_'+tag].modId;
+      need(id !== modId && !owners.has(id),'VARIANT_FILE_LIST_OLD_OWNER');
+      return {tag,files,modId:id,archiveId:bindingsByTag.get(tag).downloadId};
+    });
+    if (!rows.length) return undefined;
+    const proof = await provePrivateReusedOwners(args.stagingPath,{required:rows,reusedOwners:rows},readMods,listOnly);
+    return proof.revalidate;
+  };
+  return {verifyBefore,verifyRetained,verifyAfter,proveOld,proveNew,ownerIds,disableIds};
 }
 
 function normalizeVariantDisables(current,before,profileId,ownerIds) {
@@ -780,6 +816,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   const mismatch = sessionMismatch(active);
   need(mismatch === null, 'FINISH_SESSION_UNVERIFIED_' + mismatch);
   const snapshot = completedSessionProof(active);
+  const newVariantFiles = await prepared.variantMigration?.proveNew?.(active);
   const patches = await proveTrackedPatchTargets(args.stagingPath, active, plan, installed, reused.owners);
   const control = () => privateFinishControl(api, util, args, {getDocument,inspectDOM});
   const { button } = await waitForObservation(() => {
@@ -792,7 +829,7 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
   need(button, 'FINISH_CONTROL_UNVERIFIED');
   const revalidateFiles = () => {
     prepared.verifyFiles(); plan.revalidate(); reused.revalidate(); patches();
-    oldVariantFiles?.();
+    oldVariantFiles?.(); newVariantFiles?.();
   };
   function validate() {
     verifyContext();

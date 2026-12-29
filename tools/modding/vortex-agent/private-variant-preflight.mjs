@@ -15,7 +15,7 @@ function migrationBlockers(rows, deploy) {
     total += owners.length;
     if (owners.length - 1 > 8) blockers.push({code:'LEGACY_OWNER_LIMIT',tag,count:owners.length - 1,limit:8});
   }
-  if (collisions.length > 8) blockers.push({code:'MIGRATION_LIMIT',count:collisions.length,limit:8});
+  if (collisions.length > 9) blockers.push({code:'MIGRATION_LIMIT',count:collisions.length,limit:9});
   if (total > 20) blockers.push({code:'TOTAL_OWNER_LIMIT',count:total,limit:20});
   if (collisions.length && deploy) blockers.push({code:'VARIANT_AUTODEPLOY_ENABLED'});
   return blockers;

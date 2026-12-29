@@ -756,7 +756,7 @@ test('retained rollback covers inactive canonical groups and an independent loca
     profiles.live.modState[id] = {enabled:false};
     return {modId:id,files:files[id]};
   }
-  for(const [index,n] of [4,1,2,7,13,1,1].entries()) {
+  for(const [index,n] of [4,1,2,7,13,1,1,5,2].entries()) {
     const tag='tag'+index, downloadId='archive'+index;
     const primary=add('old'+index,downloadId,n);
     if(index===1) { add('sibling1',downloadId,n); add('sibling2',downloadId,n); }
@@ -764,6 +764,12 @@ test('retained rollback covers inactive canonical groups and an independent loca
     profiles.backup.modState[working.modId]={enabled:true};
     if(index<5) profiles.other.modState[primary.modId]={enabled:true};
     bindings.push({tag,downloadId});
+    if(index>=7){
+      rules.push({reference:{tag},fileList:Object.keys(primary.files).map(path=>({path,
+        md5:createHash('md5').update(primary.modId).digest('hex')}))});
+      workingOwners.set(tag,primary.modId);
+      continue;
+    }
     rules.push({reference:{tag}});
     for(const destination of Object.keys(working.files)){
       patches.push({tag,destination});
@@ -782,7 +788,7 @@ test('retained rollback covers inactive canonical groups and an independent loca
   const reviewed=bindings.map(({tag,downloadId})=>({tag,canonicalDownloadId:downloadId,status:'no_reuse'}));
   const {draft:variantMigration}=planRetainedVariants({...args,state:snapshot,reviewed},
     {rollbackProfileId:'backup',workingOwners,trees:new Map(Object.entries(files))});
-  assert.equal(variantMigration.length,7);
+  assert.equal(variantMigration.length,9);
   const prepared={review:{variantMigration,patches},rules,patchRows};
   let redirect=false;
   const util={ruleInstallSpec:rule=>rule.type==='requires'?undefined:{},
@@ -790,7 +796,28 @@ test('retained rollback covers inactive canonical groups and an independent loca
   const prove=()=>provePrivateVariantMigration(api,args,prepared,bindings,util);
   const before=structuredClone(state);
   const result=await prove();
-  assert.equal(result.ownerIds.length,14);
+  assert.equal(result.ownerIds.length,16);
+  const session={mods:{}};
+  for (const i of [7,8]) {
+    const id='new'+i;
+    const old='old'+i;
+    session.mods['requires_tag'+i]={modId:id};
+    mods[id]={...mods[old],id,installationPath:id};
+    fs.cpSync(path.join(stagingPath,old),path.join(stagingPath,id),{recursive:true});
+  }
+  const revalidate=await result.proveNew(session);
+  revalidate();
+  const extra=path.join(stagingPath,'new7','unexpected.txt');
+  fs.writeFileSync(extra,'unreviewed');
+  assert.throws(revalidate);
+  await assert.rejects(result.proveNew(session));
+  fs.unlinkSync(extra);
+  session.mods.requires_tag7.modId='old7';
+  await assert.rejects(result.proveNew(session),/VARIANT_FILE_LIST_OLD_OWNER/);
+  session.mods.requires_tag7.modId='new7';
+  fs.writeFileSync(path.join(stagingPath,'new7','patch0.reds'),'changed');
+  await assert.rejects(result.proveNew(session),/TRACKED_REVIEW_STAGED/);
+  delete mods.new7; delete mods.new8;
   assert.deepEqual([...result.disableIds].sort(),Object.keys(mods).filter(id=>id.startsWith('old')||id.startsWith('sibling')).sort());
   result.verifyBefore();result.verifyRetained();result.verifyAfter();(await result.proveOld())();
   assert.deepEqual(state,before);
@@ -819,6 +846,14 @@ test('retained rollback covers inactive canonical groups and an independent loca
   mods.local0.rules=[];
   assert.throws(result.verifyBefore,/VARIANT_RETAINED_OWNER_CHANGED/);
   delete mods.local0.rules;
+  const list=rules[7].fileList;
+  rules[7].fileList=list.slice(1);
+  await assert.rejects(prove(),/VARIANT_FILE_LIST/);
+  rules[7].fileList=list;
+  const md5=list[0].md5;
+  list[0].md5='0'.repeat(32);
+  await assert.rejects(prove(),/TRACKED_REVIEW_STAGED/);
+  list[0].md5=md5;
   const last=variantMigration[1].legacyOwners.pop();
   await assert.rejects(prove(),/VARIANT_COLLISION_CHANGED/);
   variantMigration[1].legacyOwners.push(last);
