@@ -389,7 +389,9 @@ The immutable private review binds each migrated member through
 If the same canonical download ID has other installed owners, add
 `legacyOwners` containing `{modId, files}` for every other owner in that
 archive group. Each tree is verified before Start and retained through Done.
-The selected owner must be enabled in the active and rollback profiles. All
+For the original migration the selected owner must be enabled in the active
+and rollback profiles. For a group already disabled in the active profile,
+see the separate [retained review](PRIVATE-VARIANT-PREFLIGHT.md). All
 listed legacy siblings must already be disabled in the active profile.
 Set `rollbackRootId` and `rollbackTag` to bind the exact old collection rule
 when the spec differs for reasons other than file-list order, including a
@@ -415,7 +417,8 @@ pending state. Use `set_deployment_automation` with the ordinary write context,
 before the migration and keep the game closed. Restore its original value
 only after the final verified deployment. Enabling refuses a pending deploy,
 which stock would otherwise schedule as soon as the flag changes.
-Keep the old root and originals for recovery. Disable only the old root in the
+Keep the old root and originals for recovery. For the original migration,
+disable only the old root in the
 target profile before Start so it does not compete with the new root. Use a new
 root archive and immutable review after changing the file-list order. Re-read
 patch readiness, start the exact new root, finish the verified session and

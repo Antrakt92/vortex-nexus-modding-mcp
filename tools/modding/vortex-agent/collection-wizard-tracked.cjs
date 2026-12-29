@@ -271,7 +271,7 @@ function reviewedTrackedPins(review, rules) {
   return pins;
 }
 
-async function proveStagedReview(stagingRoot, installationPath, review) {
+async function proveStagedReview(stagingRoot, installationPath, review, memberMD5) {
   requireProof(typeof installationPath === 'string' && normalizedTarget(installationPath.replace(/[+,]/g, 'x'))
     && !/[\\/]/.test(installationPath), 'TRACKED_REVIEW_OWNER_PATH_INVALID');
   const root = path.resolve(stagingRoot, installationPath);
@@ -294,10 +294,12 @@ async function proveStagedReview(stagingRoot, installationPath, review) {
       requireProof(fileStamp(info) === pinned, 'TRACKED_REVIEW_STAGED_CHANGED');
       requireProof(info.size <= 2n * 1024n * 1024n * 1024n, 'TRACKED_REVIEW_STAGED_SIZE_INVALID');
       const digest = createHash('sha256');
+      const secondary = memberMD5 && createHash('md5');
       if (info.size > 0n) {
         const stream = handle.createReadStream({ autoClose: false, start: 0, end: Number(info.size) - 1 });
-        for await (const chunk of stream) digest.update(chunk);
+        for await (const chunk of stream) { digest.update(chunk); secondary?.update(chunk); }
       }
+      requireProof(!secondary || secondary.digest('hex') === memberMD5.get(relative), 'TRACKED_REVIEW_STAGED_MEMBER_CHANGED');
       requireProof(digest.digest('hex') === hash && fileStamp(await handle.stat({ bigint: true })) === pinned,
         'TRACKED_REVIEW_STAGED_CHANGED');
     } finally { await handle.close(); }

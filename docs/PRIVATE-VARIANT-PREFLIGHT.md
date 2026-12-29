@@ -71,12 +71,66 @@ the supplied tags.
 
 The [Start guard](../tools/modding/vortex-agent/private-collection-activation.cjs)
 checks every matching owner, including disabled ones, because profiles share
-staging. With collisions it requires a reviewed migration whose primary
-old owner is enabled in both the current and rollback profiles. A disabled
-legacy owner can accompany that primary owner. A set of disabled owners
-alone cannot satisfy the requirement. Preserve the existing flags and use
-the [private workflow](BACKGROUND-COLLECTION-WIZARD.md) for native patch
-readiness after staging and the independent Start checks.
+staging. The original migration requires a primary owner enabled in both
+profiles. Disabled siblings may accompany it. Existing reviews keep that
+contract. The retained route below requires a new review and matching adapter.
+
+## Preserve an inactive group and its working version
+
+Use this route when the current working mod is a local replacement, or when
+the original must be disabled separately before Start. An archive name or
+similar mod ID never establishes the working version.
+
+1. While the working versions are still enabled, check profile clone readiness.
+   Preserve a [verified rollback profile](STOCK-LOCAL-INSTALL.md) containing
+   all of them. Record the exact working mod ID per tag. Do not switch profiles.
+2. With separate approval and automatic deployment off, disable the working
+   versions and competing collection roots only in the target profile. Preserve
+   all installed records and archives. Capture the full inventory again.
+3. Obtain complete staged file maps for every canonical sibling and working
+   counterpart. Use relative paths with forward slashes and lowercase SHA-256
+   digests. Call the offline planner with the same input as above.
+
+```js
+import {planRetainedVariants} from './tools/modding/vortex-agent/private-variant-preflight.mjs';
+const plan = planRetainedVariants(input, {
+  rollbackProfileId: 'backup',
+  workingOwners: new Map([['member', 'local-working-mod']]),
+  trees: new Map([['canonical-owner', originalFiles], ['local-working-mod', localFiles]]),
+});
+```
+
+A null draft means stop and read the blockers. A draft supplies only the
+`variantMigration` rows for a **new** review. Never replace the review of a
+staged root. Retain the old root and use a distinct reviewed Stage identity.
+The planner checks metadata only. It cannot grant permission to start.
+
+Stop on `VARIANT_CANONICAL_RETENTION_UNPROVEN`. Vortex 2.12 can replace an
+unused archive owner before Done. When the working owner uses a different
+archive, retaining that working version alone does not protect the original.
+At least one installed canonical owner must be enabled in another same-game
+profile. The guard deliberately does not rely on inferred collection membership.
+Do not enable a mod in somebody else's profile to satisfy this check.
+
+Each `retainedRollback` pins the working mod ID, archive ID, complete file
+map, record digest and rollback profile digest. The common profile must keep
+that version enabled with no canonical sibling enabled. The working version
+must contain every patched destination. The same canonical owner may serve
+both roles when the file maps agree. All trees together count toward the
+20-owner and 4,096-file limits. Start checks the trees and native selection
+of up to 512 enabled rollback dependencies. A changed selection, missing
+working file, reactivation or profile drift holds the operation. Reconcile
+the existing request after any uncertain result. Never replay Start.
+
+Use the [private workflow](BACKGROUND-COLLECTION-WIZARD.md) for native patch
+readiness and independent Start and Done checks. Two isolated Vortex 2.12.0 runs verified a single synthetic patched
+member through Stage, Start, Done, Deploy and conflict refresh. One used
+the canonical owner in rollback with a disabled sibling. The other used a
+local replacement in rollback and a canonical owner enabled in a separate
+profile. Both retained the old files. Stock recorded a redundant disable
+timestamp on canonical owners. The comparison allows this only for reviewed
+canonical owners in the target profile. Neither run tested an entire real
+collection or authenticated Nexus downloads.
 
 Run the synthetic checks with
-`node --test tools/modding/vortex-agent/private-variant-preflight.test.mjs`.
+`node --test tools/modding/vortex-agent/private-variant-preflight.test.mjs tools/modding/vortex-agent/private-collection-activation.test.cjs`.

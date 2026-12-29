@@ -199,6 +199,8 @@ function operational(kind, trail) {
     if (trail.length === 2 && trail[0] === 'blockingOwners' && /^\d+$/.test(trail[1])) return 'modId';
   }
   if (kind === 'read_private_collection_patch_readiness') {
+    if (trail.length === 3 && trail[0] === 'dependencyRisks' && /^\d+$/.test(trail[1])
+      && trail[2] === 'ownerId') return 'collectionDiagnosisId';
     if (trail.length === 1) {
       if (trail[0] === 'status') return 'privatePatchReadiness';
       if (trail[0] === 'remediation') return 'privatePatchRemediation';

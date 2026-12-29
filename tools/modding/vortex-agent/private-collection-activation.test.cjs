@@ -581,6 +581,64 @@ for (const hostVersion of ['2.11.0','2.12.0']) test(hostVersion+' a stale matchi
   assert.equal(fs.readFileSync(payload,'utf8'),'old postimage');
   fs.writeFileSync(payload,'reviewed postimage');
   assert.equal((await ready()).status,'ready');
+  const files=f.state.persistent.downloads.files;
+  files.canonical={state:'finished',game:[gameId],size:42,fileMD5:md5,localPath:'canonical.zip',
+    modInfo:{nexus:{ids:{gameId,modId:100,fileId:200}}}};
+  files.local={state:'finished',game:[gameId],size:42,fileMD5:md5,localPath:'local.zip',modInfo:{}};
+  const inspect=(selected,owner,ids=[200],prove=async () => () => true) =>
+    readPrivateCollectionPatchTargets(f.api,f.selectors,{...args,selectionFileIds:ids},admit,
+      {...util,findDownloadByRef:ref=>{ref.idHint='temporary';return selected;},
+        findModByRef:(_ref,_mods,_game,spec)=>spec?.patches?owner:undefined},root,prove);
+  const observed=await inspect('canonical');
+  assert.equal(observed.selectionClear,true);
+  assert.deepEqual(observed.selection,[{nexusFileId:200,nativeDownloadMatches:true,existingOwner:false,existingUsesOriginal:false}]);
+  assert.equal(mods[modId].rules[0].reference.idHint,undefined);
+  assert.equal((await inspect('local')).selectionClear,false);
+  assert.equal((await inspect('canonical',mods[old])).selectionClear,false);
+  await assert.rejects(inspect('canonical',undefined,[200,200]),/SELECTION_SCOPE/);
+  await assert.rejects(inspect('canonical',undefined,[201]),/SELECTION_SCOPE/);
+  files.other=structuredClone(files.canonical);
+  await assert.rejects(inspect('canonical'),/AMBIGUOUS/);
+  delete files.other;
+  await assert.rejects(inspect('canonical',undefined,[200],async () => {throw Error('ARCHIVE_CHANGED')}),/ARCHIVE_CHANGED/);
+  if (hostVersion === '2.12.0') {
+    const {safe}=require('./serialization.cjs');
+    const check=(overrides={})=>readPrivateCollectionPatchTargets(f.api,f.selectors,
+      {...args,selectionFileIds:[200],checkDependencies:true},admit,
+      {...util,findDownloadByRef:()=> 'canonical',findModByRef:()=>undefined,
+        lookupFromDownload:d=>d.modInfo.nexus.ids,
+        testModReference:(m,ref)=>ref.id===m.id&&!!m.id||ref.files?.includes(m.attributes?.fileId??m.fileId)===true,...overrides},
+      root,async()=>()=>true);
+    mods[old].attributes={modId:100,fileId:101,newestFileId:200};
+    const dep=(files,ignored=false)=>({type:'requires',reference:{files},ignored});
+    for(let i=0;i<9;i++)mods['legacy'+i]={id:'legacy'+i,type:'collection',rules:[dep([101],true),dep([101]),dep([101])]};
+    mods.idOnly={rules:[{type:'requires',reference:{id:old,versionMatch:'*',idHint:old}}]};
+    mods.compatible={rules:[dep([101,200]),dep([101])]};
+    mods.optional={rules:[{...dep([101]),type:'recommends'}]};
+    const profile={gameId,modState:Object.fromEntries([0,1,2,3].map(i=>['legacy'+i,{enabled:true}]))};
+    f.state.persistent.profiles.historical=profile;
+    const before=structuredClone(f.state);
+    const report=await check();
+    assert.equal(report.dependencyRisks.length,9);
+    await assert.rejects(check({lookupFromDownload:undefined}),/DEPENDENCY_MATCHER_UNAVAILABLE/);
+    await assert.rejects(check({lookupFromDownload:()=>({fileId:201,modId:100})}),/DEPENDENCY_DOWNLOAD_MISMATCH/);
+    await assert.rejects(check({findDownloadByRef:()=> 'local'}),/DEPENDENCY_DOWNLOAD_MISMATCH/);
+    assert.deepEqual((await check({findModByRef:()=>mods[old]})).dependencyRisks,[]);
+    assert.equal(report.dependencyRisks.filter(r=>r.enabledProfiles===1).length,4);
+    assert.equal(report.dependencyRisks[0].previousFileId,101);
+    assert.equal(report.dependencyRisks[0].ownerId,'legacy0');
+    assert.equal(report.dependencyRisks[0].ruleIndex,1);
+    assert.equal(report.dependencyRisks[0].byNewestFileId,true);
+    assert.deepEqual(safe(report,f.api,'read_private_collection_patch_readiness'),report);
+    assert.deepEqual(f.state,before);
+    delete mods[old].attributes.newestFileId;
+    assert.equal((await check()).dependencyRisks[0].byNewestFileId,false);
+    delete mods[old].attributes;
+    assert.deepEqual((await check()).dependencyRisks,[]);
+    delete f.state.persistent.profiles.historical;
+    for(const id of Object.keys(mods))if(id.startsWith('legacy')||['idOnly','compatible','optional'].includes(id))delete mods[id];
+  }
+  delete files.canonical; delete files.local;
   const prepared = await preparePrivateCollectionActivation(f.api,f.selectors,args,admit,async () => () => {},root,util);
   assert.equal(prepared.hostVersion,hostVersion);
   fs.writeFileSync(payload,'later drift');
@@ -710,4 +768,139 @@ test('disabled Install Now never retains an ambiguous card or an unbound button'
     enable();
     assert.equal(f.readiness(), 'restart_required');
   }
+});
+
+test('retained rollback covers inactive canonical groups and an independent local counterpart', async t => {
+  const {readCollectionReleaseState} = require('./collection-release-state.cjs');
+  const {planRetainedVariants} = await import('./private-variant-preflight.mjs');
+  const stagingPath = fs.mkdtempSync(path.join(os.tmpdir(),'retained-private-'));
+  t.after(()=>fs.rmSync(stagingPath,{recursive:true,force:true}));
+  const gameId = 'cyberpunk2077', args = {gameId,profileId:'live',stagingPath};
+  const mods = {}, files = {}, bindings = [], patchRows = [], rules = [], patches = [], workingOwners = new Map();
+  const profiles = {live:{gameId,modState:{}},backup:{gameId,modState:{}},other:{gameId,modState:{}}};
+  for(const [id,p] of Object.entries(profiles)) p.id=id;
+  const state = {settings:{automation:{deploy:false}},persistent:{profiles,mods:{[gameId]:mods}}};
+  const api = {getState:()=>state};
+  function add(id,archiveId,n) {
+    mods[id] = {id,archiveId,state:'installed',installationPath:id,type:''};
+    fs.mkdirSync(path.join(stagingPath,id));
+    files[id] = {};
+    for(let i=0;i<n;++i) {
+      const name = 'patch'+i+'.reds';
+      fs.writeFileSync(path.join(stagingPath,id,name),id);
+      files[id][name] = createHash('sha256').update(id).digest('hex');
+    }
+    profiles.live.modState[id] = {enabled:false};
+    return {modId:id,files:files[id]};
+  }
+  for(const [index,n] of [4,1,2,7,13,1,1,5,2].entries()) {
+    const tag='tag'+index, downloadId='archive'+index;
+    const primary=add('old'+index,downloadId,n);
+    if(index===1) { add('sibling1',downloadId,n); add('sibling2',downloadId,n); }
+    const working=index<5?add('local'+index,'zip'+index,n):primary;
+    profiles.backup.modState[working.modId]={enabled:true};
+    if(index<5) profiles.other.modState[primary.modId]={enabled:true};
+    bindings.push({tag,downloadId});
+    if(index>=7){
+      rules.push({reference:{tag},fileList:Object.keys(primary.files).map(path=>({path,
+        md5:createHash('md5').update(primary.modId).digest('hex')}))});
+      workingOwners.set(tag,primary.modId);
+      continue;
+    }
+    rules.push({reference:{tag}});
+    for(const destination of Object.keys(working.files)){
+      patches.push({tag,destination});
+      patchRows.push({tag,status:'no_reuse'});
+    }
+    workingOwners.set(tag,working.modId);
+  }
+  profiles.backup.modState.root={enabled:true};
+  mods.root={id:'root',state:'installed',type:'collection',rules:[{type:'requires',reference:{id:'local0'}}]};
+  const downloads=Object.fromEntries(Object.values(mods).filter(m=>m.archiveId)
+    .map(m=>[m.archiveId,{game:[gameId],state:'finished'}]));
+  state.persistent.downloads={files:downloads};
+  Object.assign(state.settings.automation,{start:false,minimized:false,install:false,enable:false});
+  const selectors={activeGameId:()=>gameId,activeProfileId:()=>args.profileId};
+  const snapshot=readCollectionReleaseState(api,selectors,args);
+  const reviewed=bindings.map(({tag,downloadId})=>({tag,canonicalDownloadId:downloadId,status:'no_reuse'}));
+  const {draft:variantMigration}=planRetainedVariants({...args,state:snapshot,reviewed},
+    {rollbackProfileId:'backup',workingOwners,trees:new Map(Object.entries(files))});
+  assert.equal(variantMigration.length,9);
+  const prepared={review:{variantMigration,patches},rules,patchRows};
+  let redirect=false;
+  const util={ruleInstallSpec:rule=>rule.type==='requires'?undefined:{},
+    findModByRef:({id},store,_,spec)=>spec?undefined:store[redirect?'local1':id]};
+  const prove=()=>provePrivateVariantMigration(api,args,prepared,bindings,util);
+  const before=structuredClone(state);
+  const result=await prove();
+  assert.equal(result.ownerIds.length,16);
+  const session={mods:{}};
+  for (const i of [7,8]) {
+    const id='new'+i;
+    const old='old'+i;
+    session.mods['requires_tag'+i]={modId:id};
+    mods[id]={...mods[old],id,installationPath:id};
+    fs.cpSync(path.join(stagingPath,old),path.join(stagingPath,id),{recursive:true});
+  }
+  const revalidate=await result.proveNew(session);
+  revalidate();
+  const extra=path.join(stagingPath,'new7','unexpected.txt');
+  fs.writeFileSync(extra,'unreviewed');
+  assert.throws(revalidate);
+  await assert.rejects(result.proveNew(session));
+  fs.unlinkSync(extra);
+  session.mods.requires_tag7.modId='old7';
+  await assert.rejects(result.proveNew(session),/VARIANT_FILE_LIST_OLD_OWNER/);
+  session.mods.requires_tag7.modId='new7';
+  fs.writeFileSync(path.join(stagingPath,'new7','patch0.reds'),'changed');
+  await assert.rejects(result.proveNew(session),/TRACKED_REVIEW_STAGED/);
+  delete mods.new7; delete mods.new8;
+  assert.deepEqual([...result.disableIds].sort(),Object.keys(mods).filter(id=>id.startsWith('old')||id.startsWith('sibling')).sort());
+  result.verifyBefore();result.verifyRetained();result.verifyAfter();(await result.proveOld())();
+  assert.deepEqual(state,before);
+  profiles.other.modState.old4.enabled=false;
+  await assert.rejects(prove(),/VARIANT_CANONICAL_RETENTION_UNPROVEN/);
+  assert.throws(result.verifyBefore,/VARIANT_CANONICAL_RETENTION_UNPROVEN/);
+  profiles.other.modState.old4.enabled=true;
+  profiles.copy=structuredClone(profiles.backup);
+  variantMigration[0].rollbackProfileId='copy';
+  await assert.rejects(prove(),/VARIANT_COMMON_ROLLBACK_REQUIRED/);
+  variantMigration[0].rollbackProfileId='backup';
+  delete profiles.copy;
+  redirect=true;
+  assert.throws(result.verifyAfter,/VARIANT_ROLLBACK_SELECTION_CHANGED/);
+  assert.throws(result.verifyRetained,/VARIANT_ROLLBACK_SELECTION_CHANGED/);
+  redirect=false;
+  for(const id of ['local0','old0','old5','sibling2']) {
+    profiles.live.modState[id].enabled=true;
+    assert.throws(result.verifyBefore,/VARIANT_(RETAINED_OWNER_ACTIVE|COLLISION_CHANGED)/);
+    assert.throws(result.verifyAfter,/VARIANT_RETAINED_OWNER_ACTIVE/);
+    profiles.live.modState[id].enabled=false;
+  }
+  profiles.backup.modState.local0.enabled=false;
+  assert.throws(result.verifyAfter,/VARIANT_RETAINED_PROFILE_CHANGED/);
+  profiles.backup.modState.local0.enabled=true;
+  mods.local0.rules=[];
+  assert.throws(result.verifyBefore,/VARIANT_RETAINED_OWNER_CHANGED/);
+  delete mods.local0.rules;
+  const list=rules[7].fileList;
+  rules[7].fileList=list.slice(1);
+  await assert.rejects(prove(),/VARIANT_FILE_LIST/);
+  rules[7].fileList=list;
+  const md5=list[0].md5;
+  list[0].md5='0'.repeat(32);
+  await assert.rejects(prove(),/TRACKED_REVIEW_STAGED/);
+  list[0].md5=md5;
+  const last=variantMigration[1].legacyOwners.pop();
+  await assert.rejects(prove(),/VARIANT_COLLISION_CHANGED/);
+  variantMigration[1].legacyOwners.push(last);
+  patches[0].destination='wrong';
+  await assert.rejects(prove(),/VARIANT_RETAINED_TARGET_MISSING/);
+  patches[0].destination='patch0.reds';
+  variantMigration[0].retainedRollback.extra=true;
+  await assert.rejects(prove(),/VARIANT_PLAN_INVALID/);
+  delete variantMigration[0].retainedRollback.extra;
+  fs.writeFileSync(path.join(stagingPath,'local0','patch0.reds'),'changed');
+  assert.throws(result.verifyRetained,/TRACKED_REVIEW_STAGED_CHANGED/);
+  await assert.rejects(result.proveOld(),/TRACKED_REVIEW/);
 });

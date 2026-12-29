@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.32.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.0) | 2026-12-29 | [Preview collection choices and protect rollback versions](#0320--2026-12-29) |
 | [0.31.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.31.0) | 2026-12-29 | [Verify large libraries and review collection variants before installation](#0310--2026-12-29) |
 | [0.30.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.30.0) | 2026-12-28 | [Coordinate agents, review overlapping changes and verify cleanup plans](#0300--2026-12-28) |
 | [0.29.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.29.0) | 2026-12-27 | [Review cleanup batches, preserve local ZIPs and verify every group before removal](#0290--2026-12-27) |
@@ -54,7 +55,28 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.31.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.31.0...main).
+[Compare the current source with 0.32.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.32.0...main).
+
+## 0.32.0 — 2026-12-29
+
+Check which Nexus download Vortex would choose and which older collections could be affected before you start a private collection install.
+
+### Preview the install
+
+- Pass up to 16 Nexus file IDs in `selectionFileIds` to `read_private_collection_patch_readiness`. Compare the expected download with Vortex's choice and see whether it would reuse an installed owner.
+- On Vortex 2.12.0, add `checkDependencies: true` to see which rules may trigger a warning, including rules on disabled collections. Possible matches can change during installation. Choosing Ignore can change shared rules across profiles.
+
+### Keep a working rollback
+
+- Use `planRetainedVariants` with a new review to retain working replacements in a common rollback profile. Existing staged reviews keep their original requirements.
+- Start blocks replacement when a separate original owner lacks protection in another profile. It rechecks file trees and rollback selections before installation.
+- Review up to nine variant groups together, including members defined by file lists without patches. The combined limits remain 20 owners and 4,096 files.
+
+### Upgrade
+
+Install the matching adapter from the source ZIP and reconnect the Windows client. Keep your existing workspace and receipts. See the [setup guide](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.32.0/docs/GETTING-STARTED.md) and verify downloads against `SHA256SUMS`.
+
+[Compare 0.31.0 with 0.32.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.31.0...v0.32.0).
 
 ## 0.31.0 — 2026-12-29
 

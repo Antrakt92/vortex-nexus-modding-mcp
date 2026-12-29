@@ -6,7 +6,7 @@ const { NodeStreamableHTTPServerTransport, localhostHostValidation, localhostOri
 const { z } = require('zod');
 const { actions, selectors, util, log } = require('@nexusmods/vortex-api');
 const control = require('./vortexControl');
-const { context, createOperations, safe } = require('./guard.cjs');
+const { archive, context, createOperations, safe } = require('./guard.cjs');
 const { getCollectionWizardController } = require('./collection-wizard-controller.cjs');
 const { createWizardHostAdmission } = require('./collection-wizard-host.cjs');
 const { dismissIncompletePrivateCollection } = require('./private-collection-incomplete.cjs');
@@ -473,15 +473,16 @@ function register(server, api, options = {}) {
     'Start the stock required installer for one staged private Cyberpunk collection on admitted Vortex 2.11.0 or 2.12.0. Supply stageRequestId only when read_private_collection_start verifies the original same-renderer Install Now query. Without it, use the reviewed fresh renderer. Success proves session start only.');
   add('read_private_collection_patch_readiness', {gameId:z.literal('cyberpunk2077'),profileId:id,
     modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),downloadId:z.string().min(1).max(512),
-    trackedReviewSHA256:pins.sha256}, async args => {
+    trackedReviewSHA256:pins.sha256,checkDependencies:z.boolean().optional(),selectionFileIds:z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(16).optional()}, async args => {
     const active = context(api,selectors);
     if (active.gameId !== args.gameId || active.profileId !== args.profileId || !active.stagingPath
       || !active.filesystemIds.stagingPath) throw Error('COLLECTION_WIZARD_PRIVATE_PATCH_PREFLIGHT_CONTEXT_CHANGED');
     const admit = createWizardHostAdmission(api,util,{requiredBundledWizard:true});
-    const report = await readPrivateCollectionPatchTargets(api,selectors,{...active,...args},admit,util);
+    const report = await readPrivateCollectionPatchTargets(api,selectors,{...active,...args},admit,util,undefined,
+      ({downloadId,size,sha256})=>archive(api,{...active,...args,size,sha256},downloadId,selectors,catalog,downloadId===args.downloadId));
     if (!isDeepStrictEqual(context(api,selectors),active)) throw Error('COLLECTION_WIZARD_PRIVATE_PATCH_PREFLIGHT_CONTEXT_CHANGED');
     return {...args,...report};
-  },false,'Read exact staged postimages for owners stock Vortex may reuse in one reviewed private collection. Reports stale or unverifiable patch targets before Start.');
+  },false,'Read exact staged postimages for owners stock Vortex may reuse in one reviewed private collection. Reports stale or unverifiable patch targets before Start. Optional selectionFileIds checks 1-16 exact originals against native download and owner selection. On 2.12.0, checkDependencies with selectionFileIds reports possible previous-version conflicts in dependencyRisks. selectionClear only describes archive selection, never Start permission.');
   add('read_private_collection_start', {gameId:z.literal('cyberpunk2077'), profileId:id,
     modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), downloadId:z.string().min(1).max(512),
     trackedReviewSHA256:pins.sha256, stageRequestId:write.requestId}, async args => {

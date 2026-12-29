@@ -127,18 +127,57 @@ test('only colliding tags count toward migration limits and manual deployment', 
   assert.deepEqual(migrationReport([9,5,1,1,1,1,1,1,0]).blockers,[]);
   assert.deepEqual(migrationReport([10]).blockers,
     [{code:'LEGACY_OWNER_LIMIT',tag:'tag-0',count:9,limit:8}]);
-  assert.deepEqual(migrationReport(Array(9).fill(1)).blockers,
-    [{code:'MIGRATION_LIMIT',count:9,limit:8}]);
+  assert.deepEqual(migrationReport(Array(9).fill(1)).blockers,[]);
+  assert.deepEqual(migrationReport(Array(10).fill(1)).blockers,
+    [{code:'MIGRATION_LIMIT',count:10,limit:9}]);
   assert.deepEqual(migrationReport([9,9,3]).blockers,
     [{code:'TOTAL_OWNER_LIMIT',count:21,limit:20}]);
   assert.deepEqual(migrationReport([1],true).blockers,[{code:'VARIANT_AUTODEPLOY_ENABLED'}]);
 });
 
 test('multiple migration blockers preserve all owners and per-tag observations', () => {
-  const report = migrationReport([10,10,1,1,1,1,1,1,1],true);
+  const report = migrationReport([10,10,1,1,1,1,1,1,1,1],true);
   assert.deepEqual(report.blockers.map(row=>row.code),[
     'LEGACY_OWNER_LIMIT','LEGACY_OWNER_LIMIT','MIGRATION_LIMIT','TOTAL_OWNER_LIMIT','VARIANT_AUTODEPLOY_ENABLED']);
-  assert.equal(report.rows.flatMap(row=>row.owners).length,27);
+  assert.equal(report.rows.flatMap(row=>row.owners).length,28);
   assert.equal(report.rows.every(row=>row.reason==='ACTIVE_AND_ROLLBACK_REVIEW_REQUIRED'),true);
   assert.equal(report.startApproved,false);
+});
+
+test('retained draft binds a shared backup, inactive siblings and a separate working ZIP', async () => {
+  const {planRetainedVariants} = await import('./private-variant-preflight.mjs');
+  const {api,input}=fixture();
+  const native=api.getState().persistent;
+  native.mods[gameId].other.archiveId='second';
+  const flags=native.profiles.backup.modState;
+  flags.other={enabled:true};
+  const files={'file.reds':'a'.repeat(64)};
+  const options={rollbackProfileId:'backup',workingOwners:new Map([['member','other']]),
+    trees:new Map(['old','legacy','other'].map(id=>[id,files]))};
+  const inspect=()=>planRetainedVariants({...input,state:readCollectionReleaseState(api,selectors,{gameId,profileId})},options);
+  assert.equal(inspect().draft,null);
+  assert.equal(inspect().blockers[0].code,'VARIANT_CANONICAL_RETENTION_UNPROVEN');
+  native.profiles.witness={id:'witness',gameId,modState:{old:{enabled:true}}};
+  const result=inspect();
+  assert.equal(result.startApproved,false);
+  assert.equal(result.draft[0].retainedRollback.modId,'other');
+  assert.equal(result.draft[0].legacyOwners.length,1);
+  assert.notEqual(result.draft[0].files,files);
+  native.profiles.current.modState.other={enabled:true};
+  assert.equal(inspect().draft,null);
+  native.profiles.current.modState.other.enabled=false;
+  flags.old.enabled=true;
+  assert.equal(inspect().draft,null);
+  flags.other.enabled=false;
+  options.workingOwners.set('member','old');
+  assert.equal(inspect().draft[0].modId,'old');
+  native.mods[gameId].root={id:'root',type:'collection',state:'installed',archiveId:'root-zip'};
+  native.profiles.current.modState.root={enabled:true};
+  assert.equal(inspect().draft,null);
+  assert.deepEqual(inspect().blockers,[{code:'COMPETING_COLLECTION_ENABLED',modId:'root'}]);
+  native.profiles.current.modState.root.enabled=false;
+  options.trees.delete('legacy');
+  assert.equal(inspect().draft,null);
+  options.rollbackProfileId='foreign';
+  assert.equal(inspect().draft,null);
 });
