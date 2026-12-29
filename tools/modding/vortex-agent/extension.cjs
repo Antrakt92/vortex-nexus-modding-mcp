@@ -223,7 +223,7 @@ function register(server, api, options = {}) {
     pauseCountBefore: z.number().int().nonnegative().optional(), pauseCountAfter: z.number().int().positive().optional(),
     manifestSHA256: pins.sha256.optional(), count: z.number().int().nonnegative().optional(),
     reviewSHA256:pins.sha256.optional(),addedCount:z.literal(1).optional(),
-    ruleOwnerId:z.string().min(1).max(512).optional(), replacedCount:z.literal(2).optional(),
+    ruleOwnerId:z.string().min(1).max(512).optional(), replacedCount:z.number().int().min(2).max(3).optional(),
     previousRulesSHA256:pins.sha256.optional(), rulesSHA256:pins.sha256.optional(),
     hasUnsolvedConflicts: z.boolean().optional(), recalculationVerified: z.literal(true).optional(),
     gameId: id.optional(), profileId: id.optional(), dialogId: id.optional(), sessionId: z.string().min(1).max(512).optional(),
@@ -449,9 +449,9 @@ function register(server, api, options = {}) {
     modId:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), downloadId:z.string().min(1).max(512),
     trackedReviewSHA256:pins.sha256,ruleOwnerId:z.string().min(1).max(512),
     expectedRulesSHA256:pins.sha256,manifestSHA256:pins.sha256,
-    edgeIndexes:z.array(z.number().int().min(0).max(511)).min(2).max(2),
-    oldTargetIds:z.array(z.string().min(1).max(512)).min(2).max(2)},operations.rebind_private_collection_ordering,true,
-    'Replace exactly two stale after-rule references on one enabled private collection member. Requires exact active context, retained manifest and ordered rule hash, two missing reviewed edges, same-archive historical owners and sole enabled profile. Auto-deployment must be off. Uses one native action and verifies the entire mod rules result. No deploy or recipe change.');
+    edgeIndexes:z.array(z.number().int().min(0).max(511)).min(2).max(3),
+    oldTargetIds:z.array(z.string().min(1).max(512)).min(2).max(3)},operations.rebind_private_collection_ordering,true,
+    'Replace two or three stale after-rule references on one enabled private collection member. Requires exact active context, retained manifest and ordered rule hash, all missing reviewed edges, same-archive historical owners and sole enabled profile. Auto-deployment must be off. Uses one native action and verifies the entire mod rules result. No deploy or recipe change.');
   add('clone_active_cyberpunk_profile', {...write,gameId:z.literal('cyberpunk2077'),cloneName:z.string().regex(cloneName)},
     operations.clone_active_cyberpunk_profile,true,
     'Clone the current Cyberpunk profile into a unique named inactive rollback profile. Copies and verifies its profile files and flags; does not switch, deploy or change other profiles.');

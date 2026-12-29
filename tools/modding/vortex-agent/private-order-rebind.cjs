@@ -38,6 +38,8 @@ function replacementPlan(args, ordering, mods, profiles) {
   need(Array.isArray(rules) && rules.length<=4096 && releaseRulesSHA256(rules)===args.expectedRulesSHA256,'RULE_PREIMAGE_CHANGED');
   const missing = ordering.filter(row=>!row.matched);
   need(same(missing.map(row=>row.index),args.edgeIndexes),'EDGES_CHANGED');
+  need(new Set(missing.map(row=>row.targetId)).size===missing.length
+    && !missing.some(row=>row.targetId===ruleOwnerId),'REFERENCE_COLLISION');
   const replaced = new Set();
   const replacements = missing.map((row,index)=>{
     const oldId = args.oldTargetIds[index], old = mods[oldId], target = mods[row.targetId];
@@ -104,7 +106,7 @@ async function rebindPrivateCollectionOrdering(api, actions, selectors, util, ar
   await effect(()=>api.store.dispatch(action),before);
   after();
   beforeCompletion(after);
-  return {ruleOwnerId,replacedCount:2,previousRulesSHA256:args.expectedRulesSHA256,
+  return {ruleOwnerId,replacedCount:replacements.length,previousRulesSHA256:args.expectedRulesSHA256,
     rulesSHA256:releaseRulesSHA256(expectedRules),manifestSHA256:args.manifestSHA256,profilesPreserved:true};
 }
 

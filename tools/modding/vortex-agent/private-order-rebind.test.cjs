@@ -62,12 +62,26 @@ function fixture(t, onModsChanged = (_api, _before, _after, setPending) => setPe
   return {api,args,run,profiles,calls,cp,invariant,manifest,ordering,watch,checkCompletion:()=>completion()};
 }
 
-test('one reducer action replaces exactly two rules and both durable receipt phases validate', async t=>{
-  const f=fixture(t);
+function triple(t) {
+  const f=fixture(t), mods=f.api.getState().persistent.mods.cyberpunk2077;
+  for (const id of ['oldHG','newHG']) mods[id]={id,archiveId:'archive-hg',state:'installed',rules:[]};
+  f.profiles.live.modState.newHG={enabled:true};
+  f.cp.rules.push({type:'after',reference:{id:'oldHG',idHint:'oldHG',archiveId:'archive-hg'}});
+  f.args.expectedRulesSHA256=releaseRulesSHA256(f.cp.rules);
+  f.args.edgeIndexes=[3,4,7];
+  f.args.oldTargetIds.push('oldHG');
+  f.ordering.push({...f.ordering[0],targetId:'newHG'});
+  f.ordering.forEach((row,i)=>{row.index=f.args.edgeIndexes[i];});
+  return f;
+}
+
+for(const count of [2,3]) test(`one reducer action replaces ${count} rules with bound receipts`, async t=>{
+  const f=count===2?fixture(t):triple(t);
   const result=await f.run();
+  assert.equal(result.replacedCount,count);
   assert.equal(f.calls.length,1);
-  assert.deepEqual(f.calls[0].replacements.map(row=>row.newRule.reference.id),['newCE','newUtil']);
-  assert.deepEqual(f.calls[0].replacements.map(row=>row.newRule.source),[{tag:'custom-rule'},{tag:'custom-rule'}]);
+  assert.deepEqual(f.calls[0].replacements.map(row=>row.newRule.reference.id),f.ordering.map(r=>r.targetId));
+  for (const {oldRule,newRule} of f.calls[0].replacements) assert.deepEqual(newRule.source,oldRule.source);
   const state=f.api.getState();
   assert.equal(state.persistent.profiles,f.profiles);
   assert.deepEqual(state.persistent.mods.cyberpunk2077['cp-mod'].rules[0],f.invariant);
@@ -79,7 +93,7 @@ test('one reducer action replaces exactly two rules and both durable receipt pha
   assert(validAttempt(safe(attempt,f.api,'receipt')));
   assert(validCompletion(safe(completion,f.api,'receipt'),attempt));
   assert(!validAttempt({...attempt,parameters:{...f.args,edgeIndexes:[4,4]}}));
-  assert(!validCompletion({...completion,replacedCount:1},attempt));
+  for(const n of [1,5-count,4]) assert(!validCompletion({...completion,replacedCount:n},attempt));
 });
 
 for (const [label, mutate, reason] of [
@@ -183,4 +197,24 @@ test('stock 2.11 ordering and conflict listeners interact with the guarded recei
   state.session.base.activity.mods=[];
   assert.doesNotThrow(f.checkCompletion);
   assert.equal(f.calls.length,1);
+});
+
+for (const [label,change] of [
+  ['incomplete pair', f=>{f.args.oldTargetIds.pop();}],
+  ['partial subset', f=>{f.args.edgeIndexes.pop();f.args.oldTargetIds.pop();}],
+  ['repeated old target', f=>{f.args.oldTargetIds[2]='oldCE';}],
+  ['unordered indices', f=>{f.args.edgeIndexes[2]=2;}],
+  ['four entries', f=>{f.args.edgeIndexes.push(8);f.args.oldTargetIds.push('oldOther');}],
+  ['reverse third edge', f=>{f.ordering[2].reverseCount=1;}],
+  ['changed third archive', f=>{f.api.getState().persistent.mods.cyberpunk2077.oldHG.archiveId='changed';}],
+  ['duplicate new target', f=>{
+    f.ordering[2].targetId='newCE';
+    f.api.getState().persistent.mods.cyberpunk2077.oldHG.archiveId='archive-ce';
+    f.cp.rules.at(-1).reference.archiveId='archive-ce';
+    f.args.expectedRulesSHA256=releaseRulesSHA256(f.cp.rules);
+  }],
+]) test('three-edge plan refuses '+label+' before dispatch',async t=>{
+  const f=triple(t);change(f);
+  await assert.rejects(f.run(),/COLLECTION_ORDER_REBIND_/);
+  assert.equal(f.calls.length,0);
 });

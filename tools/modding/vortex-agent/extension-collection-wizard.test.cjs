@@ -311,7 +311,9 @@ test('completion schema retains old operations and includes exact wizard transit
   const rebind=f.tools.get('rebind_private_collection_ordering').config;
   assert.equal(rebind.outputSchema,status);
   assert.equal(rebind.annotations.readOnlyHint,false);
-  assert.equal(status.value.replacedCount.value,2);
+  assert.deepEqual(status.value.replacedCount.constraints,{int:true,min:2,max:3,optional:true});
+  for (const key of ['edgeIndexes','oldTargetIds'])
+    assert.deepEqual(rebind.inputSchema.value[key].constraints,{min:2,max:3});
   for(const key of ['ruleOwnerId','previousRulesSHA256','rulesSHA256','manifestSHA256'])
     assert.equal(status.value[key].constraints.optional,true,key);
 });

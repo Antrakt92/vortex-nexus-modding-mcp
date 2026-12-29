@@ -293,12 +293,15 @@ owner ID. If this selects a historical variant, a shared archive does not
 make that rule apply to the currently selected variant. Preserve the observed
 ordering result for release verification.
 
-For two stale `after` references on the same active-only rule owner,
+For two or three stale `after` references on the same active-only rule owner,
 `rebind_private_collection_ordering` can apply one native
 `MOD_RULES_REPLACED` action. Use fresh `read_private_collection_install_specs`
 and `read_collection_release_state` evidence. Supply the reviewed collection
-identity, the two ordered recipe indexes and historical target IDs, the rule
+identity, all missing recipe indexes in strictly increasing order and the corresponding unique historical target IDs, the rule
 owner, its full ordered rule hash, and the current deployment manifest hash.
+Do not split a three-edge correction into partial requests. Any additional
+missing edge blocks the entire action. The completion count must equal the
+number of approved indexes.
 The adapter checks the exact preimage again immediately before dispatch.
 Automatic deployment must be off. Preserve the completion receipt, verify
 matching order and the actual manifest, then recalculate conflicts for the

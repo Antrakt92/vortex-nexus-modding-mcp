@@ -19,7 +19,7 @@ function fixture(t, options = {}) {
   if (!options.noManifest) fs.writeFileSync(manifest, '{"files":[]}');
   const active = { gameId, profileId, collectionId:modId, sessionId, totalRequired:1, totalOptional:0,
     mods:{ requires_reviewed:{ type:'requires', status:'installed', modId:'member' } } };
-  const root = { state:'installed', type:'collection', archiveId:downloadId, installationPath:modId, attributes:{ version:'0' } };
+  const root = { state:'installed', type:'collection', archiveId:downloadId, installationPath:modId, attributes:{ version:options.version ?? '0' } };
   const state = { settings:{ profiles:{ nextProfileId:profileId }, gameMode:{ discovered:{[gameId]:{path:dir}} } },
     persistent:{ profiles:{ [profileId]:{ gameId, modState:{ [modId]:{ enabled:true }, member:{ enabled:true } } },
       spare:{ gameId, modState:{ keep:{enabled:false} } } },
@@ -66,11 +66,11 @@ function fixture(t, options = {}) {
     }
     options.after?.(state,events,manifest);
   });
-  const api = { events, getState:()=>state, translate:()=> 'Revision 0' };
+  const api = { events, getState:()=>state, translate:(_, {replace})=> 'Revision ' + replace.number };
   const selectors={ activeGameId:()=>gameId, activeProfileId:()=>profileId,
     installPathForGame:()=>dir, downloadPathForGame:()=>dir };
   const util={ renderModName:()=> 'Private' };
-  const inspectDOM=()=>visible ? { status:'observed', phase:'finish', name:'Private', revisionLabel:'Revision 0',
+  const inspectDOM=()=>visible ? { status:'observed', phase:'finish', name:'Private', revisionLabel:options.revisionLabel ?? 'Revision 0',
     buttons:[{ action:'done', enabled:options.doneDisabled!==true }] } : { status:'idle' };
   const receipts=path.join(dir,'receipts');
   const pause = (...params) => pauseCollectionInstall(api, selectors, util, ...params,
@@ -245,3 +245,11 @@ for(const [title, options, expected] of [
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.receipts,'unresolved.json'))).requestId,requestId);
   });
 }
+
+test('settled pause distinguishes an empty version from revision zero', async t => {
+  const wrong = fixture(t,{version:''});
+  await assert.rejects(wrong.ops.pause_collection_install(wrong.args), /DONE_REVIEW_SURFACE_UNPROVEN/);
+  assert.deepEqual(wrong.calls, []);
+  const f = fixture(t,{version:'',revisionLabel:'Revision'});
+  assert.equal((await f.ops.pause_collection_install(f.args)).paused,true);
+});
