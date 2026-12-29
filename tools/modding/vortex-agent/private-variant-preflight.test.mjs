@@ -142,3 +142,38 @@ test('multiple migration blockers preserve all owners and per-tag observations',
   assert.equal(report.rows.every(row=>row.reason==='ACTIVE_AND_ROLLBACK_REVIEW_REQUIRED'),true);
   assert.equal(report.startApproved,false);
 });
+
+test('retained draft binds a shared backup, inactive siblings and a separate working ZIP', async () => {
+  const {planRetainedVariants} = await import('./private-variant-preflight.mjs');
+  const {api,input}=fixture();
+  const native=api.getState().persistent;
+  native.mods[gameId].other.archiveId='second';
+  const flags=native.profiles.backup.modState;
+  flags.other={enabled:true};
+  const files={'file.reds':'a'.repeat(64)};
+  const options={rollbackProfileId:'backup',workingOwners:new Map([['member','other']]),
+    trees:new Map(['old','legacy','other'].map(id=>[id,files]))};
+  const inspect=()=>planRetainedVariants({...input,state:readCollectionReleaseState(api,selectors,{gameId,profileId})},options);
+  const result=inspect();
+  assert.equal(result.startApproved,false);
+  assert.equal(result.draft[0].retainedRollback.modId,'other');
+  assert.equal(result.draft[0].legacyOwners.length,1);
+  assert.notEqual(result.draft[0].files,files);
+  native.profiles.current.modState.other={enabled:true};
+  assert.equal(inspect().draft,null);
+  native.profiles.current.modState.other.enabled=false;
+  flags.old.enabled=true;
+  assert.equal(inspect().draft,null);
+  flags.other.enabled=false;
+  options.workingOwners.set('member','old');
+  assert.equal(inspect().draft[0].modId,'old');
+  native.mods[gameId].root={id:'root',type:'collection',state:'installed',archiveId:'root-zip'};
+  native.profiles.current.modState.root={enabled:true};
+  assert.equal(inspect().draft,null);
+  assert.deepEqual(inspect().blockers,[{code:'COMPETING_COLLECTION_ENABLED',modId:'root'}]);
+  native.profiles.current.modState.root.enabled=false;
+  options.trees.delete('legacy');
+  assert.equal(inspect().draft,null);
+  options.rollbackProfileId='foreign';
+  assert.equal(inspect().draft,null);
+});

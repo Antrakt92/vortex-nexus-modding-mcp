@@ -7,7 +7,7 @@ const { inspect } = require('./collection-wizard-dom.cjs');
 const { completedSessionProof } = require('./collection-wizard-native.cjs');
 const { build } = require('./paths.cjs');
 const { validDownloadId } = require('./download-identity.cjs');
-const { readCollectionReleaseState, fitsReleaseCapture } = require('./collection-release-state.cjs');
+const { readCollectionReleaseState, fitsReleaseCapture, modRecordDigest } = require('./collection-release-state.cjs');
 const {
   readTrackedReview, reviewedTrackedPins, proveStagedReview, proveTrackedPatchTargets,
   trackedSessionMismatch,
@@ -94,14 +94,65 @@ async function provePrivateReusedOwners(stagingPath, review, readMods) {
   return { owners, revalidate: () => proofs.forEach(verify => verify()) };
 }
 
+// A retained variant is already off in the target profile. Its working
+// counterpart (possibly a local patch on another archive) stays in rollback.
+function validRetention(row) {
+  const pin = row.retainedRollback;
+  if (pin === undefined) return true;
+  return row.rollbackRootId === undefined && row.rollbackTag === undefined && pin
+    && Object.keys(pin).sort().join(',') === 'archiveId,files,modId,profileSHA256,recordSHA256'
+    && validDownloadId(pin.modId) && validDownloadId(pin.archiveId)
+    && [pin.profileSHA256,pin.recordSHA256].every(v=>typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))
+    && pin.files && typeof pin.files === 'object' && !Array.isArray(pin.files);
+}
+
+function checkRetention(row,mods,profiles,profileId) {
+  const pin = row.retainedRollback;
+  const rollback = profiles[row.rollbackProfileId];
+  const owner = mods[pin.modId];
+  const ids = [row.modId,...(row.legacyOwners ?? []).map(o=>o.modId)];
+  const same = row.modId === pin.modId;
+  need(profiles[profileId]?.gameId && rollback?.gameId === profiles[profileId].gameId
+    && rollback.modState?.[pin.modId]?.enabled === true && modRecordDigest(rollback) === pin.profileSHA256
+    && ids.every(id=>id === pin.modId || rollback.modState[id]?.enabled !== true),
+  'VARIANT_RETAINED_PROFILE_CHANGED');
+  need(owner?.id === pin.modId && owner.state === 'installed' && owner.type !== 'collection'
+    && owner.archiveId === pin.archiveId && modRecordDigest(owner) === pin.recordSHA256
+    && (same ? isDeepStrictEqual(row.files,pin.files)
+      : !ids.includes(pin.modId) && owner.archiveId !== mods[row.modId]?.archiveId),
+  'VARIANT_RETAINED_OWNER_CHANGED');
+  const flags = profiles[profileId].modState;
+  need(flags && [...ids,pin.modId].every(id=>!Object.hasOwn(flags,id) || flags[id]?.enabled === false),
+    'VARIANT_RETAINED_OWNER_ACTIVE');
+}
+
+// A new variant may change the result of an otherwise unchanged requires
+// rule. Keep the actual stock selection for every enabled rollback consumer.
+function rollbackSelections(profile,mods,util) {
+  const selections = [];
+  for (const [id,flag] of Object.entries(profile.modState)) {
+    if (!flag?.enabled) continue;
+    need(Object.hasOwn(mods,id) && mods[id]?.state === 'installed','VARIANT_ROLLBACK_CONSUMER_CHANGED');
+    for (const rule of mods[id].rules ?? []) {
+      if (rule.type !== 'requires' || rule.ignored) continue;
+      need(selections.length < 512,'VARIANT_ROLLBACK_RULE_LIMIT');
+      const target = util.findModByRef(structuredClone(rule.reference),mods,undefined,util.ruleInstallSpec(rule));
+      need(target && Object.hasOwn(mods,target.id) && mods[target.id] === target
+        && profile.modState[target.id]?.enabled === true,'VARIANT_ROLLBACK_DEPENDENCY_UNRESOLVED');
+      selections.push([id,structuredClone(rule),target.id]);
+    }
+  }
+  return selections;
+}
+
 async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   const {review,rules,patchRows} = prepared;
   const planned = review.variantMigration === undefined ? [] : review.variantMigration;
   need(Array.isArray(planned) && (planned.length > 0 || review.variantMigration === undefined)
     && planned.length <= 8 && planned.every(row => row &&
-    Object.keys(row).every(key=>['files','legacyOwners','modId','rollbackProfileId','rollbackRootId','rollbackTag','tag'].includes(key))
+    Object.keys(row).every(key=>['files','legacyOwners','modId','retainedRollback','rollbackProfileId','rollbackRootId','rollbackTag','tag'].includes(key))
     && validDownloadId(row.modId) && validDownloadId(row.tag) && row.files && typeof row.files === 'object'
-    && validDownloadId(row.rollbackProfileId) && row.rollbackProfileId !== args.profileId
+    && validRetention(row) && validDownloadId(row.rollbackProfileId) && row.rollbackProfileId !== args.profileId
     && (row.rollbackRootId === undefined && row.rollbackTag === undefined
       || validDownloadId(row.rollbackRootId) && validDownloadId(row.rollbackTag))
     && (row.legacyOwners === undefined || Array.isArray(row.legacyOwners) && row.legacyOwners.length <= 8
@@ -118,6 +169,7 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
     return [row.tag,structuredClone(rules[0])];
   }));
   const verifyRollback = (row,mods,profiles) => {
+    if (row.retainedRollback) return checkRetention(row,mods,profiles,args.profileId);
     const expected = rollbackRules.get(row.tag);
     if (!expected) return;
     const root = mods[row.rollbackRootId];
@@ -151,6 +203,11 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
           && util.findModByRef({id},singleton,undefined,newSpec) === undefined
           && (id === row.modId || profiles[args.profileId]?.modState?.[id]?.enabled !== true);
       }), 'VARIANT_COLLISION_CHANGED');
+    if (row.retainedRollback) {
+      need(profiles[args.profileId]?.gameId === args.gameId, 'VARIANT_RETAINED_PROFILE_CHANGED');
+      verifyRollback(row,mods,profiles);
+      return;
+    }
     need(old?.archiveId === binding.downloadId
       && profiles[args.profileId]?.modState?.[row.modId]?.enabled === true
       && profiles[row.rollbackProfileId]?.gameId === args.gameId
@@ -178,6 +235,25 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   const bindingsByTag = new Map(selected.map(row=>[row.tag,row]));
   const proofs = planned.flatMap(row=>[row,...(row.legacyOwners ?? [])].map(owner=>({modId:owner.modId,files:owner.files,
     archiveId:bindingsByTag.get(row.tag).downloadId})));
+  const retained = planned.filter(row=>row.retainedRollback);
+  const rollbackId = retained[0]?.rollbackProfileId;
+  need(!retained.length || planned.every(row=>row.rollbackProfileId === rollbackId),
+    'VARIANT_COMMON_ROLLBACK_REQUIRED');
+  const selections = () => rollbackSelections(readState().profiles[rollbackId],readMods(),util);
+  const originalSelections = retained.length ? selections() : undefined;
+  const verifySelections = () => {
+    if (retained.length) need(isDeepStrictEqual(selections(),originalSelections),'VARIANT_ROLLBACK_SELECTION_CHANGED');
+  };
+  for (const {tag,modId,retainedRollback:pin} of retained) {
+    const targets = review.patches?.filter(p=>p.tag === tag);
+    const paths = new Set(Object.keys(pin.files).map(name=>name.toLowerCase()));
+    need(targets?.length && targets.every(p=>paths.has(p.destination.replaceAll('\\','/').toLowerCase())),
+      'VARIANT_RETAINED_TARGET_MISSING');
+    if (modId !== pin.modId) {
+      need(!bindings.some(b=>b.downloadId === pin.archiveId), 'VARIANT_RETAINED_ARCHIVE_SHARED');
+      proofs.push({modId:pin.modId,files:pin.files,archiveId:pin.archiveId});
+    }
+  }
   const owners = new Map(proofs.map(row=>[row.modId,structuredClone(readMods()[row.modId])]));
   need(owners.size === proofs.length && proofs.length <= 20,'VARIANT_PLAN_INVALID');
   const proofRows = proofs.map((row,index)=>({...row,tag:`retained-${index}`}));
@@ -188,6 +264,7 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
       const mods = readMods();
       need([...owners].every(([id,owner])=>isDeepStrictEqual(mods[id],owner)), 'VARIANT_OWNER_CHANGED');
       planned.forEach(row=>verifyRollback(row,mods,readState().profiles));
+      verifySelections();
       proof.revalidate();
     };
     verify();
@@ -196,13 +273,17 @@ async function provePrivateVariantMigration(api,args,prepared,bindings,util) {
   const verifyRetained = await proveOld();
   const verifyBefore = () => { verifyCollisions(); verifyRetained(); };
   const ownerIds = [...owners.keys()];
+  const disableIds = planned.filter(row=>!row.retainedRollback)
+    .flatMap(row=>[row.modId,...(row.legacyOwners ?? []).map(o=>o.modId)]);
   const verifyAfter = () => {
     requireManualDeployment();
+    retained.forEach(row=>verifyRollback(row,readMods(),readState().profiles));
+    verifySelections();
     const flags = readState().profiles[args.profileId]?.modState;
     need(flags && ownerIds.every(id=>flags[id]?.enabled !== true), 'VARIANT_OLD_OWNER_ENABLED');
   };
   verifyBefore();
-  return {verifyBefore,verifyRetained,verifyAfter,proveOld,ownerIds};
+  return {verifyBefore,verifyRetained,verifyAfter,proveOld,ownerIds,disableIds};
 }
 
 function normalizeVariantDisables(current,before,profileId,ownerIds) {
@@ -494,7 +575,7 @@ function createPrivateCollectionStart(api, selectors, voteGuard, {
       }
       if (prepared.variantMigration?.ownerIds.length && session !== undefined) {
         prepared.variantMigration.verifyRetained();
-        normalizeVariantDisables(profiles,prepared.profilesBefore,args.profileId,prepared.variantMigration.ownerIds);
+        normalizeVariantDisables(profiles,prepared.profilesBefore,args.profileId,prepared.variantMigration.disableIds);
       }
       need(isDeepStrictEqual(profiles, prepared.profilesBefore), 'ACTIVATION_PROFILE_DRIFT');
       need(observed.armed && !ticket.interfered && !observed.validationFailed && observed.rejected <= 1

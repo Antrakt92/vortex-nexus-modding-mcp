@@ -711,3 +711,98 @@ test('disabled Install Now never retains an ambiguous card or an unbound button'
     assert.equal(f.readiness(), 'restart_required');
   }
 });
+
+test('retained rollback covers inactive canonical groups and an independent local counterpart', async t => {
+  const {readCollectionReleaseState} = require('./collection-release-state.cjs');
+  const {planRetainedVariants} = await import('./private-variant-preflight.mjs');
+  const stagingPath = fs.mkdtempSync(path.join(os.tmpdir(),'retained-private-'));
+  t.after(()=>fs.rmSync(stagingPath,{recursive:true,force:true}));
+  const gameId = 'cyberpunk2077', args = {gameId,profileId:'live',stagingPath};
+  const mods = {}, files = {}, bindings = [], patchRows = [], rules = [], patches = [], workingOwners = new Map();
+  const profiles = {live:{gameId,modState:{}},backup:{gameId,modState:{}},other:{gameId,modState:{}}};
+  const state = {settings:{automation:{deploy:false}},persistent:{profiles,mods:{[gameId]:mods}}};
+  const api = {getState:()=>state};
+  function add(id,archiveId,n) {
+    mods[id] = {id,archiveId,state:'installed',installationPath:id,type:''};
+    fs.mkdirSync(path.join(stagingPath,id));
+    files[id] = {};
+    for(let i=0;i<n;++i) {
+      const name = 'patch'+i+'.reds';
+      fs.writeFileSync(path.join(stagingPath,id,name),id);
+      files[id][name] = createHash('sha256').update(id).digest('hex');
+    }
+    profiles.live.modState[id] = {enabled:false};
+    return {modId:id,files:files[id]};
+  }
+  for(const [index,n] of [4,1,2,7,13,1,1].entries()) {
+    const tag='tag'+index, downloadId='archive'+index;
+    const primary=add('old'+index,downloadId,n);
+    if(index===1) { add('sibling1',downloadId,n); add('sibling2',downloadId,n); }
+    const working=index<5?add('local'+index,'zip'+index,n):primary;
+    profiles.backup.modState[working.modId]={enabled:true};
+    if(index<4) profiles.other.modState[primary.modId]={enabled:true};
+    bindings.push({tag,downloadId});
+    rules.push({reference:{tag}});
+    for(const destination of Object.keys(working.files)){
+      patches.push({tag,destination});
+      patchRows.push({tag,status:'no_reuse'});
+    }
+    workingOwners.set(tag,working.modId);
+  }
+  profiles.backup.modState.root={enabled:true};
+  mods.root={id:'root',state:'installed',type:'collection',rules:[{type:'requires',reference:{id:'local0'}}]};
+  const downloads=Object.fromEntries(Object.values(mods).filter(m=>m.archiveId)
+    .map(m=>[m.archiveId,{game:[gameId],state:'finished'}]));
+  state.persistent.downloads={files:downloads};
+  Object.assign(state.settings.automation,{start:false,minimized:false,install:false,enable:false});
+  const selectors={activeGameId:()=>gameId,activeProfileId:()=>args.profileId};
+  const snapshot=readCollectionReleaseState(api,selectors,args);
+  const reviewed=bindings.map(({tag,downloadId})=>({tag,canonicalDownloadId:downloadId,status:'no_reuse'}));
+  const {draft:variantMigration}=planRetainedVariants({...args,state:snapshot,reviewed},
+    {rollbackProfileId:'backup',workingOwners,trees:new Map(Object.entries(files))});
+  assert.equal(variantMigration.length,7);
+  const prepared={review:{variantMigration,patches},rules,patchRows};
+  let redirect=false;
+  const util={ruleInstallSpec:rule=>rule.type==='requires'?undefined:{},
+    findModByRef:({id},store,_,spec)=>spec?undefined:store[redirect?'local1':id]};
+  const prove=()=>provePrivateVariantMigration(api,args,prepared,bindings,util);
+  const before=structuredClone(state);
+  const result=await prove();
+  assert.equal(result.ownerIds.length,14);
+  assert.deepEqual(result.disableIds,[]);
+  result.verifyBefore();result.verifyRetained();result.verifyAfter();(await result.proveOld())();
+  assert.deepEqual(state,before);
+  profiles.copy=structuredClone(profiles.backup);
+  variantMigration[0].rollbackProfileId='copy';
+  await assert.rejects(prove(),/VARIANT_COMMON_ROLLBACK_REQUIRED/);
+  variantMigration[0].rollbackProfileId='backup';
+  delete profiles.copy;
+  redirect=true;
+  assert.throws(result.verifyAfter,/VARIANT_ROLLBACK_SELECTION_CHANGED/);
+  assert.throws(result.verifyRetained,/VARIANT_ROLLBACK_SELECTION_CHANGED/);
+  redirect=false;
+  for(const id of ['local0','old0','old5','sibling2']) {
+    profiles.live.modState[id].enabled=true;
+    assert.throws(result.verifyBefore,/VARIANT_(RETAINED_OWNER_ACTIVE|COLLISION_CHANGED)/);
+    assert.throws(result.verifyAfter,/VARIANT_RETAINED_OWNER_ACTIVE/);
+    profiles.live.modState[id].enabled=false;
+  }
+  profiles.backup.modState.local0.enabled=false;
+  assert.throws(result.verifyAfter,/VARIANT_RETAINED_PROFILE_CHANGED/);
+  profiles.backup.modState.local0.enabled=true;
+  mods.local0.rules=[];
+  assert.throws(result.verifyBefore,/VARIANT_RETAINED_OWNER_CHANGED/);
+  delete mods.local0.rules;
+  const last=variantMigration[1].legacyOwners.pop();
+  await assert.rejects(prove(),/VARIANT_COLLISION_CHANGED/);
+  variantMigration[1].legacyOwners.push(last);
+  patches[0].destination='wrong';
+  await assert.rejects(prove(),/VARIANT_RETAINED_TARGET_MISSING/);
+  patches[0].destination='patch0.reds';
+  variantMigration[0].retainedRollback.extra=true;
+  await assert.rejects(prove(),/VARIANT_PLAN_INVALID/);
+  delete variantMigration[0].retainedRollback.extra;
+  fs.writeFileSync(path.join(stagingPath,'local0','patch0.reds'),'changed');
+  assert.throws(result.verifyRetained,/TRACKED_REVIEW_STAGED_CHANGED/);
+  await assert.rejects(result.proveOld(),/TRACKED_REVIEW/);
+});

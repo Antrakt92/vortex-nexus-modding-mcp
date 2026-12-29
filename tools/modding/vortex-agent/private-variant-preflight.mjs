@@ -91,3 +91,60 @@ export function preflightPrivateVariants({state, gameId, profileId, reviewed} = 
     ? 'incomplete' : 'observed', gameId, profileId, rows, blockers:migrationBlockers(rows,state.automation.deploy),
     nativeEffects:false, startApproved:false};
 }
+
+// Prepare evidence for a new immutable review. Never patch an existing review
+// or infer a replacement from similar names or Nexus metadata.
+export function planRetainedVariants(input, {rollbackProfileId, workingOwners, trees} = {}) {
+  const report = preflightPrivateVariants(input);
+  const hold = (reason,tag) => ({...report, draft:null, blockers:[...report.blockers,{code:reason,tag}]});
+  if (report.status !== 'observed') return {...report,draft:null};
+  const {raw} = input.state;
+  for (const owner of raw.mods) {
+    if (owner.type === 'collection' && owner.enabled)
+      report.blockers.push({code:'COMPETING_COLLECTION_ENABLED',modId:owner.id});
+  }
+  const rollback = raw.profiles.find(p=>p.id === rollbackProfileId);
+  if (!rollback || rollback.gameId !== input.gameId || rollback.id === input.profileId)
+    return hold('COMMON_ROLLBACK_REQUIRED');
+  const groups = report.rows.filter(row=>row.owners.length);
+  if (!groups.length || !(workingOwners instanceof Map) || workingOwners.size !== groups.length
+      || !(trees instanceof Map)) return hold('RETAINED_INPUT_REQUIRED');
+  const mods = new Map(raw.mods.map(m=>[m.id,m]));
+  const downloads = new Map(raw.downloads.map(d=>[d.id,d]));
+  const archives = new Set(report.rows.map(row=>row.canonicalDownloadId));
+  const used = new Set(), draft = [];
+  let count = 0;
+  for (const {tag,owners,canonicalDownloadId,rollbackProfileId:prior,reason} of groups) {
+    if (prior !== null && prior !== rollback.id) return hold('COMMON_ROLLBACK_REQUIRED',tag);
+    const working = mods.get(workingOwners.get(tag));
+    const download = downloads.get(working?.archiveId);
+    if (!working || working.state !== 'installed' || working.type === 'collection'
+        || download?.state !== 'finished' || download.installedForOtherGame === true
+        || !Object.hasOwn(rollback.modState,working.id) || !rollback.modState[working.id].enabled
+        || owners.some(o=>o.modId !== working.id && o.enabledProfileIds.includes(rollback.id)))
+      return hold('RETAINED_ROLLBACK_UNCONFIRMED',tag);
+    if (working.enabled || !['OTHER_PROFILES_ONLY','DISABLED_ONLY'].includes(reason))
+      return hold('RETAINED_GROUP_NOT_INACTIVE',tag);
+    const same = working.archiveId === canonicalDownloadId;
+    if (!same && archives.has(working.archiveId)) return hold('RETAINED_ARCHIVE_SHARED',tag);
+    const ids = owners.map(o=>o.modId);
+    if (!same) ids.push(working.id);
+    for (const id of ids) {
+      if (used.has(id)) return hold('RETAINED_OWNER_REPEATED',tag);
+      used.add(id);
+      const files = trees.get(id);
+      if (!files || typeof files !== 'object' || Array.isArray(files)
+          || !Object.keys(files).length || Object.values(files).some(v=>typeof v !== 'string'||!/^[a-f0-9]{64}$/.test(v)))
+        return hold('RETAINED_TREE_REQUIRED',tag);
+      count += Object.keys(files).length;
+    }
+    const primary = same ? working.id : owners[0].modId;
+    const entry = modId => ({modId,files:structuredClone(trees.get(modId))});
+    draft.push({tag,...entry(primary),rollbackProfileId,
+      legacyOwners:owners.filter(o=>o.modId !== primary).map(o=>entry(o.modId)),
+      retainedRollback:{...entry(working.id),archiveId:working.archiveId,
+        profileSHA256:rollback.recordSHA256,recordSHA256:working.recordSHA256}});
+  }
+  if (used.size > 20 || count > 4096) return hold('RETAINED_PROOF_LIMIT');
+  return {...report,draft:report.blockers.length ? null : draft};
+}
