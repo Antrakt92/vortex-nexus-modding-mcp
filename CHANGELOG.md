@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.33.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.33.0) | 2026-12-29 | [Finish blank revisions and repair three ordering rules](#0330--2026-12-29) |
 | [0.32.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.1) | 2026-12-29 | [Align the tool catalog with live collection previews](#0321--2026-12-29) |
 | [0.32.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.0) | 2026-12-29 | [Preview collection choices and protect rollback versions](#0320--2026-12-29) |
 | [0.31.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.31.0) | 2026-12-29 | [Verify large libraries and review collection variants before installation](#0310--2026-12-29) |
@@ -56,7 +57,20 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.32.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.32.1...main).
+[Compare the current source with 0.33.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.33.0...main).
+
+## 0.33.0 — 2026-12-29
+
+Private collection installs can now finish when Vortex leaves the revision number blank.
+
+- Start, Done and Pause compare the revision label as Vortex displays it. An empty revision stays distinct from revision 0. Done was verified on Vortex 2.12.0 with all 246 required mods installed.
+- `rebind_private_collection_ordering` can repair two or three stale `after` rules on one owner in a single request. Supply every affected index in ascending order and the matching historical IDs. The completion receipt must match the number of approved replacements.
+
+If Vortex applies the rules and then reports `COLLECTION_ORDER_REBIND_SETTINGS_CHANGED`, stop and reconcile the original request before taking further action. Do not repeat the repair.
+
+Update the Windows adapter as well as the client to use these changes.
+
+[Compare 0.32.1 with 0.33.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.32.1...v0.33.0).
 
 ## 0.32.1 — 2026-12-29
 

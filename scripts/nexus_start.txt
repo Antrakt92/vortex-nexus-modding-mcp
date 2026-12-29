@@ -1,4 +1,4 @@
-Vortex Nexus Modding MCP 0.32.1 for Windows
+Vortex Nexus Modding MCP 0.33.0 for Windows
 First installation | GPL-3.0-only | Antrakt92
 
 Which mod wins a conflict? Is that archive already downloaded?
@@ -14,7 +14,7 @@ You need Vortex with the standard Windows profile, Python 3.11+ with Tk and
 Node.js 24.11+ in the 24.x line. Start Vortex once, then close Vortex and games.
 Use your regular Windows account. No administrator access, Git or pnpm needed.
 If you have an existing adapter or custom workspace, keep it and follow
-https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.32.1/docs/RESTORE.md
+https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.33.0/docs/RESTORE.md
 
 1. Install
 
@@ -37,7 +37,7 @@ Open Vortex and keep it running. Paste this path into File Explorer.
 
     %LOCALAPPDATA%\VortexNexusMCP
 
-Import vortex-nexus-modding-mcp-0.32.1-win32.mcpb into a compatible client
+Import vortex-nexus-modding-mcp-0.33.0-win32.mcpb into a compatible client
 and select this same VortexNexusMCP folder when it asks for the workspace.
 For a stdio client, merge the vortex entry in client-example.json into your
 client's settings instead. Setup leaves your client settings alone.
@@ -67,7 +67,7 @@ Source and credits
 Based on Alan Tse's Vortex MCP, https://github.com/alandtse/vortex-mcp
 License and notices are under Files and Files\adapter. Setup.py is source.
 Complete corresponding adapter and client source, build scripts and lockfile
-https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.32.1/vortex-nexus-modding-mcp-0.32.1-source.zip
+https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.33.0/vortex-nexus-modding-mcp-0.33.0-source.zip
 SHA-256 307de38c1e31007f84bff65c9f0c1e9038fa08d1db91e65dea18882dd74771c8
 Packaging instructions and current project
 https://github.com/Antrakt92/vortex-nexus-modding-mcp
