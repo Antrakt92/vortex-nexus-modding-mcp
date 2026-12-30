@@ -25,7 +25,7 @@ function extraFields(bytes) {
 }
 
 // ZIP proof reads bounded buffers only. It neither extracts files nor runs installers.
-function inspectZip(bytes, decodePath, visitFile, checkAttributes) {
+function inspectZip(bytes, decodePath, visitFile, checkAttributes, {allowDeflatedDirectories=false}={}) {
   need(Buffer.isBuffer(bytes) && bytes.length >= 22 && bytes.length <= LIMITS.archiveBytes, 'OWN_BINDER_ARCHIVE_LIMIT');
   let end = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 65557); at--) {
@@ -78,7 +78,10 @@ function inspectZip(bytes, decodePath, visitFile, checkAttributes) {
     }
     catch { throw Error('OWN_BINDER_ZIP_CONTENT_INVALID'); }
     need(content.length === unpacked && crc32(content) === crc, 'OWN_BINDER_ZIP_CONTENT_INVALID');
-    if (directory) need(unpacked === 0 && packed === 0, 'OWN_BINDER_UNSUPPORTED_ZIP');
+    // A Deflate stream for zero bytes still has a header and end marker.
+    // The full stream, decoded size and CRC have already been checked above.
+    if (directory) need(unpacked === 0 && (packed === 0 || (allowDeflatedDirectories && method === 8)),
+      'OWN_BINDER_UNSUPPORTED_ZIP');
     else {
       output[clean] = sha(content); sizes[clean] = unpacked;
       visitFile?.(clean, content, crc);
@@ -109,6 +112,10 @@ function inspectOwnZip(bytes) {
   return inspectZip(bytes, decodeOwnPath);
 }
 
+function inspectTrackedArchiveZip(bytes, visitFile, checkAttributes) {
+  return inspectZip(bytes, decodeOwnPath, visitFile, checkAttributes, {allowDeflatedDirectories:true});
+}
+
 function plainCyberpunkPath(file) {
   return /^(?:archive\/pc\/mod\/|r6\/scripts\/|r6\/tweaks\/|red4ext\/plugins\/|bin\/x64\/plugins\/cyber_engine_tweaks\/mods\/)/.test(file)
     || /^r6\/input\/[^/]+\.xml$/.test(file);
@@ -118,7 +125,7 @@ function plainCyberpunkPath(file) {
 // Keep SHA-256 authoritative and refuse ambiguous keys, even for documents.
 function inspectTrackedZip(bytes) {
   const entries = [];
-  const proof = inspectZip(bytes, decodeOwnPath, (name, content) => {
+  const proof = inspectTrackedArchiveZip(bytes, (name, content) => {
     entries.push({path:name,md5:crypto.createHash('md5').update(content).digest('hex')});
   }, (host, attr, dir) => {
     const perm = attr >>> 16, dos = attr & 0xffff;
@@ -193,5 +200,5 @@ function inspectCollectionZip(bytes, visitRecipe) {
   return review;
 }
 
-module.exports = { LIMITS, inspectOwnZip, inspectTrackedZip, inspectCollectionZip, inspectPlainCyberpunkZip, plainCyberpunkPath,
+module.exports = { LIMITS, inspectOwnZip, inspectTrackedArchiveZip, inspectTrackedZip, inspectCollectionZip, inspectPlainCyberpunkZip, plainCyberpunkPath,
   relativePayloadPath: relative, trackedLayout };

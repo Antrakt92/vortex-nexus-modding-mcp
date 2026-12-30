@@ -1,8 +1,8 @@
+import bluebird from './bluebird-test-fixture.cjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {createRequire} from 'node:module';
 import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
 import test from 'node:test';
@@ -16,7 +16,6 @@ const collisionPatch = fs.readFileSync(new URL('staging-transfer-collision.patch
 const cleanupManifest = JSON.parse(fs.readFileSync(new URL('staging-cleanup-error.json', base)));
 const cleanupPatch = fs.readFileSync(new URL('staging-cleanup-error.patch', base), 'utf8');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const require = createRequire(import.meta.url);
 const integration = (name, fn) => test(name, {timeout: 10000,
   skip: ['VORTEX_NATIVE_TRANSFER_PATH','VORTEX_BLUEBIRD_ROOT','VORTEX_NATIVE_TURBOWALK_ROOT'].every(k => process.env[k])
     ? false : 'Provide independently pinned transferPath, Bluebird and turbowalk sources'}, fn);
@@ -36,19 +35,6 @@ function ordinary(file) {
   for (let p = path.resolve(file);; p = path.dirname(p)) {
     assert(!fs.lstatSync(p).isSymbolicLink()); if (p === path.dirname(p)) break;
   }
-}
-function bluebird() {
-  const root = process.env.VORTEX_BLUEBIRD_ROOT; ordinary(root);
-  const pins = JSON.parse(fs.readFileSync(path.join(root, 'SOURCE-PINS.json')));
-  const rows = pins.files.map(({file,bytes,sha256}) => ({file,bytes,sha256})).sort((a,b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
-  assert.equal(rows.length, 39);
-  assert.equal(hash(JSON.stringify(rows)), 'a1279d5bda68eae7063b8d282f9c4665f15039dbd20b66826d4eb9cb3f2ff1a8');
-  for (const row of rows) {
-    assert(/^(?:LICENSE|package\.json|js\/release\/[a-z0-9_]+\.js)$/.test(row.file));
-    const target = path.join(root,row.file); ordinary(target);
-    const bytes = fs.readFileSync(target); assert.equal(bytes.length,row.bytes); assert.equal(hash(bytes),row.sha256);
-  }
-  return require(path.join(root,'js/release/bluebird.js')).getNewLibraryCopy();
 }
 function fixture({baseline = false, collision = false, cleanup = false, copy, link, ensure, stat, remove, progress,
   nodeCopy, logFailure, nested = false, sameVolume = false} = {}) {

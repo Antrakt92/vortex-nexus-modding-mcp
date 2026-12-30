@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.35.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.35.0) | 2026-12-30 | [Resume interrupted reviews and handle more tracked ZIPs](#0350--2026-12-30) |
 | [0.34.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.34.0) | 2026-12-30 | [Verify a late restart and inspect metadata changes](#0340--2026-12-30) |
 | [0.33.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.33.0) | 2026-12-29 | [Finish blank revisions and repair three ordering rules](#0330--2026-12-29) |
 | [0.32.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.1) | 2026-12-29 | [Align the tool catalog with live collection previews](#0321--2026-12-29) |
@@ -58,7 +59,21 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.34.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.34.0...main).
+[Compare the current source with 0.35.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.35.0...main).
+
+## 0.35.0 — 2026-12-30
+
+A stopped update now has a clearer recovery path. You can check what Vortex already did before deciding how to continue.
+
+- Compare initial cache changes on both sides of a return to stock Vortex. The [source helper](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.35.0/docs/TRACKED-UPDATE-PLAN.md) preserves the original refusal and requires approval before archiving the locks. A cache review cannot replace a strict completion receipt.
+- Continue a private collection with a fresh request after an interrupted Start. The queue still blocks replaying Start. In a mixed cleanup, only the exact archive batch that reached dispatch can resume its own checks.
+- Cancel a collection wizard while it prepares Install Now or Done. If the command already went out, the client checks its receipt.
+- Install eligible tracked ZIPs with empty Deflate directory records. The adapter verifies the stream and ignores directory markers when counting files.
+- Get partial diagnostics when Vortex returns malformed dialog, external change or conflict rows. Use `node session.mjs --help` for offline command help.
+
+**Upgrade both components.** The Windows MCPB contains the client. Rebuild and install the matching [Vortex adapter](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.35.0/docs/GETTING-STARTED.md#install-the-adapter) to get the ZIP fix. Existing profiles and archives stay in your workspace.
+
+[Compare 0.34.0 with 0.35.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.34.0...v0.35.0).
 
 ## 0.34.0 — 2026-12-30
 

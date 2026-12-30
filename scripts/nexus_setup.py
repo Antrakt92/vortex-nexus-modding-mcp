@@ -17,8 +17,8 @@ CONTENT_SHA = ""
 TEMPLATE = r"C:\VortexNexusMCP-Workspace-Template-v1"
 AGENT = "tools/modding/vortex-agent"
 PLUGIN = "adapter"
-BUNDLE = "vortex-nexus-modding-mcp-0.34.0-win32.mcpb"
-TITLE = "Vortex Nexus Modding MCP 0.34.0"
+BUNDLE = "vortex-nexus-modding-mcp-0.35.0-win32.mcpb"
+TITLE = "Vortex Nexus Modding MCP 0.35.0"
 
 
 def sha(data):

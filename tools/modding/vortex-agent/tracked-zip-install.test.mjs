@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {EventEmitter} from 'node:events';
 import {createHash} from 'node:crypto';
+import {crc32,deflateRawSync} from 'node:zlib';
 import {storedRar5} from './stored-rar5-test-fixture.mjs';
 import {storedZip} from './stored-zip-test-fixture.mjs';
 import {createOperations} from './guard.cjs';
@@ -14,20 +15,20 @@ import {preflightPlan,runPlan,inspectPlan} from './session.mjs';
 import {createPlanJournal} from './plan-journal.mjs';
 import {planQueue} from './plan-contract.mjs';
 import {clientRemote,remote} from './bridge.mjs';
-import {inspectTrackedZip} from './own-zip.cjs';
+import {inspectOwnZip,inspectTrackedZip} from './own-zip.cjs';
 
 const gameId='cyberpunk2077', profileId='fixture', downloadId='original-1', modId='Fixture One-123-456';
 const script='r6/scripts/Fixture/file.reds';
 const hash=(bytes,algorithm='sha256')=>createHash(algorithm).update(bytes).digest('hex');
 const entries=[[script,Buffer.from('test')],['ReadMe.txt',Buffer.from('docs')]];
-function fixture(t, rows=entries, attr=0x01a40000,format='zip') {
+function fixture(t, rows=entries, attr=0x01a40000,format='zip',zip=storedZip) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'tracked-zip-test-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const dirs=Object.fromEntries(['gamePath','stagingPath','downloadPath'].map(key=>{
     const dir=path.join(root,key);fs.mkdirSync(dir);return [key,fs.realpathSync(dir)];
   }));
   const rar=format==='rar5';
-  const bytes=rar?storedRar5(rows.map(([path,data])=>({path,data}))):storedZip(rows);
+  const bytes=rar?storedRar5(rows.map(([path,data])=>({path,data}))):zip(rows);
   if(!rar){
     for(let i=bytes.readUInt32LE(bytes.length-6);i<bytes.length-22;i+=46+bytes.readUInt16LE(i+28))
       bytes.writeUInt32LE(attr,i+38);
@@ -289,6 +290,33 @@ test('ordinary FAT, NTFS and Unix records, with or without permission bits',()=>
   for(const [host,attr] of [[1,32],[0,0x400],[10,0x08],[0,0x10],[0,0x01a40400],
     [3,0xa1ff0000],[3,0x89a40000],[0,0x41a40000],[0,2]])
     assert.throws(()=>inspectTrackedZip(withAttributes(host,attr)),/TRACKED_ZIP_UNSUPPORTED_ATTRIBUTES/);
+});
+
+// Append a directory record without including it in the installer's file list.
+function deflatedDirectory(rows,name='r6/scripts/',data=Buffer.alloc(0),packed=deflateRawSync(data)){
+  const bytes=storedZip([...rows,[name,packed]]);
+  const central=bytes.length-22-46-Buffer.byteLength(name), local=bytes.readUInt32LE(central+42);
+  bytes.writeUInt16LE(8,local+8);bytes.writeUInt16LE(8,central+10);
+  bytes.writeUInt32LE(crc32(data),local+14);bytes.writeUInt32LE(crc32(data),central+16);
+  bytes.writeUInt32LE(data.length,local+22);bytes.writeUInt32LE(data.length,central+24);
+  return bytes;
+}
+
+test('tracked ZIP verifies deflated empty directory records without installing them as files',async t=>{
+  const f=fixture(t,entries,0x01a40000,'zip',deflatedDirectory);
+  const bytes=fs.readFileSync(f.file);
+  assert.throws(()=>inspectOwnZip(bytes),/UNSUPPORTED_ZIP/);
+  assert.deepEqual(inspectTrackedZip(bytes).payloadDirectories,['r6','r6/scripts','r6/scripts/Fixture']);
+  const readiness=await f.ops.read_tracked_nexus_install_readiness(f.args);
+  assert.equal(readiness.archiveCRCVerified,true);
+  assert.equal(readiness.payloadFilesVerified,2);
+  const plan=await f.plan();
+  assert.equal(plan.archiveFiles,2);
+  assert.equal((await f.write(plan)).payloadFilesVerified,1);
+  assert.equal((await f.status()).trackedInstall.stagedBytesVerified,true);
+  assert.throws(()=>inspectTrackedZip(deflatedDirectory(entries,'r6/unused/')),/EMPTY_DIRECTORY/);
+  assert.throws(()=>inspectTrackedZip(deflatedDirectory(entries,'r6/',Buffer.from('x'))),/UNSUPPORTED_ZIP/);
+  assert.throws(()=>inspectTrackedZip(deflatedDirectory(entries,'r6/',Buffer.alloc(0),Buffer.from([3,0,1]))),/ZIP_CONTENT_INVALID/);
 });
 
 test('allowlisted companions remain only in the original ZIP and all get CRC checks',async t=>{

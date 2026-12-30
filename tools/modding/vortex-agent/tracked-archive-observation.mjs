@@ -33,7 +33,7 @@ export async function captureInterruptedDeployment(plan,context,records){
 
 // Reopen the independently retained records, never paths from the manifest.
 // Do not use rounded JSON numbers for the actual hardlink equality proof.
-async function deploymentProof({context,baseline},records,creating=false){
+export async function deploymentProof({context,baseline},records,creating=false){
   const file=path.join(context.gamePath,'vortex.deployment.json');
   const manifest=await observeOrdinary(file,16*1024**2);
   check(manifest.sha256===baseline.manifestSHA256,'MANIFEST');
@@ -101,8 +101,8 @@ export function createArchiveGuard(physical,bindingSHA256){
   };
 }
 
-const names=['BINDING.json','native-dialog.intent.json','native-dialog.mutation.lock','native-dialog.result.json',
-  'ordinary.intent.json','ordinary.mutation.lock','ordinary.result.json','INTERRUPTED.json'];
+const prefixNames=['BINDING.json','native-dialog.intent.json','native-dialog.mutation.lock','native-dialog.result.json',
+  'ordinary.intent.json','ordinary.mutation.lock','ordinary.result.json'];
 const id=s=>[s.dev,s.ino,s.birthtimeNs].join(':');
 async function exists(file){
   try{await fs.lstat(file);return true;}
@@ -139,6 +139,9 @@ async function controlStamp(dir){
 
 export async function inspectArchiveProgress(context,proof,load,terminal){
   const {settled,stock,window}=context;
+  const cache=terminal.schema==='tracked-cache-settlement/1';
+  const end=cache?'INITIAL-CACHE.json':'INTERRUPTED.json';
+  const names=[...prefixNames,end];
   const receipts=path.dirname(window.retainedMutationLock);
   const dialogs=path.dirname(window.retainedDialogLock);
   const present=await exists(settled);
@@ -148,11 +151,12 @@ export async function inspectArchiveProgress(context,proof,load,terminal){
     && same(files.slice().sort(),names.slice(0,files.length).sort()),'PREFIX');
   const read=name=>load(path.join(settled,name));
   const binding=present?(await read('BINDING.json')).row:null;
-  check(!present || binding?.schema==='tracked-interrupted-archive/1','BINDING');
-  if(present)terminal={...terminal,schema:'tracked-interrupted-settlement/2',bindingSHA256:hash(binding)};
+  check(!present || binding?.schema===(cache?'tracked-cache-archive/1':'tracked-interrupted-archive/1'),'BINDING');
+  if(present)terminal={...terminal,schema:cache?terminal.schema:'tracked-interrupted-settlement/2',bindingSHA256:hash(binding)};
   const controls=await Promise.all([controlStamp(receipts),controlStamp(dialogs)]);
   const lanes=[];
   let at=(BigInt(stock.mainGeneration)-116444736000000000n)*100n;
+  if(cache && stock.lateObservation)at=retainedUtcNs(stock.lateObservedAtUTC,'TRACKED_ARCHIVE_TIME');
   for(const lane of ['native-dialog','ordinary']){
     const records=trackedArchiveLane(context,lane);
     const {source,destination,generation,sha256}=records.intent;
@@ -175,8 +179,8 @@ export async function inspectArchiveProgress(context,proof,load,terminal){
     lanes.push({...records,generation:lock.generation,moved,confirmed});
   }
   let settledSHA256;
-  if(files.includes('INTERRUPTED.json')){
-    const final=await read('INTERRUPTED.json');
+  if(files.includes(end)){
+    const final=await read(end);
     check(same(final.row,terminal),'TERMINAL');
     settledSHA256=final.sha256;
   }

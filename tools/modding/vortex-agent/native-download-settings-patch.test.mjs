@@ -1,8 +1,9 @@
+import bluebird from './bluebird-test-fixture.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash,randomBytes} from 'node:crypto';
-import {createRequire,stripTypeScriptTypes} from 'node:module';
+import {stripTypeScriptTypes} from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import {applyExact,hunks,extractClassDeclaration} from './native-patch-test-fixture.mjs';
@@ -10,7 +11,6 @@ const base=new URL('./native-patches/vortex-2.9.1/',import.meta.url);
 const manifest=JSON.parse(readFileSync(new URL('download-settings-ownership.json',base)));
 const patch=readFileSync(new URL('download-settings-ownership.patch',base),'utf8');
 const hash=b=>createHash('sha256').update(b).digest('hex');
-const require=createRequire(import.meta.url);
 const integration=(name,fn)=>test(name,{timeout:10000,skip:['VORTEX_NATIVE_INSTALL_MANAGER','VORTEX_NATIVE_DOWNLOAD_SETTINGS_SOURCE','VORTEX_BLUEBIRD_ROOT'].every(k=>process.env[k])?false:'Provide pinned original manager/download Settings/Bluebird sources'},fn);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>Promise.withResolvers();
@@ -18,10 +18,10 @@ async function until(check){for(let i=0;i<100;i++){if(check())return;await tick(
 function apply(source,name){const m=JSON.parse(readFileSync(new URL(name+'.json',base))),p=readFileSync(new URL(name+'.patch',base),'utf8');assert.equal(hash(source),m.inputSHA256);assert.equal(hash(p),m.patchSHA256);const out=applyExact(source,p,m.upstreamPath);assert.equal(hash(out),m.outputSHA256);return out;}
 let cache;
 function sources(){if(cache)return cache;let manager=readFileSync(process.env.VORTEX_NATIVE_INSTALL_MANAGER,'utf8');for(const name of ['ordinary-tracking','callback-order','native-activity','strict-selection','copy-error','transfer-join','manager-exclusion','lifecycle-owner-bridge','lifecycle-result-bridge'])manager=apply(manager,name);const original=readFileSync(process.env.VORTEX_NATIVE_DOWNLOAD_SETTINGS_SOURCE,'utf8');const prior=apply(original,'download-transfer-cleanup-hold');return cache={manager,prior,patched:apply(prior,'download-settings-ownership')};}
-function bluebird(){const root=process.env.VORTEX_BLUEBIRD_ROOT,pins=JSON.parse(readFileSync(path.join(root,'SOURCE-PINS.json')));const rows=pins.files.map(({file,bytes,sha256})=>({file,bytes,sha256})).sort((a,b)=>a.file<b.file?-1:a.file>b.file?1:0);assert.equal(rows.length,39);assert.equal(hash(JSON.stringify(rows)),'a1279d5bda68eae7063b8d282f9c4665f15039dbd20b66826d4eb9cb3f2ff1a8');for(const row of rows){assert(/^(?:LICENSE|package\.json|js\/release\/[a-z0-9_]+\.js)$/.test(row.file));const bytes=readFileSync(path.join(root,row.file));assert.equal(bytes.length,row.bytes);assert.equal(hash(bytes),row.sha256);}const BB=require(path.join(root,'js/release/bluebird.js')).getNewLibraryCopy();BB.config({warnings:false});return BB;}
 function method(source,name,field=false){const start=source.indexOf('  private '+name+(field?' =':'(')),ending=field?'\n  };':'\n  }',end=source.indexOf(ending,start);assert(start>=0&&end>start,name);return source.slice(start,end+ending.length);}
 function fixture(options={}){
- const BB=bluebird(),calls=[],dialogs=[];let f;
+ const BB=bluebird(); BB.config({warnings:false});
+  const calls=[],dialogs=[];let f;
  class ProcessCanceled extends Error{} class UserCanceled extends Error{} class InsufficientDiskSpace extends Error{} class UnsupportedOperatingSystem extends Error{} class NotFound extends Error{}
  class CleanupFailedException extends Error{constructor(error){super('own cleanup failed');this.errorObject=error;}}
  const errors={ProcessCanceled,UserCanceled,InsufficientDiskSpace,UnsupportedOperatingSystem,NotFound,CleanupFailedException};

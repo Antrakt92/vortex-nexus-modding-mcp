@@ -536,7 +536,9 @@ test('audit: changed enabled/path scope invalidates conflict scan', async t => {
   await assert.rejects(module.exports.conflicts(f.api, f.selectors, {}), /STALE_SCAN_SCOPE/);
 });
 async function server(t, options = {}) {
-  const upstream = createRequire(paths.build + '/upstream/package.json'); const f = await fixture(t);
+  const upstream = createRequire(process.env.VORTEX_ADAPTER_TEST_VENDOR
+    || path.join(paths.build, 'upstream/package.json'));
+  const f = await fixture(t);
   f.state.session = { mods: { changes: [{ filePath: path.join(f.dir, 'file'), source: 'm', extra: { private: 'not-curated' } }] } };
   const control = { listExternalChanges: () => f.state.session.mods.changes };
   const module = { exports: {} }; vm.runInThisContext('(function(require,module,exports){' + await fs.readFile(new URL('./extension.cjs', import.meta.url), 'utf8') + '\n})')(

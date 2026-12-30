@@ -2,7 +2,6 @@ import {cancellationSource} from './native-cancellation-source-fixture.mjs';
 // Actual candidate preload in a pure Electron transport facade. No app/child/DB.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {fileURLToPath} from 'node:url';
 import {types} from 'node:util';
 import {stripTypeScriptTypes} from 'node:module';
 export const tick=()=>new Promise(r=>setImmediate(r));

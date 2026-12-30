@@ -247,3 +247,36 @@ test('polling does not reserve a SQLite write transaction behind a live owner',a
   }
   assert.equal(await next,42);
 });
+
+test('a fresh private continuation refers to an interrupted Start without claiming its request ID',async t=>{
+  const {root,file}=workspace(t);
+  const start='start_reviewed_private_collection',id='private_start';
+  await worker(root,id,true,start);
+  await assert.rejects(schedule(start,{requestId:id},assert.fail,{file}),/QUEUE_RECHECK_REQUIRED/);
+  for(const name of ['finish_reviewed_private_collection','pause_collection_install','dismiss_incomplete_private_collection']){
+    const requestId='next_'+name;
+    await schedule(name,{requestId,startRequestId:id},()=>{}, {file});
+    assert.deepEqual(inspectQueue(file).recent[0].requestIds,[requestId]);
+  }
+  await assert.rejects(schedule(start,{requestId:id},assert.fail,{file}),/QUEUE_INSPECT_INTERRUPTED/);
+  await assert.rejects(schedule('run_collection_wizard',{startRequestId:id,doneRequestId:'fresh_done'},assert.fail,{file}),
+    /QUEUE_INSPECT_INTERRUPTED/);
+});
+
+test('only the exact dispatched archive child can reconcile after the mixed parent exits',async t=>{
+  const {root,file}=workspace(t);
+  const targets=[{requestId:'old_zip1'},{requestId:'old_zip2'}],dev={requestId:'dev_keep'};
+  const child={targets,reviewSHA256:'a'.repeat(64),externalInputsAndRollbackExcluded:true};
+  const parent={targets:[...targets,dev]};
+  await runClient(root,`
+    import {schedule} from '${new URL('./agent-queue.mjs',import.meta.url).href}';
+    await schedule('reviewed_cleanup',${JSON.stringify(parent)},()=>
+      schedule('apply_cleanup_batch',${JSON.stringify(child)},()=>process.exit(35)));
+  `,35);
+  const batch='apply_cleanup_batch';
+  await assert.rejects(schedule(batch,child,assert.fail,{file}),/QUEUE_RECHECK_REQUIRED/);
+  for(const [name,args] of [['reviewed_cleanup',parent],['retire_download',targets[0]],
+    [batch,{...child,reviewSHA256:'b'.repeat(64)}],[batch,{...child,targets:[dev]}]])
+    await assert.rejects(schedule(name,args,assert.fail,{file}),/QUEUE_INSPECT_INTERRUPTED/);
+  assert.equal(await schedule(batch,child,()=>42,{file}),42);
+});

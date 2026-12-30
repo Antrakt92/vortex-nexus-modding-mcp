@@ -7,7 +7,6 @@ import {createRequire,stripTypeScriptTypes} from 'node:module';
 import {createHash,randomBytes} from 'node:crypto';
 import {types as nativeTypes} from 'node:util';
 import {applyExact,extractClassDeclaration} from './native-patch-test-fixture.mjs';
-import {fileURLToPath} from 'node:url';
 const base=new URL('./native-patches/vortex-persistence-2.9.1/',import.meta.url);
 const m=JSON.parse(readFileSync(new URL('renderer-target-fence.json',base)));
 const bm=JSON.parse(readFileSync(new URL('renderer-store-binding.json',base)));

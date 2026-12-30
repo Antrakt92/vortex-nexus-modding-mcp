@@ -226,26 +226,7 @@ test('production observer never uses the replaceable global Promise', {timeout: 
 const bluebirdRoot = process.env.VORTEX_BLUEBIRD_ROOT;
 test('reviewed installed Bluebird cancellation settles its wrapper before native child closure',
   {timeout: 5000, skip: bluebirdRoot ? false : 'Set VORTEX_BLUEBIRD_ROOT to the independently pinned installed snapshot'}, async t => {
-    const root = path.resolve(bluebirdRoot);
-    for (let node = root;; node = path.dirname(node)) {
-      const stat = fs.lstatSync(node); assert(stat.isDirectory() && !stat.isSymbolicLink());
-      if (node === path.dirname(node)) break;
-    }
-    const source = fs.readFileSync(path.join(root, 'SOURCE-PINS.json'));
-    const pins = JSON.parse(source);
-    assert.equal(pins.version, '3.7.2'); assert.equal(pins.files.length, 39);
-    const rows = pins.files.map(row => ({file: row.file, bytes: row.bytes, sha256: row.sha256}))
-      .sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
-    assert.equal(crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex'), 'a1279d5bda68eae7063b8d282f9c4665f15039dbd20b66826d4eb9cb3f2ff1a8');
-    for (const row of rows) {
-      assert(/^(?:LICENSE|package\.json|js\/release\/[a-z0-9_]+\.js)$/.test(row.file));
-      const file = path.join(root, row.file), stat = fs.lstatSync(file); assert(stat.isFile() && !stat.isSymbolicLink());
-      const bytes = fs.readFileSync(file); assert.equal(bytes.length, row.bytes);
-      assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), row.sha256);
-    }
-    const allowed = new Set(rows.map(row => path.join(root, row.file)));
-    for (const cached of Object.keys(require.cache)) assert(!allowed.has(cached), 'independently verified fixture must load fresh');
-    const Bluebird = require(path.join(root, 'js/release/bluebird.js')).getNewLibraryCopy();
+    const Bluebird = require('./bluebird-test-fixture.cjs')({fresh: true});
     Bluebird.config({cancellation: true});
     const f = own(t, 'process.stdin.resume()');
     let finallyState;

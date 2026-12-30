@@ -184,7 +184,7 @@ def archive():
     if p['directoryId'] is None:
         publish(out,'BINDING.json',encode(p['binding']))
     if target is None:
-        save('INTERRUPTED.json',p['terminal'])
+        save('INITIAL-CACHE.json' if p['terminal']['schema']=='tracked-cache-settlement/1' else 'INTERRUPTED.json',p['terminal'])
         return
     h,entry = target
     info = entry['intent']
@@ -256,6 +256,10 @@ export async function recoverInterruptedSession(input,records,services={}){
     // moves. After an interrupted publication, reconcile with this same pin.
     return recoverInterruptedSession({...original,returnSHA256},physical,{...reads,signal});
   }
+  return archiveSteps(plan,inspect,approval,signal);
+}
+
+async function archiveSteps(plan,inspect,approval,signal){
   let previous=-1,steps=0;
   for(;;){
     signal?.throwIfAborted();
@@ -272,7 +276,7 @@ export async function recoverInterruptedSession(input,records,services={}){
       return complete;
     }
     if(approval===undefined)return {status:'archive_review_required',summary:{...summary,
-      status:'archive_review_required',archiveSHA256,bindingSHA256:retained,launchSHA256:source.launchSHA256,
+      status:'archive_review_required',archiveSHA256,bindingSHA256:retained,launchSHA256:terminal.launchSHA256,
       confirmedLanes:lanes.filter(l=>l.confirmed).length,movedLanes:lanes.filter(l=>l.moved).length,
       installedDisabled:terminal.installedDisabled,archiveSteps:0}};
     if(!steps)check(approval===archiveSHA256,'APPROVAL');
@@ -280,4 +284,91 @@ export async function recoverInterruptedSession(input,records,services={}){
     previous=current;
     steps++;
   }
+}
+
+// Separate authority for a complete plain ZIP window. No operation here can
+// replay registration, synthesize strict success, enable owners or deploy.
+export async function archiveInitialCacheWindow(source,observations,records,options={}){
+  const {approvedPlan:plan,requestIds,...pins}=structuredClone(source);
+  const pair=structuredClone(observations),physical=structuredClone(records);
+  const {approval,bindingSHA256,signal}=options;
+  check(process.platform==='win32' && plan?.schema==='tracked-owner-launch/1'
+    && /^[a-f0-9]{32}$/.test(plan.sessionId) && path.isAbsolute(plan.runtimeWorkspace)
+    && path.resolve(plan.runtimeWorkspace)===plan.runtimeWorkspace
+    && Object.keys(options).every(k=>['approval','bindingSHA256','signal'].includes(k))
+    && (approval===undefined || typeof bindingSHA256==='string'),'INPUT');
+  const {isDeepStrictEqual:same}=await import('node:util');
+  const {parseStrictJSON}=await import('./strict-json.cjs');
+  const {inspectInitialCacheWindowEvidence}=await import('./tracked-window-counts.mjs');
+  const {inspectArchiveProgress}=await import('./tracked-archive-observation.mjs');
+  const {checkStartup}=await import('./tracked-switch-review.mjs');
+  const {verifyStock}=await import('./tracked-cache-stock.mjs');
+  const {sessionId,runtimeWorkspace}=plan;
+  const {launchSHA256,readbackSHA256,deploymentSHA256,stockSHA256}=pins;
+  const root=path.dirname(path.resolve(pins.file));
+  const settled=path.join(runtimeWorkspace,'local-state','vortex-agent-build','tracked-owners-settled-'+sessionId);
+  const memo={};
+  let retained;
+  async function inspect(){
+    const evidence=await inspectInitialCacheWindowEvidence(pins,pair);
+    check(same(evidence.plan,plan),'PLAN');
+    checkStartup(evidence);
+    const {counts,review,window,stock,baseline,post,journal}=evidence;
+    const original=new Map();
+    for(const entry of [...evidence.receiptPins,...journal.pins]){
+      check(!original.has(entry[0]) || same(original.get(entry[0]),entry),'CHANGED');
+      original.set(entry[0],entry);
+    }
+    const before=path.join(root,'baseline.json');
+    const data=await observeOrdinary(before,64*1024**2);
+    check(data.sha256===plan.preflightSHA256,'BASELINE');
+    const baselinePin=[before,data.sha256,data.generation];
+    const files=[...original.values(),baselinePin];
+    const originalSHA256=hash([journal.rootGeneration,files]);
+    const terminal={schema:'tracked-cache-settlement/1',sessionId,launchSHA256,stockSHA256,
+      readbackSHA256,deploymentSHA256,installedDisabled:counts.installedDisabled,
+      initialCaches:counts.initialCaches,strictReadbackRefused:true,strictCode:counts.strictCode,
+      ordinaryLockArchived:true,dialogLockArchived:true,retryAllowed:false};
+    const observeProgress=async()=>{
+      const archivePins=[];
+      const load=async(file,pin)=>{
+        const item=await observeOrdinary(file,16384);
+        check(pin===undefined || item.sha256===pin,'PIN');
+        archivePins.push([file,item.sha256,item.generation]);
+        return {row:parseStrictJSON(item.buffer,{maxBytes:16384,maxTokens:1000}),
+          generation:item.generation,sha256:item.sha256};
+      };
+      const progress=await inspectArchiveProgress({root,settled,sessionId,stock,review,window,
+        launchSHA256,readbackSHA256,deploymentSHA256},{after:post,baseline},load,terminal);
+      return {progress,archivePins};
+    };
+    const observed=await observeProgress();
+    const {progress}=observed;
+    const live=await verifyStock({...evidence,requestIds,baselineBytes:data.buffer,signal},pair,physical,memo);
+    check(/^\d+:[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(live.generation),'ADAPTER');
+    await evidence.revalidate();
+    // A preview or terminal read has no subsequent worker holding handles.
+    // Reopen both lanes, controls and archive files after the stock round trip.
+    for(const [file,pin,generation] of [baselinePin,live.manifestPin]){
+      const current=await observeOrdinary(file,64*1024**2);
+      check(current.sha256===pin && current.generation===generation,'CHANGED');
+    }
+    check(same(observed,await observeProgress()),'CHANGED');
+    files.push(...observed.archivePins,live.manifestPin);
+    const binding={schema:'tracked-cache-archive/1',sessionId,launchSHA256,originalSHA256,
+      pairSHA256:hash(pair),requestsSHA256:hash(requestIds),physicalSHA256:live.physicalSHA256,
+      adapterGeneration:live.generation,manifestGeneration:live.manifestPin[2],
+      controlsSHA256:hash(progress.controls.map(({root,rows})=>[root,rows]))};
+    if(progress.directoryId!==null || bindingSHA256!==undefined)check(hash(binding)===bindingSHA256,'BINDING');
+    retained??=binding;
+    check(same(binding,retained) && same(progress.binding,progress.directoryId===null?null:binding),'BINDING');
+    progress.journal={root,rootGeneration:journal.rootGeneration};
+    progress.pins=files;
+    const summary={initialCaches:counts.initialCaches,installedDisabled:counts.installedDisabled,
+      strictReadbackRefused:true,strictCode:counts.strictCode,retryAllowed:false};
+    const status='initial_cache_settled';
+    return {summary,progress,binding,stamp:hash(files),complete:{status,
+      summary:{...summary,status,settledSHA256:progress.settledSHA256}}};
+  }
+  return archiveSteps(plan,inspect,approval,signal);
 }

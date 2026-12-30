@@ -559,3 +559,59 @@ a mixed expiry refresh or more than 32 changed records keeps the operation
 held. A single capture cannot replace a missing candidate observation.
 The result is evidence only. It never grants lock removal, activation,
 deployment or retry authority.
+
+### Archive a confirmed first-cache change
+
+Use the private Windows [archive controller](../tools/modding/vortex-agent/tracked-interrupted-archive.mjs)
+only under exclusive ownership of the original window. It needs the running
+stock renderer, a paged adapter, auto-deploy off and both independent observations
+above. Keep the original refusal and the two private input packets. A return to
+stock must already be complete. This controller cannot close or start Vortex.
+
+1. Independently verify the approved launch, interpreter, current source and
+   workspace. Set `NEXUS_WORKSPACE` to that runtime before importing the SDK.
+   Never take the executable or authorization from an untrusted request.
+2. Use the same `pins` and `pair` as for the count check. Include `late: true`
+   only for a separately verified late stock observation. Supply the original
+   **download_nexus** request IDs in plan order. The controller reads the
+   **install_local_archive** request IDs separately from the stock packet.
+   For two new downloads and fourteen prior ZIPs, expect two IDs in
+   `requestIds`, fourteen in `pair.stock.localInstalls`.
+3. Supply the independent deployment records in manifest order with
+   `game`, `stage`, exact string `nodeId` (device and inode separated by a colon),
+   `links`, `bytes` and `sha256`. Do not rebuild identities from rounded JSON numbers.
+   Preview without moving locks.
+
+```js
+import {archiveInitialCacheWindow} from './tracked-interrupted-archive.mjs';
+const source = {...pins, approvedPlan, requestIds};
+const preview = await archiveInitialCacheWindow(source, pair, physical);
+```
+
+Check that `preview.status` is `archive_review_required`. In `preview.summary`,
+verify `installedDisabled`, `initialCaches`, `strictCode`, `movedLanes` and
+`confirmedLanes`. Save `archiveSHA256` and `bindingSHA256` from that summary
+outside the ledger. Only a separate archive authorization for that exact
+preview permits this second call with the **previously reviewed** hashes.
+
+```js
+const result = await archiveInitialCacheWindow(source, pair, physical, {
+  approval: approvedArchiveSHA256, bindingSHA256: approvedBindingSHA256,
+});
+```
+
+The controller checks the stock host, original archives, owners, local ZIPs,
+staging and hardlinks before each step. It archives the native-dialog lock
+first, then the ordinary lock. A verified `initial_cache_settled` preserves
+the strict refusal in `INITIAL-CACHE.json` in the session's settlement directory.
+It cannot substitute for `COMPLETE.json` in a strict switch review.
+
+After a lost response, use only `{bindingSHA256: approvedBindingSHA256}`
+to inspect the same window while the original stock host is still running.
+The controller checks for changed locks, interlocks and settlement files
+again after reading Vortex. A confirmed terminal result requires no more
+writes. Two moved lanes with one confirmation means both locks are already
+archived. A fresh approval records the missing result and terminal receipt
+without moving either lock again. A partial move requires a new preview and approval for the remaining
+position. An intent without a proven move stays held (`MOVE_UNCERTAIN`).
+Never replay registration, delete receipts or remove a lock by hand.

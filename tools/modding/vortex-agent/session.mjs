@@ -102,6 +102,25 @@ async function readPool(tasks, concurrency, {stopOnError = false} = {}) {
   return result;
 }
 
+// Check each projection independently. These reads can observe different host
+// states, and older adapters can omit optional display and control fields.
+function checkObservation(name, value) {
+  const text = v => typeof v === 'string' && v.length > 0;
+  const rows = valid => Array.isArray(value) && value.every(row => object(row) && valid(row));
+  if (name === 'list_dialogs') {
+    insist(rows(row => (row.id === undefined ? text(row.title) || text(row.message) : text(row.id))
+      && (row.actions === undefined || Array.isArray(row.actions) && row.actions.every(a => typeof a === 'string' || object(a)))
+      && (row.input === undefined || Array.isArray(row.input) && row.input.every(object))), 'INVALID_DIALOGS_RESPONSE');
+  } else if (name === 'list_external_changes') {
+    insist(rows(row => text(row.filePath)), 'INVALID_EXTERNAL_CHANGES_RESPONSE');
+  } else if (name === 'list_unsolved_conflicts') {
+    insist(rows(row => text(row.modId) && text(row.otherModId)
+      && Array.isArray(row.files) && row.files.every(file => typeof file === 'string')), 'INVALID_UNSOLVED_CONFLICTS_RESPONSE');
+  } else {
+    insist(name === 'read_collection_health' && validCollectionHealth(value), 'INVALID_COLLECTION_HEALTH_RESPONSE');
+  }
+}
+
 function validCollectionHealth(value) {
   const count = n => n === null || Number.isSafeInteger(n) && n >= 0;
   const flag = v => v === null || typeof v === 'boolean';
@@ -225,16 +244,12 @@ async function inspectReads({call, concurrency, names, expectedGameId}) {
     const args = inventory ? {...game, limit: inventoryLimit} : {};
     if (name === 'list_downloads') args.states = [...downloadIdentity.INVENTORY_STATES];
     const value = await call(name, args);
-    if (name === 'read_collection_health') {
-      insist(validCollectionHealth(value), 'INVALID_COLLECTION_HEALTH_RESPONSE');
-    } else {
-      insist(Array.isArray(value) && (!inventory || value.length <= inventoryLimit), 'INVALID_INVENTORY_RESPONSE');
-    }
     if (inventory) {
+      insist(Array.isArray(value) && value.length <= inventoryLimit, 'INVALID_INVENTORY_RESPONSE');
       const code = value.length === inventoryLimit ? 'INVENTORY_LIMIT_REACHED'
         : expectedGameId ? 'INVALID_DOWNLOAD_OBSERVATION' : 'INVALID_INVENTORY_RESPONSE';
       checkInventoryRows(value, name, game.gameId, new Set(), code);
-    }
+    } else checkObservation(name, value);
     return structuredClone(value);
   }), concurrency);
   for (let i = 0; i < names.length; ++i) {
@@ -827,9 +842,20 @@ function makeCancellableRead(signal) {
   return createToolCaller((method, params) => cancellableRead(remote, method, params, signal));
 }
 
+const usage = ['session.mjs inspect [--diagnostics]', 'session.mjs plan FILE [--apply]',
+  'session.mjs plan-status FULL_PLAN_ID', 'session.mjs plan-remaining FULL_PLAN_ID'];
+
 export async function main(argv = process.argv.slice(2), {call, read = readPlan, journal, interrupts, transport = remote,
   makeRead = call === undefined ? makeCancellableRead : undefined,
   output = value => process.stdout.write(JSON.stringify(value) + '\n')} = {}) {
+  if (argv.length === 1 && argv[0] === '--help') {
+    output({status: 'help', usage,
+      inspect: 'Read Vortex. Add --diagnostics for recorded conflicts and collection status.',
+      plan: 'Validate offline by default. Only use --apply with authorization.',
+      history: 'Use the original full plan ID for status or to review untouched steps of a stopped version 2 batch.',
+      exit: '0 for success or a remaining plan ready for review, 1 for partial or stopped results and invalid usage.'});
+    return 0;
+  }
   const toolCall = call ?? createToolCaller();
   const applying = argv.length === 3 && argv[0] === 'plan' && argv[2] === '--apply';
   const controller = applying && interrupts ? new AbortController() : undefined;
@@ -866,7 +892,7 @@ export async function main(argv = process.argv.slice(2), {call, read = readPlan,
       }
     }
     else if (argv.length === 2 && argv[0] === 'plan-status') result = await inspectPlan(argv[1], {call: toolCall, journal});
-    else throw new Error('USAGE_INSPECT_OR_PLAN_FILE_OPTIONAL_APPLY');
+    else result = {status: 'stopped', code: 'USAGE_INSPECT_OR_PLAN_FILE_OPTIONAL_APPLY', usage, diskDeploymentVerified: false};
   } catch (error) { result = {status: 'stopped', code: errorCode(error), diskDeploymentVerified: false}; }
   finally { if (controller) interrupts.off('SIGINT', onInterrupt); }
   output(result);

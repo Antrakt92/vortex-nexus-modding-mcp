@@ -26,24 +26,7 @@ function bounded(promise, ms = 2500) {
 }
 const integration = (name, action) => test(name, {timeout: 10000,
   skip: sourceRoot && bluebirdRoot ? false : 'Set VORTEX_NODE_7Z_RUN and canonical VORTEX_BLUEBIRD_ROOT to the independently pinned source fixtures'}, action);
-function checkedBluebird() {
-  const root = path.resolve(bluebirdRoot);
-  for (let node = root;; node = path.dirname(node)) {
-    const stat = fs.lstatSync(node); assert(stat.isDirectory() && !stat.isSymbolicLink());
-    if (node === path.dirname(node)) break;
-  }
-  const pins = JSON.parse(fs.readFileSync(path.join(root, 'SOURCE-PINS.json')));
-  assert.equal(pins.version, '3.7.2'); assert.equal(pins.files.length, 39);
-  const rows = pins.files.map(row => ({file: row.file, bytes: row.bytes, sha256: row.sha256}))
-    .sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
-  assert.equal(hash(JSON.stringify(rows)), 'a1279d5bda68eae7063b8d282f9c4665f15039dbd20b66826d4eb9cb3f2ff1a8');
-  for (const row of rows) {
-    assert(/^(?:LICENSE|package\.json|js\/release\/[a-z0-9_]+\.js)$/.test(row.file));
-    const file = path.join(root, row.file), stat = fs.lstatSync(file); assert(stat.isFile() && !stat.isSymbolicLink());
-    const bytes = fs.readFileSync(file); assert.equal(bytes.length, row.bytes); assert.equal(hash(bytes), row.sha256);
-  }
-  return require(path.join(root, 'js/release/bluebird.js')).getNewLibraryCopy();
-}
+const checkedBluebird = require('./bluebird-test-fixture.cjs');
 let capturedSources;
 async function sources() {
   if (capturedSources) return capturedSources;

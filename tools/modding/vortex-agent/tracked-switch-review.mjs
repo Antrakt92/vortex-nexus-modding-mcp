@@ -68,7 +68,7 @@ export function checkIntentStartup({start,intent,plan},...additionalSamples){
   }
 }
 
-function checkStartup(evidence){
+export function checkStartup(evidence){
   const {intent,window,review}=evidence;
   const first=intent.persistenceStartup,last=window.lastPreDispatchStartup;
   checkIntentStartup(evidence,last);

@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { inspectOwnZip, inspectTrackedZip, plainCyberpunkPath, LIMITS } = require('./own-zip.cjs');
+const { inspectOwnZip, inspectTrackedArchiveZip, inspectTrackedZip, plainCyberpunkPath, LIMITS } = require('./own-zip.cjs');
 const { validateLocalArchiveName, assertLocalArchiveAdmission } = require('./local-archive-policy.cjs');
 const { createInstallDiagnostics } = require('./install-diagnostics.cjs');
 const { TERMINAL, validDownloadId } = require('./download-identity.cjs');
@@ -60,7 +60,7 @@ function verifyFileBytes(file, size, sha256, code, block, {assertWork, expectedG
 
 // The install entry point never accepts read-only layout exceptions from callers.
 const packageProof = args => verifyPackage(args, inspectOwnZip);
-const trackedZipProof = args => verifyPackage(args, inspectOwnZip, {allowRootReadme:true});
+const trackedZipProof = args => verifyPackage(args, inspectTrackedArchiveZip, {allowRootReadme:true});
 const trackedInstallProof = args => verifyPackage(args, inspectTrackedZip);
 
 function verifyPackage(args, inspect, {allowRootReadme = false} = {}) {
