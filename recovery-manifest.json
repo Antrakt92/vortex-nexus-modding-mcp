@@ -968,7 +968,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/audit-fixes.test.mjs",
-      "sha256_lf": "444edb38da5df79440d9bb1c7d6e279e5dde9bceb15051fb51505443cd7badf9"
+      "sha256_lf": "1857c7b953ccc66557e3a1fc62a5f5163cd04bb488a5d21f9e1fa01bb87c44c3"
     },
     {
       "path": "tools/modding/vortex-agent/bridge-audit.test.mjs",
