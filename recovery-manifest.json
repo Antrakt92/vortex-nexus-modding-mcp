@@ -48,7 +48,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "0ab38c98e5c201f171fc979fd5dd09c152e65e015efdd57d261d7da5d1d2607a"
+      "sha256_lf": "27d03225afd52cd57fe674c032194c27c9b25e684a5e243956124935b9547932"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -68,7 +68,7 @@
     },
     {
       "path": "VERSION",
-      "sha256_lf": "d553a58a6837c95f31bae39ac344e63cc82fa81cc524966a7cd5174db38c8fa6"
+      "sha256_lf": "a341550457891be148045ef7560e7499da6063d012ce8163bf6e6db2f08d2466"
     },
     {
       "path": "dependencies/vortex-mcp/.gitattributes",
@@ -264,7 +264,7 @@
     },
     {
       "path": "docs/GETTING-STARTED.md",
-      "sha256_lf": "b34986daec5955a4c6f740fbf54ef91539ad64f9dd185f39cd111bd200fc9451"
+      "sha256_lf": "f7bcae674b3c7defd61496629e8f2ac767d29aa139fd690a04c7175d1e9646ca"
     },
     {
       "path": "docs/INSTALL-WORKFLOW-PLAN.md",
@@ -600,7 +600,7 @@
     },
     {
       "path": "scripts/build_mcpb.py",
-      "sha256_lf": "e21ce762739ed23f6cbd1f81997b2ee0c45a263d33369fdb7efbd517ffddc634"
+      "sha256_lf": "1091525c6b07c8e3604ee77d07f0448d8312d98497aab2f68e47234daf069fd2"
     },
     {
       "path": "scripts/build_nexus_kit.py",
@@ -612,11 +612,11 @@
     },
     {
       "path": "scripts/nexus_setup.py",
-      "sha256_lf": "21d5118746b3459b9e74b543ed3b4f8939c26852aedc41f5ebe4ea9c131db976"
+      "sha256_lf": "282d242921b67fba5220a6e96feaeba527171791853e48184ed96149c4e3b411"
     },
     {
       "path": "scripts/nexus_start.txt",
-      "sha256_lf": "9ab213ca16863435f03cef82d10255e87f1b4a08017e8a78acf17cbf1d619443"
+      "sha256_lf": "b8c2754a25cb2cfa0e218773ba8972695ce1c9283eb223ca9b17752e308d61db"
     },
     {
       "path": "scripts/recovery.py",
@@ -644,7 +644,7 @@
     },
     {
       "path": "server.json",
-      "sha256_lf": "5f16800cc76ca0e8348ceb4b342816b80e065201048d2bff1e600ec5f1520299"
+      "sha256_lf": "2ef02d64fe5baf1bf443bdbc9fc21992d9863dd0f368de9d1577280204518182"
     },
     {
       "path": "site/compare/index.html",
@@ -692,7 +692,7 @@
     },
     {
       "path": "site/llms.txt",
-      "sha256_lf": "ff5999ac0cd18d34c25ce565bbca08d6b4a0f2436ae78bc0a912e22aaf2d0548"
+      "sha256_lf": "b77feda95e12279d6b6d388fff7047713d62185a871f054410947f60c404c800"
     },
     {
       "path": "site/quickstart/index.html",
@@ -768,7 +768,7 @@
     },
     {
       "path": "tests/test_release_metadata.py",
-      "sha256_lf": "1ced442f67f49cf92e0815241c97ec2f8c3099fd10a52b5891bf376dddb8f8b8"
+      "sha256_lf": "14db5025694c965e8970724e899cab2700be31727c05875b07bcdf227c89c424"
     },
     {
       "path": "tests/test_retire_rusty_hooks.py",
