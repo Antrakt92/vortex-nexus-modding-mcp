@@ -11,6 +11,18 @@ const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const exact = (row,keys) => row && typeof row === 'object' && !Array.isArray(row)
   && Object.keys(row).length === keys.length && keys.every(key => Object.hasOwn(row,key));
 
+// Shared by the full release projection and the compact offline snapshot.
+// A row binding alone cannot establish local ownership or a finished archive.
+export function isLocalFingerprintRow(row,downloadId,recordSHA256) {
+  return exact(row,['downloadId','recordSHA256','remainderSHA256','fieldSHA256','bindingSHA256'])
+    && row.downloadId === downloadId && row.recordSHA256 === recordSHA256
+    && sha(row.recordSHA256) && sha(row.remainderSHA256)
+    && exact(row.fieldSHA256,LOCAL_DOWNLOAD.fields)
+    && LOCAL_DOWNLOAD.fields.every(key => sha(row.fieldSHA256[key])
+      || key.startsWith('modInfo.') && row.fieldSHA256[key] === null)
+    && row.bindingSHA256 === localBinding(row);
+}
+
 // Verify the entire selection against the normal projection, including ID order
 // and field domains. The caller still pins the authentic full-state bytes.
 export function validateLocalDownloadFingerprints(state, ids) {
@@ -31,14 +43,9 @@ export function validateLocalDownloadFingerprints(state, ids) {
   }
   for (const [index,row] of proof.rows.entries()) {
     const original = downloads.get(sorted[index]);
-    need(exact(row,['downloadId','recordSHA256','remainderSHA256','fieldSHA256','bindingSHA256'])
-      && row.downloadId === sorted[index] && sha(row.recordSHA256) && sha(row.remainderSHA256)
-      && exact(original,['id','state','recordKeys','recordSHA256']) && original.state === 'finished'
-      && same(original.recordKeys,LOCAL_DOWNLOAD.keys) && original.recordSHA256 === row.recordSHA256
-      && exact(row.fieldSHA256,LOCAL_DOWNLOAD.fields)
-      && LOCAL_DOWNLOAD.fields.every(key => sha(row.fieldSHA256[key])
-        || key.startsWith('modInfo.') && row.fieldSHA256[key] === null)
-      && row.bindingSHA256 === localBinding(row), 'LOCAL_BINDING');
+    need(exact(original,['id','state','recordKeys','recordSHA256']) && original.state === 'finished'
+      && same(original.recordKeys,LOCAL_DOWNLOAD.keys)
+      && isLocalFingerprintRow(row,sorted[index],original.recordSHA256), 'LOCAL_BINDING');
   }
   return true;
 }
@@ -60,10 +67,7 @@ function compareSelection(before,after) {
   const pairs = new Map();
   for (const [i,previous] of rows.entries()) {
     const current = after.localDownloadFingerprints.rows[i];
-    const change = fingerprintChange(previous,current);
-    need((previous.recordSHA256 === current.recordSHA256) ===
-      (!change.remainderChanged && change.changedFields.length === 0), 'LOCAL_INCONSISTENT');
-    pairs.set(previous.downloadId,change);
+    pairs.set(previous.downloadId,compareValidatedLocalRows(previous,current));
   }
   return id=>{
     need(pairs.has(id),'LOCAL_SELECTION');
@@ -71,10 +75,14 @@ function compareSelection(before,after) {
   };
 }
 
-function fingerprintChange(previous,current) {
+// Inputs must already be bound to their respective inventories.
+export function compareValidatedLocalRows(previous,current) {
+  need(previous.downloadId===current.downloadId,'LOCAL_SELECTION');
   const {downloadId}=previous;
   const changedFields = LOCAL_DOWNLOAD.fields.filter(key => previous.fieldSHA256[key] !== current.fieldSHA256[key]);
   const remainderChanged = previous.remainderSHA256 !== current.remainderSHA256;
+  need((previous.recordSHA256 === current.recordSHA256) ===
+    (!remainderChanged && changedFields.length === 0), 'LOCAL_INCONSISTENT');
   const expiry = 'modInfo.meta.expires';
   return {downloadId,beforeSHA256:previous.recordSHA256,afterSHA256:current.recordSHA256,
     changedFields,remainderChanged,metadataOnly:!remainderChanged && same(changedFields,[expiry])

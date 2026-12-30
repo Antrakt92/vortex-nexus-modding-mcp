@@ -1456,6 +1456,74 @@ A new stock launch records the child PID in stock-start-spawned.json after
 the spawn event. Only the subsequent observation identifies the main
 process generation.
 
+### Observe an already spawned stock process
+
+After spawn, a missing CIM path or command line can trigger another census
+within the original time budget. This requires a matching native executable
+and the child PID or its direct child. Incomplete rows never count as a
+successful observation. Before launch, missing metadata still blocks startup.
+
+For a **fully released 2.12 window**, if the original controller has stopped
+and the stock observation deadline passed, inspect the journal first. Proceed
+only with the original intent, log and spawn receipt, no other restore attempt
+and the same running stock process. Pin the exact spawn receipt independently.
+
+```powershell
+node tracked-owner-start.mjs --observe-stock-late $launch $launchSha $closeBindingSha $spawnSha
+```
+
+This checks the launch, reverse close, files, adapter and both owned locks.
+Two process samples must agree on the main process and listener renderer.
+The main PID must be the recorded child, created between intent and spawn.
+Success creates only `restore/stock-start-late.json` with its own observation
+time. Preserve the original journal. The command cannot launch, settle or
+replace a receipt. Stop on any failure, including conflicting observations.
+
+After a separate persisted readback and protected deployment check, pass
+the SHA-256 of the late receipt explicitly to the evidence counter.
+
+```powershell
+node tracked-window-counts.mjs $launch $launchSha $lateSha $readbackSha $deploymentSha --late
+```
+
+This evidence path excludes partial windows and does not authorize switching,
+lock archival or replay. Ordinary counts never fall back to late evidence.
+After **separate strict settlement** with both lock archives and
+`COMPLETE.json`, [switch review](TRACKED-UPDATE-PLAN.md) accepts an explicit
+`late: true` on the corresponding pin object. A held reconciliation cannot
+replace that settlement.
+
+### Capture metadata before a tracked window
+
+Run from the agent directory using the approved local bridge. Use the complete
+`tracked-owner-preflight.mjs --include-baseline` observation. Choose local
+download IDs from reviewed local installation receipts **before** the window.
+Use a private JSON array such as `["local-id-one","local-id-two"]`. Omitting
+the ID file selects only the IDs already embedded in the baseline, possibly
+none. Check the first snapshot's `local` and `records` counts before proceeding.
+
+Use absolute paths and lowercase SHA-256 of exact file bytes for every input.
+Save each successful JSON output separately in private scratch as UTF-8. Never
+overwrite earlier evidence. The internal `snapshotSHA256` is not a file pin.
+
+```powershell
+# Before any registration, save stdout as $before
+node tracked-metadata-cli.mjs --before $baseline $baselineSha $ids $idsSha
+# Under the original context after registration, save stdout as $after
+node tracked-metadata-cli.mjs --after $baseline $baselineSha $before $beforeSha
+# Offline, including when a strict readback failed
+node tracked-metadata-cli.mjs --compare $baseline $baselineSha $before $beforeSha $after $afterSha
+```
+
+Capture checks paths and filesystem IDs at both ends, compares complete
+release inventories, and reads all old installed owners in batches of 20
+and selected local downloads in batches of 32. Repeat the after capture
+to a new file to diagnose changes across a restart. The diff contains
+private IDs, known field names and digests. Unknown mod keys remain hashed.
+Unselected downloads have record-level coverage only. No historical key can
+be inferred from a lone record digest. A diff cannot establish cause, prove
+disk contents, clear a hold or authorize a retry.
+
 When the persisted comparison raises
 `TRACKED_READBACK_OTHER_DOWNLOAD_CHANGED`, inspect `error.downloadDrift`.
 It includes a count and at most 32 rows with safe download IDs, digest

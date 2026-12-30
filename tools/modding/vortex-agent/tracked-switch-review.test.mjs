@@ -67,7 +67,7 @@ function disk(owners){
 
 // Model native release and lifecycle projections. Only test-owned temporary
 // ledgers are written. No Vortex process, active downloads or staging paths.
-async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=false,stop=0,
+async function model(t,{sources=[zip(0)],late=false,edit,mutate=()=>{},local=false,update=false,stop=0,
   schema='tracked-single-window/1'}={}){
   const batch={...(update?{schema}:{}),profileId,sources};
   const {report,windows}=prepareTrackedUpdate(batch);
@@ -201,7 +201,7 @@ async function model(t,{sources=[zip(0)],edit,mutate=()=>{},local=false,update=f
       inventoryCount:Object.keys(files).length};
     if(interrupted)chain.interruption={count:stop,input:batch,after:snapshot(),records:proof.disk.records};
     const patched=w.kind==='patched';
-    const result=await fixture(t,rows.length,{chain,patched,edit(name,r){
+    const result=await fixture(t,rows.length,{chain,patched,late:late===true || late===index,edit(name,r){
       if(patched && name==='LAUNCH.json')Object.assign(r,{patchedPayloadFile:windows[index].patchedPayloadFile,
         patchedPayloadSHA256:w.payloadSHA256});
       if(update && name==='LAUNCH.json')Object.assign(r,{schema:updateSchema,
@@ -570,6 +570,9 @@ test('recovered switch combines the sealed owner with the completed remainder on
   assert.equal(scope.history[0].windowCompleted,false);
   assert(!Object.hasOwn(scope.history[0],'completeSHA256'));
   assert.equal(scope.history[1].completeSHA256,x.input.pins[1].completeSHA256);
+  const mixed=structuredClone(x.input);
+  mixed.pins[1].late=true;
+  await assert.rejects(inspect(x,'scope',mixed),/TRACKED_SWITCH_PINS/);
   const review=check(x,scope);
   const result=await inspect(x,'verify',review);
   assert.equal(result.status,'review_required');
@@ -714,4 +717,50 @@ test('recovered switch checks deployment identity and custody on both sides of t
   }
   assert.equal(previewSwitchConflicts(x.packet).status,'review_required');
   await assert.rejects(inspect(x,'verify',check(x,scope)),/SWITCH_PHYSICAL/);
+});
+
+test('explicit late stock evidence reaches strict switch review only after both archived locks',async t=>{
+  const x=await model(t,{late:true});
+  await assert.rejects(inspect(x),/STOCK_JOURNAL/);
+  const pin=x.input.pins[0];
+  pin.late=true;
+  const scope=run(x);
+  assert.equal(scope.history[0].late,true);
+  const result=run(x,'verify',check(x,scope));
+  assert.equal(result.status,'review_required');
+  for(const key of ['flagsAuthorized','deploymentAuthorized','retryAllowed','nativeEffects'])assert.equal(result[key],false);
+  for(const invalid of [false,'true',null]){
+    pin.late=invalid;
+    await assert.rejects(inspect(x),/SWITCH_PINS/);
+  }
+  pin.late=true;
+  pin.completeSHA256=hash('unknown');
+  await assert.rejects(inspect(x),/SWITCH_PIN/);
+});
+
+test('late switch review rejects earlier lock archival',async t=>{
+  const x=await model(t,{late:true,edit(name,row){
+    if(name==='settled/native-dialog.intent.json')row.atUTC='2026-01-01T00:01:38.9999999Z';
+  }});
+  x.input.pins[0].late=true;
+  await assert.rejects(inspect(x),/ARCHIVE_TIME/);
+});
+
+test('late switch review refuses a substituted ordinary observation',async t=>{
+  const y=await model(t);
+  y.input.pins[0].late=true;
+  await assert.rejects(inspect(y),/STOCK_JOURNAL/);
+});
+
+test('mixed windows retain distinct stock evidence pins across a late first observation',async t=>{
+  const x=await model(t,{sources:Array.from({length:9},(_,i)=>zip(i)),late:0});
+  x.input.pins[0].late=true;
+  const scope=await inspect(x);
+  assert.deepEqual(scope.history.map(h=>h.late),[true,undefined]);
+  const result=await inspect(x,'verify',check(x,scope));
+  assert.equal(result.status,'review_required');
+  assert.equal(result.files,9);
+  delete x.input.pins[0].late;
+  x.input.pins[1].late=true;
+  await assert.rejects(inspect(x),/STOCK_JOURNAL/);
 });

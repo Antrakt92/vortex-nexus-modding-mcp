@@ -117,6 +117,11 @@ export function trackedArchiveLane({root,settled,sessionId,stock,review,window,
 export async function checkArchivedLanes(context){
   const {read,stock}=context;
   let at=fileTime(stock.mainGeneration);
+  if(stock.lateObservation){
+    const late=utcNs(stock.lateObservedAtUTC);
+    check(late>=at,'ARCHIVE_TIME');
+    at=late;
+  }
   for(const lane of ['native-dialog','ordinary']){
     const expected=trackedArchiveLane(context,lane);
     const {sha256,generation}=expected.intent;
@@ -418,8 +423,12 @@ export async function inspectTrackedSwitch(mode,input,locations){
   let previous,deployment,lastTime=0n;
   for(const [i,{window,expected}] of steps.entries()){
     const item=pins[i],interrupted=first && i===0;
-    if(!interrupted)check(exact(item,'launchSHA256 stockSHA256 readbackSHA256 deploymentSHA256 completeSHA256')
-      && Object.values(item).every(pin),'PINS');
+    if(!interrupted){
+      const late=!recovering && item?.late===true;
+      const keys='launchSHA256 stockSHA256 readbackSHA256 deploymentSHA256 completeSHA256';
+      check(exact(item,late?keys+' late':keys)
+        && keys.split(' ').every(key=>pin(item[key])),'PINS');
+    }
     const evidence=interrupted?first.evidence:await inspectTrackedWindowEvidence({...item,file:paths[i]});
     const {plan,original,post,heldReceipts,counts}=evidence;
     check(plan.runtimeWorkspace===runtime && !sessions.has(plan.sessionId) && same(context,original.context)

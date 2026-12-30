@@ -62,9 +62,9 @@ function observations(plan,{scope,context,manifest},zip){
   return input;
 }
 
-async function retained(t,edit=()=>{},stamp){
+async function retained(t,edit=()=>{},stamp,late=false){
   let plan,input,stock;
-  const pins=await fixture(t,2,{edit(name,row){
+  const pins=await fixture(t,2,{late,edit(name,row){
     if(name==='LAUNCH.json')plan=JSON.parse(JSON.stringify(row));
     if(name==='before-native.json'){
       input=observations(plan,row);
@@ -204,4 +204,12 @@ test('a genuine local lookup outside the registering process window stays held',
     const {pins,pair}=await retained(t,undefined,stamp);
     await assert.rejects(inspectInitialCacheWindowEvidence(pins,pair),/LOOKUP_TIME/);
   }
+});
+
+test('late cache evidence binds the renderer that owns the stock listener',async t=>{
+  const {pins,pair}=await retained(t,undefined,undefined,true);
+  const result=await inspectInitialCacheWindowEvidence({...pins,late:true},pair);
+  assert.equal(result.counts.lateObservation,true);
+  pair.stock.host.renderer.pid++;
+  await assert.rejects(inspectInitialCacheWindowEvidence({...pins,late:true},pair),/INITIAL_RENDERER/);
 });

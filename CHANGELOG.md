@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.34.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.34.0) | 2026-12-30 | [Verify a late restart and inspect metadata changes](#0340--2026-12-30) |
 | [0.33.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.33.0) | 2026-12-29 | [Finish blank revisions and repair three ordering rules](#0330--2026-12-29) |
 | [0.32.1](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.1) | 2026-12-29 | [Align the tool catalog with live collection previews](#0321--2026-12-29) |
 | [0.32.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.32.0) | 2026-12-29 | [Preview collection choices and protect rollback versions](#0320--2026-12-29) |
@@ -57,7 +58,18 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.33.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.33.0...main).
+[Compare the current source with 0.34.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.34.0...main).
+
+## 0.34.0 — 2026-12-30
+
+If Vortex has already restarted but the first process check timed out, you can now verify the running instance without launching it again.
+
+- The tracked installer retries brief gaps in Windows process reporting. For fully released batches on Vortex 2.12, `--observe-stock-late` checks the original launch against the running process and saves separate evidence. Counts and switch review can use that evidence after settlement. The original observation stays untouched.
+- Use `tracked-metadata-cli.mjs` before and after an update to see which mod or local download fields changed without printing their values. Capture the baseline first. A difference still requires review and never clears a hold automatically.
+
+These changes ship in the [source tools](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.34.0/docs/TRACKED-NEXUS-HELPER-REVIEW.md). The Windows adapter is unchanged from 0.33.0.
+
+[Compare 0.33.0 with 0.34.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.33.0...v0.34.0).
 
 ## 0.33.0 — 2026-12-29
 

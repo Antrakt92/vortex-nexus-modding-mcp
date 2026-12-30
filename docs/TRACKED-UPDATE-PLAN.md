@@ -334,6 +334,16 @@ The fifth pin covers `COMPLETE.json` under the runtime's
 The reader checks the actual lock files, intents and results. The historical
 count report alone cannot qualify a switch.
 
+For a fully released 2.12 window with a [late stock observation](TRACKED-NEXUS-HELPER-REVIEW.md#observe-an-already-spawned-stock-process),
+set `late: true` only on that window's pin object. Use the SHA-256 of
+`restore/stock-start-late.json` for `stockSHA256`. Keep all four other pins.
+Omit `late` on ordinary windows. The review rechecks the intent and spawn,
+requires strict persisted and deployment evidence, and verifies both lock
+archive intents occurred at or after the late observation. A missing
+`COMPLETE.json`, an exceptional settlement or an interrupted recovery cannot
+use this route. The result is a review, with no permission to change flags
+or deploy.
+
 1. Require `review_required`. Save `scopeSHA256` and `pairs`. Pass the
    returned `lifecycle` arguments to `read_mod_lifecycle` and `preview`
    arguments to `read_installed_switch_plan`. When optional fingerprints
