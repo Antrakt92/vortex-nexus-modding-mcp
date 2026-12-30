@@ -524,7 +524,7 @@
     },
     {
       "path": "docs/TRACKED-UPDATE-PLAN.md",
-      "sha256_lf": "a3814dcb12bb35f2ac8fee8db3c061247778fdb87d285b25f3fa08822f1b9ac1"
+      "sha256_lf": "9ba43bd2009a80927fab5c811e48ca429c91df73c60efbfb0637e169c1f5ab65"
     },
     {
       "path": "docs/assets/vortex-mcp.svg",
@@ -4084,7 +4084,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-cache-archive.test.mjs",
-      "sha256_lf": "8902736fe348222e1bfc58ba6a87c7195a8ed0e4ea6a7e47a9b3f7439b479218"
+      "sha256_lf": "daad888e9e4cbfa2422a66dc66891e134cc78deaf60a37dd3821bc45ce95547b"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-cache-stock.mjs",
@@ -4144,7 +4144,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-interrupted-archive.mjs",
-      "sha256_lf": "5adc103da8bf93a661b437e1b770f759f14f4197cbe479e344a86ad777af769e"
+      "sha256_lf": "1de3d5d6b2dfb242326c462fea9263163eba2e14453ce5a73e2016b2e9fa4898"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-interrupted-fixture.mjs",
@@ -4444,11 +4444,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-window-counts.mjs",
-      "sha256_lf": "4f56c29b410743df9697f0fd42f804414d11ad8c2224ab048fadab620d48bd06"
+      "sha256_lf": "bca61af0dd18a4083039aab5272cb8a27aec81520964920e0dde2d17bcd5031a"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-window-counts.test.mjs",
-      "sha256_lf": "f66372b597bdd649ace72484a80d8556bf40a0eef984ec27932b6c89c59b2bfe"
+      "sha256_lf": "7381c87032eeeaf51e5d30f4872b64a7b5ba755230a9395554f1011883469d7f"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-window-fixture.mjs",

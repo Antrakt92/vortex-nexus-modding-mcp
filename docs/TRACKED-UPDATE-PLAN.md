@@ -588,10 +588,11 @@ const source = {...pins, approvedPlan, requestIds};
 const preview = await archiveInitialCacheWindow(source, pair, physical);
 ```
 
-Check `archive_review_required`, the installed and cache counts, the original
-strict refusal and the lane positions. Keep the returned hashes outside the
-ledger. Only a separate archive authorization for that exact preview permits
-this second call with the **previously reviewed** hashes.
+Check that `preview.status` is `archive_review_required`. In `preview.summary`,
+verify `installedDisabled`, `initialCaches`, `strictCode`, `movedLanes` and
+`confirmedLanes`. Save `archiveSHA256` and `bindingSHA256` from that summary
+outside the ledger. Only a separate archive authorization for that exact
+preview permits this second call with the **previously reviewed** hashes.
 
 ```js
 const result = await archiveInitialCacheWindow(source, pair, physical, {
@@ -606,7 +607,11 @@ the strict refusal in `INITIAL-CACHE.json` in the session's settlement directory
 It cannot substitute for `COMPLETE.json` in a strict switch review.
 
 After a lost response, use only `{bindingSHA256: approvedBindingSHA256}`
-to inspect the same window. A confirmed terminal result requires no more
-writes. A partial move requires a new preview and approval for the remaining
+to inspect the same window while the original stock host is still running.
+The controller checks for changed locks, interlocks and settlement files
+again after reading Vortex. A confirmed terminal result requires no more
+writes. Two moved lanes with one confirmation means both locks are already
+archived. A fresh approval records the missing result and terminal receipt
+without moving either lock again. A partial move requires a new preview and approval for the remaining
 position. An intent without a proven move stays held (`MOVE_UNCERTAIN`).
 Never replay registration, delete receipts or remove a lock by hand.

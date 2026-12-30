@@ -300,7 +300,6 @@ export async function archiveInitialCacheWindow(source,observations,records,opti
   const {isDeepStrictEqual:same}=await import('node:util');
   const {parseStrictJSON}=await import('./strict-json.cjs');
   const {inspectInitialCacheWindowEvidence}=await import('./tracked-window-counts.mjs');
-  const {inspectTrackedArchiveLedger}=await import('./tracked-batch-ledger.mjs');
   const {inspectArchiveProgress}=await import('./tracked-archive-observation.mjs');
   const {checkStartup}=await import('./tracked-switch-review.mjs');
   const {verifyStock}=await import('./tracked-cache-stock.mjs');
@@ -314,9 +313,7 @@ export async function archiveInitialCacheWindow(source,observations,records,opti
     const evidence=await inspectInitialCacheWindowEvidence(pins,pair);
     check(same(evidence.plan,plan),'PLAN');
     checkStartup(evidence);
-    const {counts,review,window,stock,baseline,post}=evidence;
-    const {journal,report}=await inspectTrackedArchiveLedger(path.join(root,'LAUNCH.json'),launchSHA256);
-    check(report.ledgerSHA256===counts.ledgerSHA256,'LEDGER');
+    const {counts,review,window,stock,baseline,post,journal}=evidence;
     const original=new Map();
     for(const entry of [...evidence.receiptPins,...journal.pins]){
       check(!original.has(entry[0]) || same(original.get(entry[0]),entry),'CHANGED');
@@ -325,24 +322,39 @@ export async function archiveInitialCacheWindow(source,observations,records,opti
     const before=path.join(root,'baseline.json');
     const data=await observeOrdinary(before,64*1024**2);
     check(data.sha256===plan.preflightSHA256,'BASELINE');
-    const files=[...original.values(),[before,data.sha256,data.generation]];
+    const baselinePin=[before,data.sha256,data.generation];
+    const files=[...original.values(),baselinePin];
     const originalSHA256=hash([journal.rootGeneration,files]);
-    const load=async(file,pin)=>{
-      const item=await observeOrdinary(file,16384);
-      check(pin===undefined || item.sha256===pin,'PIN');
-      files.push([file,item.sha256,item.generation]);
-      return {...item,row:parseStrictJSON(item.buffer,{maxBytes:16384,maxTokens:1000})};
-    };
     const terminal={schema:'tracked-cache-settlement/1',sessionId,launchSHA256,stockSHA256,
       readbackSHA256,deploymentSHA256,installedDisabled:counts.installedDisabled,
       initialCaches:counts.initialCaches,strictReadbackRefused:true,strictCode:counts.strictCode,
       ordinaryLockArchived:true,dialogLockArchived:true,retryAllowed:false};
-    const progress=await inspectArchiveProgress({root,settled,sessionId,stock,review,window,
-      launchSHA256,readbackSHA256,deploymentSHA256},{after:post,baseline},load,terminal);
+    const observeProgress=async()=>{
+      const archivePins=[];
+      const load=async(file,pin)=>{
+        const item=await observeOrdinary(file,16384);
+        check(pin===undefined || item.sha256===pin,'PIN');
+        archivePins.push([file,item.sha256,item.generation]);
+        return {row:parseStrictJSON(item.buffer,{maxBytes:16384,maxTokens:1000}),
+          generation:item.generation,sha256:item.sha256};
+      };
+      const progress=await inspectArchiveProgress({root,settled,sessionId,stock,review,window,
+        launchSHA256,readbackSHA256,deploymentSHA256},{after:post,baseline},load,terminal);
+      return {progress,archivePins};
+    };
+    const observed=await observeProgress();
+    const {progress}=observed;
     const live=await verifyStock({...evidence,requestIds,baselineBytes:data.buffer,signal},pair,physical,memo);
     check(/^\d+:[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(live.generation),'ADAPTER');
-    files.push(live.manifestPin);
     await evidence.revalidate();
+    // A preview or terminal read has no subsequent worker holding handles.
+    // Reopen both lanes, controls and archive files after the stock round trip.
+    for(const [file,pin,generation] of [baselinePin,live.manifestPin]){
+      const current=await observeOrdinary(file,64*1024**2);
+      check(current.sha256===pin && current.generation===generation,'CHANGED');
+    }
+    check(same(observed,await observeProgress()),'CHANGED');
+    files.push(...observed.archivePins,live.manifestPin);
     const binding={schema:'tracked-cache-archive/1',sessionId,launchSHA256,originalSHA256,
       pairSHA256:hash(pair),requestsSHA256:hash(requestIds),physicalSHA256:live.physicalSHA256,
       adapterGeneration:live.generation,manifestGeneration:live.manifestPin[2],

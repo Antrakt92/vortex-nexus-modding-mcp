@@ -148,3 +148,54 @@ test('preflight evidence must still be the original file at approval',native,asy
   await absent(settled);
   await Promise.all([dialog,ordinary].map(identity));
 });
+
+test('an interlock created during stock verification prevents a stale preview',native,async t=>{
+  const {run,model,receipts,settled,ordinary,dialog}=await setup(t);
+  model.check=()=>fs.writeFile(join(receipts,'unresolved.json'),'{}',{flag:'wx'});
+  await assert.rejects(run(),/UNRESOLVED|CHANGED/);
+  await absent(settled);
+  await Promise.all([dialog,ordinary].map(identity));
+});
+
+test('a replaced settlement during the last stock read cannot be reported as confirmed',native,async t=>{
+  const {run,model,review,settled}=await setup(t);
+  const options=await review();
+  await run(options);
+  model.check=()=>fs.appendFile(join(settled,'INITIAL-CACHE.json'),' ');
+  await assert.rejects(run({bindingSHA256:options.bindingSHA256}),/CHANGED/);
+});
+
+test('stock may not return a stale manifest pin to a dry review',native,async t=>{
+  const {run,model,host,settled}=await setup(t);
+  model.check=()=>fs.appendFile(host.manifestPin[0],' ');
+  await assert.rejects(run(),/CHANGED|MANIFEST/);
+  await absent(settled);
+});
+
+test('both moves survive a lost ordinary confirmation without a second rename',native,async t=>{
+  const {run,review,model,ordinary,dialog,settled}=await setup(t);
+  const options=await review();
+  const result=join(settled,'ordinary.result.json');
+  model.check=async()=>{
+    if(await fs.stat(result).then(()=>true,e=>{if(e.code==='ENOENT')return false;throw e;}))
+      throw Error('fixture stopped before terminal');
+  };
+  await assert.rejects(run(options),/fixture stopped before terminal/);
+  model.check=async()=>{};
+  await absent(join(settled,'INITIAL-CACHE.json'));
+  await Promise.all([dialog,ordinary].map(absent));
+  const lock=join(settled,'ordinary.mutation.lock');
+  const id=await identity(lock);
+  const lost=join(dirname(settled),'lost-result.json');
+  await fs.rename(result,lost);
+  const {bindingSHA256}=options;
+  const {summary}=await run({bindingSHA256});
+  assert.equal(summary.movedLanes,2);
+  assert.equal(summary.confirmedLanes,1);
+  await assert.rejects(run(options),/APPROVAL/);
+  const done=await run({bindingSHA256,approval:summary.archiveSHA256});
+  assert.equal(done.status,'initial_cache_settled');
+  assert.equal(done.summary.archiveSteps,2);
+  assert.deepEqual(await identity(lock),id);
+  assert.deepEqual(await fs.readFile(result),await fs.readFile(lost));
+});

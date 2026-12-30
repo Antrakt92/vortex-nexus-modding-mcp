@@ -4,7 +4,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
-import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
+import {inspectTrackedArchiveLedger,inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
 import {checkLateStock} from './tracked-stock-late.mjs';
 import {inspectStockJournal,parseTrackedStartupCensus,validateTrackedOwnerClose} from './tracked-owner-start.mjs';
@@ -228,7 +228,10 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
 
   const plan=await read(path.basename(file),launchSHA256);
   if(late)check(plan.appVersion==='2.12.0','STOCK_VERSION');
-  const first=await inspectTrackedBatchLedger(file,launchSHA256);
+  // The cache archive needs the same journal generations as the reviewed
+  // window. Retain them from this read instead of performing a separate scan.
+  const readLedger=supplement?.initialCache?inspectTrackedArchiveLedger:inspectTrackedBatchLedger;
+  const first=await readLedger(file,launchSHA256);
   const {report,heldReceipts}=first;
   check(report.windowPhase==='dispatched' && report.items.every(row=>row.phase==='released'),'PARTIAL');
   // The ledger has already validated the update candidate and rebuilt every
@@ -294,7 +297,7 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
     && filetimeMs(stock.mainGeneration)<=Date.now(),'CHRONOLOGY');
   async function revalidate(){
     await checkJournal();
-    check(same(first,await inspectTrackedBatchLedger(file,launchSHA256)),'CHANGED');
+    check(same(first,await readLedger(file,launchSHA256)),'CHANGED');
     for(const {target,pin,generation} of seen){
       const current=await observeOrdinary(target,maxBytes);
       check(current.sha256===pin && current.generation===generation,'CHANGED');
@@ -314,6 +317,7 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
     nativeEffects:false,retryAllowed:false,settlementAllowed:false};
   return {counts:summary,plan,heldReceipts,original,stock,post,review,intent,window,start,
     baseline,receiptPins:seen.map(({target,pin,generation})=>[target,pin,generation]),
+    ...(first.journal?{journal:first.journal}:{}),
     deployment:baseline.files,enterReview:enter.review,revalidate};
 }
 

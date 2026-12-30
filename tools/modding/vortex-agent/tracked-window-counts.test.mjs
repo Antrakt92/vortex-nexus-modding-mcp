@@ -51,7 +51,10 @@ async function updateLedger(t,edit=()=>{}){
 
 test('update ledger observes the review generation and binds the exact strict document to a complete mixed window',async t=>{
   const {input,saved,review,ledger}=await updateLedger(t);
-  const {counts,revalidate}=await inspectTrackedWindowEvidence(input);
+  const {counts,revalidate,baseline,deployment,receiptPins}=await inspectTrackedWindowEvidence(input);
+  assert.deepEqual(baseline.files,deployment);
+  assert.ok(receiptPins.some(([file,pin])=>file===input.file && pin===input.launchSHA256));
+  assert.equal(Object.hasOwn(counts,'receiptPins'),false);
   assert.equal(counts.installedDisabled,2);
   assert.equal(counts.stagedFiles,3);
   await fs.writeFile(saved,JSON.stringify(review));
