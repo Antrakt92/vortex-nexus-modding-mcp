@@ -520,11 +520,11 @@
     },
     {
       "path": "docs/TRACKED-NEXUS-HELPER-REVIEW.md",
-      "sha256_lf": "1d75dc6436c8b4cd37585f34a608012abb76587a8ce1a90f10845ddba06730b8"
+      "sha256_lf": "589669405b53f2950783bf18a92b86a3a0a0ee278dde9c1b6e13b1e64d7fdfa8"
     },
     {
       "path": "docs/TRACKED-UPDATE-PLAN.md",
-      "sha256_lf": "bb70e7d09db0398937d84586162de0bca0956e62fb3dcb1ee9e6b489fd8ed3b6"
+      "sha256_lf": "f0d1acfc8c21335b68931e18533dc7299529634dcd0dd1fe973fb0652d0ae672"
     },
     {
       "path": "docs/assets/vortex-mcp.svg",
@@ -4368,11 +4368,11 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-switch-review.mjs",
-      "sha256_lf": "227951bf375707054c7be7090478c75f3f1fb080a5eddcf3744979ebbab6f88e"
+      "sha256_lf": "8edb83686f6133be13b2bb717433fe1c62ed3b13d6ab8b8138cb44c20553f483"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-switch-review.test.mjs",
-      "sha256_lf": "d5891db9ff4f8765db741e9c4d73f7ceea880e1558fd83568f00704fd60a12a2"
+      "sha256_lf": "ad5ac28e06c695941acd4e15967545a3829f27917a26f6387c9a296e7cc96b70"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-update-212.mjs",
@@ -4444,7 +4444,7 @@
     },
     {
       "path": "tools/modding/vortex-agent/tracked-window-fixture.mjs",
-      "sha256_lf": "9eb0a6ae86856b29670b6216e8d9a0d9b9d12f26130378a89f73d1b7ab592c36"
+      "sha256_lf": "789aa659dbe6f4b3fa7939e0034788c31f3b98dca6492a5cbe3201a055050447"
     },
     {
       "path": "tools/modding/vortex-agent/tracked-zip-install.cjs",

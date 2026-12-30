@@ -214,7 +214,7 @@ export async function fixture(t,count,{patched=false,late=false,edit=()=>{},chai
   for(const entry of [...lanes].reverse()){
     const {lane,sha256,destination}=entry;
     await archive(lane+'.intent.json',{schema:'tracked-owner-lock-archive-intent/1',sessionId,
-      ...entry,readbackSHA256,deploymentSHA256,atUTC:time(lane==='ordinary'?81:80).replace('Z','0000Z')});
+      ...entry,readbackSHA256,deploymentSHA256,atUTC:time((late?20:0)+(lane==='ordinary'?81:80)).replace('Z','0000Z')});
     await archive(lane+'.result.json',{sessionId,lane,path:destination,sha256,confirmed:true});
   }
   pins.completeSHA256=await archive('COMPLETE.json',{...scope,readbackSHA256,deploymentSHA256,

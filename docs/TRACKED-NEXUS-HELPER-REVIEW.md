@@ -1488,6 +1488,10 @@ node tracked-window-counts.mjs $launch $launchSha $lateSha $readbackSha $deploym
 
 This evidence path excludes partial windows and does not authorize switching,
 lock archival or replay. Ordinary counts never fall back to late evidence.
+After **separate strict settlement** with both lock archives and
+`COMPLETE.json`, [switch review](TRACKED-UPDATE-PLAN.md) accepts an explicit
+`late: true` on the corresponding pin object. A held reconciliation cannot
+replace that settlement.
 
 ### Capture metadata before a tracked window
 
