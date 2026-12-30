@@ -30,7 +30,7 @@ function workspace(t){
 }
 
 // Only sibling JSON records exist. No process, archive or installation is required.
-export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
+export async function fixture(t,count,{patched=false,late=false,edit=()=>{},chain}={}) {
   const root=fixtures.fixtureDirectory(t,fileURLToPath(new URL('../../../local-state/',import.meta.url)),'count-');
   const interrupted=chain?.interruption && await import('./tracked-interrupted-fixture.mjs');
   if(!interrupted)await fs.mkdir(join(root,'restore'));
@@ -186,11 +186,20 @@ export async function fixture(t,count,{patched=false,edit=()=>{},chain}={}) {
     {trackedOwnerWindowIntentSHA256,trackedOwnerStartSHA256:startSHA256,trackedOwnerWindowDispatchedSHA256:windowSHA256,
       trackedOwnerOrdinaryLockSHA256:lockSHA256,trackedOwnerDialogLockSHA256:dialogLockSHA256,
       trackedOwnerOrdinaryLockGeneration:lanes[0]?.generation??'1:2:3:4',trackedOwnerDialogLockGeneration:lanes[1]?.generation??'1:5:3:5'});
-  const stockSHA256=await emit('restore/stock-start-observed.json',{...scope,closeBindingSHA256,
-    schema:'tracked-owner-stock-start-observed/1',mainPid:restored.pid,mainGeneration:restored.generation,
-    mainCreationCim:restored.creationCim,observedAtUTC:time(63),stockExecutable,
+  const restore={...scope,closeBindingSHA256,observedAtUTC:time(63),stockExecutable,
     approved:false,persistenceVerified:false,heldLockSHA256:lockSHA256,heldDialogLockSHA256:dialogLockSHA256,
-    previousMainPid:mainPid,previousMainGeneration:mainGeneration});
+    previousMainPid:mainPid,previousMainGeneration:mainGeneration};
+  const identity={mainPid:restored.pid,mainGeneration:restored.generation,mainCreationCim:restored.creationCim};
+  let stockSHA256;
+  if(late){
+    const intent={...restore,schema:'tracked-owner-restore-observation/1',deadline:Date.parse(time(93))};
+    const intentSHA256=await emit('restore/stock-start-intent.json',intent);
+    const spawnSHA256=await emit('restore/stock-start-spawned.json',{schema:'tracked-owner-stock-spawn/1',
+      sessionId,childPid:restored.pid,intentSHA256,spawnedAtUTC:time(64.1)});
+    stockSHA256=await emit('restore/stock-start-late.json',{...intent,...identity,schema:'tracked-owner-stock-start-late/1',
+      intentSHA256,spawnSHA256,lateObservation:true,lateObservedAtUTC:time(99),rendererPid:450,rendererGeneration:generation(time(65))});
+  }else stockSHA256=await emit('restore/stock-start-observed.json',{...restore,...identity,
+    schema:'tracked-owner-stock-start-observed/1'});
   const readbackSHA256=await emit('restore/PERSISTED-READBACK.json',capture(restored));
   const protectedFiles=chain?.deployment??{'existing.dat':{owner:'Existing',sha256:hash('example'),bytes:7,device:1,fileIndex:22}};
   const baselineSHA256=await emit('PROTECTED-DEPLOY-BASELINE.json',{manifestSHA256:deploymentManifestSHA256,

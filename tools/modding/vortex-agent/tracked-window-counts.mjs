@@ -6,7 +6,8 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {parseStrictJSON} from './strict-json.cjs';
 import {inspectTrackedBatchLedger} from './tracked-batch-ledger.mjs';
 import {observeOrdinary} from './tracked-owner-close-readiness.mjs';
-import {parseTrackedStartupCensus,validateTrackedOwnerClose} from './tracked-owner-start.mjs';
+import {checkLateStock} from './tracked-stock-late.mjs';
+import {inspectStockJournal,parseTrackedStartupCensus,validateTrackedOwnerClose} from './tracked-owner-start.mjs';
 import {ownerKey,reviewContext,safeComponent} from './owner-context.mjs';
 import {retainedUtcNs,validRetainedMember} from './tracked-prestart-review.mjs';
 import {updateSchema} from './tracked-update-212.mjs';
@@ -98,6 +99,8 @@ function countOwners(plan,held,original,pre,post,start,stock,supplement){
     && !Object.hasOwn(comparison,'strictReadbackRefused'),'READBACK');
   if(initial){
     const {candidate,stock:restored}=supplement.pair;
+    if(stock.lateObservation)check(restored.host?.renderer?.pid===stock.rendererPid
+      && restored.host.renderer.generation===stock.rendererGeneration,'INITIAL_RENDERER');
     check(same(candidate.host?.main,pre.snapshot.main) && same(restored.host?.main,post.snapshot.main)
       && same(pre.comparison.host,initialCacheHostBinding(candidate.host)),'INITIAL_HOST');
   }
@@ -202,7 +205,8 @@ export async function inspectInitialCacheWindowEvidence(pins,pair){
   return inspectWindow(pins,{initialCache:true,pair:structuredClone(pair)});
 }
 
-async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256},supplement){
+async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256,late=false},supplement){
+  check(typeof late==='boolean','INPUT');
   if(process.platform==='win32' && typeof file==='string')file=file.replaceAll('/','\\');
   check(typeof file==='string' && path.isAbsolute(file) && path.resolve(file)===file
     && /^launch\.json$/i.test(path.basename(file)),'INPUT');
@@ -218,20 +222,30 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
   }
 
   const plan=await read(path.basename(file),launchSHA256);
+  if(late)check(plan.appVersion==='2.12.0','STOCK_VERSION');
   const first=await inspectTrackedBatchLedger(file,launchSHA256);
   const {report,heldReceipts}=first;
   check(report.windowPhase==='dispatched' && report.items.every(row=>row.phase==='released'),'PARTIAL');
   // The ledger has already validated the update candidate and rebuilt every
   // reviewed row against UPDATE-REVIEW.json under this exact launch pin.
   const bound=x=>x.sessionId===plan.sessionId && x.launchSHA256===launchSHA256;
-  const stock=await read('restore/stock-start-observed.json',stockSHA256);
+  async function checkJournal(){
+    const {phase}=await inspectStockJournal(path.join(root,'restore'));
+    check(phase===(late?'late_evidence':'observation_present'),'STOCK_JOURNAL');
+  }
+  await checkJournal();
+  const stock=await read(late?'restore/stock-start-late.json':'restore/stock-start-observed.json',stockSHA256);
+  if(!late)check(same(Object.keys(stock).sort(),[
+    'schema','launchSHA256','sessionId','previousMainPid','previousMainGeneration','observedAtUTC',
+    'heldLockSHA256','heldDialogLockSHA256','stockExecutable','persistenceVerified','approved',
+    'closeBindingSHA256','mainPid','mainGeneration','mainCreationCim'].sort()),'STOCK_FIELDS');
   const binding=await read('restore/close-binding.json',stock.closeBindingSHA256);
   const start=await read('start-observed.json',binding.startSHA256);
   const window=await read('window-dispatched.json',binding.windowSHA256);
   check([stock,start,binding,window].every(bound)
     && Array.isArray(window.results) && window.results.length===plan.rows.length
     && window.results.every((r,i)=>r.operationId===heldReceipts[i].operationId && r.fileId===report.items[i].nexusFileId)
-    && stock.schema==='tracked-owner-stock-start-observed/1'
+    && stock.schema===(late?'tracked-owner-stock-start-late/1':'tracked-owner-stock-start-observed/1')
     && stock.persistenceVerified===false && stock.approved===false
     && stock.heldLockSHA256===binding.lockSHA256 && stock.heldDialogLockSHA256===binding.dialogLockSHA256
     && stock.previousMainPid===start.mainPid && stock.previousMainGeneration===start.mainGeneration,'SCOPE');
@@ -239,6 +253,12 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
   const {enter,original}=await inspectTrackedEntry(read,scope);
   const exit=await readClose(read,scope,binding,true);
   const {review}=exit;
+  if(late){
+    const intent=await read('restore/stock-start-intent.json',stock.intentSHA256);
+    const spawn=await read('restore/stock-start-spawned.json',stock.spawnSHA256);
+    checkLateStock({stock,intent,spawn,intentSHA256:stock.intentSHA256,spawnSHA256:stock.spawnSHA256,
+      close:exit.result,review});
+  }
   const intent=await read('window-intent.json',review.trackedOwnerWindowIntentSHA256);
   const locks=[review.trackedOwnerOrdinaryLockGeneration,review.trackedOwnerDialogLockGeneration];
   check(review.trackedOwnerStartSHA256===binding.startSHA256 && intent.startSHA256===binding.startSHA256
@@ -268,6 +288,7 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
     && utcNs(stock.observedAtUTC)<=filetimeNs(stock.mainGeneration)
     && filetimeMs(stock.mainGeneration)<=Date.now(),'CHRONOLOGY');
   async function revalidate(){
+    await checkJournal();
     check(same(first,await inspectTrackedBatchLedger(file,launchSHA256)),'CHANGED');
     for(const {target,pin,generation} of seen){
       const current=await observeOrdinary(target,maxBytes);
@@ -283,7 +304,7 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
     strictCode:post.comparison.strictCode,enrichedOwners:post.comparison.enriched.length,
     fingerprintsSHA256:post.comparison.fingerprintsSHA256,markersSHA256:post.comparison.markersSHA256}
     :{schema:'tracked-owner-window-counts/1'};
-  const summary={...scopeProof,status:'evidence_only',...pins,ledgerSHA256:report.ledgerSHA256,
+  const summary={...scopeProof,...(late?{lateObservation:true}:{}),status:'evidence_only',...pins,ledgerSHA256:report.ledgerSHA256,
     planned:plan.rows.length,dispatched:window.results.length,released:report.items.length,...counts,durationsMs,
     nativeEffects:false,retryAllowed:false,settlementAllowed:false};
   return {counts:summary,plan,heldReceipts,original,stock,post,review,intent,window,start,
@@ -292,11 +313,12 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
 
 if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){
   try{
-    check(process.argv.length===7,'INPUT');
-    const [file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256]=process.argv.slice(2);
-    console.log(JSON.stringify(await inspectTrackedWindowCounts({file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256})));
+    const [file,launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256,...flags]=process.argv.slice(2);
+    check(!flags.length || same(flags,['--late']),'INPUT');
+    console.log(JSON.stringify(await inspectTrackedWindowCounts({file,launchSHA256,stockSHA256,readbackSHA256,
+      deploymentSHA256,late:flags.length===1})));
   }catch(error){
-    const code=/^TRACKED_(COUNTS|BATCH|CLOSE|READBACK|START_CLOSE)_[A-Z_]+$/.test(error?.message)?error.message:'TRACKED_COUNTS_INVALID';
+    const code=/^TRACKED_(COUNTS|BATCH|CLOSE|READBACK|START_CLOSE|STOCK_LATE)_[A-Z_]+$/.test(error?.message)?error.message:'TRACKED_COUNTS_INVALID';
     console.log(JSON.stringify({status:'held',code}));
     process.exitCode=1;
   }

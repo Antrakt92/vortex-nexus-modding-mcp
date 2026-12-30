@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'node:util';
+import {checkLateStock,lateHostIdentity} from './tracked-stock-late.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -149,16 +151,19 @@ function utc(value) {
   const timestamp=Date.parse(value);
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0,23)===value.slice(0,23);
 }
-const processes=String.raw`
+const processes=postSpawn=>String.raw`
 $ErrorActionPreference='Stop'
+$postSpawn=${postSpawn?'$true':'$false'}
 $censusChurn=${censusChurnStatus}
 $filter="Name='Vortex.exe' OR Name='Cyberpunk2077.exe' OR Name='REDprelauncher.exe' OR Name='REDlauncher.exe' OR Name='7z.exe'"
 $checked=@(Get-CimInstance Win32_Process -ErrorAction Stop -Filter $filter)
 $held=@{}
+$helperPattern='(?:^|\s)"?--type='
 try {
   $rows=@($checked | ForEach-Object {
     if($_.Name -ieq 'Vortex.exe'){
-      if(-not $_.ExecutablePath -or -not $_.CommandLine){throw 'Incomplete Vortex census'}
+      $incomplete=-not $_.ExecutablePath -or -not $_.CommandLine
+      if($incomplete -and -not $postSpawn){throw 'Incomplete Vortex census'}
       try {
         $item=Get-Process -Id $_.ProcessId -ErrorAction Stop
       } catch {
@@ -170,10 +175,13 @@ try {
       $held[$_.ProcessId]=$item
       $null=$item.Handle
       if($item.HasExited){exit $censusChurn}
-      if($item.Path -ine $_.ExecutablePath){throw 'Vortex census identity changed'}
+      if(-not $item.Path -or ($_.ExecutablePath -and $item.Path -ine $_.ExecutablePath)){throw 'Vortex census identity changed'}
       $command=$_.CommandLine
       $role=if($command -match '(?:^|\s)(?:"--type=renderer"|--type=renderer)(?=\s|$)'){'renderer'}
-            elseif($command -match '(?:^|\s)"?--type='){'helper'} else {'main'}
+            elseif($command -match $helperPattern){'helper'} else {'main'}
+      if($incomplete){
+        $role=if($command -and $role -eq 'main'){'incomplete-main'}else{'incomplete'}
+      }
       [ordered]@{name=$_.Name;pid=[long]$_.ProcessId;parent=[long]$_.ParentProcessId;exe=$item.Path;
         generation=$item.StartTime.ToUniversalTime().ToFileTimeUtc().ToString();
         creationCim=$_.CreationDate.ToUniversalTime().ToString('o');role=$role}
@@ -184,7 +192,8 @@ try {
   $final=@{}
   @(Get-CimInstance Win32_Process -ErrorAction Stop -Filter $filter) | ForEach-Object {$final[$_.ProcessId]=$_}
   if($final.Count -ne $checked.Count){exit $censusChurn}
-  foreach($before in $checked){
+  for($index=0;$index -lt $checked.Count;$index++){
+    $before=$checked[$index]
     $current=$final[$before.ProcessId]
     if(-not $current){exit $censusChurn}
     if($before.CreationDate -isnot [datetime] -or $current.CreationDate -isnot [datetime]){
@@ -194,10 +203,17 @@ try {
        ($held.ContainsKey($before.ProcessId) -and $held[$before.ProcessId].HasExited)){
       exit $censusChurn
     }
+    # Keep the first row incomplete so a newly filled field only permits a fresh census.
+    $canFill=$postSpawn -and $held.ContainsKey($before.ProcessId)
+    $pathFilled=$canFill -and -not $before.ExecutablePath -and $current.ExecutablePath -and
+      $current.ExecutablePath -ieq $held[$before.ProcessId].Path
+    $commandFilled=$canFill -and -not $before.CommandLine -and $current.CommandLine
     if($current.Name -ine $before.Name -or $current.ParentProcessId -ne $before.ParentProcessId -or
-       $current.ExecutablePath -ine $before.ExecutablePath -or $current.CommandLine -cne $before.CommandLine){
+       (-not $pathFilled -and $current.ExecutablePath -ine $before.ExecutablePath) -or
+       (-not $commandFilled -and $current.CommandLine -cne $before.CommandLine)){
       throw 'Process census metadata changed without a generation change'
     }
+    if($commandFilled -and $current.CommandLine -notmatch $helperPattern){$rows[$index].role='incomplete-main'}
   }
   ConvertTo-Json -Compress -Depth 4 -InputObject ([ordered]@{schema='tracked-owner-process-census/1';rows=@($rows)})
 } finally {
@@ -291,6 +307,10 @@ export function readTrackedStockHost({run=powershell,clock,timeoutMs}={}){
 }
 
 export function parseTrackedStartupCensus(output) {
+  return parseCensus(output);
+}
+
+function parseCensus(output,postSpawn) {
   const census=JSON.parse(output);
   require(exact(census,['schema','rows']) && census.schema==='tracked-owner-process-census/1'
     && Array.isArray(census.rows) && census.rows.length<=512,'TRACKED_START_CENSUS');
@@ -301,7 +321,8 @@ export function parseTrackedStartupCensus(output) {
     if(row.name.toLowerCase()==='vortex.exe'){
       require(exact(row,['name','pid','parent','exe','generation','creationCim','role'])
         && pid(row.parent) && path.win32.isAbsolute(row.exe) && generation(row.generation)
-        && utc(row.creationCim) && ['main','renderer','helper'].includes(row.role),'TRACKED_START_CENSUS');
+        && utc(row.creationCim) && (['main','renderer','helper'].includes(row.role)
+          || (postSpawn && ['incomplete','incomplete-main'].includes(row.role))),'TRACKED_START_CENSUS');
     } else {
       require(exact(row,['name','pid']) && ['cyberpunk2077.exe','redprelauncher.exe','redlauncher.exe','7z.exe']
         .includes(row.name.toLowerCase()),'TRACKED_START_CENSUS');
@@ -311,22 +332,28 @@ export function parseTrackedStartupCensus(output) {
 }
 
 export function readTrackedStartupProcesses({run = powershell, timeoutMs = censusBudgetMs,
-  clock = () => performance.now()} = {}) {
+  clock = () => performance.now(),postSpawn} = {}) {
   require(Number.isInteger(timeoutMs) && timeoutMs>0 && timeoutMs<=censusBudgetMs,'TRACKED_START_CENSUS_TIMEOUT');
-  // A renderer or helper may appear or exit between the two native snapshots.
-  // Retry only that explicit outcome, with the original total read budget.
+  // A newly spawned Electron process can lack CIM metadata even when its
+  // native identity is readable. Never pass a partial row to any consumer.
   const deadline=clock()+timeoutMs;
   for(let attempt=0;attempt<3;attempt++){
     const remaining=Math.ceil(deadline-clock());
     require(remaining>0,'TRACKED_START_CENSUS_TIMEOUT');
     let output;
-    try { output=run(processes,remaining); }
+    try { output=run(processes(postSpawn),remaining); }
     catch(error) {
       if(!censusChanged(error)) throw error;
       continue;
     }
-    const cohort=parseTrackedStartupCensus(output);
+    const cohort=parseCensus(output,postSpawn);
     require(clock()<deadline,'TRACKED_START_CENSUS_TIMEOUT');
+    if(postSpawn && cohort.some(row=>row.role?.startsWith('incomplete'))){
+      require(cohort.every(row=>same(row.exe,postSpawn.exe)
+        && (row.pid===postSpawn.pid || (row.parent===postSpawn.pid && !['main','incomplete-main'].includes(row.role)))),
+        'TRACKED_START_COMPETING_PROCESS');
+      continue;
+    }
     return cohort;
   }
   throw Error('TRACKED_START_CENSUS_UNSTABLE');
@@ -400,14 +427,15 @@ async function boundJSON(file,sha256,maxBytes=16384,pinnedGeneration) {
   return parseStrictJSON(bytes,{maxBytes,maxTokens:500000});
 }
 
-async function readClose(root,binding,baseExpected) {
+async function readClose(root,binding,baseExpected,{historical=false}={}) {
   const [intent,dispatch,result]=await Promise.all([
     boundJSON(path.join(root,'RESTART-CLOSE-INTENT.json'),binding.closeIntentSHA256),
     boundJSON(path.join(root,'RESTART-CLOSE-DISPATCH.json'),binding.closeDispatchSHA256),
     boundJSON(path.join(root,'RESTART-CLOSE-RESULT.json'),binding.closeResultSHA256),
   ]);
   const review=await boundJSON(path.join(root,'ROOT-RESTART-REVIEW.json'),result.rootReviewSHA256);
-  validateTrackedOwnerClose({binding,intent,dispatch,result,review,expected:baseExpected});
+  validateTrackedOwnerClose({binding,intent,dispatch,result,review,expected:baseExpected,
+    now:historical?Date.parse(result.observedAtUTC):Date.now()});
   return {result,review};
 }
 
@@ -475,7 +503,7 @@ export async function observeTrackedStartupHost(child,exe,deadline,
     const timeoutMs=censusTimeLeft(deadline,now);
     if(timeoutMs<=0) break;
     let cohort;
-    try { cohort=readCensus({timeoutMs}); }
+    try { cohort=readCensus({timeoutMs,postSpawn:{pid:child.pid,exe}}); }
     catch(error) {
       if(error?.message!=='TRACKED_START_CENSUS_UNSTABLE') throw error;
     }
@@ -574,7 +602,7 @@ async function start(launchFile,launchSHA256,closeBindingSHA256) {
 // Presence is sufficient to stop a launch. Empty, partial and untrusted
 // receipts cannot prove that a previous process did or did not run.
 const stockArtifacts=[
-  'stock-start-intent.json','stock-start.log','stock-start-spawned.json','stock-start-observed.json',
+  'stock-start-intent.json','stock-start.log','stock-start-spawned.json','stock-start-observed.json','stock-start-late.json',
   'stock-recovery-review.json','stock-recovery-intent.json','stock-recovery.log','stock-recovery-observed.json',
   'PERSISTED-READBACK.json','PROTECTED-DEPLOYMENT-READBACK.json',
 ];
@@ -590,6 +618,8 @@ export async function inspectStockJournal(restore) {
   const originalIntentWithoutObservation=artifacts.includes('stock-start-intent.json')
     && !artifacts.includes('stock-start-observed.json');
   const phase=artifacts.some(name=>name.startsWith('stock-recovery'))?'recovery_evidence'
+    :artifacts.includes('stock-start-late.json')?
+      (artifacts.includes('stock-start-observed.json')?'conflicting_observations':'late_evidence')
     :artifacts.includes('stock-start-observed.json')?'observation_present'
     :originalIntentWithoutObservation?'intent_without_observation'
     :artifacts.length?'orphan_evidence':'no_evidence';
@@ -615,7 +645,19 @@ export async function checkPendingStockStart(restore,intentSHA256,log) {
     'TRACKED_STOCK_LOG_CHANGED');
 }
 
-async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchStock=false,inspectOnly=false}={}) {
+export async function readLateStockInputs(restore,spawnSHA256){
+  const {artifacts}=await inspectStockJournal(restore);
+  require(isDeepStrictEqual(artifacts,['stock-start-intent.json','stock-start.log','stock-start-spawned.json']),
+    'TRACKED_STOCK_LATE_ARTIFACTS');
+  const log=await fs.lstat(path.join(restore,'stock-start.log'));
+  require(log.isFile() && log.nlink===1 && !log.isSymbolicLink(),'TRACKED_STOCK_LOG_CHANGED');
+  const spawn=await boundJSON(path.join(restore,'stock-start-spawned.json'),spawnSHA256);
+  const intent=await boundJSON(path.join(restore,'stock-start-intent.json'),spawn.intentSHA256);
+  require(Number.isSafeInteger(intent.deadline) && Date.now()>=intent.deadline,'TRACKED_STOCK_LATE_PENDING');
+  return {intent,spawn,intentSHA256:spawn.intentSHA256,spawnSHA256};
+}
+
+async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchStock=false,inspectOnly=false,lateSHA}={}) {
   const {plan,root,stock,receipts}=await readLaunch(launchFile,launchSHA256,closeBindingSHA256);
   const restore=path.join(root,'restore');
   const binding=await boundJSON(path.join(restore,'close-binding.json'),closeBindingSHA256);
@@ -624,7 +666,9 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
       && binding.role==='candidate-to-stock','TRACKED_START_RESTORE_SCOPE');
     return inspectStockJournal(restore);
   }
-  await assertFreshStockStart(restore);
+  if(lateSHA!==undefined)require(plan.appVersion==='2.12.0' && !launchStock,'TRACKED_STOCK_LATE_SCOPE');
+  const late=lateSHA===undefined?null:await readLateStockInputs(restore,lateSHA);
+  if(!late)await assertFreshStockStart(restore);
   const lock=path.join(receipts,'mutation.lock');
   const dialogLock=path.join(receipts,'native-dialog-control','mutation.lock');
   const [started,window,ownedLock,ownedDialogLock]=await Promise.all([
@@ -654,7 +698,7 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
     ...lifecyclePlan(plan,launchSHA256,'candidate-to-stock',root),
     startSHA256:binding.startSHA256,priorMainPid:started.mainPid,priorMainGeneration:started.mainGeneration,
     priorExeSHA256:plan.exeSHA256,priorAppAsarSHA256:plan.appAsarSHA256,
-  });
+  },{historical:!!late});
   require(review.trackedOwnerStartSHA256===binding.startSHA256
     && review.trackedOwnerWindowDispatchedSHA256===binding.windowSHA256,'TRACKED_START_RESTORE_SCOPE');
   const intent=await boundJSON(path.join(root,'window-intent.json'),review.trackedOwnerWindowIntentSHA256);
@@ -662,17 +706,23 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
     && intent.launchSHA256===launchSHA256 && intent.startSHA256===binding.startSHA256
     && same(intent.ordinaryLock,lock) && same(intent.dialogLock,dialogLock),'TRACKED_START_RESTORE_SCOPE');
   require(close.retainedBundleSHA256===started.retainedBundleSHA256,'TRACKED_START_ADAPTER_CHANGED');
-  await assertAdapter(plan,close.retainedBundleSHA256);
-  require(digest(await observe(path.join(stock,'Vortex.exe'),512*1024*1024))===started.stockExeSHA256
-    && digest(await observe(path.join(stock,'resources','app.asar'),512*1024*1024))===started.stockAppAsarSHA256
-    && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
-  'TRACKED_START_RESTORE_PINS_CHANGED');
+  const stockExecutable=path.join(stock,'Vortex.exe');
+  const sample=()=>lateHostIdentity(readTrackedStockHost(),stockExecutable);
+  const first=late?sample():null;
+  const assertStockFiles=async()=>{
+    await assertAdapter(plan,close.retainedBundleSHA256);
+    require(digest(await observe(stockExecutable,512*1024*1024))===started.stockExeSHA256
+      && digest(await observe(path.join(stock,'resources','app.asar'),512*1024*1024))===started.stockAppAsarSHA256
+      && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
+    'TRACKED_START_RESTORE_PINS_CHANGED');
+  };
+  await assertStockFiles();
   require(review.trackedOwnerOrdinaryLockSHA256===binding.lockSHA256
     && review.trackedOwnerDialogLockSHA256===binding.dialogLockSHA256
     && [review.trackedOwnerOrdinaryLockGeneration,review.trackedOwnerDialogLockGeneration]
       .every(value=>typeof value==='string' && /^\d+:\d+:\d+:\d+$/.test(value)),
   'TRACKED_START_RESTORE_SCOPE');
-  require(readTrackedStartupProcesses().length===0,'TRACKED_START_COMPETING_PROCESS');
+  if(!late)require(readTrackedStartupProcesses().length===0,'TRACKED_START_COMPETING_PROCESS');
   const assertRestoreLocks=async()=>{
     await assertReceiptPathsAbsent(receipts,['unresolved.json','native-dialog-control/unresolved.json']);
     await Promise.all([boundJSON(lock,binding.lockSHA256,16384,review.trackedOwnerOrdinaryLockGeneration),
@@ -681,9 +731,22 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
   await assertRestoreLocks();
   const result={schema:'tracked-owner-restore-observation/1',launchSHA256,sessionId:plan.sessionId,
     previousMainPid:close.priorMainPid,previousMainGeneration:close.priorMainCreationTime,
-    observedAtUTC:new Date().toISOString(),heldLockSHA256:binding.lockSHA256,
-    heldDialogLockSHA256:binding.dialogLockSHA256,stockExecutable:path.join(stock,'Vortex.exe'),
+    observedAtUTC:late?late.intent.observedAtUTC:new Date().toISOString(),heldLockSHA256:binding.lockSHA256,
+    heldDialogLockSHA256:binding.dialogLockSHA256,stockExecutable,
     persistenceVerified:false,approved:false};
+  if(late){
+    const {intent,intentSHA256,spawnSHA256}=late;
+    require(isDeepStrictEqual(intent,{...result,closeBindingSHA256,deadline:intent.deadline})
+      && isDeepStrictEqual(first,sample()),'TRACKED_STOCK_LATE_DRIFT');
+    const proof={...intent,schema:'tracked-owner-stock-start-late/1',intentSHA256,spawnSHA256,
+      lateObservation:true,lateObservedAtUTC:new Date().toISOString(),...first};
+    checkLateStock({...late,stock:proof,close,review});
+    await assertRestoreLocks();
+    require(isDeepStrictEqual(late,await readLateStockInputs(restore,lateSHA)),'TRACKED_STOCK_LATE_DRIFT');
+    await writeOnce(path.join(restore,'stock-start-late.json'),proof);
+    require((await inspectStockJournal(restore)).phase==='late_evidence','TRACKED_STOCK_LATE_DRIFT');
+    return proof;
+  }
   await assertFreshStockStart(restore);
   if(!launchStock)return result;
   const deadline=Math.min(Date.now()+30000,Date.parse(close.observedAtUTC)+120000,Date.parse(review.expiresAtUTC));
@@ -694,11 +757,7 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
   const env=trackedOwnerHostEnv(process.env,plan.runtimeWorkspace);
   const observeHost=await launchObservedHost(result.stockExecutable,path.join(restore,'stock-start.log'),deadline,env,async()=>{
     await assertRestoreLocks();
-    await assertAdapter(plan,close.retainedBundleSHA256);
-    require(digest(await observe(result.stockExecutable,512*1024*1024))===started.stockExeSHA256
-      && digest(await observe(path.join(stock,'resources','app.asar'),512*1024*1024))===started.stockAppAsarSHA256
-      && digest(await observe(path.join(plan.game,'vortex.deployment.json'),16*1024*1024))===plan.deploymentManifestSHA256,
-    'TRACKED_START_RESTORE_PINS_CHANGED');
+    await assertStockFiles();
   },async log=>{
     await assertRestoreLocks();
     await checkPendingStockStart(restore,intentSHA256,log);
@@ -716,10 +775,12 @@ async function verifyRestore(launchFile,launchSHA256,closeBindingSHA256,{launchS
 async function startCLI() {
   try {
     const [mode,file,launchSHA,closeSHA,...extra]=process.argv.slice(2);
-    require(['--apply','--inspect-restore','--verify-restore','--restore-stock'].includes(mode) && !extra.length,
-      'Usage: tracked-owner-start.mjs --apply|--inspect-restore|--verify-restore|--restore-stock ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_BINDING_SHA256');
+    const late=mode==='--observe-stock-late';
+    require(late?extra.length===1 && sha(extra[0])
+      :['--apply','--inspect-restore','--verify-restore','--restore-stock'].includes(mode) && !extra.length,
+      'Usage: tracked-owner-start.mjs --apply|--inspect-restore|--verify-restore|--restore-stock|--observe-stock-late ABSOLUTE_LAUNCH_PLAN LAUNCH_SHA256 CLOSE_BINDING_SHA256 [SPAWN_SHA256]');
     console.log(JSON.stringify(await (mode==='--apply'?start(file,launchSHA,closeSHA)
-      :verifyRestore(file,launchSHA,closeSHA,{launchStock:mode==='--restore-stock',inspectOnly:mode==='--inspect-restore'}))));
+      :verifyRestore(file,launchSHA,closeSHA,{launchStock:mode==='--restore-stock',inspectOnly:mode==='--inspect-restore',lateSHA:extra[0]}))));
   } catch(error) { console.error(error.message); process.exitCode=1; }
 }
 

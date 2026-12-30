@@ -331,6 +331,93 @@ test('startup refuses the expected child when observation reaches the approved d
   }),/TRACKED_START_IDENTITY_UNPROVEN/);
 });
 
+test('only post-spawn startup retries missing CIM metadata for the exact child or direct helper',
+  {skip: process.platform!=='win32'},async()=>{
+    const shell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    const child={pid:16,exitCode:null,signalCode:null};
+    const exe='C:\\Fixture\\Vortex.exe';
+    const run=(script,timeout,fill='')=>{
+      const fixture=String.raw`
+        $script:creation=[datetime]::UtcNow
+        $script:reads=0
+        function Get-CimInstance {
+          $exe=$null
+          $helper=$null
+          $command='Vortex.exe'
+          $parent=2
+          if((++$script:reads) -eq 2){${fill}}
+          [pscustomobject]@{Name='Vortex.exe';ProcessId=16;ParentProcessId=$parent;CreationDate=$script:creation;
+            ExecutablePath=$exe;CommandLine=$command}
+          [pscustomobject]@{Name='Vortex.exe';ProcessId=17;ParentProcessId=16;CreationDate=$script:creation;
+            ExecutablePath='C:\Fixture\Vortex.exe';CommandLine=$helper}
+        }
+        function Get-Process {
+          $item=[pscustomobject]@{Path='C:\Fixture\Vortex.exe';StartTime=$script:creation;Handle=1;HasExited=$false}
+          $item | Add-Member ScriptMethod Dispose {}
+          $item
+        }
+      `;
+      const result=spawnSync(shell,['-NoProfile','-NonInteractive','-Command',fixture+'\n'+script],
+        {encoding:'utf8',timeout,windowsHide:true});
+      if(result.status!==0) throw Object.assign(Error(result.stderr),{status:result.status,signal:result.signal});
+      return result.stdout.trim();
+    };
+    assert.throws(()=>readTrackedStartupProcesses({run}),/Incomplete Vortex census/);
+    const main={name:'Vortex.exe',pid:16,parent:2,exe,generation:priorMainGeneration,
+      creationCim:'2026-12-08T14:00:00.1234567Z',role:'main'};
+    const filled=String.raw`$exe='C:\Fixture\Vortex.exe';$helper='Vortex.exe --type=renderer'`;
+    for(const fill of ['',filled]){
+      let runs=0;
+      const observed=await observeTrackedStartupHost(child,exe,Date.now()+8000,{
+        readCensus:options=>readTrackedStartupProcesses({...options,
+          run:(script,budget)=>++runs===1?run(script,budget,fill):census([main])}),
+      });
+      assert.equal(runs,2);
+      assert.equal(observed.mainPid,16);
+    }
+    for(const drift of [String.raw`$exe='C:\Other\Vortex.exe'`,"$command='changed'",'$parent=3']){
+      assert.throws(()=>readTrackedStartupProcesses({postSpawn:{pid:child.pid,exe},
+        run:(script,budget)=>run(script,budget,filled+';'+drift)}),/Process census metadata changed/);
+    }
+    assert.throws(()=>readTrackedStartupProcesses({postSpawn:{pid:child.pid,exe},
+      run:(script,budget)=>run(script,budget,"$helper='Vortex.exe'")}),/TRACKED_START_COMPETING_PROCESS/);
+  });
+
+test('partial startup observations cannot hide a competing process, a hard failure or an expired budget',async()=>{
+  const child={pid:16,exitCode:null,signalCode:null};
+  const exe='C:\\Fixture\\Vortex.exe';
+  const partial={name:'Vortex.exe',pid:16,parent:2,exe,generation:priorMainGeneration,
+    creationCim:'2026-12-08T14:00:00.1234567Z',role:'incomplete'};
+  assert.throws(()=>parseTrackedStartupCensus(census([partial])),/TRACKED_START_CENSUS/);
+  const observe=run=>observeTrackedStartupHost(child,exe,8000,{
+    now:()=>0,wait:()=>assert.fail('unexpected wait'),
+    readCensus:options=>readTrackedStartupProcesses({...options,run}),
+  });
+  for(const other of [{name:'Cyberpunk2077.exe',pid:17},{...partial,pid:17},
+    {...partial,pid:17,parent:16,exe:'C:\\Other\\Vortex.exe'},
+    {...partial,pid:17,parent:16,role:'main'},{...partial,pid:17,parent:16,role:'incomplete-main'}]){
+    let runs=0;
+    await assert.rejects(observe(()=>{runs++;return census([partial,other]);}),/TRACKED_START_COMPETING_PROCESS/);
+    assert.equal(runs,1);
+  }
+  let calls=0;
+  await assert.rejects(observe(()=>{
+    if(++calls===1)return census([partial]);
+    throw Error('Access denied');
+  }),/Access denied/);
+  assert.equal(calls,2);
+  const budgets=[];
+  let time=0;
+  await assert.rejects(observeTrackedStartupHost(child,exe,120,{
+    now:()=>time,wait:ms=>{time+=ms;},
+    readCensus:options=>readTrackedStartupProcesses({...options,clock:()=>time,run:(_,timeout)=>{
+      budgets.push(timeout);time+=10;return census([partial]);
+    }}),
+  }),/TRACKED_START_IDENTITY_UNPROVEN/);
+  assert.deepEqual(budgets,[120,110,100,40,30,20]);
+  assert.equal(time,120);
+});
+
 test('Windows census script distinguishes a changing cohort from a complete empty cohort',
   {skip: process.platform!=='win32'},()=>{
     const shell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
@@ -450,7 +537,7 @@ test('stock journal inspection blocks replay even with empty or orphaned evidenc
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
   await assertFreshStockStart(root);
   for(const name of ['stock-start-intent.json','stock-start.log','stock-start-spawned.json',
-    'stock-start-observed.json','stock-recovery-review.json','stock-recovery-intent.json',
+    'stock-start-observed.json','stock-start-late.json','stock-recovery-review.json','stock-recovery-intent.json',
     'stock-recovery.log','stock-recovery-observed.json','PERSISTED-READBACK.json','PROTECTED-DEPLOYMENT-READBACK.json']){
     const dir=path.join(root,name+'-case');
     await fs.mkdir(dir);
