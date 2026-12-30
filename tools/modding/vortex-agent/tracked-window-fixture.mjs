@@ -1,3 +1,5 @@
+import {readCollectionReleaseState} from './collection-release-state.cjs';
+import {inspectInitialCacheRegistration} from './tracked-metadata-review.mjs';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import {VERIFICATION} from './receipts.cjs';
@@ -74,7 +76,7 @@ export async function fixture(t,count,{patched=false,late=false,edit=()=>{},chai
   const preflightSHA256=chain?await emit('baseline.json',chain.baseline):undefined;
   const launchSHA256=await emit('LAUNCH.json',{schema:patched?'tracked-owner-patched-launch/1':'tracked-owner-launch/1',
     approved:true,exclusiveWindow:true,sessionId,gameId,profileId,appVersion:'2.12.0',stage,runtimeWorkspace,
-    game,downloads,filesystemIds,rows,preflightSHA256,deploymentPending:false,deadline:Date.parse(time(125)),deploymentManifestSHA256,exe,exeSHA256,appAsarSHA256});
+    game,downloads,filesystemIds,rows,preflightSHA256,...chain?.interpreter,deploymentPending:false,deadline:Date.parse(time(125)),deploymentManifestSHA256,exe,exeSHA256,appAsarSHA256});
   const scope={launchSHA256,sessionId};
   async function close(prefix,process,beforeNativeSHA256,extra={},restoreReview={}) {
     const role=prefix?'candidate-to-stock':'stock-to-candidate';
@@ -170,14 +172,15 @@ export async function fixture(t,count,{patched=false,late=false,edit=()=>{},chai
   };
   const lanes=[];
   if(chain){
-    await fs.mkdir(settled,{recursive:true});
+    await fs.mkdir(chain.holdLocks?dirname(dialogLock):settled,{recursive:true});
     for(const lane of ['ordinary','native-dialog']){
       const name=lane+'.mutation.lock';
-      const sha256=await archive(name,{schema:'tracked-owner-window-lock/1',...scope,ledger:root,lane});
-      const destination=join(settled,name);
-      const s=await fs.lstat(destination,{bigint:true});
-      const generation=[s.dev,s.ino,s.birthtimeNs,s.ctimeNs].join(':');
       const source=lane==='ordinary'?ordinaryLock:dialogLock;
+      const lock={schema:'tracked-owner-window-lock/1',...scope,ledger:root,lane};
+      const sha256=chain.holdLocks?await write(source,JSON.stringify(lock)+'\n'):await archive(name,lock);
+      const destination=join(settled,name);
+      const s=await fs.lstat(chain.holdLocks?source:destination,{bigint:true});
+      const generation=[s.dev,s.ino,s.birthtimeNs,s.ctimeNs].join(':');
       lanes.push({lane,sha256,source,destination,generation});
     }
     [lockSHA256,dialogLockSHA256]=lanes.map(l=>l.sha256);
@@ -210,7 +213,7 @@ export async function fixture(t,count,{patched=false,late=false,edit=()=>{},chai
     hardlinkIdentityAndBytesMatch:true,newOwnersDeployed:false,nativeEffects:false});
   const pins={launchSHA256,stockSHA256,readbackSHA256,deploymentSHA256};
   const file=join(root,'LAUNCH.json');
-  if(!chain)return {file,...pins};
+  if(!chain || chain.holdLocks)return {file,...pins};
   for(const entry of [...lanes].reverse()){
     const {lane,sha256,destination}=entry;
     await archive(lane+'.intent.json',{schema:'tracked-owner-lock-archive-intent/1',sessionId,
@@ -281,4 +284,67 @@ export function initialCacheFixture(gameId,profileId,{count=13,fingerprints=fals
       mutate(downloads.files[ids.at(-1)]);
     }
   };
+}
+
+// Produce the two observations with the actual projection readers. The only
+// older owner remains active while both new Nexus owners register disabled.
+export function observations(plan,{scope,context,manifest},zip,count=1){
+  const {gameId,profileId}=scope;
+  const cache=initialCacheFixture(gameId,profileId,{count});
+  const mods={},files={},profiles={[profileId]:{id:profileId,gameId,modState:{}}};
+  const native={settings:{profiles:{nextProfileId:profileId},
+    automation:{deploy:false,start:false,enable:false,install:false,minimized:true}},
+    persistent:{profiles,mods:{[gameId]:mods},downloads:{files}}};
+  const api={getState:()=>native},selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId};
+  const observe=()=>{
+    const state=readCollectionReleaseState(api,selectors,scope);
+    return {context,state,deploymentManifestSHA256:manifest,
+      stateSHA256:createHash('sha256').update(JSON.stringify(state)).digest('hex')};
+  };
+  for(const {selection:s} of plan.rows)
+    files[s.downloadId]={state:'finished',game:[gameId],size:s.size,localPath:s.fileName};
+  cache.prepare(native.persistent);
+  if(zip){
+    const file=files[cache.localIds[0]];
+    file.fileMD5=mods[file.installed.modId].attributes.fileMD5=createHash('md5').update(zip).digest('hex');
+    file.received=file.size=zip.length;
+  }
+  const before=observe();
+  cache.hydrate(native.persistent);
+  const markers=plan.rows.map(({selection:s})=>{
+    const {ownerId,downloadId,nexusModId,nexusFileId,version,md5,size}=s;
+    mods[ownerId]={id:ownerId,state:'installed',archiveId:downloadId,installationPath:ownerId,type:'',
+      attributes:{modId:nexusModId,fileId:nexusFileId,version,fileMD5:md5,source:'nexus',downloadGame:gameId}};
+    files[downloadId].installed={gameId,modId:ownerId};
+    return {nexusModId,nexusFileId,availability:'finished',duplicateCandidates:false,
+      candidates:[{downloadId,state:'finished',size,installedModId:ownerId}]};
+  });
+  const packet={plan,before,after:observe(),host:cacheHost(),
+    downloadMarkers:{status:'ok',observationComplete:true,context,gameId,errors:[],files:markers}};
+  const {input}=withLocalEvidence({input:packet,native},cache.localIds);
+  // A prior local install, then a lookup inside the candidate's process window.
+  for(const rec of input.localInstalls)rec.attempt.at=rec.completion.at='2025-12-31T12:00:00.000Z';
+  input.rendererLog=input.rendererLog.replaceAll('2026-01-01T10:00:00.000Z','2026-01-01T00:00:15.000Z');
+  return input;
+}
+
+export async function retained(t,edit=()=>{},stamp,late=false,chain){
+  let plan,input,stock;
+  const pins=await fixture(t,2,{late,chain,edit(name,row){
+    if(name==='LAUNCH.json')plan=JSON.parse(JSON.stringify(row));
+    if(name==='before-native.json'){
+      input=observations(plan,row,undefined,chain?.cacheCount);
+      if(stamp)input.rendererLog=stamp+input.rendererLog.slice(24);
+      stock={...structuredClone(input),host:cacheHost(true)};
+      row.stateSHA=input.before.stateSHA256;
+    }
+    if(row?.comparison){
+      row.snapshot.stateSHA=input.after.stateSHA256;
+      row.snapshot.inventoryCount=input.downloadMarkers.inventoryCount;
+      row.comparison=inspectInitialCacheRegistration(name==='restore/PERSISTED-READBACK.json'?stock:input);
+      row.ownerDigests=plan.rows.map(r=>input.after.state.raw.mods.find(m=>m.id===r.selection.ownerId).recordSHA256);
+      edit(row);
+    }
+  }});
+  return {pins,pair:{candidate:input,stock}};
 }

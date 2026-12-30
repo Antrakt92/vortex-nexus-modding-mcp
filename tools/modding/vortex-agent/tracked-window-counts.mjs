@@ -101,6 +101,11 @@ function countOwners(plan,held,original,pre,post,start,stock,supplement){
     const {candidate,stock:restored}=supplement.pair;
     if(stock.lateObservation)check(restored.host?.renderer?.pid===stock.rendererPid
       && restored.host.renderer.generation===stock.rendererGeneration,'INITIAL_RENDERER');
+    if(Object.hasOwn(pre,'ownerDigests') || Object.hasOwn(post,'ownerDigests')){
+      const mods=new Map(restored.after.state.raw.mods.map(row=>[row.id,row.recordSHA256]));
+      const digests=plan.rows.map(row=>mods.get(row.selection.ownerId));
+      check(digests.every(sha) && same(pre.ownerDigests,digests) && same(post.ownerDigests,digests),'INITIAL_OWNERS');
+    }
     check(same(candidate.host?.main,pre.snapshot.main) && same(restored.host?.main,post.snapshot.main)
       && same(pre.comparison.host,initialCacheHostBinding(candidate.host)),'INITIAL_HOST');
   }
@@ -308,6 +313,7 @@ async function inspectWindow({file,launchSHA256,stockSHA256,readbackSHA256,deplo
     planned:plan.rows.length,dispatched:window.results.length,released:report.items.length,...counts,durationsMs,
     nativeEffects:false,retryAllowed:false,settlementAllowed:false};
   return {counts:summary,plan,heldReceipts,original,stock,post,review,intent,window,start,
+    baseline,receiptPins:seen.map(({target,pin,generation})=>[target,pin,generation]),
     deployment:baseline.files,enterReview:enter.review,revalidate};
 }
 

@@ -15,7 +15,7 @@ import {checkRouteState,createTrackedWindowReader,readTrackedNativeStatus,readTr
 const check=(value,code)=>{if(!value)throw Error('TRACKED_INTERRUPTED_SESSION_'+code);};
 const allowed=new Set(['health','read_collection_health','read_native_host_activity','read_inventory_page',
   'read_native_preflight','read_collection_release_state','read_tracked_nexus_original','read_deployment_automation',
-  'read_native_dialog','read_local_install_readiness','reconcile_operation']);
+  'read_native_dialog','read_cleanup_inventory','read_local_install_readiness','reconcile_operation']);
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 async function observeStock(plan,candidate){

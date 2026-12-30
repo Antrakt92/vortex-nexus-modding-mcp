@@ -7,8 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {appendFile,mkdir,stat,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import test from 'node:test';
-import {readCollectionReleaseState} from './collection-release-state.cjs';
-import {cacheHost,fixture,initialCacheFixture,withLocalEvidence} from './tracked-window-fixture.mjs';
+import {cacheHost,observations,retained} from './tracked-window-fixture.mjs';
 import {inspectInitialCacheRegistration,initialCacheHostBinding} from './tracked-metadata-review.mjs';
 import {inspectInitialCacheWindowEvidence,inspectTrackedWindowCounts} from './tracked-window-counts.mjs';
 
@@ -18,69 +17,6 @@ test('a stock renderer cannot report a consistent creation time in the future',(
   host.renderer.generation=String((BigInt(future)+11644473600000n)*10000n);
   assert.throws(()=>initialCacheHostBinding(host),/INITIAL_HOST/);
 });
-
-// Produce the two observations with the actual projection readers. The only
-// older owner remains active while both new Nexus owners register disabled.
-function observations(plan,{scope,context,manifest},zip){
-  const {gameId,profileId}=scope;
-  const cache=initialCacheFixture(gameId,profileId,{count:1});
-  const mods={},files={},profiles={[profileId]:{id:profileId,gameId,modState:{}}};
-  const native={settings:{profiles:{nextProfileId:profileId},
-    automation:{deploy:false,start:false,enable:false,install:false,minimized:true}},
-    persistent:{profiles,mods:{[gameId]:mods},downloads:{files}}};
-  const api={getState:()=>native},selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId};
-  const observe=()=>{
-    const state=readCollectionReleaseState(api,selectors,scope);
-    return {context,state,deploymentManifestSHA256:manifest,
-      stateSHA256:createHash('sha256').update(JSON.stringify(state)).digest('hex')};
-  };
-  for(const {selection:s} of plan.rows)
-    files[s.downloadId]={state:'finished',game:[gameId],size:s.size,localPath:s.fileName};
-  cache.prepare(native.persistent);
-  if(zip){
-    const file=files[cache.localIds[0]];
-    file.fileMD5=mods[file.installed.modId].attributes.fileMD5=createHash('md5').update(zip).digest('hex');
-    file.received=file.size=zip.length;
-  }
-  const before=observe();
-  cache.hydrate(native.persistent);
-  const markers=plan.rows.map(({selection:s})=>{
-    const {ownerId,downloadId,nexusModId,nexusFileId,version,md5,size}=s;
-    mods[ownerId]={id:ownerId,state:'installed',archiveId:downloadId,installationPath:ownerId,type:'',
-      attributes:{modId:nexusModId,fileId:nexusFileId,version,fileMD5:md5,source:'nexus',downloadGame:gameId}};
-    files[downloadId].installed={gameId,modId:ownerId};
-    return {nexusModId,nexusFileId,availability:'finished',duplicateCandidates:false,
-      candidates:[{downloadId,state:'finished',size,installedModId:ownerId}]};
-  });
-  const packet={plan,before,after:observe(),host:cacheHost(),
-    downloadMarkers:{status:'ok',observationComplete:true,context,gameId,errors:[],files:markers}};
-  const {input}=withLocalEvidence({input:packet,native},cache.localIds);
-  // A prior local install, then a lookup inside the candidate's process window.
-  const rec=input.localInstalls[0];
-  rec.attempt.at=rec.completion.at='2025-12-31T12:00:00.000Z';
-  input.rendererLog='2026-01-01T00:00:15.000Z'+input.rendererLog.slice(24);
-  return input;
-}
-
-async function retained(t,edit=()=>{},stamp,late=false){
-  let plan,input,stock;
-  const pins=await fixture(t,2,{late,edit(name,row){
-    if(name==='LAUNCH.json')plan=JSON.parse(JSON.stringify(row));
-    if(name==='before-native.json'){
-      input=observations(plan,row);
-      if(stamp)input.rendererLog=stamp+input.rendererLog.slice(24);
-      stock={...structuredClone(input),host:cacheHost(true)};
-      row.stateSHA=input.before.stateSHA256;
-    }
-    if(row?.comparison){
-      row.snapshot.stateSHA=input.after.stateSHA256;
-      row.snapshot.inventoryCount=input.downloadMarkers.inventoryCount;
-      row.comparison=inspectInitialCacheRegistration(name==='restore/PERSISTED-READBACK.json'?stock:input);
-      edit(row);
-    }
-  }});
-  return {pins,pair:{candidate:input,stock}};
-}
 
 test('a complete plain ZIP window admits first cache evidence only with both observations',async t=>{
   const {pins,pair}=await retained(t);
@@ -122,6 +58,11 @@ test('a complete plain ZIP window admits first cache evidence only with both obs
   await assert.rejects(revalidate(),/TRACKED_COUNTS_CHANGED/);
 });
 
+test('matching synthetic owner digests cannot override actual stock records',async t=>{
+  const {pins,pair}=await retained(t,row=>{row.ownerDigests[0]='0'.repeat(64);});
+  await assert.rejects(inspectInitialCacheWindowEvidence(pins,pair),/TRACKED_COUNTS_INITIAL_OWNERS/);
+});
+
 test('matching but altered persisted comparisons cannot replace recomputed cache proof',async t=>{
   const {pins,pair}=await retained(t,row=>{row.comparison.installed[0].enabled=true;});
   await assert.rejects(inspectInitialCacheWindowEvidence(pins,pair),/TRACKED_COUNTS_/);
@@ -139,7 +80,7 @@ test('capture reads only local proofs, rechecks actual ZIP and staged bytes and 
   }
   const manifest='a'.repeat(64),member='r6/scripts/Example/Main.reds',content=Buffer.from('example');
   const zip=storedZip([[member,content]]);
-  const plan={...scope,schema:'tracked-owner-launch/1',appVersion:'2.12.0',deploymentManifestSHA256:manifest,
+  const plan={...scope,deploymentPending:false,schema:'tracked-owner-launch/1',appVersion:'2.12.0',deploymentManifestSHA256:manifest,
     game:context.gamePath,stage:context.stagingPath,downloads:context.downloadPath,
     rows:[{format:'zip',selection:{profileId:scope.profileId,ownerId:'New',downloadId:'tracked',
       nexusModId:101,nexusFileId:102,fileName:'new.zip',version:'1.0',size:21,md5:'b'.repeat(32)}}]};
@@ -192,6 +133,7 @@ test('capture reads only local proofs, rechecks actual ZIP and staged bytes and 
     samples=0;
     await assert.rejects(capture(read,packet,(n,...args)=>{if(n===2)edit(...args);}),/CAPTURE_HOST/);
   }
+  await exerciseStock(result.input,scope);
   await writeFile(staged,'changed');
   await assert.rejects(capture(read,packet),/STAGED_BYTES/);
   await writeFile(staged,content);
@@ -213,3 +155,64 @@ test('late cache evidence binds the renderer that owns the stock listener',async
   pair.stock.host.renderer.pid++;
   await assert.rejects(inspectInitialCacheWindowEvidence({...pins,late:true},pair),/INITIAL_RENDERER/);
 });
+
+async function exerciseStock(stock,scope){
+  const {verifyStock}=await import('./tracked-cache-stock.mjs');
+  const {plan,before,after,inventory,localInstalls}=stock;
+  const {context}=before,{main,renderer}=stock.host=cacheHost(true);
+  const row=plan.rows[0],s=row.selection,requestId='original-1';
+  const {downloadId,nexusModId,nexusFileId,size}=s;
+  row.archiveSHA256='c'.repeat(64);
+  row.archiveGenerationSHA256='d'.repeat(64);
+  const original={...context,nexusModId,nexusFileId,size,sha256:row.archiveSHA256};
+  const baselineBytes=Buffer.from(JSON.stringify({schema:'tracked-side-by-side-window-observation/1',
+    baseline:before,autoDeploy:false,context,protectedStateSHA256:before.stateSHA256,
+    deploymentManifestSHA256:before.deploymentManifestSHA256,planned:[{...row,...s,archiveName:s.fileName,
+      archiveBytes:size,occupied:false,expectedEnabled:false}]}));
+  const sha=x=>createHash('sha256').update(x).digest('hex');
+  plan.preflightSHA256=sha(baselineBytes);
+  const post={snapshot:{main,context,stateSHA:after.stateSHA256,bundle:'f'.repeat(64)},
+    comparison:inspectInitialCacheRegistration(stock),staging:{verified:true}};
+  const rows=[{id:downloadId,gameId:scope.gameId,nexusModId,nexusFileId,size,identityVerified:true,
+    identityAmbiguous:false,state:'finished',installedModId:s.ownerId},
+    {id:'dev-00',state:'finished',installedModId:'Fixture-DEV-0'}];
+  const answers={
+    health:{...context,inventoryPageVersion:1,protocol:'vortex-agent/1',rendererAppVersion:'2.12.0'},
+    read_collection_release_state:after.state,read_cleanup_inventory:inventory,
+    read_native_dialog:{schema:'native-dialog-readiness/1',status:'empty',queueSize:0,eligibleActions:[]},
+    read_local_install_readiness:{hostVersion:'2.12.0',sourceAdmissionVerified:true,localArchiveInstallSupported:true,nativeEffects:false},
+    read_collection_health:{collectionSession:{present:false}},
+    read_deployment_automation:{...scope,enabled:false,idle:true,pendingDeployment:false,nativeEffects:false},
+    read_native_host_activity:{...scope,nativeEffects:false,activity:{available:true,runningToolCount:0,
+      modActivityCount:0,otherActivityCount:0,deploying:false,purging:false,deploymentPending:false}},
+    read_native_preflight:{context,nativeEffects:false,appVersion:{available:true,value:'2.12.0'},updater:{available:true,state:'idle'}},
+    read_tracked_nexus_original:{...original,downloadId,format:'zip',archiveSha256Verified:true,md5:s.md5,
+      archiveGenerationSHA256:row.archiveGenerationSHA256,archiveFilenameSHA256:sha(s.fileName)},
+  };
+  const download={terminalOperationVerified:true,adapterTerminalReceiptObserved:true,incompleteCompletionObserved:false,
+    receiptIssues:[],failure:null,interlock:null,download:[{id:downloadId,state:'finished',terminalObserved:true}],
+    attempt:{operation:'download_nexus',requestId,parameters:{...original,requestId,reuseOnly:false}},
+    completion:{operation:'download_nexus',operationCompleted:true,downloadId,requestId,archiveSha256Verified:true,autoInstall:false}};
+  let hashes=0,checks=0;
+  const services={
+    async transport(method,{name,arguments:args}){
+      assert.equal(method,'tools/call');
+      const value=name==='read_inventory_page'?{...args,rows,total:2,generationSHA256:'e'.repeat(64)}
+        :name==='reconcile_operation'?(args.requestId===requestId?download:localInstalls[0]):answers[name];
+      assert.ok(value,name);
+      return {content:[{type:'text',text:JSON.stringify(value)}]};
+    },
+    observeHost:()=>({stockExecutable:main.exe,adapterSHA256:post.snapshot.bundle,generation:'1:2:3:4',
+      processes:[main,renderer],listenerPid:renderer.pid}),
+    run:()=>[renderer.pid,JSON.stringify({schema:'tracked-owner-process-census/1',rows:[main,renderer]}),renderer.pid].join('\n'),
+    proveStage:()=>post.staging,
+    proveDisk:()=>{hashes++;return {recheck(){checks++;},physicalSHA256:'e'.repeat(64)};},
+  };
+  const memo={},verify=()=>verifyStock({plan,post,baselineBytes,requestIds:[requestId]},{stock},[],memo,services);
+  await verify();
+  await verify();
+  assert.equal(hashes,1);
+  assert.equal(checks,4);
+  answers.read_deployment_automation.idle=false;
+  await assert.rejects(verify(),/BUSY/);
+}
