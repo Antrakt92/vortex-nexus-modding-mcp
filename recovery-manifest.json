@@ -48,7 +48,7 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256_lf": "27d03225afd52cd57fe674c032194c27c9b25e684a5e243956124935b9547932"
+      "sha256_lf": "0f726876c16eda70e92b568ad7eecb68ac7ca44cff036d98e92f8cdccb9694c5"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -68,7 +68,7 @@
     },
     {
       "path": "VERSION",
-      "sha256_lf": "a341550457891be148045ef7560e7499da6063d012ce8163bf6e6db2f08d2466"
+      "sha256_lf": "eb16b5510966aa3f5ea607e5f41f799667f344fd3f47bdd81913b8e9c1a33921"
     },
     {
       "path": "dependencies/vortex-mcp/.gitattributes",
@@ -264,7 +264,7 @@
     },
     {
       "path": "docs/GETTING-STARTED.md",
-      "sha256_lf": "f7bcae674b3c7defd61496629e8f2ac767d29aa139fd690a04c7175d1e9646ca"
+      "sha256_lf": "d973443a0818543efe50e40d94d2dd2b0139661ff4f24cf69adfcdabdac80131"
     },
     {
       "path": "docs/INSTALL-WORKFLOW-PLAN.md",
@@ -600,11 +600,11 @@
     },
     {
       "path": "scripts/build_mcpb.py",
-      "sha256_lf": "1091525c6b07c8e3604ee77d07f0448d8312d98497aab2f68e47234daf069fd2"
+      "sha256_lf": "a35908ef9adb4c8876fd28dfd5aecb60ea9e36d083bc485a6ce1817921238302"
     },
     {
       "path": "scripts/build_nexus_kit.py",
-      "sha256_lf": "9e9e493bc539c6c72768107914492e91a1854d0be7ff69ab28953afaf300b843"
+      "sha256_lf": "ef4143372110d737d2634560e6bad2bd74c836cf040ca4155951b60b1398bdc4"
     },
     {
       "path": "scripts/build_site.py",
@@ -612,11 +612,11 @@
     },
     {
       "path": "scripts/nexus_setup.py",
-      "sha256_lf": "282d242921b67fba5220a6e96feaeba527171791853e48184ed96149c4e3b411"
+      "sha256_lf": "bd94be952147376dc266639ee6144c7b6b589015f491abec87dc0555b70fbeaf"
     },
     {
       "path": "scripts/nexus_start.txt",
-      "sha256_lf": "b8c2754a25cb2cfa0e218773ba8972695ce1c9283eb223ca9b17752e308d61db"
+      "sha256_lf": "958da04cb5e3e160a25422cb540103144d4d83ff847969f05866a43d9cee33d4"
     },
     {
       "path": "scripts/recovery.py",
@@ -644,7 +644,7 @@
     },
     {
       "path": "server.json",
-      "sha256_lf": "2ef02d64fe5baf1bf443bdbc9fc21992d9863dd0f368de9d1577280204518182"
+      "sha256_lf": "5bc6a98e59f0e7dd118f8b2ac5770c0a20968c7ee7554db5edc8c07da64f5a18"
     },
     {
       "path": "site/compare/index.html",
@@ -692,7 +692,7 @@
     },
     {
       "path": "site/llms.txt",
-      "sha256_lf": "b77feda95e12279d6b6d388fff7047713d62185a871f054410947f60c404c800"
+      "sha256_lf": "2b68e7cfca1b215fe1cd9cf0723e7861cb191159c64da8635b753510fa339249"
     },
     {
       "path": "site/quickstart/index.html",
@@ -768,7 +768,7 @@
     },
     {
       "path": "tests/test_release_metadata.py",
-      "sha256_lf": "14db5025694c965e8970724e899cab2700be31727c05875b07bcdf227c89c424"
+      "sha256_lf": "b8b704eef5f3c1ab408edbc1af54536528f88511e9477088a48245c194fe2071"
     },
     {
       "path": "tests/test_retire_rusty_hooks.py",

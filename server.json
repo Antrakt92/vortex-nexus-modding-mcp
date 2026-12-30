@@ -7,13 +7,13 @@
     "url": "https://github.com/Antrakt92/vortex-nexus-modding-mcp",
     "source": "github"
   },
-  "version": "0.34.0",
+  "version": "0.35.0",
   "websiteUrl": "https://antrakt92.github.io/vortex-nexus-modding-mcp/",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.34.0/vortex-nexus-modding-mcp-0.34.0-win32.mcpb",
-      "fileSha256": "7fd87a94fdba3d9c781d1b184609b47689e9bca3b37b8bc93be7d1978b07fed6",
+      "identifier": "https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/download/v0.35.0/vortex-nexus-modding-mcp-0.35.0-win32.mcpb",
+      "fileSha256": "67f0a590b82f37551268fbc05f442f9e9244282d7330e112576add433c789f1c",
       "transport": {
         "type": "stdio"
       }
