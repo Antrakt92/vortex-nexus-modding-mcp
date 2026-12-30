@@ -21,7 +21,11 @@ function describe(name, args, planId) {
   const requests = new Set(), resources = new Set();
   for (const step of [...(Array.isArray(args.steps) ? args.steps : []), args.deploy, args, ...[args.targets,args.additional].filter(Array.isArray).flat()]) {
     if (!step) continue;
-    for (const id of [step.requestId,step.startRequestId,step.doneRequestId]) if (validId(id)) requests.add(id);
+    // A private continuation references an earlier Start. Only the combined
+    // wizard owns both action IDs and must reserve them together.
+    if (validId(step.requestId)) requests.add(step.requestId);
+    if (name==='run_collection_wizard')
+      for (const id of [step.startRequestId,step.doneRequestId]) if (validId(id)) requests.add(id);
     for (const key of resourceKeys(step)) resources.add(digest(key));
   }
   if (requests.size > 232 || resources.size > 10500) throw Error('QUEUE_SCOPE_LIMIT');
@@ -122,6 +126,8 @@ function enqueue(file,task) {
       for (const row of db.prepare("SELECT details FROM jobs WHERE state='interrupted'").iterate()) {
         const previous=JSON.parse(row.details);
         if (task.resumeSHA256 && previous.operation===task.operation && previous.resumeSHA256===task.resumeSHA256) continue;
+        if (task.operation==='apply_cleanup_batch' && task.resumeSHA256
+          && previous.operation==='reviewed_cleanup' && previous.archiveChildSHA256===task.resumeSHA256) continue;
         if (overlaps(previous)) throw Error('QUEUE_INSPECT_INTERRUPTED_REQUEST');
       }
     }
@@ -181,13 +187,33 @@ export function cancelledBeforeDispatch(result) {
   return result;
 }
 
+// Preserve the child batch's exact recovery identity only once it reaches
+// dispatch. Never make a DEV retirement or the whole parent resumable.
+function recordArchiveChild(parent,args) {
+  const {file,task,admission:{ticket,nonce}}=parent;
+  const child=describe('apply_cleanup_batch',args);
+  if (!child.requestIds.length || !child.requestIds.every(id=>task.requestIds.includes(id))
+    || task.archiveChildSHA256) throw Error('QUEUE_CHILD_CHANGED');
+  const next={...task,archiveChildSHA256:child.resumeSHA256};
+  database(file,false,db=>{
+    const row=db.prepare("UPDATE jobs SET details=? WHERE ticket=? AND nonce=? AND pid=? AND state='running' AND details=?")
+      .run(JSON.stringify(next),ticket,nonce,process.pid,JSON.stringify(task));
+    if (row.changes!==1) throw Error('QUEUE_OWNERSHIP_CHANGED');
+  });
+  parent.task=next;
+}
+
 export async function schedule(name,args,execute,{signal,planId,file=dbPath}={}) {
   signal?.throwIfAborted();
   const parent=active.getStore();
-  if (parent?.open && parent.file===file) return execute();
+  if (parent?.open && parent.file===file) {
+    if (parent.task.operation==='reviewed_cleanup' && name==='apply_cleanup_batch')
+      recordArchiveChild(parent,args);
+    return execute();
+  }
   const task=describe(name,args??{},planId);
   const admission=enqueue(file,task);
-  const scope={open:true,file};
+  const scope={open:true,file,task,admission};
   let state='cancelled';
   try {
     while (!admission.running && !claimHead(file,admission)) {

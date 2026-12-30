@@ -218,6 +218,48 @@ test('wrong collection identity and cancellation never produce native effects', 
   assert.deepEqual(f.writes, []);
 });
 
+for (const action of ['install_now', 'done']) {
+  for (const reason of ['WIZARD_CANCELLED', 'WIZARD_WAIT_EXPIRED']) {
+    test(action + ' checks ' + reason + ' after asynchronous write preparation', async t => {
+      const f = fixture(), controller = new AbortController();
+      const clock = t.mock.method(performance, 'now', () => 0);
+      const call = async (name, input, beforeSend) => {
+        if (name === operation && input.action === action) {
+          await Promise.resolve();
+          if (reason === 'WIZARD_CANCELLED') controller.abort();
+          else clock.mock.mockImplementation(() => 1000);
+          beforeSend?.(true);
+        }
+        return f.call(name, input);
+      };
+      const result = await runCollectionWizard({...args, waitMs: 1000}, {call, signal: controller.signal});
+      const expected = action === 'done' ? ['install_now'] : [];
+      assert.deepEqual(f.writes, expected);
+      assert.deepEqual(result.verified, expected);
+      assert.equal(result.code, reason);
+      assert.equal((await runCollectionWizard(args, f)).status, 'complete');
+      assert.deepEqual(f.writes, ['install_now', 'done']);
+    });
+  }
+
+  test(action + ' still reconciles an in-flight write after cancellation', async () => {
+    const f = fixture(), controller = new AbortController();
+    const call = async (name, input, beforeSend) => {
+      if (name === operation && input.action === action) {
+        beforeSend?.(true);
+        await f.call(name, input);
+        controller.abort();
+        throw Error('WIZARD_CANCELLED_BEFORE_DISPATCH');
+      }
+      return f.call(name, input);
+    };
+    const result = await runCollectionWizard(args, {call, signal: controller.signal});
+    assert.deepEqual(f.writes, action === 'done' ? ['install_now', 'done'] : ['install_now']);
+    assert.deepEqual(result.verified, f.writes);
+    assert.equal(result.status, action === 'done' ? 'complete' : 'stopped');
+  });
+}
+
 test('bridge stops a stalled read at the observation deadline', async () => {
   const keepAlive = setTimeout(() => {}, 2000);
   try {

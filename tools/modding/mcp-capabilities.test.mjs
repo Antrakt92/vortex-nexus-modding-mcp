@@ -37,6 +37,10 @@ test('registration, format dispatch, bridge-local declarations and filtering all
     assert.ok(issues.find(i => i.code === 'REVIEW_OPERATION_CHANGE')[key].includes(target));
     assert.ok(issues.some(i => i.code === 'REVIEW_DECLARATION_CHANGE'));
   }
+  for (const phrase of ['activity.deploymentPending', 'Filtered sample only', 'Never force-kill']) {
+    const issues = checkSource(catalog, f => f.endsWith('bridge.mjs') ? read(f).replace(phrase, 'changed') : read(f));
+    assert.deepEqual(issues, [{code: 'REVIEW_DECLARATION_CHANGE', field: 'metadata'}]);
+  }
   assert.throws(() => sourceContract(() => ''), /DECLARATION_BOUNDARY/);
   assert.deepEqual(checkSource(catalog, f => read(f).replace(/\r?\n/g, '\r\n')), []);
   const changed = checkSource(catalog, f => read(f).replace('function register(', 'function register( '));

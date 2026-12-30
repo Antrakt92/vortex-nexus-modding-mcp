@@ -51,7 +51,7 @@ export function sourceContract(reader = read) {
     add((local + '\n' + plans).match(declaration)?.[1]);
   }
   const sources = { register, archives, local, plans,
-    metadata: section(bridge, 'function maintainedToolMetadata(', 'export const MAX_RESPONSE_BYTES'),
+    metadata: section(bridge, 'const RESTART_GUIDANCE =', 'export const MAX_RESPONSE_BYTES'),
     bridgeFilter: bridge.split('\n').filter(line => line.includes("tool.name !== 'install_download'")).join('\n') };
   return { names: [...names].sort(), pins: Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, digest(v)])) };
 }

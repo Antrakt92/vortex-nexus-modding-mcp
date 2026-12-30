@@ -260,6 +260,48 @@ test('curated inspect reads overlap with a maximum of four and do not write', as
   assert.equal(names.length, 6);
 });
 
+test('session help is offline and documents every command without accepting extra arguments', async () => {
+  const output = [], calls = [];
+  const unexpected = () => { calls.push('unexpected'); throw Error('UNEXPECTED'); };
+  const options = {call: unexpected, read: unexpected, transport: unexpected, output: value => output.push(value)};
+  assert.equal(await rawMain(['--help'], options), 0);
+  for (const syntax of ['inspect [--diagnostics]', 'plan FILE [--apply]', 'plan-status FULL_PLAN_ID', 'plan-remaining FULL_PLAN_ID'])
+    assert.ok(output[0].usage.some(line => line.includes(syntax)));
+  assert.equal(await rawMain(['--help', '--apply'], options), 1);
+  assert.deepEqual(calls, []);
+});
+
+test('inspection isolates malformed diagnostic rows and accepts older projections', async () => {
+  const rows = {
+    list_dialogs: [{id: 'dialog', actions: ['Wait', {label: 'Cancel'}], input: []}, {title: 'Question'}],
+    list_external_changes: [{filePath: 'C:/Game/example', source: 'm', sourceModified: 1}],
+    list_unsolved_conflicts: [{modId: 'm', otherModId: 'n', files: ['example'], suggestion: null}],
+    read_collection_health: {
+      nativeConflicts: {available: true, consistent: true, count: 1, hasUnsolvedConflicts: true, conflictsCalculated: true},
+      collectionSession: {available: true, present: false, stalled: null, counters: {
+        totalRequired: null, totalOptional: null, downloadedCount: null, installedCount: null, failedCount: null, ignoredCount: null}},
+      recalculationVerified: false, diskDeploymentVerified: false,
+    },
+  };
+  const inspect = (tool, value) => inspectSession({diagnostics: true, call: async name =>
+    name === 'health' ? health() : name === tool ? value : rows[name] ?? []});
+  assert.equal((await inspect()).status, 'ok');
+  for (const [tool, bad, code] of [
+    ['list_dialogs', [42], 'INVALID_DIALOGS_RESPONSE'],
+    ['list_dialogs', [{id: 'dialog', actions: {}}], 'INVALID_DIALOGS_RESPONSE'],
+    ['list_external_changes', [false], 'INVALID_EXTERNAL_CHANGES_RESPONSE'],
+    ['list_external_changes', [{filePath: []}], 'INVALID_EXTERNAL_CHANGES_RESPONSE'],
+    ['list_unsolved_conflicts', [null], 'INVALID_UNSOLVED_CONFLICTS_RESPONSE'],
+    ['list_unsolved_conflicts', [{modId: 'a', otherModId: 'b', files: [42]}], 'INVALID_UNSOLVED_CONFLICTS_RESPONSE'],
+  ]) {
+    const snapshot = await inspect(tool, [...rows[tool], ...bad]);
+    assert.equal(snapshot.status, 'partial');
+    assert.deepEqual(snapshot.errors, [{tool, code}]);
+    assert.equal(snapshot.results[tool], undefined);
+    assert.deepEqual(snapshot.results.read_collection_health, rows.read_collection_health);
+  }
+});
+
 test('inspection refuses missing or malformed initial context before reading inventory', async () => {
   for (const mutate of [value => {delete value.gameId;}, value => {delete value.profileId;},
     value => {value.gamePath = 'relative';}, value => {value.filesystemIds = {};},

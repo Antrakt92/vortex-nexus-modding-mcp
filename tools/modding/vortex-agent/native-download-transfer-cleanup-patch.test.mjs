@@ -1,8 +1,9 @@
+import bluebird from './bluebird-test-fixture.cjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {createRequire,stripTypeScriptTypes} from 'node:module';
+import {stripTypeScriptTypes} from 'node:module';
 import vm from 'node:vm';
 import test from 'node:test';
 import {applyExact,hunks} from './native-patch-test-fixture.mjs';
@@ -11,28 +12,9 @@ const base = new URL('./native-patches/vortex-2.9.1/',import.meta.url);
 const manifest = JSON.parse(fs.readFileSync(new URL('download-transfer-cleanup-hold.json',base)));
 const patch = fs.readFileSync(new URL('download-transfer-cleanup-hold.patch',base),'utf8');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const require = createRequire(import.meta.url);
 const integration = (name,fn) => test(name,{timeout:10000,
   skip:process.env.VORTEX_NATIVE_DOWNLOAD_SETTINGS_SOURCE && process.env.VORTEX_BLUEBIRD_ROOT
     ? false : 'Provide exact original Downloads Settings and pinned Bluebird sources'},fn);
-function ordinary(file) {
-  for(let p=path.resolve(file);;p=path.dirname(p)) {
-    assert(!fs.lstatSync(p).isSymbolicLink());if(p===path.dirname(p))break;
-  }
-}
-function bluebird() {
-  const root=process.env.VORTEX_BLUEBIRD_ROOT;ordinary(root);
-  const pins=JSON.parse(fs.readFileSync(path.join(root,'SOURCE-PINS.json')));
-  const rows=pins.files.map(({file,bytes,sha256})=>({file,bytes,sha256})).sort((a,b)=>a.file<b.file?-1:a.file>b.file?1:0);
-  assert.equal(rows.length,39);
-  assert.equal(sha(JSON.stringify(rows)),'a1279d5bda68eae7063b8d282f9c4665f15039dbd20b66826d4eb9cb3f2ff1a8');
-  for(const row of rows) {
-    assert(/^(?:LICENSE|package\.json|js\/release\/[a-z0-9_]+\.js)$/.test(row.file));
-    const file=path.join(root,row.file);ordinary(file);const bytes=fs.readFileSync(file);
-    assert.equal(bytes.length,row.bytes);assert.equal(sha(bytes),row.sha256);
-  }
-  const BB=require(path.join(root,'js/release/bluebird.js')).getNewLibraryCopy();BB.config({warnings:false});return BB;
-}
 function fixture({baseline=false,outcome='collision',move}={}) {
   const original=fs.readFileSync(process.env.VORTEX_NATIVE_DOWNLOAD_SETTINGS_SOURCE,'utf8');
   assert.equal(sha(original),manifest.inputSHA256);
@@ -40,7 +22,8 @@ function fixture({baseline=false,outcome='collision',move}={}) {
   const source=baseline?original:changed, start=source.indexOf('  private apply =');
   const end=source.indexOf('\n  };',start);assert(start>=0&&end>start);
   const code='class SettingsHarness {\n'+source.slice(start,end+6)+'\n}';
-  const BB=bluebird(),calls=[],destination=new Map([['foreign','retained data']]);
+  const BB=bluebird(); BB.config({warnings:false});
+  const calls=[],destination=new Map([['foreign','retained data']]);
   class UserCanceled extends Error {} class ProcessCanceled extends Error {}
   class CleanupFailedException extends Error {constructor(error){super('cleanup');this.errorObject=error;}}
   class InsufficientDiskSpace extends Error {} class UnsupportedOperatingSystem extends Error {} class NotFound extends Error {}

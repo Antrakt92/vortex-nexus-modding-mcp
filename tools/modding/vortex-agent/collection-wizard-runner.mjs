@@ -103,10 +103,19 @@ export async function runCollectionWizard(input, {call, read = call, signal}) {
       }
       const dispatch = current.status === 'unused';
       if (dispatch) {
-        if (observationSignal.aborted || performance.now() >= deadline) return result('stopped', cancelled());
+        const expired = () => observationSignal.aborted || performance.now() >= deadline;
+        if (expired()) return result('stopped', cancelled());
+        // The bridge may await credentials. Only our own pre-send guard can
+        // prove cancellation prevented dispatch, even if a transport error
+        // after dispatch carries exactly the same message.
+        const unsent = new Error('WIZARD_CANCELLED_BEFORE_DISPATCH');
         let observedRefusal;
-        try { await call(operation, args); }
-        catch (error) {
+        try {
+          await call(operation, args, () => {
+            if (expired()) throw unsent;
+          });
+        } catch (error) {
+          if (error === unsent) return result('stopped', cancelled());
           // Never return arbitrary transport text or infer a safe retry from it.
           if (error?.message === 'GAME_RUNNING') observedRefusal = 'GAME_RUNNING';
         }
