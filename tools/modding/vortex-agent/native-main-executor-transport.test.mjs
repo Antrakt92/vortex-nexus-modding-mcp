@@ -93,7 +93,6 @@ export async function createTransportMainFixture(t,options={}){
   const mainBackend=options.differentBackend?new types.LevelPersist(base.backend,'db'):level;
   const main=wiring.initMainPersistence(mainBackend),mainOwner=await wiring.waitForNativeMainPersistenceReady();
   main.mPersistors.persistent=new SubPersistor(mainBackend,'persistent');main.mPersistors.settings=new SubPersistor(mainBackend,'settings');
-  const owner=undefined;
   frame=frameFixture({setup:false});frame.state.current=main;frame.api.setupPersistenceIPC(main);const frameOwner=frame.reserve();
   const h='a'.repeat(64),plan={schema:'install-job-plan/1',family:'tracked-new-disabled',contractId:job.CONTRACT_ID,
     context:{gameId:'cyberpunk2077',profileId:'pending-fixture',gamePath:path.join(workspace,'game'),stagingPath:path.join(workspace,'stage'),downloadPath:path.join(workspace,'downloads'),filesystemIds:{gamePath:'1:1',stagingPath:'1:2',downloadPath:'1:3'}},
@@ -112,7 +111,6 @@ export async function createTransportMainFixture(t,options={}){
 }
 export const createMainTransportFixture=createTransportMainFixture;
 
-const bytes=value=>Buffer.from(JSON.stringify(value));
 function sourceOnly(f){assert.equal(fs.existsSync(f.root),false);assert.equal(f.committed.size,0);assert.equal(f.counts().relayCreated,0);assert.equal(f.counts().startCalls,0);}
 function stopped(f,ticket){assert.throws(()=>f.wiring.checkNativeExecutorTransport(ticket));assert.equal(f.counts().startCalls,0);}
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){

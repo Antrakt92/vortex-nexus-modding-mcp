@@ -728,6 +728,7 @@ test('preflight joins the second page and rejects partial legacy catalogs and ca
       if(name==='list_downloads')return Array.from({length:500},(_,i)=>({id:String(i)}));
       assert.equal(name,'read_inventory_page');
       const {gameId,offset,kind}=args;
+      assert.equal(kind,'list_downloads');
       assert.equal(args.pageSize,['large','shrink'].includes(mode)?2000:undefined);
       const rows=Array.from({length:Math.min(args.pageSize??500,501-offset)},(_,i)=>({id:'archive'+(i+offset),state:'finished',
         identityVerified:true,identityAmbiguous:false,gameId,nexusModId:12,nexusFileId:offset+i===500?34:99}));

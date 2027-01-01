@@ -13,7 +13,6 @@ import capsuleLoader from './native-sdk-capsule-load.cjs';
 
 const SOURCE = process.env.VORTEX_CAPSULE_BUILD_SOURCE;
 const REPO = process.env.VORTEX_EXTENSION_ADMISSION_REPO;
-const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 const integration = (name, body) => test(name, {
   timeout:30000, skip:SOURCE && REPO ? false : 'Set reviewed source and capsule compiler workspace',

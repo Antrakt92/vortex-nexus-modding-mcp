@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {EventEmitter} from 'node:events';
 import {types} from 'node:util';
-import {repo,execute,stage,sha,tick} from './native-query-source-admission.test.mjs';
+import {repo,execute,stage,sha} from './native-query-source-admission.test.mjs';
 import {transportBinding} from './native-executor-transport-ipc.test.mjs';
 import {completionSource,executionResponse} from './native-executor-completion-preload.test.mjs';
 const integration=(name,fn)=>test(name,{skip:repo?false:'Set VORTEX_EXTENSION_ADMISSION_REPO',timeout:10000},fn);

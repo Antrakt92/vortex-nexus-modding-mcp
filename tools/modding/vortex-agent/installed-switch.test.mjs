@@ -8,6 +8,7 @@ import {createOperations,context as readContext,safe} from './guard.cjs';
 import {createPlanJournal,canonicalPlanId} from './plan-journal.mjs';
 import {preflightPlan,runPlan,inspectPlan} from './session.mjs';
 import {validSwitchPlan} from './owner-switch.cjs';
+import {readModLifecycle} from './lifecycle-inspection.cjs';
 
 const test=(description,fn)=>nodeTest(description,{skip:process.platform!=='win32'},fn);
 const gameId='cyberpunk2077',profileId='switch-test';
@@ -77,7 +78,9 @@ const fixture=(t,count=1)=>{
   const journal=createPlanJournal({root:path.join(root,'journal')});
   const call=async(name,args)=>{
     if(name==='health')return {protocol:'vortex-agent/1',...context};
-    const value=await ops[name](args);
+    const value=name==='read_mod_lifecycle'
+      ?readModLifecycle(api,selectors,{testModReference:(record,ref)=>record.id===ref.id},args)
+      :await ops[name](args);
     assert.deepEqual(safe(value,api,name),value);
     return value;
   };
@@ -123,6 +126,103 @@ async function interrupt(x,review) {
   assert.equal(result.completed.length,1);
   assert.equal(result.planId,canonicalPlanId(plan));
   return result.planId;
+}
+
+test('switch preflight and apply check all reserved rollback requests before disable',async t=>{
+  for(const suffix of ['-restore','-undo-restore','-recover']) {
+    const x=fixture(t),{journal,review}=x;
+    let {plan}=await x.read();
+    const occupied=review.requestPrefix+suffix;
+    if(suffix!=='-restore') {
+      assert.equal((await runPlan(plan,{journal,apply:true,call:x.call})).status,'completed');
+      plan=(await x.call('read_installed_switch_plan',reverse(review))).plan;
+    }
+    const before=x.requests.length;
+    const call=async(name,args)=>{
+      const value=await x.call(name,args);
+      if(name==='reconcile_operation' && args.requestId===occupied)return {...value,attempt:{requestId:occupied}};
+      return value;
+    };
+    const preview=await preflightPlan(plan,{journal,call});
+    assert.equal(preview.status,'blocked',occupied);
+    assert.equal(preview.requestId,occupied);
+    const held=await runPlan(plan,{journal,call,apply:true});
+    assert.equal(held.code,'REQUEST_ID_USED_OR_RECEIPT_UNCERTAIN');
+    assert.equal(held.requestId,occupied);
+    assert.equal(held.invocationAttempted,false);
+    assert.equal(journal.read(held.planId),null);
+    assert.equal(x.requests.length,before);
+  }
+});
+
+test('a busy read before restore or recover leaves the exact approved recovery available',async t=>{
+  for(const recovery of ['restore','recover']) {
+    const x=fixture(t),{journal,review}=x;
+    if(recovery==='recover') {
+      const {plan}=await x.read();
+      assert.equal((await runPlan(plan,{journal,apply:true,call:x.call})).status,'completed');
+    }
+    const direction=recovery==='restore'?review:reverse(review);
+    const parent=await interrupt(x,direction), original=journal.read(parent), before=x.requests.length;
+    const {plan}=await x.call('read_installed_switch_plan',{...direction,recovery});
+    assert.equal((await preflightPlan(plan,x)).status,'ready');
+    let reads=0;
+    const held=await runPlan(plan,{journal,apply:true,call:async(name,args)=>{
+      if(name==='reconcile_operation' && args.requestId===plan.steps[0].requestId && ++reads===1)
+        throw Error('TEMPORARY_BUSY');
+      return x.call(name,args);
+    }});
+    assert.equal(held.code,'TEMPORARY_BUSY');
+    assert.equal(held.invocationAttempted,false);
+    assert.equal(journal.read(held.planId),null);
+    assert.equal(x.requests.length,before);
+    assert.equal((await preflightPlan(plan,x)).status,'ready');
+    const done=await runPlan(plan,{journal,call:x.call,apply:true});
+    assert.equal(done.status,'completed');
+    assert.equal(done.planId,held.planId);
+    assert.deepEqual(journal.read(parent),original);
+    assert.equal((await runPlan(plan,{journal,call:x.call,apply:true})).code,'PLAN_JOURNAL_EXISTS_HOLD');
+    assert.equal(x.requests.length,before+1);
+  }
+});
+
+for(const direction of ['restore','recover','forward'])for(const paged of [true,false]){
+  test('the complete switch remains bound at settlement '+direction+' paged='+paged,async t=>{
+    for(const drift of ['sibling','archive','missing','answer','none']){
+      const x=fixture(t,2),{journal,review}=x;
+      if(direction==='recover'){
+        const {plan}=await x.read();
+        assert.equal((await runPlan(plan,{journal,apply:true,call:x.call})).status,'completed');
+      }
+      const selected=direction==='recover'?reverse(review):review;
+      if(direction!=='forward')await interrupt(x,selected);
+      const {plan}=await x.call('read_installed_switch_plan',direction==='forward'?selected:{...selected,recovery:direction});
+      const checkpoint=x.requests.length;
+      const call=async(name,args)=>{
+        const answer=await x.call(name,args);
+        if(name==='health' && paged)Object.assign(answer,{inventoryPageVersion:1,inventoryMaxPageSize:2000});
+        if(name==='set_mods_enabled' && args.enabled){
+          const other=direction==='forward'?'Old 1':'New 1';
+          if(drift==='sibling')x.modState[other]={enabled:true,enabledTime:Date.now()};
+          if(drift==='archive')x.mods[other].archiveId='replacement';
+        }
+        if(name==='read_mod_lifecycle'){
+          if(drift==='missing')answer.mods.pop();
+          if(drift==='answer')answer.mods[1].activeEnabled=!answer.mods[1].activeEnabled;
+        }
+        return answer;
+      };
+      const result=await runPlan(plan,{call,journal,apply:true});
+      assert.equal(result.status,drift==='none'?'completed':'stopped',drift+' '+JSON.stringify(result));
+      if(drift!=='none')assert.equal(result.code,
+        ['sibling','archive'].includes(drift)?'LIFECYCLE_STATE_CHANGED':'PLAN_FINAL_OWNER_CHANGED');
+      assert.equal(result.completed.length,plan.steps.length);
+      assert.equal(journal.read(result.planId).observed,plan.steps.length);
+      assert.equal(journal.read(result.planId).state,result.status);
+      assert.equal((await runPlan(plan,{call,journal,apply:true})).code,'PLAN_JOURNAL_EXISTS_HOLD');
+      assert.equal(x.requests.length,checkpoint+plan.steps.length);
+    }
+  });
 }
 
 test('recovery requires the original durable stop, a stable journal and exact terminal state',async t=>{
@@ -197,10 +297,10 @@ for (const stage of ['preflight','apply','intent','settle']) {
     assert.equal(result.code,'OWNER_SWITCH_RECOVERY_HISTORY');
     assert.equal(x.requests.length,stage==='settle'?2:1);
     const record=x.journal.read(canonicalPlanId(plan));
-    if(preview)assert.equal(record,null);
+    if(preview || stage==='apply')assert.equal(record,null);
     else {
       assert.equal(record.state,'stopped');
-      assert.equal(record.events.filter(e=>e.kind==='intent').length,stage==='apply'?0:1);
+      assert.equal(record.events.filter(e=>e.kind==='intent').length,1);
       assert.equal(record.observed,stage==='settle'?1:0);
     }
   });
@@ -247,6 +347,26 @@ test('a late profile switch stops the client without forgetting or resending eit
   assert.equal(history.retryAllowed,false);
   assert.equal((await runPlan(plan,{call:x.call,journal,apply:true})).status,'stopped');
   assert.equal(requests.length,2);
+});
+
+test('a guarded switch detects a prior owner re-enabled after the replacement receipt',async t=>{
+  const x=fixture(t),{plan}=await x.read(),{journal}=x;
+  const call=async(name,args)=>{
+    const value=await x.call(name,args);
+    if(name==='reconcile_operation' && args.requestId===plan.steps[1].requestId && value.completion)
+      x.modState['Old 0'].enabled=true;
+    return value;
+  };
+  const result=await runPlan(plan,{call,journal,apply:true});
+  assert.equal(result.status,'stopped');
+  // The pinned lifecycle read refuses a changed generation before returning any flags.
+  assert.equal(result.code,'LIFECYCLE_STATE_CHANGED');
+  assert.equal(result.completed.length,2);
+  assert.equal(result.invocationAttempted,undefined);
+  const history=await inspectPlan(result.planId,{call:x.call,journal});
+  assert.equal(history.journalState,'stopped');
+  assert.ok(history.steps.every(step=>step.state==='adapter_completed'));
+  assert.equal(x.requests.length,2);
 });
 
 test('a missing acknowledgement field or a foreign field cannot authorize enable',async t=>{

@@ -69,9 +69,12 @@ export function isolatedHostSnapshot(config, census, pin = pinOrdinaryFile) {
 export function isolatedEnvironment(root, env) {
   const inherited = Object.fromEntries(Object.entries(env).filter(([key]) =>
     /^(?:SystemRoot|windir|ComSpec|OS|Path|PATHEXT|ProgramFiles(?:\(x86\))?|ProgramW6432|SystemDrive|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/i.test(key)));
-  const home = path.join(root, 'home');
-  return { ...inherited, NEXUS_RUNTIME_WORKSPACE: root, USERPROFILE: home, HOME: home,
-    HOMEDRIVE: path.parse(home).root.slice(0, -1), HOMEPATH: home.slice(2) };
+  const home = path.join(root, 'home'), appData = path.join(root, 'appdata'), temp = path.join(root, 'temp');
+  return { ...inherited, NEXUS_RUNTIME_WORKSPACE: root, NEXUS_WORKSPACE: root, USERPROFILE: home, HOME: home,
+    HOMEDRIVE: path.parse(home).root.slice(0, -1), HOMEPATH: home.slice(2),
+    VORTEX_E2E: '1', VORTEX_E2E_HEADLESS: '1', VORTEX_ENABLE_LOGGING: '1', VORTEX_AGENT_NATIVE_FIXTURE: root,
+    ELECTRON_USERDATA: path.join(root, 'early-userdata'), ELECTRON_APPDATA: appData, APPDATA: appData,
+    LOCALAPPDATA: path.join(root, 'localappdata'), TEMP: temp, TMP: temp, ProgramData: path.join(root, 'programdata') };
 }
 
 function verifyFixtureZip(bytes) {
@@ -612,6 +615,37 @@ export function hasGracefulFixtureClose(receipt) {
   return requests.length === 1 && Number.isSafeInteger(requests[0].windowId) && requests[0].windowId > 0;
 }
 
+// A restart creates a second process tree. Walk the returned rows in linear
+// time even if a child precedes its parent or its recorded root has exited.
+export function remainingFixturePids(before, processes, ...roots) {
+  if (!Array.isArray(processes)) return null;
+  const previous = new Map(before.map(row => [row.pid,row]));
+  const children = new Map(), owned = new Set(roots.filter(pid => Number.isSafeInteger(pid) && pid > 0));
+  for (const row of processes) {
+    const {pid,parent} = row;
+    // Windows may reuse the ID of an ordinary process's long-gone parent.
+    // That cannot turn a pre-existing, identical process into a new child.
+    if (sameProcess(row,previous.get(pid))) continue;
+    if (!children.has(parent)) children.set(parent,[]);
+    children.get(parent).push(pid);
+  }
+  for (const pid of owned) for (const child of children.get(pid) ?? []) owned.add(child);
+  return processes.filter(row => owned.has(row.pid)).map(row => row.pid);
+}
+
+function sameProcess(row,other) {
+  return other !== undefined && typeof row.generation === 'string'
+    && ['pid','parent','exe','type','generation'].every(key => row[key] === other[key]);
+}
+
+export function inventoryDiagnostic(error) {
+  const stage = error?.inventoryStage;
+  return error?.message === 'FIXTURE_PROCESS_LIST_UNVERIFIABLE' && [
+    'WINDOWS_ROOT','TIMEOUT','SIGNAL','HELPER','CHANGED','ENUMERATION','EXITED','GENERATION',
+    'EXECUTABLE','ROOT','SYSTEM','JSON','ENVELOPE','IDENTITY','LINEAGE',
+  ].includes(stage) ? {processInventoryStage:stage} : {};
+}
+
 export function ordinaryProcessesPreserved(before, after) {
   const valid = rows => Array.isArray(rows) && rows.length > 0 && rows.length <= 65536
     && new Set(rows.map(row => row?.pid)).size === rows.length
@@ -619,8 +653,7 @@ export function ordinaryProcessesPreserved(before, after) {
       && typeof row.generation === 'string' && /^[1-9][0-9]{14,18}$/.test(row.generation));
   if (!valid(before) || !valid(after)) return false;
   const observed = new Map(after.map(row => [row.pid, row]));
-  return before.every(row => ['pid', 'parent', 'exe', 'type', 'generation']
-    .every(key => row[key] === observed.get(row.pid)?.[key]));
+  return before.every(row => sameProcess(row,observed.get(row.pid)));
 }
 
 // The host cursor covers the original names. Bind the actual returned

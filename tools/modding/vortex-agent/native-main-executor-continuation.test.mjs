@@ -3,11 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createRequire} from 'node:module';
 import {repo,stage,sha,deferred,tick} from './native-query-source-admission.test.mjs';
 import job from './install-job-contract.cjs';
 import dispatch from './native-dispatch-contract.cjs';
-const HERE=path.dirname(fileURLToPath(import.meta.url));
 const integration=(name,fn)=>test(name,{skip:repo?false:'Set VORTEX_EXTENSION_ADMISSION_REPO',timeout:15000},fn);
 let factory;
 async function fixtureFactory(){
@@ -37,7 +35,6 @@ async function fixtureFactory(){
  * are explicit source fixtures, not actual database/process/custody acceptance. */
 export async function createContinuationFixture(t,options={}){
  const make=await fixtureFactory(),calls=[],state={phase:'prepared'},h='a'.repeat(64);let context,receipt,proof;
- const req=createRequire(import.meta.url);
  const f=await make(t,{...options,realRelay:true,
   seed(args){const base='persistent###downloads###files###own-download';for(const[k,v]of Object.entries({state:'finished',game:['cyberpunk2077'],localPath:'own.zip',size:32,fileMD5:'b'.repeat(32)}))args.committed.set(base+'###'+k,JSON.stringify(v));options.seed?.(args);},
   load(file,actual){const module=actual(file);if(!file.endsWith('owned-zip-relay-client.mjs'))return module;return{...module,createBoundOwnedZipRelay(rb,ab,runtime){
@@ -66,7 +63,9 @@ export async function createContinuationFixture(t,options={}){
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  test('continuation manifest pins exact transport and real terminal owner companion',()=>{const{m,patch}=stage('native-main-executor-continuation'),parent=stage('native-main-executor-transport').m,c=stage('native-main-executor-terminal-window').m;assert.equal(sha(patch),m.patchSHA256);assert.equal(m.inputSHA256,parent.outputSHA256);assert.equal(m.prerequisitePatchSHA256,parent.patchSHA256);assert.equal(m.requiredCompanionOutputSHA256,c.outputSHA256);for(const k of ['installed','effectsAllowed','nativeAdmission','installationPermit','nativeAcceptanceVerified'])assert.equal(m[k],false);});
  integration('prepared actual Main/journal advances through live copy proof to real tracked commit and terminal window without worker release',async t=>{
-  const f=await createContinuationFixture(t),ticket=await f.prepare(),copied=await f.copy(ticket),observed=await f.register(ticket);
+  const f=await createContinuationFixture(t),ticket=await f.prepare();
+  await f.copy(ticket);
+  const observed=await f.register(ticket);
   assert.deepEqual(f.relayCalls,['start','wait:extracted','handoff','proof','proof']);assert.equal(observed.schema,'native-tracked-mod-registration-observed/2');assert.equal(observed.commitObserved,true);assert.equal(observed.trackedAssociationVerified,true);assert.equal(observed.trackedInstallComplete,false);assert.equal(observed.installationPermit,false);assert(!Object.hasOwn(observed,'owner'));
   const record=JSON.parse(observed.recordJSON),marker=record.attributes.__nmtNativeRegistration;assert.equal(marker.payloadSHA256,job.installPayloadDigest(f.request.plan));assert.equal(marker.archiveSHA256,f.request.plan.package.sha256);assert.equal(record.archiveId,'own-download');f.wiring.checkNativeExecutorTransport(ticket);
   assert.equal(f.committed.get('persistent###downloads###files###own-download###installed###modId'),'"own"');assert.equal(f.main.getNativeModPersistenceReservation().phase,'reserved');assert.equal(f.level.getNativeBackendWriteStatus().phase,'reserved');assert.equal(f.pool.getNativeSQLConnectionStatus().phase,'reserved');

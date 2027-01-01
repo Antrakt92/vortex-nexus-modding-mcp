@@ -407,14 +407,28 @@ if (before.mode !== 'stopped' && before.mode !== 'isolated-only') {
   assert.deepEqual(before.modGeneration,after.modGeneration);
 }
 const fixtureProcess = read('process.json');
-assert.ok(Number.isSafeInteger(fixtureProcess.pid) && fixtureProcess.pid > 0, 'Expected an owned fixture PID');
+const fixturePids = [fixtureProcess.pid];
+if (input.wizardProbe?.privateStage?.restart) fixturePids.push(result.restartResult?.pid);
+assert.ok(fixturePids.every(pid => Number.isSafeInteger(pid) && pid > 0 && pid <= 0xffffffff)
+  && new Set(fixturePids).size === fixturePids.length, 'Expected distinct owned fixture PIDs');
 if (result.fixturePid !== undefined) assert.equal(result.fixturePid, fixtureProcess.pid, 'Fixture PID evidence changed');
 assert.equal(input.userData, path.join(root, 'userdata'), 'Fixture user data is outside the owned run');
 assert.deepEqual(fixtureProcess.args, ['--user-data', input.userData, '--start-minimized']);
 assert.deepEqual(fixtureProcess.ordinaryPids, before.processes.map(row => row.pid));
-assert.ok(![...before.processes, ...after.processes].some(row => row.pid === fixtureProcess.pid), 'Fixture PID aliases an ordinary process');
+assert.ok(![...before.processes, ...after.processes].some(row => fixturePids.includes(row.pid)), 'Fixture PID aliases an ordinary process');
 const fixtureExecutable = before.executable?.file ?? before.processes.find(row => !row.type)?.exe;
 assert.equal(fixtureProcess.executable, fixtureExecutable, 'Fixture executable differs from the admitted host');
+// Historical paired runs only recorded the first launch. New runs bind both before waiting for exit.
+if (input.wizardProbe?.privateStage?.restartLaunchRequired || result.restartResult?.launchSHA256 !== undefined) {
+  assert.equal(input.wizardProbe?.privateStage?.restart, true);
+  const launch = read('restart-process.json');
+  assert.equal(launch.pid, result.restartResult.pid, 'Restart PID evidence changed');
+  assert.equal(launch.executable, fixtureExecutable);
+  assert.deepEqual(launch.args, fixtureProcess.args);
+  assert.deepEqual(launch.ordinaryPids, fixtureProcess.ordinaryPids);
+  assert.equal(launch.planSHA256, hash(path.join(root, 'release-chain-plan.json')));
+  assert.equal(result.restartResult.launchSHA256, hash(path.join(root, 'restart-process.json')));
+}
 if (input.hostVersion) {
   assert.ok(['2.9.1', '2.10.1', '2.11.0', '2.12.0'].includes(input.hostVersion));
   const reviewedPath = new URL('./stock-vortex-' + input.hostVersion + '-admission.json', import.meta.url);
@@ -1016,7 +1030,7 @@ if (input.wizardProbe) {
         if (probe.privateStage.restart) {
           const restart = read('restart-native-receipt.json');
           assert.equal(result.restartResult.status, 'passed');
-          assert.notEqual(result.restartResult.pid, result.fixturePid);
+          assert.equal(result.restartResult.logError, undefined);
           assert.deepEqual(result.restartResult.terminal, {event:'exit',code:0,signal:null});
           assert.equal(fixtureFile(path.join(root, 'restart-native-receipt.json')), result.restartResult.receiptSHA256);
           assert.equal(restart.status, 'passed');

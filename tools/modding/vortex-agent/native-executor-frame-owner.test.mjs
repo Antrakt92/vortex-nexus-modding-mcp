@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {EventEmitter}from'node:events';
 import path from'node:path';import{fileURLToPath}from'node:url';
-import{repo,prepared,execute,stage,sha,deferred,tick}from'./native-query-source-admission.test.mjs';
+import{repo,prepared,execute,stage,sha,deferred}from'./native-query-source-admission.test.mjs';
 const stages=['ack-main-ipc','native-main-readiness-ipc','native-executor-frame-owner'];
 const own=(name,fn)=>test(name,{timeout:10000,skip:repo?false:'Set VORTEX_EXTENSION_ADMISSION_REPO'},fn);
 export function frameFixture({watchFailure=false,bound=true,setup=true}={}){

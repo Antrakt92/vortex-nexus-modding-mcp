@@ -1,8 +1,9 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {retireReviewedDevs,validateDevPlan,devGroupRequest,devContext} from './dev-retirement-batch.mjs';
-import {compareLocalDownloadFingerprints,initialCacheFields} from './tracked-download-reconciliation.mjs';
+import {compareLocalDownloadSelection,initialCacheFields} from './tracked-download-reconciliation.mjs';
 import {cleanUnusedReceipt,withAgentQueue} from './session.mjs';
+import {matchesCleanupReport} from './receipts.cjs';
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -12,32 +13,42 @@ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('h
 export function compareCleanupSnapshots(before,after,{inventory,verifiedLocal=[]}={}){
   const copy=structuredClone(after), refreshed=[];
   const old=new Map(before.raw.downloads.map(row=>[row.id,row]));
+  assert(old.size===before.raw.downloads.length,'DUPLICATE_DOWNLOAD');
+  const pending=new Map(verifiedLocal.map(row=>[row.downloadId,row]));
+  assert(pending.size===verifiedLocal.length,'CACHE_EVIDENCE');
+  const fingerprints=before.localDownloadFingerprints || after.localDownloadFingerprints;
+  const selected=fingerprints?compareLocalDownloadSelection(before,after):null;
+  const positions=new Map(before.localDownloadFingerprints?.rows.map((row,i)=>[row.downloadId,i]));
   for(const row of copy.raw.downloads){
     const previous=old.get(row.id);
-    assert(previous,'DOWNLOAD_ADDED');
+    assert(previous && old.delete(row.id),'DOWNLOAD_ADDED_OR_DUPLICATED');
     if(previous.recordSHA256===row.recordSHA256)continue;
-    if(!before.localDownloadFingerprints && !after.localDownloadFingerprints && inventory){
+    if(!selected && inventory){
       assert(inventory.gameId===before.gameId && inventory.profileId===before.profileId);
       const owners=inventory.rows.filter(r=>r.downloadId===row.id);
       assert.equal(owners.length,1);
       const {initialCacheProof:proof,modId}=owners[0];
-      const verified=verifiedLocal.filter(v=>v.downloadId===row.id && v.modId===modId);
-      assert(verified.length===1 && verified[0].archiveVerified===true && verified[0].stagingVerified===true
-        && verified[0].receiptVerified===true && verified[0].lookupVerified===true
-        && verified[0].beforeSHA256===previous.recordSHA256 && verified[0].afterSHA256===row.recordSHA256);
-      assert(before.raw.mods.some(m=>m.id===modId && m.archiveId===row.id));
+      const verified=pending.get(row.id);
+      assert(verified?.modId===modId && pending.delete(row.id) && verified.archiveVerified===true
+        && verified.stagingVerified===true && verified.receiptVerified===true && verified.lookupVerified===true
+        && verified.beforeSHA256===previous.recordSHA256 && verified.afterSHA256===row.recordSHA256,'CACHE_EVIDENCE');
+      const linked=before.raw.mods.filter(m=>m.archiveId===row.id);
+      assert(linked.length===1 && linked[0].id===modId && linked[0].state==='installed'
+        && linked[0].installationPath===modId,'CACHE_OWNER');
       refreshed.push({downloadId:row.id,beforeSHA256:previous.recordSHA256,afterSHA256:row.recordSHA256,
         changedFields:initialCacheFields(proof,previous.recordSHA256,row.recordSHA256)});
       row.recordSHA256=previous.recordSHA256;
       continue;
     }
-    const change=compareLocalDownloadFingerprints({before,after,downloadId:row.id});
+    assert(selected,'UNREVIEWED_METADATA');
+    const change=selected(row.id);
     assert(change.metadataOnly,'UNREVIEWED_METADATA');
-    const index=before.localDownloadFingerprints.rows.findIndex(f=>f.downloadId===row.id);
+    const index=positions.get(row.id);
     copy.localDownloadFingerprints.rows[index]=before.localDownloadFingerprints.rows[index];
     row.recordSHA256=previous.recordSHA256;
     refreshed.push(change);
   }
+  assert(!pending.size,'CACHE_EVIDENCE');
   assert.equal(digest(copy),digest(before),'PROTECTED_STATE_CHANGED');
   return refreshed;
 }
@@ -101,7 +112,12 @@ export async function reviewCleanup(input,call){
         && row.nexusFileId===a.nexusFileId && row.archiveBytes===a.size,'ARCHIVE_HELD');
     }
     const result=await call('read_cleanup_batch',{context,targets:archives});
-    assert(result.status==='reviewed' && /^[a-f0-9]{64}$/.test(result.reviewSHA256));
+    assert(matchesCleanupReport(result,'read_cleanup_batch',archives),'ARCHIVE_PREFLIGHT_FAILED');
+    if(result.status==='held'){
+      const {stoppedAt,code}=result;
+      const reason=/^[A-Z][A-Z_0-9]{1,149}$/.test(code)?code:'HELD';
+      throw Object.assign(Error('ARCHIVE_PREFLIGHT_FAILED'),{stoppedAt,reason});
+    }
     archiveReview=result.reviewSHA256;
   }
   const plan={context,devs,archives,protectedIds,archiveReview};
@@ -128,9 +144,8 @@ async function executeCleanup(plan,reviewSHA256,call,record,verify){
     await record('archive-intent',structuredClone(args));
     const result=await call('apply_cleanup_batch',args);
     await record('archive-result',structuredClone(result));
-    assert(result.status==='completed' && result.results.length===archives.length
-      && result.results.every((r,i)=>r.status==='verified' && r.downloadId===archives[i].downloadId
-        && r.requestId===archives[i].requestId),'CHECK_ARCHIVE_RECEIPTS');
+    assert(matchesCleanupReport(result,'apply_cleanup_batch',archives) && result.status==='completed'
+      && result.results.every(r=>r.status==='verified'),'CHECK_ARCHIVE_RECEIPTS');
     recycled=result.results;
   }
   const groups=devs.length?await retireReviewedDevs(devs,{call,record,verify,groupSize:8}):[];

@@ -219,6 +219,7 @@ test('reconciliation refuses a terminal proof with a missing prior phase',async 
 });
 
 const {cleanupInventory,cleanupBatch}=require('./cleanup-batch.cjs');
+const {safe}=require('./serialization.cjs');
 
 async function cleanupFixture(t){
   const f=await fixture(t,{hostVersion:'2.12.0'});
@@ -253,6 +254,110 @@ test('cleanup verifies both native receipts and never repeats a completed list',
   fs.writeFileSync(f.first.archivePath,'reappeared');
   assert.equal((await f.run(true)).status,'held');
   assert.equal(f.called.length,4);
+});
+
+test('cleanup preserves typed identifiers and statuses when an account name overlaps',async t=>{
+  const f=await cleanupFixture(t);
+  f.state.persistent.nexus={userInfo:{name:'retirement',label:'second',first:'verified',last:'completed'}};
+  const review=await f.run();
+  assert.deepEqual(safe(review,f.api,'read_cleanup_batch'),review);
+  const result=await f.run(true);
+  assert.equal(result.status,'completed');
+  assert.deepEqual(safe(result,f.api,'apply_cleanup_batch'),result);
+  assert.equal(safe(result,f.api).results[0].requestId,'[redacted]-test-1');
+  const resumed=await f.run(true);
+  assert.equal(resumed.results[0].status,'previously_verified');
+  assert.deepEqual(safe(resumed,f.api,'apply_cleanup_batch'),resumed);
+  assert.deepEqual(f.called,['stage','recycle','stage','recycle']);
+});
+
+test('cleanup curates only exact receipt fields and leaves failure codes subject to redaction',()=>{
+  const row={requestId:'retire_123',downloadId:'test-download',status:'verified'};
+  const report={status:'completed',results:[row]};
+  const api={getState:()=>({persistent:{nexus:{userInfo:{name:'PRIVATE'}}}})};
+  const serialize=(value,credentials)=>safe(value,api,'apply_cleanup_batch',credentials);
+  for(const secret of ['retire_123','test-download','verified','completed'])
+    assert.throws(()=>serialize(report,[secret]),/OPERATIONAL_SECRET_OVERLAP/);
+  for(const invalid of [{requestId:'PRIVATE'},{downloadId:'C:/PRIVATE.zip'},{downloadId:'https://example.invalid'},
+    {status:'PRIVATE'},{status:['verified']},{nested:{requestId:'PRIVATE_123'}}])
+    assert.throws(()=>serialize({...report,results:[{...row,...invalid}]}),/OPERATIONAL_VALUE_NOT_CURATED/);
+  assert.throws(()=>serialize({...report,status:'PRIVATE'}),/OPERATIONAL_VALUE_NOT_CURATED/);
+  assert.throws(()=>serialize({...report,results:{0:row}}),/OPERATIONAL_VALUE_NOT_CURATED/);
+  const held={status:'held',stoppedAt:0,code:'PRIVATE_REASON',results:[{...row,status:'uncertain'}]};
+  assert.equal(serialize(held).code,'[redacted]_REASON');
+  const second={...row,requestId:'retire_456',downloadId:'test-next',status:'previously_verified'};
+  assert.throws(()=>serialize({...report,results:[row,second]}),/OPERATIONAL_VALUE_NOT_CURATED/);
+  assert.throws(()=>serialize({...report,results:[row,row]}),/OPERATIONAL_VALUE_NOT_CURATED/);
+  assert.throws(()=>safe({...held,results:[row]},api,'read_cleanup_batch'),/OPERATIONAL_VALUE_NOT_CURATED/);
+  assert.deepEqual(serialize({...report,results:[second,row]}).results,[second,row]);
+  // Preparation, dispatch and final receipt verification have distinct stop shapes.
+  const heldPair=(a,b,stoppedAt=0)=>({...held,stoppedAt,results:[{...row,status:a},{...second,status:b}]});
+  for (const [a,b,i] of [['uncertain','verified',0],['reviewed','verified',1],
+    ['unstarted','reviewed',0],['verified','unstarted',1],['unstarted','unstarted',1],
+    ['reviewed','uncertain',1],['uncertain','unstarted',0],['reviewed','unstarted',0]]) {
+    assert.throws(()=>serialize(heldPair(a,b,i)),/OPERATIONAL_VALUE_NOT_CURATED/);
+  }
+  assert.throws(()=>safe(heldPair('unstarted','reviewed'),api,'read_cleanup_batch'),/OPERATIONAL_VALUE_NOT_CURATED/);
+  for (const [a,b,i] of [['verified','verified',0],['previously_verified','previously_verified',0],
+    ['uncertain','reviewed',0],['previously_verified','unstarted',1],['reviewed','unstarted',1],
+    ['verified','reviewed',0],['verified','reviewed',1],['unstarted','unstarted',0]]) {
+    const pair=heldPair(a,b,i);
+    assert.deepEqual(serialize(pair).results,pair.results);
+  }
+});
+
+test('read-only cleanup review binds both inventory shapes despite account-name overlap',async t=>{
+  const {reviewCleanup}=await import('./reviewed-cleanup.mjs');
+  const f=await cleanupFixture(t);
+  const {context,targets}=f.args,{gameId,profileId}=context;
+  const modId='Clean-Inventory-DEV1',downloadId='dev-copy',fileMD5='a'.repeat(32);
+  const dev={...context,modId,downloadId,requestId:'review_dev_1',confirmedObsolete:true,keepArchive:true,
+    size:1,sha256:sha('fixture'),reviewSHA256:sha('review')};
+  f.mod.type='';
+  f.state.persistent.mods[gameId][modId]={type:'',state:'installed',installationPath:modId,
+    archiveId:downloadId,attributes:{fileMD5,version:'review'}};
+  f.state.persistent.downloads.files[downloadId]={game:[gameId],state:'finished',size:1,fileMD5,
+    localPath:modId+'.zip',installed:{gameId,modId}};
+  f.state.persistent.nexus={userInfo:{name:'review',profile:profileId,game:gameId,alias:'second',
+    dev:'DEV',file:downloadId}};
+  const inventory=cleanupInventory(f.api,f.selectors,{testModReference:()=>false},{gameId,profileId});
+  const preflight={verified:true,nativeEffects:false,requestId:dev.requestId,modIds:[modId],payloadFilesVerified:1};
+  const read=async(name,args)=>{
+    if(name==='reconcile_operation')return f.ops.reconcile_operation(args);
+    if(name==='read_cleanup_batch')return safe(await f.run(),f.api,name);
+    assert.equal(name,'read_cleanup_inventory');
+    return safe(args.devReview?preflight:inventory,f.api,name);
+  };
+  const review=await reviewCleanup({context,archives:targets,devs:[dev]},read);
+  assert.deepEqual(review.plan.devs,[dev]);
+  assert.equal(review.plan.archives.length,2);
+  assert.deepEqual(f.called,[]);
+  const view=await read('read_cleanup_inventory',{});
+  assert.equal(view.rows.find(r=>r.modId===modId).version,'[redacted]');
+  for(const [record,secret] of [[inventory,'review'],[inventory,'second'],[preflight,'DEV']])
+    assert.throws(()=>safe(record,f.api,'read_cleanup_inventory',[secret]),/OPERATIONAL_SECRET_OVERLAP/);
+});
+
+test('cleanup inventory keeps ordinary redaction for unrelated, untyped or misplaced values',()=>{
+  const digest=sha('example'),api={getState:()=>({persistent:{nexus:{userInfo:{name:'PRIVATE',label:digest}}}})};
+  const serialize=value=>safe(value,api,'read_cleanup_inventory');
+  const report={metadataOnly:true,removalSupported:false,gameId:'cyberpunk2077',profileId:'main',
+    rows:[{modId:'PRIVATE',downloadId:'PRIVATE',status:'held',reasons:['PRIVATE'],version:'PRIVATE',
+      initialCacheProof:{recordSHA256:digest,initialSHA256:'PRIVATE',extra:digest}}],
+    archives:[{downloadId:'C:/PRIVATE.zip',status:'needs_review',reasons:[]},
+      {downloadId:'PRIVATE',status:'PRIVATE',reasons:[]}],families:[{current:['PRIVATE']}]};
+  const {rows:[owner],archives,families}=serialize(report);
+  assert.equal(owner.modId,'[redacted]');
+  assert.equal(owner.downloadId,'[redacted]');
+  assert.equal(owner.reasons[0],'[redacted]');
+  assert.deepEqual(owner.initialCacheProof,{recordSHA256:digest,initialSHA256:'[redacted]',extra:'[redacted]'});
+  assert.equal(archives[0].downloadId,'C:/[redacted].zip');
+  assert.equal(archives[1].status,'[redacted]');
+  assert.equal(archives[1].downloadId,'[redacted]');
+  assert.equal(families[0].current[0],'[redacted]');
+  const other={nativeEffects:false,verified:true,requestId:'PRIVATE-123',modIds:['PRIVATE'],payloadFilesVerified:1};
+  assert.equal(serialize(other).requestId,'[redacted]-123');
+  assert.equal(serialize(other).modIds[0],'[redacted]');
 });
 
 test('batch rechecks protected state inside the native guard before staging',async t=>{

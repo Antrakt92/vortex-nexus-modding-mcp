@@ -80,9 +80,7 @@ test('verified prefixes stay attributable after a stop and never imply successfu
 test('an occupied shared deploy receipt stops the complete group before any install intent', async () => {
   const {plan, members} = combinePlans([local('a'),local('b')]);
   const events = [];
-  const journal = {begin: input => ({planId: canonicalPlanId(input),
-    intent() { events.push('intent'); }, observed() { events.push('observed'); },
-    finish(status) { events.push(status); }})};
+  const journal = {read: () => null, begin() { assert.fail('an occupied receipt must not reserve the plan'); }};
   const result = await runPlan(plan, {apply:true, journal, call:async (name, {requestId}) => {
     events.push(name);
     return {protocol:'vortex-agent/1', receiptIssues:[], incompleteCompletionObserved:false,
@@ -91,6 +89,6 @@ test('an occupied shared deploy receipt stops the complete group before any inst
   }});
   assert.equal(result.code, 'REQUEST_ID_USED_OR_RECEIPT_UNCERTAIN');
   assert.equal(result.requestId, 'deploy_shared');
-  assert.deepEqual(events, [...Array(5).fill('reconcile_operation'), 'stopped']);
+  assert.deepEqual(events, Array(5).fill('reconcile_operation'));
   assert.ok(groupResults(members, result).every(row => row.status === 'stopped' && !row.completedRequestIds.length));
 });

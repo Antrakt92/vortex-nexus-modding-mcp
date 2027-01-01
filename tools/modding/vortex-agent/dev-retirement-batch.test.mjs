@@ -60,8 +60,9 @@ function mixed(devs=rows){
     if(name==='read_cleanup_inventory' && args.devReview)return {verified:true,nativeEffects:false,
       requestId:args.devReview.requestId,modIds:groupIds(args.devReview)};
     if(name==='read_cleanup_inventory')return inv;
-    if(name==='read_cleanup_batch')return {status:'reviewed',reviewSHA256:'a'.repeat(64)};
-    if(name==='apply_cleanup_batch')return {status:'completed',results:[{...archives[0],status:'verified'}]};
+    const results=status=>archives.map(({requestId,downloadId})=>({requestId,downloadId,status}));
+    if(name==='read_cleanup_batch')return {status:'reviewed',reviewSHA256:'a'.repeat(64),results:results('reviewed')};
+    if(name==='apply_cleanup_batch')return {status:'completed',results:results('verified')};
     if(name==='retire_local_dev'){parameters=args;throw Error('response lost');}
     assert.equal(name,'reconcile_operation');
     if(!parameters)return unused;
@@ -76,6 +77,27 @@ test('mixed cleanup groups two DEV owners, separate archive, one lost response',
   assert.equal(report.retired.length,2);
   assert.equal(report.recycled.length,1);
   assert.equal(io.calls.filter(name=>name==='retire_local_dev').length,1);
+});
+
+test('a stale, duplicated or incomplete review cannot clear even the first archive',async()=>{
+  const io=mixed();
+  io.input.archives.push({...io.input.archives[0],requestId:'free_archive2',downloadId:'unused2'});
+  io.inv.archives.push({...io.inv.archives[0],downloadId:'unused2'});
+  const valid=await reviewCleanup(io.input,io.call);
+  for(const change of [
+    r=>r.results.reverse(),r=>r.results.pop(),r=>r.results[1]=r.results[0],
+    r=>r.results[1].requestId='wrong_request',r=>delete r.results,
+    r=>r.results[0].status='verified',r=>r.results[0].extra=0,
+  ]){
+    const call=async(name,args)=>{
+      const report=await io.call(name,args);
+      if(name==='read_cleanup_batch')change(report);
+      return report;
+    };
+    await assert.rejects(applyReviewedCleanup(valid,{...io,call}),/ARCHIVE_PREFLIGHT_FAILED/,String(change));
+    assert(!io.calls.includes('apply_cleanup_batch'));
+    assert(!io.calls.includes('retire_local_dev'));
+  }
 });
 test('DEV review requires the exact shared context before any adapter read',async()=>{
   for(const withArchives of [false,true]){
@@ -136,6 +158,15 @@ test('exact first negative lookup only, no extra changes, no missing external ev
     beforeSHA256:before.raw.downloads[0].recordSHA256,afterSHA256:after.raw.downloads[0].recordSHA256}];
   assert.equal(compareCleanupSnapshots(before,after,{inventory,verifiedLocal}).length,1);
   assert.throws(()=>compareCleanupSnapshots(before,after,{inventory}));
+  // A contradictory proof must not disappear behind a successful find/filter.
+  const extra={...verifiedLocal[0],modId:'another-owner'};
+  assert.throws(()=>compareCleanupSnapshots(before,after,{inventory,verifiedLocal:[...verifiedLocal,extra]}),/CACHE_EVIDENCE/);
+  for(const snapshot of [before,after])snapshot.raw.mods.push({...owner,id:'shared-owner'});
+  assert.throws(()=>compareCleanupSnapshots(before,after,{inventory,verifiedLocal}),/CACHE_OWNER/);
+  for(const snapshot of [before,after])snapshot.raw.mods.pop();
+  for(const snapshot of [before,after])snapshot.raw.downloads.push({...snapshot.raw.downloads[0]});
+  assert.throws(()=>compareCleanupSnapshots(before,after,{inventory,verifiedLocal}),/DUPLICATE_DOWNLOAD/);
+  for(const snapshot of [before,after])snapshot.raw.downloads.pop();
   file.modInfo.meta.extra=1;
   assert.equal(release.initialCacheProof(downloadId,file,gameId,owner),null);
   assert.throws(()=>compareCleanupSnapshots(before,snapshot(),{inventory,verifiedLocal}));
@@ -231,12 +262,27 @@ test('archive-only final verification must retain the deployment manifest',async
   assert.equal(io.calls.filter(name=>name==='apply_cleanup_batch').length,1);
 });
 
+test('a held archive review preserves the stop index and only a safe diagnostic code',async()=>{
+  for(const [code,expected] of [['CLEANUP_BUSY','CLEANUP_BUSY'],['private / message','HELD'],['[redacted]_BUSY','HELD']]){
+    const io=mixed();
+    const call=async(name,args)=>{
+      const result=await io.call(name,args);
+      if(name!=='read_cleanup_batch')return result;
+      return {status:'held',code,stoppedAt:0,results:result.results};
+    };
+    await assert.rejects(reviewCleanup(io.input,call),e=>
+      e.message==='ARCHIVE_PREFLIGHT_FAILED' && e.stoppedAt===0 && e.reason===expected);
+    assert(!io.calls.includes('apply_cleanup_batch'));
+  }
+});
 test('a partial archive batch stops before DEV dispatch even if the logger changes its copy',async()=>{
   const io=mixed(), reviewed=await reviewCleanup(io.input,io.call);
   const call=async(name,args)=>{
     const result=await io.call(name,args);
     if(name==='apply_cleanup_batch'){
       result.status='held';
+      result.stoppedAt=0;
+      result.code='CLEANUP_MISSING_RECEIPT';
       result.results[0].status='uncertain';
     }
     return result;

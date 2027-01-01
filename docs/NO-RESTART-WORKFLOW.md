@@ -38,9 +38,12 @@ task. `waitMs` and `runMs` measure the client lane, including any adapter wait.
   request returns an uncertain result, waiting work stops for revalidation.
   Inspect `ownerExited`, `interrupted`, `inspect` and `recheck` before proceeding.
   The local queue stores routing data in `local-state/vortex-agent-build/agent-queue-v1.sqlite`.
-  It never restarts a dead process or reconstructs a write. Only the existing
+  It never restarts a dead process or reconstructs a write. The existing
   resumable archive batch and collection wizard can resubmit identical input
-  after an interrupted ticket, subject to their own receipt checks.
+  subject to their own receipt checks. Keys may be reordered on new tickets.
+  Array order, IDs and values must still match. Older tickets retain their
+  original byte-for-byte request check. For a stopped version 2 plan, review
+  [only its untouched suffix](#review-the-untouched-part-of-a-stopped-batch).
 - Native dialog responses retain their own guarded control path. Do not mix
   older clients, raw HTTP writers or external helpers into an active plan.
   Host restarts still require the [exclusive restart procedure](AUTHORIZED-RESTART.md).
@@ -167,7 +170,9 @@ Vortex 2.12.0. Loading a new adapter is separate from running a cleanup.
    Never substitute fresh IDs to retry an effect. Each Bin item refers to
    the retained path in its receipt. There is no automatic reimport or undo.
 
-Installed removal and combined owner/archive removal remain blocked.
+General installed removal and combined owner/archive removal remain blocked.
+For explicitly approved local builds, see the narrower
+[DEV retirement workflow](#retire-an-obsolete-local-dev-installation).
 The [native handler](NATIVE-LIFECYCLE-GATES.md#removal-and-archive-retirement)
 deletes staged content permanently and can acknowledge before final settlement.
 Restoring only the database record cannot recover staged preferences and local
@@ -265,12 +270,28 @@ Each successful step needs both a matching acknowledgement and a verified
 terminal adapter receipt. The acknowledgement's fields must also match the
 completion receipt, including the exact download ID. A rejected call, lost response, malformed result,
 context change, existing request or uncertain receipt stops the queue. Already
-completed steps remain recorded; they are not rolled back or replayed.
-The queue is serial within this client, not an atomic transaction across other
-Vortex clients; the adapter retains its per-operation exclusion and guards.
+completed steps remain recorded. They are never automatically rolled back or replayed.
+Bridges sharing the queue coordinate their writes. Vortex and external clients
+can still change state between observations.
 
-Applying also reserves a durable local journal, keyed by the returned full
-SHA-256 `planId`. It preserves the exact validated plan and fsyncs a separate
+For version 1 the client also checks current flags, installed owners, finished
+downloads and pending deployment when those steps are acknowledged. It verifies
+the latest requested state of each affected owner immediately before Deploy.
+For local installations it rechecks the original download ID and the finished
+archive record before changing that owner's flags, before Deploy and at the
+end of a multi-step plan. An enabled flag alone cannot identify the ZIP.
+At the end it checks again if an earlier step still controls any owner, even
+when `deploy` is null. A final mismatch stops the plan with the verified steps
+still listed. Review the current state before deciding what to do next. Neither
+the last profile read nor a completed Deploy verifies the files on disk.
+
+The client reserves a durable local journal just before recording the first
+intent. A refusal during the initial read-only checks can therefore return a
+`planId` without creating a journal. For batch and switch plans,
+`PLAN_ADAPTER_INVENTORY_UNAVAILABLE` means the bridge could not establish the
+adapter's capabilities. Verify the connection and repeat preflight first.
+The journal is keyed by the full SHA-256 `planId`. It preserves the exact
+validated plan and fsyncs a separate
 intent before each command. A storage failure prevents that command; a later
 storage failure stops subsequent commands. An existing journal cannot be
 overwritten, resumed or replayed, including after cancellation or restart.
@@ -278,10 +299,12 @@ Offline validation returns the same ID without creating files.
 This covers client/process interruption; file fsync and exclusive publication
 do not promise that directory entries survive a hardware or power failure.
 
-If it stops, inspect the returned request ID and reconcile that exact operation
-through the existing adapter/receipt workflow. Do not change the IDs to get past
-the refusal. The client may read reconciliation once after a failed write; it
-never retries a write, clears an interlock or resumes an old plan automatically.
+If a stopped result names a request, reconcile that exact operation. A final
+observation failure may have no single failing request. Inspect `planId` and
+`completed[].requestId`, then verify the current owners and flags. Never replay
+confirmed steps or change the IDs to get past a refusal. The client may read
+reconciliation once after a failed write. It never retries a write, clears an
+interlock or resumes an old plan automatically.
 
 `completed` means the adapter verified its receipts. It always reports
 `diskDeploymentVerified:false`. Independently compare the deployment manifest,
@@ -359,6 +382,12 @@ and the step stays uncertain.
 The original journal stays stopped. The new plan has its own ID and a
 `remaining-PARENT_ID.json` reservation beside the journal directories. Preserve
 this file. A competing client or changed receipt cannot reserve another child.
+If the parent process exited after recording the stop, the client can admit
+the exact reviewed child while retaining the interrupted ticket. It compares
+the ancestor plans, request IDs, receipts and current observations, then checks
+again after waiting for its turn. An unrelated interrupted ticket still blocks
+overlapping work. If the queue reports `QUEUE_RECHECK_REQUIRED`, inspect it
+and revalidate before proceeding.
 On `PLAN_JOURNAL_EXISTS_HOLD` inspect the previously reserved `remainingPlanId`.
 If that child was also stopped, request review against the child ID.
 A missing child journal after reservation, an unclosed journal or an intent
@@ -524,6 +553,13 @@ in both the current and proposed selections. For example, an enabled mod
 with an `after` rule pointing to the inactive replacement can block the
 return path. A mismatched native ID on another enabled provider also blocks
 review. Resolve the cause before continuing.
+
+On completion, the client uses `read_mod_lifecycle` with the last acknowledged
+state digest to verify both owners in every pair. This includes a single
+`restore` or `recover` step, even if the other owner has no new receipt.
+`LIFECYCLE_STATE_CHANGED` means that the protected state changed since the
+last acknowledgement. Inspect the original plan and the current owners before
+proceeding. The check never issues a second switch.
 
 Deploy checks the enabled flags again after saving its intent. A conflicting
 deployment from a second profile of the same game during this operation
@@ -965,11 +1001,64 @@ Use fresh health context pins, a unique request ID, exact mod and download IDs, 
 
 The optional `additional` array binds up to seven more installations by mod ID, download ID, size, SHA-256 and review SHA-256. Limit combined ZIP size to 64 MiB. A group uses one stock removal request and one durable attempt. Stock may remove only part of a group. A callback alone never establishes success. On interruption inspect every member of that request, including its ZIP and staging directory. Never replay it.
 
-Use the maintained client module `reviewed-cleanup.mjs` with the matching adapter.
+The Windows MCPB exposes `read_cleanup_inventory`, `read_cleanup_batch` and
+`apply_cleanup_batch` through the matching adapter. To combine archives and
+local DEV removals, run [reviewed-cleanup.mjs](../tools/modding/vortex-agent/reviewed-cleanup.mjs)
+from the matching source checkout. Both this helper and the restart evidence
+SDK below require the source distribution.
 
 1. Read `read_cleanup_inventory` and use `shortlistCleanup(inventory, protectedIds)` to sort candidates. Supply local build and rollback exclusions. Duplicate hints and file sizes do not prove obsolescence.
 2. Use `reviewCleanup({context, devs, archives, protectedIds}, call)`. Supply fresh health pins plus manifest SHA-256 as context, individual retire_local_dev arguments as devs, and exact read_cleanup_batch targets as archives. Select only independently unused Nexus archives. A retained local ZIP cannot be recycled in this plan.
 3. Review the returned plan and digest. Call `applyReviewedCleanup(review, {call, record, verify, externalInputsAndRollbackExcluded:true})`. Provide the authenticated caller, an exclusive durable journal writer and a verifier that checks protected state and every completed member and returns the fresh manifest hash. The read-only devReview option checks every DEV group, including on-disk files, before the first effect. Free archives are then processed first. A held report blocks subsequent groups. Group completions list all mod IDs under the first request ID.
 4. Compare deployment files, profiles, owners and ZIPs independently after the last group. Restore the original automation setting after reconciliation.
 
-For restart diagnostics only, `compareCleanupSnapshots` accepts exact expiry refreshes with paired fingerprints. For first cache fills, provide ordinary before/after release snapshots, a fresh inventory and verifiedLocal rows bound to both hashes, original install receipts, ZIP, staging and lookup events. The helper checks the evidence flags supplied by the caller and reconstructs the prior digest from the narrow cache shape. It does not collect those external proofs or clear interlocks.
+For a held archive preview, `reviewCleanup` reports `ARCHIVE_PREFLIGHT_FAILED`.
+When the rows match the request, use the error's zero-based `stoppedAt` and
+`reason` to locate the refusal. A redacted reason is reported as `HELD`.
+If the adapter returns a held report after removal, verify each original
+request independently, even if every row already says `verified`.
+
+### Diagnose a first metadata lookup after a restart
+
+Use the read-only [restart evidence SDK](../tools/modding/vortex-agent/restart-cache-evidence.mjs)
+only for an independently [authorized restart](AUTHORIZED-RESTART.md) of stock
+Vortex 2.12.0. It can explain a narrow first negative lookup on 1–32 local
+downloads from `install_local_archive` or `stage_reviewed_collection`. It
+does not start Vortex or change receipts. Keep the original refusal.
+
+1. Before closing, retain the approved executable and process identities,
+   `priorHost` from `readCacheHost()` in
+   [tracked-initial-cache-capture.mjs](../tools/modding/vortex-agent/tracked-initial-cache-capture.mjs)
+   and a complete `before` packet. Capture `host` and `after` the same way
+   after startup. Use exactly the `gameId`, `profileId`, `gamePath`,
+   `stagingPath`, `downloadPath` and `filesystemIds` fields of `health` as
+   `context`. Both packets contain this `context`, the plain
+   `read_collection_release_state` result as `state`, the lowercase SHA-256
+   of UTF-8 `JSON.stringify(state)` as `stateSHA256` and
+   `deploymentManifestSHA256` from the exact deployment manifest bytes.
+2. Keep the original install or Stage request IDs for exactly the changed
+   downloads, the original private reviews and the current renderer log
+   locally. Pass the UTF-8 text of the log as `rendererLog`. It must include
+   the matching lookup ID and MD5 during the
+   new renderer's lifetime. Never supply account exports or publish a log.
+3. Use the same authenticated workspace and the default process observation.
+   From the matching source checkout root, with the private inputs already
+   in memory, call
+
+   ```js
+   import {createToolCaller} from './tools/modding/vortex-agent/session.mjs';
+   import {captureRestartCacheEvidence} from './tools/modding/vortex-agent/restart-cache-evidence.mjs';
+   const evidence = await captureRestartCacheEvidence(createToolCaller(), {
+     before, after, priorHost, host, rendererLog, requestIds
+   });
+   ```
+
+The SDK rereads the live state, checks the original receipts, ZIPs, staged
+trees, ownership, manifest and lookup window, then repeats the stability
+checks. A successful result is `evidence_only`. It cannot settle an operation,
+permit a retry or establish deployed bytes. Missing evidence, extra changes
+or an unexplained digest keep the review on hold.
+
+For expiry-only refreshes use `compareCleanupSnapshots` with paired local
+fingerprints. This lower-level comparison relies on its caller for any
+external proofs. Do not mix the two snapshot formats.

@@ -37,7 +37,7 @@ function inventory(state,scope,requested){
   return base;
 }
 
-function bind(baseline){
+export function bindMetadataBaseline(baseline){
   const {context,state,stateSHA256,deploymentManifestSHA256}=baseline;
   check(context?.gameId==='cyberpunk2077' && id(context.profileId) && sha(deploymentManifestSHA256)
     && sha(stateSHA256) && hash(state)===stateSHA256,'BASELINE');
@@ -107,7 +107,7 @@ function validate(snapshot,binding,before){
 // The mod fingerprint codec is tagged, unlike the release-state JSON hash.
 export async function captureTrackedMetadata({read,baseline,before,localDownloadIds}){
   baseline=structuredClone(baseline);
-  const binding=bind(baseline),{base,scope}=binding;
+  const binding=bindMetadataBaseline(baseline),{base,scope}=binding;
   if(before!==undefined){
     before=structuredClone(before);
     validate(before,binding);
@@ -159,7 +159,7 @@ function differences(a,b){
 }
 
 export function compareTrackedMetadata({baseline,before,after}){
-  const binding=bind(baseline);
+  const binding=bindMetadataBaseline(baseline);
   validate(before,binding);
   validate(after,binding,before);
   const mods=[],downloads=[];

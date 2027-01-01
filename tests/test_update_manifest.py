@@ -1,3 +1,4 @@
+from contextlib import chdir
 import importlib.util
 import json
 from pathlib import Path
@@ -17,6 +18,41 @@ spec.loader.exec_module(u)
 
 
 class UpdateManifestTests(unittest.TestCase):
+    def test_index_names_must_match_regular_files_on_disk(self):
+        root = Path('tree')
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), mock.patch.object(u, 'ROOT', root):
+            folder = root / 'scripts'
+            folder.mkdir(parents=True)
+            (folder / 'script.py').write_bytes(b'code\r\n')
+            oid = b'1' * 40
+            blobs = oid + b' blob 5\ncode\n\n'
+
+            def inventory(name):
+                index = b'100644 ' + oid + b' 0\t' + name.encode() + b'\0'
+                with mock.patch.object(u.subprocess, 'check_output', side_effect=[b'', index, blobs]):
+                    return json.loads(u.content())['files']
+
+            self.assertEqual(inventory('scripts/script.py')[0]['path'], 'scripts/script.py')
+            for name in ('scripts/script.PY', 'Scripts/script.py', 'scripts/missing.py', 'scripts'):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    inventory(name)
+
+    def test_reserved_manifest_aliases_are_rejected_before_publication(self):
+        data, oid = b'{}\n', b'1' * 40
+        for name in ('RECOVERY-MANIFEST.JSON', 'Recovery-Manifest.json/child.json'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / name
+                source.parent.mkdir(exist_ok=True)
+                source.write_bytes(data)
+                index = b'100644 ' + oid + b' 0\t' + name.encode() + b'\0'
+                blobs = oid + b' blob 3\n' + data + b'\n'
+                with mock.patch.object(u, 'ROOT', root), \
+                     mock.patch.object(u.subprocess, 'check_output', side_effect=[b'', index, blobs]):
+                    with self.assertRaisesRegex(ValueError, 'Conflicting portable recovery paths'):
+                        u.update(write=True)
+                self.assertEqual(source.read_bytes(), data)
+
     def test_abbreviated_write_does_not_create_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -136,6 +172,29 @@ class UpdateManifestTests(unittest.TestCase):
                     self.assertIn('reparse', result.stderr)
                     self.assertEqual(sentinel.read_bytes(), b'preserve unrelated content')
                     self.assertEqual(source.read_bytes(), b'reviewed source\n')
+
+    def test_check_and_write_agree_on_the_actual_manifest_name_and_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / u.SOURCE_MANIFEST
+            alias = root / 'Recovery-Manifest.JSON'
+            alias.write_bytes(b'expected\r\n')
+            with mock.patch.object(u, 'ROOT', root), mock.patch.object(u, 'content', return_value=b'expected\n'):
+                if target.exists():
+                    with self.assertRaisesRegex(ValueError, 'Source path mismatch'):
+                        u.update()
+                else:
+                    with self.assertRaisesRegex(SystemExit, 'Recovery manifest differs'):
+                        u.update()
+                self.assertEqual(alias.read_bytes(), b'expected\r\n')
+                u.update(True)
+                self.assertEqual(target.resolve().name, u.SOURCE_MANIFEST)
+                self.assertEqual(target.read_bytes(), b'expected\n')
+                u.update()
+                with mock.patch.object(u.os, 'replace', return_value=None), \
+                        mock.patch.object(u, 'content', return_value=b'different\n'):
+                    with self.assertRaisesRegex(SystemExit, 'Recovery manifest differs'):
+                        u.update(True)
 
     def test_atomic_write_preserves_existing_manifest_if_replace_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

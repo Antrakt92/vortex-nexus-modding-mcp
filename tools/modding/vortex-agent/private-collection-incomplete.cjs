@@ -4,7 +4,7 @@ const { isDeepStrictEqual: same } = require('node:util');
 const { normalizeSession } = require('./collection-wizard-native.cjs');
 const { inspect } = require('./collection-wizard-dom.cjs');
 const { ACTIVE, TERMINAL } = require('./download-identity.cjs');
-const { matchesPrivateOrigin } = require('./private-collection-activation.cjs');
+const { matchesPrivateOrigin, matchesUniquePrivateCard } = require('./private-collection-activation.cjs');
 const { pinManifest } = require('./conflict-refresh.cjs');
 
 const EVENT = 'did-install-collection';
@@ -12,7 +12,6 @@ const BINDING_FIELDS = ['gameId','profileId','modId','downloadId','trackedReview
 const TERMINAL_MARKERS = ['installStartedAt','collectionPauseCount','collectionResumeCount'];
 const need = (condition, reason) => { if (!condition) throw Error('COLLECTION_INCOMPLETE_' + reason); };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const label = value => String(value ?? '').replace(/\s+/g,' ').trim();
 
 async function dismissIncompletePrivateCollection(api, selectors, util, args, binding, effect, beforeCompletion, onRelease, {
   getDocument = () => typeof document === 'object' ? document : null, inspectDOM = inspect,
@@ -54,10 +53,6 @@ async function dismissIncompletePrivateCollection(api, selectors, util, args, bi
   const manifest = pinManifest(args, need);
   const t = (...input) => api.translate(...input);
   const dom = () => inspectDOM(getDocument(), { t, terminalIncomplete:true });
-  const matchesCard = (view, mod) => label(util.renderModName(mod,{version:false})) === view.name
-    && label(t('Revision {{number}}{{forceRevision}}', {
-      replace:{number:mod.attributes?.version ?? '0', forceRevision:''},
-    })) === view.revisionLabel;
   let ownedEvents = 0;
   let unexpectedEvent = false;
   let closeDispatched = false;
@@ -97,9 +92,8 @@ async function dismissIncompletePrivateCollection(api, selectors, util, args, bi
   function control(sampled, phase) {
     const { view, mods } = sampled;
     need(view.status === 'observed' && view.phase === phase && view.candidate?.modal
-      && typeof view.candidate.element?.click === 'function' && matchesCard(view,mods[modId])
-      && !Object.entries(mods).some(([id,mod]) => id !== modId && mod.type === 'collection'
-        && mod.state === 'installed' && matchesCard(view,mod)), 'REVIEW_SURFACE_UNVERIFIED');
+      && typeof view.candidate.element?.click === 'function'
+      && matchesUniquePrivateCard(view, mods, modId, util, t), 'REVIEW_SURFACE_UNVERIFIED');
     return view.candidate;
   }
 

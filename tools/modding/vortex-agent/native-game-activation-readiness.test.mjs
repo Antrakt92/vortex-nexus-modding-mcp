@@ -6,7 +6,6 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {createRequire,stripTypeScriptTypes} from 'node:module';
 import {types as utilTypes} from 'node:util';
-import {fileURLToPath} from 'node:url';
 import {original} from './native-query-source-admission.test.mjs';
 import {applyExact} from './native-patch-test-fixture.mjs';
 const HERE=new URL('./',import.meta.url),req=createRequire(import.meta.url);
@@ -167,7 +166,7 @@ function ast(text){const{ts}=inputs();return ts.createSourceFile('source.ts',tex
 function find(text,predicate){const{ts}=inputs(),sf=ast(text),out=[];function walk(n){if(predicate(n,ts))out.push(n);ts.forEachChild(n,walk)}walk(sf);assert.equal(out.length,1);return{node:out[0],sf};}
 function evaluate(text,result,ctx={}){return new Function(...Object.keys(ctx),stripTypeScriptTypes(text.replace(/^export /gm,''),{mode:'transform'})+'\nreturn '+result)(...Object.values(ctx));}
 export function activationFixture({profileId='p',gameId='game',onGetState}={}){
- const{redux,ts}=inputs(),clock={now:0},timers=new Map();let next=0;
+ const{redux}=inputs(),clock={now:0},timers=new Map();let next=0;
  const setTimer=(fn,ms)=>{const id=++next;timers.set(id,{fn,at:clock.now+ms});return id},clearTimer=id=>timers.delete(id);
  const source=read('manager'),{node:c}=find(source,(n,t)=>t.isClassDeclaration(n)&&n.name?.text==='InstallManager');
  const fixed=new Set(['mNativeManagers','registerNativeManager','mNativeLegacyCalls','mNativeExclusiveOwner','trackNativeLifecycleCall']);

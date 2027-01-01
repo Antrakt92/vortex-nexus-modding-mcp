@@ -3,14 +3,23 @@
 const { supportsPrivateCollection } = require('./official-vortex-hosts.cjs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
-const normalize = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+const { inspect, normalizeLabel: normalize } = require('./collection-wizard-dom.cjs');
 function privateRevisionLabel(t, owner) {
   return normalize(t('Revision {{number}}{{forceRevision}}', {
     replace:{number:owner.attributes?.version ?? '0',forceRevision:''},
   }));
 }
 
-const { inspect } = require('./collection-wizard-dom.cjs');
+// The card exposes only a rendered name and revision. Both must identify the
+// requested installed collection uniquely after the same whitespace folding.
+function matchesUniquePrivateCard(view, owners, modId, util, t) {
+  if (!view.name || !view.revisionLabel || !Object.hasOwn(owners, modId)) return false;
+  const matches = owner => owner?.type === 'collection' && owner.state === 'installed'
+    && normalize(util.renderModName(owner, {version:false})) === view.name
+    && privateRevisionLabel(t, owner) === view.revisionLabel;
+  return matches(owners[modId]) && !Object.entries(owners).some(([id, owner]) => id !== modId && matches(owner));
+}
+
 const { completedSessionProof } = require('./collection-wizard-native.cjs');
 const { build } = require('./paths.cjs');
 const { validDownloadId } = require('./download-identity.cjs');
@@ -616,12 +625,7 @@ function createPrivateCollectionStart(api, selectors, voteGuard, {
     const control = disabled ? view.disabledStart : view.candidate;
     if ((!disabled && view.buttons[1].enabled !== true)
       || !control?.modal || typeof control?.element?.click !== 'function') return refuse();
-    const matchCard = owner => normalize(util.renderModName(owner, {version:false})) === view.name
-      && privateRevisionLabel(t, owner) === view.revisionLabel;
-    const owners = mods[args.gameId];
-    if (!matchCard(owners[args.modId]) || Object.entries(owners).some(([id, owner]) =>
-      id !== args.modId && owner?.type === 'collection' && owner.state === 'installed' && matchCard(owner)))
-      return refuse();
+    if (!matchesUniquePrivateCard(view, mods[args.gameId], args.modId, util, t)) return refuse();
     if (ticket !== staged || ((disabled || ticket.waitingForEnable) && !waitingForPrompt())) return refuse();
     if (staged.control && (staged.control.element !== control.element || staged.control.modal !== control.modal)) return refuse();
     staged.control = {element:control.element, modal:control.modal};
@@ -801,12 +805,11 @@ function privateFinishControl(api, util, args, {
 } = {}) {
   const t = (...values) => api.translate(...values);
   const view = inspectDOM(getDocument(), {t});
-  const owner = api.getState().persistent?.mods?.[args.gameId]?.[args.modId];
-  if (!owner) return {button:undefined,pending:false};
-  const label = privateRevisionLabel(t, owner);
+  const owners = api.getState().persistent?.mods?.[args.gameId];
+  if (!owners?.[args.modId]) return {button:undefined,pending:false};
   const matches = view.status === 'observed' && view.phase === 'finish'
     && view.buttons.length === 1 && view.buttons[0].action === 'done'
-    && view.name === util.renderModName(owner, {version:false}) && label !== '' && view.revisionLabel === label;
+    && matchesUniquePrivateCard(view, owners, args.modId, util, t);
   return {button:matches && view.buttons[0].enabled === true ? view.candidate?.element : undefined,
     pending:view.reason === 'wizard_not_visible' || matches && view.buttons[0].enabled === false};
 }
@@ -924,5 +927,5 @@ async function finishPrivateCollection(api, selectors, util, args, binding, effe
     sessionId: args.sessionId, nativeTransitionVerified: true, transition: 'finished' };
 }
 
-module.exports = { privateRevisionLabel, readReleaseWithPrivateRoots, provePrivateVariantMigration, matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,
+module.exports = { privateRevisionLabel, matchesUniquePrivateCard, readReleaseWithPrivateRoots, provePrivateVariantMigration, matchesPrivateOrigin, privateRootDownloadProjection, preparePrivateCollectionActivation, provePrivateReusedOwners,
   createPrivateCollectionStart, privateFinishControl, finishPrivateCollection,readPrivateCollectionPatchTargets };

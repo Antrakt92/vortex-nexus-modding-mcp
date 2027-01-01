@@ -845,10 +845,20 @@ async function ownerSwitchProbe(api,token,health,boundary,note,client,journalCli
         }),'FIXTURE_SWITCH_DEPLOY_DURING_PLAN');
       return snap;
     };
+    const rollbackReads=[requestPrefix+'-restore'];
+    if(direction==='reverse')rollbackReads.push(prefix+'forward-recover');
+    let ownersRead=false;
+    const modIds=pairs.flatMap(({priorId,nextId})=>[priorId,nextId]);
     const call=async(name,args={})=>{
       boundary();
       if(name==='health' && isDeepStrictEqual(args,{}))return rpc(token,name,args);
-      if(name==='reconcile_operation' && steps.some(({requestId})=>isDeepStrictEqual(args,{requestId})))return rpc(token,name,args);
+      if(name==='read_mod_lifecycle' && writes.length===2 && !ownersRead && writes[1].stateSHA256
+          && isDeepStrictEqual(args,{gameId:G,modIds,expectedStateSHA256:writes[1].stateSHA256})){
+        ownersRead=true;
+        return rpc(token,name,args);
+      }
+      if(name==='reconcile_operation' && (steps.some(({requestId})=>isDeepStrictEqual(args,{requestId}))
+        || !writes.length && rollbackReads.some(requestId=>isDeepStrictEqual(args,{requestId}))))return rpc(token,name,args);
       if(name==='read_installed_switch_plan' && !writes.length && isDeepStrictEqual(args,review)) {
         const fresh=await rpc(token,name,args);
         must(isDeepStrictEqual(fresh,proposed),'FIXTURE_SWITCH_REVIEW_DRIFT');
@@ -875,7 +885,8 @@ async function ownerSwitchProbe(api,token,health,boundary,note,client,journalCli
       const result=await client.runPlan(plan,{apply:true,call,journal});
       note('owner-switch-'+direction+'-result',{result});
       must(result.status==='completed' && result.planId===planId && result.completed?.length===2
-        && result.diskDeploymentVerified===false && writes.length===2,'FIXTURE_SWITCH_INCOMPLETE');
+        && result.diskDeploymentVerified===false && writes.length===2
+        && ownersRead,'FIXTURE_SWITCH_INCOMPLETE');
       const stored=journal.read(planId);
       must(stored?.state==='completed' && stored.observed===2 && stored.pending===null
         && stored.events.length===5 && isDeepStrictEqual(stored.plan,plan),'FIXTURE_SWITCH_JOURNAL');

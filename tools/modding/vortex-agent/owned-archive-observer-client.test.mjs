@@ -35,9 +35,19 @@ function fixture(){
  const runtimeStart=source.indexOf('function runtime() {'),runtimeEnd=source.indexOf('\nfunction nativeIdentity',runtimeStart);assert(runtimeStart>0&&runtimeEnd>runtimeStart);
  source=source.slice(0,runtimeStart)+'function runtime(){runtimeFixture();}\n'+source.slice(runtimeEnd);
  const old='function sources() {return Object.fromEntries(SOURCES.map(name => [name, fileHash(path.join(HERE, name), 512*1024)]));}';assert(source.includes(old));source=source.replace(old,'function sources(){return sourcesFixture();}');
- const deny=()=>{calls.io++;throw Error('FS_FORBIDDEN');};
+ const observerFS=new Proxy({
+  lstatSync(p){
+   calls.metadata++;
+   assert.equal(p,'F:/Own/Downloads');
+   return {dev:root.dev,ino:root.ino,stamp:root.generation,isDirectory:()=>true,isSymbolicLink:()=>false};
+  },
+ },{get(target,key){
+  if(Object.hasOwn(target,key))return target[key];
+  calls.io++;
+  throw Error('FS_FORBIDDEN');
+ }});
  const context={Buffer,Uint8Array,Object,Array,Set,Map,RegExp,Number,JSON,BigInt,Error,Promise,structuredClone,path,crypto,isUint8Array,isSharedArrayBuffer,strict,dispatch,
- fs:{lstatSync(p){calls.metadata++;assert.equal(p,'F:/Own/Downloads');return {dev:root.dev,ino:root.ino,stamp:root.generation,isDirectory:()=>true,isSymbolicLink:()=>false};}},fileURLToPath:()=>'/own/sdk/owned-zip-worker-client.mjs',process:{env:{SystemRoot:'C:/Windows'}},
+ fs:observerFS,fileURLToPath:()=>'/own/sdk/owned-zip-worker-client.mjs',process:{env:{SystemRoot:'C:/Windows'}},
  createImmutableRecordIO:()=>({ancestry(p){calls.metadata++;assert.equal(p,'F:/Own/Downloads');return {generation:root.generation};},sameAncestry(p,pins){calls.metadata++;assert.equal(p,'F:/Own/Downloads');if(pins.generation!==root.generation)throw Error('OWNED_ZIP_WORKER_ARCHIVE_CONTEXT_MISMATCH');}}),generation:s=>[s.dev,s.ino,s.stamp].join(':'),createNativeExecutorJournal:()=>{calls.journal++;throw Error('JOURNAL_FORBIDDEN');},
  runtimeFixture:()=>{calls.runtime++;},sourcesFixture:()=>{calls.source++;return structuredClone(sources);},
  spawn:(...args)=>{calls.spawn.push(args);return child;},childTerminal:{observeChildTerminal:()=>({read:()=>structuredClone(terminal)})},
@@ -57,8 +67,16 @@ function fixture(){
  if(pipes)for(const k of ['stdin','stdout','stderr'])terminal.pipes[k].closeObserved=true;
  terminal.pipes.stderr.errorObserved=error;terminal.childResourcesClosed=pipes;child.emit('close',code,null);if(pipes)for(const k of ['stdin','stdout','stderr'])child[k].emit('close');}
  const expire=()=>{for(const t of [...timers]){timers.delete(t);t.fn();}};
- return {api,owner,raw,input,calls,child,terminal,ready,readyFrame,response,close,send,expire,timers,root};
+ return {api,owner,raw,input,calls,child,terminal,ready,readyFrame,response,close,send,expire,timers,root,observerFS};
 }
+test('the observer fixture counts attempted file reads and writes even if the caller catches the error',()=>{
+ const {observerFS,calls}=fixture();
+ assert.equal(calls.io,0);
+ for(const method of ['readFileSync','openSync','writeFileSync','unlinkSync'])
+  assert.throws(()=>observerFS[method]('synthetic'),/FS_FORBIDDEN/);
+ assert.equal(calls.io,4);
+ assert.equal(calls.metadata,0);
+});
 async function observing(f){const p=f.owner.observe();p.catch(()=>{});f.ready();await tick();return {p};}
 
 test('constructor inert exact3 API and copied dispatch request; no journal or IDs minted',async()=>{const f=fixture();assert.deepEqual(Object.keys(f.owner),['status','observe','release']);assert(Object.isFrozen(f.owner));assert.equal(f.calls.spawn.length,0);assert.equal(f.calls.io+f.calls.journal+f.calls.runtime+f.calls.metadata,0);f.raw.fill(0);const {p}=await observing(f);const packet=JSON.parse(f.calls.writes[0]);assert.deepEqual(Object.keys(packet),['schema','workerLifetime','binding','archive']);assert.equal(packet.schema,'owned-zip-observe-archive/1');assert.equal(packet.binding.operationId,f.input.operationId);assert.deepEqual(packet.archive,{parent:'F:/Own/Downloads',leaf:'own.zip',bytes:241,sha256:'a'.repeat(64),md5:'b'.repeat(32)});f.response();f.close();const a=await p;assert(Object.isFrozen(a));assert(Object.isFrozen(a.identity));assert.equal(a.identity.fileId,'789');assert.equal(f.calls.journal+f.calls.io,0);});

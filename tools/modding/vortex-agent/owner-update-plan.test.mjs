@@ -74,6 +74,7 @@ test('durable stop after disable only permits a new review of restoring original
       modIds:args.modIds,enabled:false,enabledFlagsVerified:true};
     const identity={protocol,operation,requestId,gameId,profileId,receiptVersion:schema.VERSION,at:new Date().toISOString()};
     receipt={...empty,terminalOperationVerified:true,adapterTerminalReceiptObserved:true,
+      enabledFlags:args.modIds.map(modId=>({modId,installed:true,requested:false,enabled:false,requestedFlagObserved:true})),
       attempt:{...identity,parameters:args},completion:{...ack,...identity,verificationRequired:schema.VERIFICATION}};
     return ack;
   }

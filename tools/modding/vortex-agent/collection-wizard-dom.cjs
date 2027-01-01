@@ -5,7 +5,8 @@
 const LABELS = Object.freeze({ later: 'Later', install_now: 'Install Now', done: 'Done',
   view_failed: 'View failed mods', close: 'Close', no_thanks: 'No Thanks',
   view_optionals: 'View optional mods', install_optionals: 'Install optional mods' });
-const text = element => String(element.textContent ?? '').replace(/\s+/g, ' ').trim();
+const normalizeLabel = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+const text = element => normalizeLabel(element.textContent);
 const all = (root, selector) => Array.from(root.querySelectorAll(selector));
 
 function visible(element, doc) {
@@ -56,7 +57,7 @@ function inspect(doc, { t, profileLabel, terminalIncomplete = false, observeDisa
         || !visible(selections[0], doc)) return refuse('profile_selection_unavailable');
       selectedProfileLabel = text(selections[0]);
       // Caller supplies the already translated exact current-option label.
-      if (selectedProfileLabel !== profileLabel.replace(/\s+/g, ' ').trim()) return refuse('current_profile_not_selected');
+      if (selectedProfileLabel !== normalizeLabel(profileLabel)) return refuse('current_profile_not_selected');
     } else if (selections.length) return refuse('unexpected_finish_profile_selector');
     const footers = all(modal, '.modal-footer');
     if (footers.length !== 1 || !visible(footers[0], doc)) return refuse('footer_count');
@@ -64,7 +65,7 @@ function inspect(doc, { t, profileLabel, terminalIncomplete = false, observeDisa
     if (all(footers[0], 'a,input,select,textarea,[role="button"]').some(node => !elements.includes(node))) return refuse('unexpected_footer_control');
     const translated = Object.entries(LABELS).map(([action, label]) => [action, t(label)]);
     if (translated.some(([, label]) => typeof label !== 'string' || !label.trim())) return refuse('translation_unavailable');
-    const normalized = translated.map(([action, label]) => [action, label.replace(/\s+/g, ' ').trim()]);
+    const normalized = translated.map(([action, label]) => [action, normalizeLabel(label)]);
     if (new Set(normalized.map(([, label]) => label)).size !== normalized.length) return refuse('translation_collision');
     const buttons = [];
     for (const element of elements) {
@@ -84,9 +85,9 @@ function inspect(doc, { t, profileLabel, terminalIncomplete = false, observeDisa
       const failures = all(modal, '.collection-finished-failures');
       const incomplete = actions === 'view_failed,close';
       const followup = actions === 'done';
-      const title = t(incomplete ? 'Collection installation incomplete' : 'Collection installation complete');
+      const title = normalizeLabel(t(incomplete ? 'Collection installation incomplete' : 'Collection installation complete'));
       if (phase !== 'finish' || (!incomplete && !followup) || heading.length !== 1
-        || !visible(heading[0], doc) || typeof title !== 'string' || title.trim() !== text(heading[0])
+        || !visible(heading[0], doc) || !title || title !== text(heading[0])
         || failures.length !== (incomplete ? 1 : 0) || (incomplete && !visible(failures[0], doc)))
         return refuse('incomplete_review_unverified');
       const index = buttons.findIndex(button => button.action === (incomplete ? 'close' : 'done') && button.enabled);
@@ -107,4 +108,4 @@ function inspect(doc, { t, profileLabel, terminalIncomplete = false, observeDisa
   } catch (_) { return refuse('dom_read_failed'); }
 }
 
-module.exports = { inspect };
+module.exports = { inspect, normalizeLabel };

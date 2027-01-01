@@ -82,7 +82,7 @@ function inputs() {
 
 function fixture() {
   const i = inputs();
-  const {named, run, find, ts, sources, act, redux, batching} = i;
+  const {named, run, find, ts, act, redux, batching} = i;
   const setSafe = run(named('util/storeHelper.ts', 'setSafe') + '\nsetSafe;');
   const deepMerge = run(named('util/deepMerge.ts', 'pick') + '\n' + named('util/deepMerge.ts', 'deepMerge') + '\ndeepMerge;');
   const addToTree = run(named('reducers/index.ts', 'addToTree') + '\naddToTree;', {deepMerge});

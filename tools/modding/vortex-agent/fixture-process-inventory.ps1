@@ -178,7 +178,24 @@ try {
     [Console]::Error.WriteLine('FIXTURE_PROCESS_COHORT_CHANGED')
     exit 75
   }
-  throw
+  # Distinguish a failed read from a changed cohort. None of these
+  # diagnostics is eligible for the owned-only retry above.
+  $failure = $_.Exception.InnerException
+  $reason = switch -Exact ($failure.Message) {
+    'Vortex cohort changed' { 'CHANGED' }
+    'Vortex enumeration disagreement' { 'ENUMERATION' }
+    'Vortex process exited' { 'EXITED' }
+    'Vortex generation changed' { 'GENERATION' }
+    'Vortex parent generation changed' { 'GENERATION' }
+    'Unexpected Vortex executable' { 'EXECUTABLE' }
+    'Unexpected Vortex cohort root' { 'ROOT' }
+    'Unexpected fixture parent' { 'ROOT' }
+    'Vortex root unavailable' { 'ROOT' }
+    'No Vortex cohort observed' { 'ROOT' }
+    default { 'SYSTEM' }
+  }
+  [Console]::Error.WriteLine('CENSUS_' + $reason)
+  exit 76
 }
 Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 $inventory | Microsoft.PowerShell.Utility\ConvertTo-Json -Compress -Depth 5

@@ -87,6 +87,29 @@ test('finish Done returns exact target with no claimed profile identity', () => 
   assert.equal(result.phase, 'finish'); assert.equal(result.selectedProfileLabel, null);
   assert.equal(result.candidate.element, f.buttons[0]);
 });
+test('private Done uses the same whitespace as the card and refuses a different or ambiguous target', () => {
+  const {privateFinishControl} = require('./private-collection-activation.cjs');
+  const f = fixture('finish');
+  const args = {gameId:'cyberpunk2077',modId:'root'};
+  const root = {state:'installed',type:'collection',attributes:{name:' Past  the\u00a0Night ',version:'13'}};
+  const mods = {root};
+  const api = {getState:()=>({persistent:{mods:{[args.gameId]:mods}}}),
+    translate:(value,options)=>options ? 'Revision ' + options.replace.number : value};
+  const observe = () => privateFinishControl(api,{renderModName:mod=>mod.attributes.name},args,{getDocument:()=>f.doc});
+  f.name.value = root.attributes.name;
+  assert.equal(observe().button,f.buttons[0]);
+  for (const name of ['past the Night','Pastthe Night','Past the Night!']) {
+    f.name.value = name;
+    assert.deepEqual(observe(),{button:undefined,pending:false});
+  }
+  f.name.value = root.attributes.name = 'Past the Night';
+  mods.other = {...root,attributes:{name:'Past\tthe Night',version:'13'}};
+  assert.deepEqual(observe(),{button:undefined,pending:false});
+  f.buttons[0].disabled = true;
+  assert.deepEqual(observe(),{button:undefined,pending:false});
+  delete mods.other;
+  assert.deepEqual(observe(),{button:undefined,pending:true});
+});
 test('disabled target remains observed without candidate', () => {
   const f = fixture(); f.buttons[1].disabled = true;
   assert.equal(read(f).status, 'observed'); assert.equal(read(f).candidate, null);
@@ -153,6 +176,23 @@ test('terminal incomplete mode recognizes residual Done without a failure panel'
     .add(new Element('h4',{class:'modal-title'},'Collection installation complete'));
   assert.equal(inspect(f.doc,{...options,terminalIncomplete:true}).phase,'incomplete_followup');
   assert.equal(read(f).phase,'finish');
+});
+
+test('terminal headings use the same whitespace rules as other labels and must have text', () => {
+  for (const [heading,labels,phase] of [
+    ['Collection installation incomplete',['View failed mods','Close'],'incomplete_close'],
+    ['Collection installation complete',['Done'],'incomplete_followup'],
+  ]) {
+    const f=fixture('finish',labels);
+    if (labels.length===2) f.modal.add(new Element('div',{class:'collection-finished-failures'}));
+    const title=f.modal.add(new Element('div',{class:'modal-header'}))
+      .add(new Element('h4',{class:'modal-title'},'  Installation   terminée  '));
+    const mode=translation=>({terminalIncomplete:true,t:value=>value===heading?translation:value});
+    assert.equal(inspect(f.doc,mode('Installation\u00a0 terminée')).phase,phase);
+    assert.equal(inspect(f.doc,mode('Installation en attente')).reason,'incomplete_review_unverified');
+    title.value=' ';
+    assert.equal(inspect(f.doc,mode(' ')).reason,'incomplete_review_unverified');
+  }
 });
 
 test('only opt-in native disabled Install Now has a pending identity, never an action', () => {

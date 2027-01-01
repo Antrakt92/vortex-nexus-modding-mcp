@@ -6,7 +6,7 @@ const { isDeepStrictEqual: same } = require('node:util');
 const { normalizeSession } = require('./collection-wizard-native.cjs');
 const { inspect } = require('./collection-wizard-dom.cjs');
 const { ACTIVE, TERMINAL } = require('./download-identity.cjs');
-const { matchesPrivateOrigin, privateRevisionLabel } = require('./private-collection-activation.cjs');
+const { matchesPrivateOrigin, matchesUniquePrivateCard, privateRevisionLabel } = require('./private-collection-activation.cjs');
 const { validEarlyPause } = require('./receipts.cjs');
 
 const EVENT = 'pause-collection';
@@ -186,7 +186,8 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
       && Object.values(persistent.downloads.files).every(row => !ACTIVE.has(row.state) && TERMINAL.has(row.state))
       && Object.values(persistent.mods[gameId]).every(row => row.state === 'installed')
       && completed === 0, 'HOST_BUSY_OR_COMPLETED');
-    return { collections:session.collections, quiet, pauseStateVerified:same(checkedState, expectedPaused), observedToolTimestamp };
+    return { collections:session.collections, mods:persistent.mods[gameId], quiet,
+      pauseStateVerified:same(checkedState, expectedPaused), observedToolTimestamp };
   }
   function before() {
     if (early !== undefined) {
@@ -197,11 +198,12 @@ async function pauseCollectionInstall(api, selectors, util, args, binding, effec
       return;
     }
     need(binding.postprocessVerified?.() === true, 'POSTPROCESS_COMPLETION_UNPROVEN');
-    need(same(sample().collections, sessionBefore), 'SESSION_CHANGED');
+    const { collections, mods } = sample();
+    need(same(collections, sessionBefore), 'SESSION_CHANGED');
     const view = dom();
-    need(view.status === 'observed' && view.phase === 'finish' && view.name === util.renderModName(originalOwner,{ version:false })
-      && finishLabel !== '' && view.revisionLabel === finishLabel && view.buttons?.length === 1 && view.buttons[0].action === 'done'
-      && view.buttons[0].enabled === true, 'DONE_REVIEW_SURFACE_UNPROVEN');
+    need(view.status === 'observed' && view.phase === 'finish' && view.revisionLabel === finishLabel
+      && view.buttons?.length === 1 && view.buttons[0].action === 'done' && view.buttons[0].enabled === true
+      && matchesUniquePrivateCard(view, mods, modId, util, t), 'DONE_REVIEW_SURFACE_UNPROVEN');
   }
 
   before();

@@ -37,6 +37,8 @@ function server({lostAck = false, interlock = false} = {}) {
     const identity = {protocol: ack.protocol, receiptVersion: receiptSchema.VERSION, operation: name,
       requestId: args.requestId, gameId: args.gameId, profileId: args.profileId, at: new Date().toISOString()};
     receipts.set(args.requestId, {...unused(), adapterTerminalReceiptObserved: true, terminalOperationVerified: true,
+      enabledFlags: args.modIds.map(modId => ({modId, installed: true, enabled: args.enabled,
+        requested: args.enabled, requestedFlagObserved: true})),
       attempt: {...identity, parameters: structuredClone(args)},
       completion: {...ack, ...identity, verificationRequired: receiptSchema.VERIFICATION}});
     if (lostAck) throw Error('LOST_ACK');
@@ -174,8 +176,13 @@ test('CLI refuses duplicate JSON plan keys before creating a journal', async t =
 test('unbounded or one-character upstream error codes do not prevent a terminal stopped journal', async t => {
   for (const message of ['A', 'A'.repeat(101)]) {
     const {journal} = storage(t), p = plan();
-    const result = await runPlan(p, {apply: true, journal, call: () => {throw Error(message);}});
+    const s = server();
+    const result = await runPlan(p, {apply: true, journal, call: (name, args) => {
+      if (name === 'set_mods_enabled') throw Error(message);
+      return s.call(name, args);
+    }});
     assert.equal(result.code, 'SESSION_CALL_FAILED'); assert.equal(result.journalIssue, undefined);
+    assert.equal(result.invocationAttempted, true);
     assert.equal(journal.read(result.planId).state, 'stopped');
   }
 });
@@ -217,11 +224,16 @@ test('MCP status is a strict read tool and CLI can inspect the same journal', as
 test('a fresh process uses default durable storage and cannot replay the same plan', t => {
   const {root} = storage(t), here = path.dirname(fileURLToPath(import.meta.url));
   const script = `import {runPlan} from ${JSON.stringify(pathToFileURL(path.join(here, 'session.mjs')).href)};
-const result=await runPlan(${JSON.stringify(plan(1))},{apply:true,call:async()=>{throw Error('NO_REMOTE');}});
+const result=await runPlan(${JSON.stringify(plan(1))},{apply:true,call:async name=>{
+  if(name==='health')return {protocol:'vortex-agent/1',...${JSON.stringify(context)}};
+  if(name==='reconcile_operation')return ${JSON.stringify(unused())};
+  throw Error('NO_REMOTE');
+}});
 process.stdout.write(JSON.stringify(result));`;
   const env = {...process.env, NEXUS_WORKSPACE: root};
   const run = () => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {env, encoding: 'utf8'}));
   const first = run(), second = run(); assert.equal(first.code, 'NO_REMOTE');
+  assert.equal(first.invocationAttempted, true);
   assert.match(second.code, /^PLAN_JOURNAL_/); assert.equal(first.planId, second.planId);
   assert(fs.existsSync(path.join(root, 'local-state', 'vortex-agent-build', 'plan-journals', first.planId, 'plan.json')));
   assert(!fs.existsSync(path.join(root, 'local-state', 'vortex-agent-build', 'receipts')));

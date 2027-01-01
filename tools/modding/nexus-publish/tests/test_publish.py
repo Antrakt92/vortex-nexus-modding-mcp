@@ -353,6 +353,21 @@ if 'urllib.request' in sys.modules:
         self.assertEqual(result["version_id"], "987")
         self.assertFalse(p.target_lock_path(self.m, self.root).exists())
 
+    def test_completed_action_can_recover_its_returned_id_from_the_lock(self):
+        with patch.dict(self.version, name="mismatch.zip"):
+            unknown = self.execute({"ok": True, "version_id": "987"})
+        self.assertEqual(unknown["outcome"], "unknown")
+        p.write_receipt(p.receipt_path(self.m, self.root), {**unknown, "version_id": None})
+        result = p.reconcile(self.m, state=self.root, key="mock-secret-never-log", read=self.read)
+        self.assertEqual((result["outcome"], result["version_id"], result["action_complete"]), ("done", "987", True))
+
+    def test_reconcile_explicit_id_confirms_metadata_after_missing_action_output(self):
+        self.execute({"ok": False, "version_id": None})
+        result = p.reconcile(self.m, state=self.root, key="mock-secret-never-log", version_id="987", read=self.read)
+        self.assertTrue(result["metadata_verified"])
+        self.assertFalse(result["action_complete"])
+        self.assertFalse(result["artifact_verified"])
+
     def test_reconcile_recovers_interruption_between_terminal_receipt_and_target_marker(self):
         primary = p.receipt_path(self.m, self.root)
         marker = p.target_lock_path(self.m, self.root)
@@ -427,6 +442,7 @@ if 'urllib.request' in sys.modules:
                 ({}, {"outcome": "attempt", "version_id": None}),
                 ({}, {"time_utc": "2021-01-01T00:00:00+00:00"}),
                 ({"action_complete": True}, {}),
+                ({"action_complete": True, "version_id": None}, {"action_complete": True, "version_id": None}),
                 ({}, {"outcome": "done", "uploaded": True, "metadata_verified": True})):
             with self.subTest(primary=changes, marker=other):
                 p.write_receipt(primary, {**unknown, **changes})

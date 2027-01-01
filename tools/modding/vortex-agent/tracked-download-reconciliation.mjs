@@ -53,11 +53,11 @@ export function validateLocalDownloadFingerprints(state, ids) {
 // A diagnosis, never authority to accept changed bytes, authorize replay or
 // settle a registration. Different source/game fields always stay protected.
 export function compareLocalDownloadFingerprints({before,after,downloadId}) {
-  return compareSelection(before,after)(downloadId);
+  return compareLocalDownloadSelection(before,after)(downloadId);
 }
 
 // Validate the two complete inventories once per review, even for 32 lookups.
-function compareSelection(before,after) {
+export function compareLocalDownloadSelection(before,after) {
   const rows = before?.localDownloadFingerprints?.rows;
   need(Array.isArray(rows) && rows.length <= LOCAL_DOWNLOAD.limit, 'LOCAL_PROJECTION');
   const ids = rows.map(row=>row?.downloadId);
@@ -120,7 +120,7 @@ function archiveRows(bytes, pin, count) {
 }
 
 // Accept only the stock renderer's lookup event. Never expose arbitrary log text.
-function lookupIds(log, proofs, installedAt, window) {
+export function lookupIds(log, proofs, installedAt, window) {
   need(typeof log === 'string' && log.length <= 32 * 1024 * 1024, 'LOG_SIZE');
   const found = new Set();
   for (const match of log.matchAll(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \[(?:INFO|\x1b\[32mINFO\x1b\[39m)\] \[RENDERER\] lookup mod meta info (.*)$/gm)) {
@@ -161,7 +161,7 @@ export function diagnoseTrackedDownloadDrift({plan, before, after, archiveProof,
   const lookups = lookupIds(rendererLog, proofs, installedAt, window);
   const initial = before.state.raw, current = after.state.raw;
   const selected = before.state.localDownloadFingerprints || after.state.localDownloadFingerprints
-    ? compareSelection(before.state,after.state) : null;
+    ? compareLocalDownloadSelection(before.state,after.state) : null;
   const rows = drift.rows.map(({downloadId, beforeSHA256, afterSHA256, opaqueOnly}) => {
     const proof = proofs.get(downloadId);
     need(downloadId && opaqueOnly && proof && proof.before === beforeSHA256 && proof.after === afterSHA256

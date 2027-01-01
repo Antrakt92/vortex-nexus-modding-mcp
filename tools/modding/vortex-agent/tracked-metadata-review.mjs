@@ -28,37 +28,14 @@ function review(input,initial,window){
   if(!initial)check(rows.every(row=>row.metadataOnly===true),'LOCAL_UNEXPLAINED');
   check(localInstalls.length===rows.length,'RECEIPTS');
   const pending=new Map(rows.map(row=>[row.downloadId,row]));
-  const active=before.state.raw.profiles.find(p=>p.id===before.context.profileId).modState;
-  const requests=new Set();
+  check(cacheRequestIds(localInstalls.map(rec=>rec?.attempt?.requestId),rows.length),'RECEIPT');
   for(const rec of localInstalls){
-    const {attempt,completion,localInstall}=rec;
-    check(attempt?.operation==='install_local_archive' && validCompletion(completion,attempt)
-      && !requests.has(attempt.requestId) && rec.terminalOperationVerified===true
-      && rec.adapterTerminalReceiptObserved===true && rec.incompleteCompletionObserved===false
-      && (!Object.hasOwn(rec,'protocol') || rec.protocol===attempt.protocol)
-      && (!Object.hasOwn(rec,'interlockCleared') || rec.interlockCleared===false)
-      && (!Object.hasOwn(rec,'enabledFlags') || same(rec.enabledFlags,[]))
-      && (!Object.hasOwn(rec,'deployment') || rec.deployment===null)
-      && rec.interlock===null && rec.failure===null && same(rec.receiptIssues,[]),'RECEIPT');
-    requests.add(attempt.requestId);
-    const {downloadId,modId}=completion, proof=pending.get(downloadId);
-    const original=before.state.raw.mods.find(mod=>mod.archiveId===downloadId);
-    const snapshot=before.state.localDownloadFingerprints;
-    const fields=snapshot?.rows.find(row=>row.downloadId===downloadId)?.fieldSHA256;
-    const params=attempt.parameters;
-    // Completion proves the initial disabled install. Reconciliation observes
-    // the current flag in the pinned profile, which may have changed since then.
-    const enabled=Object.hasOwn(active,modId)?active[modId]?.enabled:false;
-    check(proof && pending.delete(downloadId) && original?.id===modId
-      && same(params,{...before.context,requestId:attempt.requestId,archivePath:params.archivePath,
-        size:params.size,sha256:proof.reportedArchiveSHA256})
-      && proof.reportedFiles===completion.payloadFilesVerified
-      && (!snapshot || fields?.size===hash([snapshot.schema,downloadId,'size',params.size])
-        && fields.fileMD5===hash([snapshot.schema,downloadId,'fileMD5',original.attributes.fileMD5]))
-      && typeof enabled==='boolean' && original.enabled===enabled
-      && same(localInstall,{modId,downloadId,installed:true,enabled,replayAllowed:false})
-      && same(rec.download,[{id:downloadId,state:'finished',terminalObserved:true}]),'BINDING');
-    if(initial)verifyInitial(input,original,proof,attempt,completion);
+    const {attempt,completion}=rec;
+    verifyCacheReceipt(rec,'install_local_archive');
+    const proof=pending.get(completion.downloadId);
+    check(proof && pending.delete(completion.downloadId),'BINDING');
+    const original=verifyLocalBinding(before,proof,rec);
+    if(initial)verifyInitialCacheOwner(input,original,proof,rec,attempt.parameters.size);
   }
   check(!pending.size,'RECEIPTS');
   if(initial)return {
@@ -72,15 +49,54 @@ function review(input,initial,window){
     retryAllowed:false,settlementAllowed:false,nativeEffects:false,deployedFilesVerified:false
   };
   return {schema:'tracked-metadata-review/1',status:'evidence_only',strictReadbackRefused:true,
-    strictError:diagnosis.reason,selectedMarkersVerified,localInstallsVerified:requests.size,
+    strictError:diagnosis.reason,selectedMarkersVerified,localInstallsVerified:localInstalls.length,
     beforeStateSHA256:before.stateSHA256,afterStateSHA256:after.stateSHA256,
     deploymentManifestSHA256:after.deploymentManifestSHA256,archiveProofSHA256:diagnosis.archiveProofSHA256,
     rendererLogSHA256:diagnosis.rendererLogSHA256,rows,
     retryAuthorized:false,settlementAuthorized:false,diskDeploymentVerified:false,nativeEffects:false};
 }
 
-function verifyInitial({before,after,inventory},owner,row,attempt,completion){
-  const {size}=attempt.parameters;
+export function cacheRequestIds(ids,count){
+  return Array.isArray(ids) && ids.length===count && count>0 && count<=32
+    && Array.from(ids).every(id=>typeof id==='string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id))
+    && new Set(ids.map(id=>id.toLowerCase())).size===count;
+}
+
+export function verifyCacheReceipt(rec,operation){
+  const {attempt,completion}=rec;
+  check(attempt?.operation===operation && validCompletion(completion,attempt)
+    && rec.terminalOperationVerified===true && rec.adapterTerminalReceiptObserved===true
+    && rec.incompleteCompletionObserved===false
+    && (!Object.hasOwn(rec,'protocol') || rec.protocol===attempt.protocol)
+    && (!Object.hasOwn(rec,'interlockCleared') || rec.interlockCleared===false)
+    && (!Object.hasOwn(rec,'enabledFlags') || same(rec.enabledFlags,[]))
+    && (!Object.hasOwn(rec,'deployment') || rec.deployment===null)
+    && rec.interlock===null && rec.failure===null && same(rec.receiptIssues,[]),'RECEIPT');
+}
+
+// The receipt proves the initial disabled install. Reconciliation observes
+// the current flag in the pinned profile, which may have changed since then.
+export function verifyLocalBinding(before,proof,{attempt,completion,localInstall,download}){
+  const {downloadId,modId}=completion;
+  const original=before.state.raw.mods.find(mod=>mod.archiveId===downloadId);
+  const snapshot=before.state.localDownloadFingerprints;
+  const fields=snapshot?.rows.find(row=>row.downloadId===downloadId)?.fieldSHA256;
+  const active=before.state.raw.profiles.find(p=>p.id===before.context.profileId).modState;
+  const enabled=Object.hasOwn(active,modId)?active[modId]?.enabled:false;
+  const params=attempt.parameters;
+  check(original?.id===modId && proof.downloadId===downloadId
+    && same(params,{...before.context,requestId:attempt.requestId,archivePath:params.archivePath,
+      size:params.size,sha256:proof.reportedArchiveSHA256})
+    && proof.reportedFiles===completion.payloadFilesVerified
+    && (!snapshot || fields?.size===hash([snapshot.schema,downloadId,'size',params.size])
+      && fields.fileMD5===hash([snapshot.schema,downloadId,'fileMD5',original.attributes.fileMD5]))
+    && typeof enabled==='boolean' && original.enabled===enabled
+    && same(localInstall,{modId,downloadId,installed:true,enabled,replayAllowed:false})
+    && same(download,[{id:downloadId,state:'finished',terminalObserved:true}]),'BINDING');
+  return original;
+}
+
+export function verifyInitialCacheOwner({before,after,inventory},owner,row,{attempt,completion},size){
   const {downloadId,beforeSHA256,afterSHA256}=row;
   const refs=inventory.rows.filter(r=>r.downloadId===downloadId);
   const archives=inventory.archives.filter(r=>r.downloadId===downloadId);

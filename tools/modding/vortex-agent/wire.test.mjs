@@ -14,6 +14,7 @@ import { createRequire, isBuiltin } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { handler, remote, clientRemote, runStdio } from './bridge.mjs';
+import {canonicalPlanId} from './plan-journal.mjs';
 import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, INSPECT_QUEUE_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import {PassThrough} from 'node:stream';
 import {batchInventory, registerDispatchBoundaryTests} from './dispatch-boundary-fixture.mjs';
@@ -132,6 +133,25 @@ function batchFixture() {
 
 registerDispatchBoundaryTests(batchInventory,batchFixture);
 
+test('plan admission preserves identity when capabilities cannot be read, even before a journal exists',async()=>{
+  const {plan}=batchFixture(),planId=canonicalPlanId(plan);
+  for(const [name,args] of [['run_mod_plan',{plan,apply:true}],['preflight_mod_plan',{plan}],
+    ['inspect_mod_plan',{planId,reviewRemaining:true}]]){
+    for (const inventory of [null,{tools:[{}]}]){
+      const methods=[];
+      const reply=await clientRemote('tools/call',{name,arguments:args},async method=>{
+        methods.push(method);
+        if (inventory===null) throw Error('private transport symptom');
+        return inventory;
+      },{journal:{begin:()=>assert.fail('journal opened before admission')}});
+      assert.deepEqual(methods,['tools/list']);
+      assert.deepEqual(reply.structuredContent,{status:name==='run_mod_plan'?'stopped':'blocked',
+        code:'PLAN_ADAPTER_INVENTORY_UNAVAILABLE',planId,applied:false,nativeEffects:false,diskDeploymentVerified:false});
+      assert.doesNotMatch(JSON.stringify(reply),/private transport/);
+    }
+  }
+});
+
 test('a late writer incompatible with a mixed plan stops before any receipt or journal',async()=>{
   for(const [key,change] of [
     ['size',{maximum:300}],['sha256',{pattern:'^e{64}$'}],['reviewSHA256',{pattern:'^f{64}$'}],
@@ -245,6 +265,7 @@ test('CLI refuses a missing RAR5 writer before opening a journal or dispatching 
   });
   assert.equal(exit,1);
   assert.equal(stopped.code,'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED');
+  assert.equal(stopped.planId,canonicalPlanId(plan));
   assert.deepEqual(calls,['tools/list']);
 });
 
@@ -262,6 +283,7 @@ test('CLI detects an older adapter before reserving any version switch ID', asyn
   });
   assert.equal(exit,1);
   assert.equal(result.code,'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED');
+  assert.equal(result.planId,canonicalPlanId(plan));
   assert.deepEqual(calls,['tools/list']);
 });
 
@@ -300,6 +322,7 @@ test('tracked batch checks a single complete adapter inventory before preflight 
   },{signal:controller.signal,journal:{begin:()=>cancelledCalls.push('begin')}});
   assert.deepEqual(cancelledCalls,['tools/list']);
   assert.equal(cancelled.structuredContent.code,'PLAN_CANCELLED');
+  assert.equal(cancelled.structuredContent.planId,canonicalPlanId(plan));
   for (const alter of [
     ({tools})=>tools.shift(),({tools})=>tools.push(tools[0]),inventory=>{inventory.nextCursor='more';},
     ({tools})=>{tools[0].annotations.readOnlyHint=false;},
@@ -640,9 +663,13 @@ test('built extension wire: allowlist, SDK2 HTTP, legacy bridge, schemas and bro
       (w)=>{w.outputSchema.type='array';},
       (_,r)=>{r.inputSchema.properties.pairs.type='string';},
       (_,r)=>{r.inputSchema.properties.requestPrefix.type='integer';},
+      (_,__,l)=>{delete l.inputSchema.properties.expectedStateSHA256;},
+      (_,__,l)=>{l.inputSchema.properties.modIds.maxItems=10;},
+      (_,__,l)=>{l.annotations.readOnlyHint=false;},
     ]) {
       const inventory=structuredClone(list);
-      alter(inventory.tools.find(t=>t.name==='set_mods_enabled'),inventory.tools.find(t=>t.name===switchReader));
+      alter(inventory.tools.find(t=>t.name==='set_mods_enabled'),inventory.tools.find(t=>t.name===switchReader),
+        inventory.tools.find(t=>t.name==='read_mod_lifecycle'));
       const response=await clientRemote('tools/call',{name:switchReader,arguments:{}},
         async method=>{assert.equal(method,'tools/list');return inventory;});
       assert.equal(JSON.parse(response.content[0].text).error,'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED');

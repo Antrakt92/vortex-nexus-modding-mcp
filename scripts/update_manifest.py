@@ -6,9 +6,17 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
-from recovery import add_portable_path, no_links, relative
+if __package__:
+    from .recovery import SOURCE_MANIFEST, absolute, add_portable_path, no_links, relative, source_file
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from recovery import SOURCE_MANIFEST, absolute, add_portable_path, no_links, relative, source_file
+    finally:
+        sys.path.pop(0)
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT_SUFFIXES = {'.cjs', '.mjs', '.js', '.ts', '.tsx', '.py', '.ps1', '.json',
@@ -29,19 +37,21 @@ def validate_encoding(name, data):
 
 def content():
     # Use the index: unreviewed/ignored local state never enters the manifest.
-    unstaged = subprocess.check_output(['git', 'diff', '--name-only', '-z'], cwd=ROOT).decode().split('\0')
-    if any(name and name != 'recovery-manifest.json' for name in unstaged):
+    root = absolute(ROOT.absolute())
+    unstaged = subprocess.check_output(['git', 'diff', '--name-only', '-z'], cwd=root).decode().split('\0')
+    if any(name and name != SOURCE_MANIFEST for name in unstaged):
         raise ValueError('Stage or preserve pending source changes before regenerating the manifest')
-    index = subprocess.check_output(['git', 'ls-files', '--stage', '-z'], cwd=ROOT)
+    index = subprocess.check_output(['git', 'ls-files', '--stage', '-z'], cwd=root)
     entries = {}
     files, directories = set(), {}
+    add_portable_path((SOURCE_MANIFEST,), files, directories, 'Conflicting portable recovery paths')
     for record in filter(None, index.split(b'\0')):
         metadata, name = record.split(b'\t', 1)
         mode, object_id, stage = metadata.split()
         name = name.decode('utf-8')
         if stage != b'0':
             raise ValueError('Resolve unmerged source before generating its manifest: ' + name)
-        if name == 'recovery-manifest.json':
+        if name == SOURCE_MANIFEST:
             continue
         if mode not in {b'100644', b'100755'}:
             raise ValueError('Expected ordinary staged source file: ' + name)
@@ -49,7 +59,7 @@ def content():
         entries[name] = object_id
     names = sorted(entries)
     objects = BytesIO(subprocess.check_output(
-        ['git', '--no-replace-objects', 'cat-file', '--batch'], cwd=ROOT,
+        ['git', '--no-replace-objects', 'cat-file', '--batch'], cwd=root,
         input=b''.join(entries[name] + b'\n' for name in names)))
     rows = []
     for name in names:
@@ -60,10 +70,7 @@ def content():
         data = objects.read(size)
         if len(data) != size or objects.read(1) != b'\n':
             raise ValueError('Incomplete staged source blob: ' + name)
-        path = ROOT / name
-        no_links(path)
-        if not path.is_file():
-            raise ValueError('Expected ordinary source file: ' + name)
+        path = source_file(root, name)
         normalized = data.replace(b'\r\n', b'\n')
         worktree_data = path.read_bytes()
         if worktree_data.replace(b'\r\n', b'\n') != normalized:
@@ -77,7 +84,8 @@ def content():
 
 
 def update(write=False):
-    target = ROOT / 'recovery-manifest.json'
+    root = absolute(ROOT.absolute())
+    target = root / SOURCE_MANIFEST
     no_links(target)
     expected = content()
     if write:
@@ -85,7 +93,7 @@ def update(write=False):
             raise ValueError('Expected ordinary recovery manifest')
         temporary = None
         try:
-            with tempfile.NamedTemporaryFile(prefix='recovery-manifest-', suffix='.tmp', dir=ROOT, delete=False) as stream:
+            with tempfile.NamedTemporaryFile(prefix='recovery-manifest-', suffix='.tmp', dir=root, delete=False) as stream:
                 temporary = Path(stream.name)
                 stream.write(expected)
                 stream.flush()
@@ -95,7 +103,7 @@ def update(write=False):
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-    elif not target.exists() or target.read_bytes().replace(b'\r\n', b'\n') != expected:
+    if not target.exists() or source_file(root, SOURCE_MANIFEST).read_bytes().replace(b'\r\n', b'\n') != expected:
         raise SystemExit('Recovery manifest differs; review/stage source changes, then use --write')
 
 

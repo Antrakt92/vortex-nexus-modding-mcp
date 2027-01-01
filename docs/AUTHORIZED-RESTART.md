@@ -56,7 +56,9 @@ to close Vortex manually. Inspect the supported native route first.
 1. Confirm restart authorization and coordinate the lifecycle window with other
    active tasks. Retain current profile/game/root identities and protected-state
    evidence. Reconcile pending or unknown operations; a restart does not clear
-   their receipts or interlocks.
+   their receipts or interlocks. For recently installed local archives, retain
+   the [pre-restart inputs for metadata diagnostics](NO-RESTART-WORKFLOW.md#diagnose-a-first-metadata-lookup-after-a-restart)
+   before closing. A later capture cannot recreate a missing baseline.
 2. Verify that the game is stopped and no install, download, deployment, collection
    batch or other competing operation is active. Check dialogs and pending changes
    through allowlisted current state. Preserve unrelated mods and profile flags.

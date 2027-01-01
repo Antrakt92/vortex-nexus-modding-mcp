@@ -4,13 +4,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
 import {createMainCancellationFixture} from './native-cancellation-main-fixture.mjs';
-const K='nativeExecutorAnchorV1',sha=b=>createHash('sha256').update(b).digest('hex');
+const K='nativeExecutorAnchorV1';
 const available=process.env.VORTEX_EXTENSION_ADMISSION_REPO&&process.env.VORTEX_EXTENSION_ADMISSION_DEPS&&process.env.VORTEX_CAPSULE_BUILD_SOURCE;
 const actor=(name,body)=>test(name,{timeout:30000,skip:available?false:'Set reviewed source/deps/capsule compiler workspace'},body);
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return{promise,resolve};}
-const tick=()=>new Promise(r=>setImmediate(r));
 function held(f){assert.equal(f.main.getNativeModPersistenceReservation().phase,'held');assert.notEqual(f.level.getNativeBackendWriteStatus().phase,'not_reserved');assert.notEqual(f.pool.getNativeSQLConnectionStatus().phase,'not_reserved');}
 function noInstall(f){assert.equal(f.relayCalls.filter(x=>x==='start').length,0);assert(![...f.committed.keys()].some(k=>k.startsWith('persistent###mods###')));assert(![...f.committed.keys()].some(k=>k.includes('###installed')));}
 function pending(f){const inv=f.census();assert.equal(inv.closedCount,0);assert.equal(inv.unresolvedCount,1);assert.equal(inv.startupHoldRequired,true);return inv;}

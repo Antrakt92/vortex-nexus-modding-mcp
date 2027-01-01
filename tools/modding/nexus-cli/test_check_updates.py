@@ -257,6 +257,24 @@ class UpdateChecks(unittest.TestCase):
                                  [i for i in range(1, 9) if i not in failed])
                 self.assertNotIn("untrusted", json.dumps(result))
 
+    def test_nested_graphql_error_path_preserves_other_batches(self):
+        middle = list(range(9, 17))
+        for path in (["m9", 0, {}], ["m9", 0, ["name"]], ["m9", {}, "name"], ["p9", ["status"]]):
+            with self.subTest(path=path):
+                invalid = dict(response(middle), errors=[{"path": path, "message": "untrusted diagnostic"}])
+                batches = [response(range(1, 9)), invalid, response([17])]
+                raw = io.BytesIO(json.dumps(request(17)).encode())
+                with patch.object(sys, "argv", ["check_updates.py", "request.json", "--apply-read"]), \
+                     patch.object(Path, "open", return_value=raw), redirect_stdout(io.StringIO()) as out, \
+                     patch.object(checker, "fetch", side_effect=batches) as fetch:
+                    self.assertEqual(checker.main(), 2)
+                result = json.loads(out.getvalue())
+                self.assertEqual(fetch.call_count, 3)
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual(result["issues"], [dict(modIds=middle, reason="graphql_or_unexpected_response")])
+                self.assertEqual([r["nexusModId"] for r in result["results"]], [*range(1, 9), 17])
+                self.assertNotIn("untrusted", out.getvalue())
+
     def test_bad_rows_and_graphql_errors_never_claim_complete(self):
         for rows in [None, [], [file(1), file(1)], [dict(file(1), fileId=True)],
                      [dict(file(1), sizeInBytes=12345)], [dict(file(1), date=None)]]:

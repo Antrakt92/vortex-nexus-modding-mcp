@@ -152,6 +152,8 @@ test('a cancellation at pending capacity stops later plan steps after settling i
       operationCompleted: true, diskDeploymentVerified: false, modIds: args.modIds,
       enabled: args.enabled, enabledFlagsVerified: true};
     receipts.set(args.requestId, {...unused(), adapterTerminalReceiptObserved: true, terminalOperationVerified: true,
+      enabledFlags: args.modIds.map(modId => ({modId, installed: true, requested: args.enabled,
+        enabled: args.enabled, requestedFlagObserved: true})),
       attempt: {protocol: result.protocol, receiptVersion: receiptContract.VERSION, operation: name, requestId: args.requestId,
         gameId: args.gameId, profileId: args.profileId, at: '2026-01-01T12:00:00.000Z', parameters: args},
       completion: {...result, receiptVersion: receiptContract.VERSION, gameId: args.gameId, profileId: args.profileId,

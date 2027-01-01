@@ -119,7 +119,7 @@ test('wrong target terminal and partial publication cannot be retried even with 
 });
 
 test('reentrant module helper poisons outer attempt even when the callback catches its refusal',()=>{
- const f=fixture(),r=request(),b=begin(f),seal=anchor(f.store);let seen=false;
+ const f=fixture(),b=begin(f),seal=anchor(f.store);let seen=false;
  withFS('lstatSync',(original,...args)=>{if(!seen){seen=true;assert.throws(()=>close(f,b,seal),/TERMINAL_TRANSITION_BUSY/);}return original(...args);},()=>assert.throws(()=>close(f,b,seal),/TERMINAL_TRANSITION_HELD/));assert(seen);assertHeld(f);assert.equal(fs.existsSync(path.dirname(terminalPath(f))),false);
 });
 
