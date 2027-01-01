@@ -14,6 +14,7 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 | Version | Published | Summary |
 | --- | --- | --- |
+| [0.36.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.36.0) | 2027-01-01 | [Continue interrupted updates and verify installed versions](#0360--2027-01-01) |
 | [0.35.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.35.0) | 2026-12-30 | [Resume interrupted reviews and handle more tracked ZIPs](#0350--2026-12-30) |
 | [0.34.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.34.0) | 2026-12-30 | [Verify a late restart and inspect metadata changes](#0340--2026-12-30) |
 | [0.33.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/releases/tag/v0.33.0) | 2026-12-29 | [Finish blank revisions and repair three ordering rules](#0330--2026-12-29) |
@@ -59,7 +60,23 @@ See [Unreleased](#unreleased) for changes since the last published version.
 
 ## Unreleased
 
-[Compare the current source with 0.35.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.35.0...main).
+[Compare the current source with 0.36.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.36.0...main).
+
+## 0.36.0 — 2027-01-01
+
+Interrupted mod updates can now continue with a separately reviewed plan for just the remaining archives. The client checks the original receipts and current owners before it sends another command.
+
+- Verify installed versions and archive identities before activation and deployment. A rollback checks both sides of each version pair, including the version that should stay disabled.
+- Resume a reviewed ZIP and RAR5 batch after a client interruption. A change to the completed steps or a different remaining request stops the plan.
+- Check every cleanup result against the requested order. Missing, contradictory or misplaced confirmations stop the batch.
+- Recognize localized collection headings with extra whitespace. Done requires the original number of required mods and a complete issue report.
+- Diagnose a first metadata lookup after a restart with the [read-only source helper](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.36.0/docs/NO-RESTART-WORKFLOW.md#diagnose-a-first-metadata-lookup-after-a-restart). It verifies local archives and installed files while keeping any existing hold in place. Comparing cache changes now takes fewer full inventory scans.
+- Preserve other update results when Nexus returns a malformed error path. Stop publication recovery when a completion record lacks its version ID.
+- Verify exact filename casing during source recovery and packaging. The isolated Windows test runner also checks the identity of both processes across a restart.
+
+**Upgrade both components.** Install the Windows client and [matching adapter](https://github.com/Antrakt92/vortex-nexus-modding-mcp/blob/v0.36.0/docs/GETTING-STARTED.md#install-the-adapter). Keep the existing workspace for profiles, receipts and pending operations.
+
+[Compare 0.35.0 with 0.36.0](https://github.com/Antrakt92/vortex-nexus-modding-mcp/compare/v0.35.0...v0.36.0).
 
 ## 0.35.0 — 2026-12-30
 
