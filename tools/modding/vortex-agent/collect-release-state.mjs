@@ -773,8 +773,11 @@ export async function runReleaseInstallation({before, requests, root, deployment
     if (next === 'deploy' && count === null) return result('deployment_readiness_unavailable',observed,next);
     if (next === 'finish') {
       const {collectionSession, renderer} = activity ?? {};
+      const {requiredCount} = observed.start.completion;
       pins = {...pins,startRequestId:observed.start.attempt.requestId,sessionId:observed.start.completion.sessionId};
-      if (collectionSession?.available !== true || count === null)
+      // Start already observed its session. An idle renderer cannot advance it.
+      if (collectionSession?.available !== true || collectionSession.present !== true || count === null
+        || collectionSession.counters?.totalRequired !== requiredCount)
         return result('finish_observation_unavailable',observed,next);
       if (!collectionFinishBlocker(collectionSession)) {
         if (!membersReadyForFinish(collectionSession)) return result('waiting_for_members',observed,next);
@@ -789,12 +792,24 @@ export async function runReleaseInstallation({before, requests, root, deployment
         || diagnosis.gameId !== scope.gameId || diagnosis.profileId !== scope.profileId
         || diagnosis.collectionModId !== root.modId || diagnosis.sessionId !== pins.sessionId
         || diagnosis.collectionSession?.available !== true || diagnosis.collectionSession.present !== true
+        || diagnosis.collectionSession.counters?.totalRequired !== requiredCount
         || review?.startRequestId !== pins.startRequestId || !Number.isSafeInteger(currentCount) || currentCount < 0)
         return result('finish_observation_unavailable',observed,next);
       if (currentCount > 0) return result('dialog_pending',observed,next);
       const blocker = collectionFinishBlocker(diagnosis.collectionSession);
       if (blocker) return {...result(blocker,observed,next),diagnosis};
       if (!membersReadyForFinish(diagnosis.collectionSession)) return result('waiting_for_members',observed,next);
+      // Pending members are also issues. Once installed, a missing or disabled
+      // required owner would consume the Finish request without a transition.
+      const {requiredIssueCount,issueCount,issuesTruncated,issues} = diagnosis;
+      if (Number.isSafeInteger(requiredIssueCount) && requiredIssueCount > 0
+        || Array.isArray(issues) && issues.some(row => row?.type === 'requires'))
+        return {...result('collection_members_need_review',observed,next),diagnosis};
+      // This release route accepts required-only collections. An empty page
+      // is evidence of no issues only if the complete counters agree with it.
+      if (requiredIssueCount !== 0 || issueCount !== 0 || issuesTruncated !== false
+        || !Array.isArray(issues) || issues.length || diagnosis.next?.reason === 'required_members_need_review')
+        return result('finish_observation_unavailable',observed,next);
       if (!Number.isSafeInteger(review.archiveMismatchCount) || review.archiveMismatchCount < 0
         || typeof review.postprocessRequired !== 'boolean') return result('finish_observation_unavailable',observed,next);
       if (review.archiveMismatchCount > 0 && finishReview === undefined)

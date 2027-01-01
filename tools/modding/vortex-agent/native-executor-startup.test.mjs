@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import {createRequire} from 'node:module';import {fileURLToPath}from'node:url';
 import {types as nativeStartupTypes}from'node:util';
-import {repo,prepared,stage,sha,execute,original,deferred,tick}from'./native-query-source-admission.test.mjs';
+import {repo,prepared,stage,sha,execute,deferred,tick}from'./native-query-source-admission.test.mjs';
 import {createAnchorFixture}from'./native-executor-anchor-storage.test.mjs';
 import job from './install-job-contract.cjs';
 import dispatch from './native-dispatch-contract.cjs';

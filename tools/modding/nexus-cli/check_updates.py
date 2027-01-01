@@ -198,7 +198,7 @@ def failed_projects(envelope, batch):
                 if len(tail) != 1 or tail[0] not in ("modId", "status"):
                     return batch
             elif (len(tail) > 2 or type(tail[0]) is not int or tail[0] < 0
-                  or (len(tail) == 2 and tail[1] not in FILE_FIELDS)):
+                  or (len(tail) == 2 and (not isinstance(tail[1], str) or tail[1] not in FILE_FIELDS))):
                 return batch
         failed.add(aliases[alias])
     return [mod for mod in batch if mod in failed]

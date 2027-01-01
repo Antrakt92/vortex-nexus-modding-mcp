@@ -14,11 +14,12 @@ import credential from './credential.cjs';
 import {RUN_PLAN_TOOL, PREFLIGHT_PLAN_TOOL, INSPECT_PLAN_TOOL, INSPECT_QUEUE_TOOL, RUN_COLLECTION_WIZARD_TOOL} from './plan-tool.mjs';
 import diagnostics from './install-diagnostics.cjs';
 import {hasSwitchGuard} from './plan-contract.mjs';
+import {canonicalPlanId} from './plan-journal.mjs';
 import strictJSON from './strict-json.cjs';
 import receipts from './receipts.cjs';
 // A connected stdio client may outlive its release tree. Bind all local tools
 // before initialization. Session and bridge use each other's bindings only at call time.
-import {validateLocalInstallAcknowledgement, inspectSession, createToolCaller, validatePlan, runPlan, preflightPlan, inspectPlan, reviewTrackedRemainder} from './session.mjs';
+import {validateLocalInstallAcknowledgement, freshContext, inspectSession, createToolCaller, parseToolResult, validatePlan, runPlan, preflightPlan, inspectPlan, reviewTrackedRemainder} from './session.mjs';
 import {findCollectionDownloads} from './collection-downloads.mjs';
 import {runCollectionWizard} from './collection-wizard-runner.mjs';
 export const ENDPOINT = 'http://127.0.0.1:3701/mcp';
@@ -223,6 +224,9 @@ function supportsSwitch(inventory) {
   const review=trackedTool(inventory,SWITCH_READ),write=trackedTool(inventory,'set_mods_enabled');
   return matchesTool(review,strictPins({context:strictPins(CONTEXT_PINS),...SELECTION_PINS},
     {recovery:{type:'string',enum:['restore','recover']}}))
+    && matchesTool(trackedTool(inventory,'read_mod_lifecycle'),
+      strictPins({modIds:{type:'array',minItems:1,maxItems:20,items:ID_PIN}},
+        {gameId:ID_PIN,expectedStateSHA256:DIGEST_PIN}))
     && matchesTool(write,strictPins({...PROFILE_PINS,requestId:REQUEST_PIN,enabled:{type:'boolean'},
       modIds:{type:'array',minItems:1,maxItems:100,items:ID_PIN}},{switchGuard:GUARD_PINS}),true)
     && supportsReceipt(write,SWITCH_STATUS);
@@ -238,6 +242,21 @@ function supportsTrackedBatch(inventory,withWriters) {
   // A v2 plan may advance only from the state observed by the previous
   // writer. Older single-install acknowledgements don't attest that state.
   return !withWriters || TRACKED_ARCHIVES.every(route=>supportsTrackedArchive(inventory,route,true,true));
+}
+
+// This is the last bridge-only check before handing the plan to the
+// executor. At this point no request or journal has been reserved.
+async function planAdmissionFailure(read,{plan,planId,switching=false,apply=false,signal}) {
+  let code;
+  try {
+    const inventory=await read('tools/list',{});
+    if (switching ? supportsSwitch(inventory) : supportsTrackedBatch(inventory,true)) return;
+    code=switching?'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED':'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED';
+  } catch {
+    code=signal?.aborted?'PLAN_CANCELLED':'PLAN_ADAPTER_INVENTORY_UNAVAILABLE';
+  }
+  return localToolResult({status:apply?'stopped':'blocked',code,planId:planId??canonicalPlanId(plan),
+    applied:false,nativeEffects:false,diskDeploymentVerified:false});
 }
 
 const isToolResult = value => isObject(value) && Array.isArray(value.content)
@@ -358,17 +377,31 @@ async function observeLateInstall(args, dispatchedAt, fetcher, tokenProvider, si
     || !isDeepStrictEqual(result.download, [{id:completion.downloadId, state:'finished', terminalObserved:true}])) return;
   const {receiptVersion, gameId, profileId, at, ...ack} = completion;
   validateLocalInstallAcknowledgement(ack, args);
-  const health = await call('health',{});
-  if (health?.protocol !== 'vortex-agent/1'
-    || !['gameId','profileId','gamePath','stagingPath','downloadPath','filesystemIds']
-      .every(key => isDeepStrictEqual(health[key],args[key]))) return;
+  // The recorded request must match every parameter above. Compare fresh
+  // Windows paths and filesystem identities exactly as the plan does.
+  freshContext(await call('health',{}),args);
   signal.throwIfAborted();
   return localToolResult(ack);
 }
 export async function remote(method, params = {}, fetcher = fetch, tokenProvider = credential.readToken, readSignal, beforeSend) {
   if (fetcher === fetch && tokenProvider === credential.readToken && queuedCall(method, params)) {
     const pinned = structuredClone(params);
-    return schedule(pinned.name,pinned.arguments,()=>sendRemote(method,pinned,fetcher,tokenProvider,readSignal,beforeSend),{signal:readSignal});
+    return schedule(pinned.name,pinned.arguments,async()=>{
+      const result=await sendRemote(method,pinned,fetcher,tokenProvider,readSignal,beforeSend);
+      // The ticket must still be held when a malformed or contradictory
+      // acknowledgement is detected. No second transport call is made.
+      if (!isToolResult(result)) throw Error('Invalid Vortex tool result');
+      // Installs already passed the stricter transport and diagnostic checks.
+      if (result.isError || isLocalArchiveInstall(method,pinned) || trackedWrite(method,pinned)) return result;
+      const value=parseToolResult(result,pinned.name);
+      const verified=pinned.name==='apply_cleanup_batch'
+        ? receipts.matchesCleanupReport(value,pinned.name,pinned.arguments?.targets)
+        : receipts.validAcknowledgement(value,pinned.arguments,pinned.name);
+      if (!verified) throw Error('WRITE_ACKNOWLEDGEMENT_UNCERTAIN');
+      // A legacy text-only batch can also report a hold.
+      return !Object.hasOwn(result,'structuredContent') && Object.hasOwn(value,'status')
+        ? {...result,structuredContent:value} : result;
+    },{signal:readSignal});
   }
   return sendRemote(method,params,fetcher,tokenProvider,readSignal,beforeSend);
 }
@@ -718,7 +751,7 @@ async function callClientTool(method, params, transport, signal, readSignal, jou
       || Object.keys(args).some(key => key !== 'plan' && key !== 'additionalPlans' && (preflight || key !== 'apply'))
       || args.apply !== undefined && typeof args.apply !== 'boolean')
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_REQUEST', diskDeploymentVerified: false});
-    const readPreflight = signal ? createToolCaller((method, params) => cancellableRead(transport, method, params, signal)) : undefined;
+    const readPlan = signal ? (method, params) => cancellableRead(transport, method, params, signal) : read;
     try {
       const apply=args.apply??false;
       let plan=args.plan, members;
@@ -729,16 +762,15 @@ async function callClientTool(method, params, transport, signal, readSignal, jou
       const switching=hasSwitchGuard(plan);
       if ((plan?.version===2 || switching) && (preflight || apply)) {
         plan=validatePlan(plan);
-        const inventory=await (signal ? cancellableRead(transport,'tools/list',{},signal) : read('tools/list',{}));
-        if (!(switching ? supportsSwitch(inventory) : supportsTrackedBatch(inventory,true))) return localToolResult({status:preflight?'blocked':'stopped',
-          code:switching?'OWNER_SWITCH_ADAPTER_UPDATE_REQUIRED':'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED',applied:false,nativeEffects:false,diskDeploymentVerified:false});
+        const failure=await planAdmissionFailure(readPlan,{plan,switching,apply,signal});
+        if (failure) return failure;
       }
       if (preflight) {
         const result=await preflightPlan(plan, {call: createToolCaller(read), journal});
         return localToolResult(members ? {...result,members} : result);
       }
       const result=await runPlan(plan, {apply, call: createToolCaller(transport),
-        read: readPreflight, signal, journal});
+        read: signal ? createToolCaller(readPlan) : undefined, signal, journal});
       return localToolResult(members ? {...result,members:groupResults(members,result)} : result);
     }
     catch (error) {
@@ -756,9 +788,8 @@ async function callClientTool(method, params, transport, signal, readSignal, jou
       || !Object.hasOwn(args, 'planId') || typeof args.planId !== 'string' || !/^[a-f0-9]{64}$/.test(args.planId))
       return localToolResult({status: 'stopped', code: 'INVALID_PLAN_ID', diskDeploymentVerified: false});
     if (Object.hasOwn(args,'reviewRemaining')) {
-      const inventory=await read('tools/list',{});
-      if(!supportsTrackedBatch(inventory,true))return localToolResult({status:'blocked',
-        code:'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED',applied:false,nativeEffects:false,diskDeploymentVerified:false});
+      const failure=await planAdmissionFailure(read,{planId:args.planId,signal:readSignal});
+      if (failure) return failure;
       return localToolResult(await reviewTrackedRemainder(args.planId,{call:createToolCaller(read),journal}));
     }
     return localToolResult(await inspectPlan(args.planId, {call: createToolCaller(read), journal}));

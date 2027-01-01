@@ -1,7 +1,8 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
+import {isDeepStrictEqual as same} from 'node:util';
 import {resourceKeys} from './plan-group.mjs';
 import {ownerKey} from './owner-switch.cjs';
-import {createImmutableRecordIO} from './immutable-records.mjs';
+import {canonical,createImmutableRecordIO} from './immutable-records.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import {existsSync, lstatSync} from 'node:fs';
 import path from 'node:path';
@@ -30,10 +31,21 @@ function describe(name, args, planId) {
   }
   if (requests.size > 232 || resources.size > 10500) throw Error('QUEUE_SCOPE_LIMIT');
   // Only these two existing workflows reconcile a verified prefix themselves.
-  const resumeSHA256=['run_collection_wizard','apply_cleanup_batch'].includes(name)
-    ? digest(JSON.stringify(args)) : undefined;
-  return {resumeSHA256,operation:/^[a-z_0-9]{1,80}$/.test(name) ? name : 'write',planId,
+  const resume=['run_collection_wizard','apply_cleanup_batch'].includes(name)
+    ? {resumeSHA256:digest(JSON.stringify(args)),canonicalResumeSHA256:digest(JSON.stringify(canonical(args)))} : {};
+  return {...resume,operation:/^[a-z_0-9]{1,80}$/.test(name) ? name : 'write',planId,
     requestIds:[...requests],resources:[...resources]};
+}
+
+// Keep the original byte-order digest for older clients. Historical tickets
+// without a canonical digest can only establish an exact original encoding.
+function matchesResume(task,previous,child=false) {
+  const raw=child?'archiveChildSHA256':'resumeSHA256';
+  const stable=child?'canonicalArchiveChildSHA256':'canonicalResumeSHA256';
+  if (!task.resumeSHA256 || !previous[raw]) return false;
+  return Object.hasOwn(previous,stable)
+    ? previous[stable]===task.canonicalResumeSHA256
+    : previous[raw]===task.resumeSHA256;
 }
 
 function database(file, readOnly, fn) {
@@ -109,7 +121,7 @@ export function inspectQueue(file=dbPath) {
   });
 }
 
-function enqueue(file,task) {
+function enqueue(file,task,ancestors) {
   const nonce=randomUUID();
   const admission=database(file,false,db=>{
     const jobs=pending(db);
@@ -125,10 +137,15 @@ function enqueue(file,task) {
     if (ids.size) {
       for (const row of db.prepare("SELECT details FROM jobs WHERE state='interrupted'").iterate()) {
         const previous=JSON.parse(row.details);
-        if (task.resumeSHA256 && previous.operation===task.operation && previous.resumeSHA256===task.resumeSHA256) continue;
-        if (task.operation==='apply_cleanup_batch' && task.resumeSHA256
-          && previous.operation==='reviewed_cleanup' && previous.archiveChildSHA256===task.resumeSHA256) continue;
-        if (overlaps(previous)) throw Error('QUEUE_INSPECT_INTERRUPTED_REQUEST');
+        if (previous.operation===task.operation && matchesResume(task,previous)) continue;
+        if (task.operation==='apply_cleanup_batch' && previous.operation==='reviewed_cleanup'
+          && matchesResume(task,previous,true)) continue;
+        if (!overlaps(previous)) continue;
+        const parent=ancestors?.get(previous.planId);
+        if (parent && previous.planId!==task.planId && same(previous,describe('run_mod_plan',parent,previous.planId))
+          && task.requestIds.length<previous.requestIds.length
+          && same(task.requestIds,previous.requestIds.slice(-task.requestIds.length))) continue;
+        throw Error('QUEUE_INSPECT_INTERRUPTED_REQUEST');
       }
     }
     // Claim a vacant lane in the same transaction that checks for collisions.
@@ -194,7 +211,7 @@ function recordArchiveChild(parent,args) {
   const child=describe('apply_cleanup_batch',args);
   if (!child.requestIds.length || !child.requestIds.every(id=>task.requestIds.includes(id))
     || task.archiveChildSHA256) throw Error('QUEUE_CHILD_CHANGED');
-  const next={...task,archiveChildSHA256:child.resumeSHA256};
+  const next={...task,archiveChildSHA256:child.resumeSHA256,canonicalArchiveChildSHA256:child.canonicalResumeSHA256};
   database(file,false,db=>{
     const row=db.prepare("UPDATE jobs SET details=? WHERE ticket=? AND nonce=? AND pid=? AND state='running' AND details=?")
       .run(JSON.stringify(next),ticket,nonce,process.pid,JSON.stringify(task));
@@ -203,7 +220,7 @@ function recordArchiveChild(parent,args) {
   parent.task=next;
 }
 
-export async function schedule(name,args,execute,{signal,planId,file=dbPath}={}) {
+export async function schedule(name,args,execute,{signal,planId,file=dbPath,reviewInterrupted}={}) {
   signal?.throwIfAborted();
   const parent=active.getStore();
   if (parent?.open && parent.file===file) {
@@ -212,7 +229,18 @@ export async function schedule(name,args,execute,{signal,planId,file=dbPath}={})
     return execute();
   }
   const task=describe(name,args??{},planId);
-  const admission=enqueue(file,task);
+  let admission;
+  try { admission=enqueue(file,task); }
+  catch(error) {
+    // The failed transaction created no ticket. Read the original history
+    // outside SQLite, then recheck every collision in a new transaction.
+    // No dispatch is ever retried and the interrupted tickets are retained.
+    if(error.message!=='QUEUE_INSPECT_INTERRUPTED_REQUEST' || name!=='run_mod_plan'
+      || args?.version!==2 || !args.remainingOf || !reviewInterrupted)throw error;
+    const parents=await reviewInterrupted();
+    signal?.throwIfAborted();
+    admission=enqueue(file,task,parents);
+  }
   const scope={open:true,file,task,admission};
   let state='cancelled';
   try {

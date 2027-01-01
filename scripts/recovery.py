@@ -16,6 +16,7 @@ import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE_MANIFEST = 'recovery-manifest.json'
 
 
 def digest(data):
@@ -67,7 +68,7 @@ def absolute(value):
     return p.resolve()
 
 
-def read_inventory(path):
+def _read_inventory(path):
     def unique_keys(pairs):
         obj = dict(pairs)
         if len(obj) != len(pairs):
@@ -75,17 +76,39 @@ def read_inventory(path):
         return obj
 
     no_links(path)
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_keys)
+    data = path.read_bytes()
+    return data, json.loads(data.decode('utf-8'), object_pairs_hook=unique_keys)
 
 
-def verify(root=ROOT):
-    manifest = read_inventory(root / 'recovery-manifest.json')
+def read_inventory(path):
+    return _read_inventory(path)[1]
+
+
+def source_file(root, name):
+    """Match a reviewed relative name against an ordinary file under the resolved root."""
+    path = root / name
+    no_links(path)
+    if not path.is_file():
+        raise ValueError('Expected ordinary source file: ' + name)
+    resolved = path.resolve(strict=True)
+    # Windows Path equality ignores case. Compare the actual spelling of every component.
+    if not resolved.is_relative_to(root) or resolved.relative_to(root).as_posix() != name:
+        raise ValueError('Source path mismatch: ' + name)
+    return resolved
+
+
+def verified_sources(root):
+    """Yield the checked source bytes and the exact manifest that pinned them in ZIP order."""
+    root = absolute(root.absolute())
+    raw_manifest, manifest = _read_inventory(root / SOURCE_MANIFEST)
     if (not isinstance(manifest, dict) or set(manifest) != {'schema', 'digest', 'files'}
             or type(manifest['schema']) is not int or manifest['schema'] != 1
             or manifest['digest'] != 'SHA-256 after CRLF-to-LF normalization'
             or not isinstance(manifest['files'], list) or not manifest['files']):
         raise ValueError('Invalid or unsupported recovery manifest')
     files, directories = set(), {}
+    add_portable_path((SOURCE_MANIFEST,), files, directories, 'Conflicting recovery input paths')
+    entries = {SOURCE_MANIFEST: None}
     for row in manifest['files']:
         if (not isinstance(row, dict) or set(row) != {'path', 'sha256_lf'}
                 or not isinstance(row['path'], str)
@@ -94,11 +117,22 @@ def verify(root=ROOT):
             raise ValueError('Invalid recovery manifest file entry')
         rel = relative(row['path'])
         add_portable_path(rel.parts, files, directories, 'Conflicting recovery input paths')
-        p = root / rel
-        no_links(p)
-        if not p.is_file() or digest(p.read_bytes().replace(b'\r\n', b'\n')) != row['sha256_lf']:
-            raise ValueError('Recovery source differs: ' + rel.as_posix())
-    return {'verified_files': len(files), 'integrity_verified': True}
+        entries[rel.as_posix()] = row['sha256_lf']
+
+    for name, pin in sorted(entries.items()):
+        p = source_file(root, name)
+        if name == SOURCE_MANIFEST:
+            yield name, raw_manifest
+            continue
+        data = p.read_bytes()
+        if digest(data.replace(b'\r\n', b'\n')) != pin:
+            raise ValueError('Recovery source differs: ' + name)
+        yield name, data
+
+
+def verify(root=ROOT):
+    count = sum(1 for name, _ in verified_sources(root) if name != SOURCE_MANIFEST)
+    return {'verified_files': count, 'integrity_verified': True}
 
 
 def file_matches(path, expected):
@@ -184,6 +218,10 @@ def run_git(args, cwd=None):
     command = ['git', '-c', 'core.longpaths=true'] if os.name == 'nt' else ['git']
     return subprocess.check_output([*command, *map(str, args)], cwd=cwd, stderr=subprocess.PIPE,
                                    encoding='utf-8', timeout=120).strip()
+
+
+def tracked_changes(checkout):
+    return run_git(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'], checkout)
 
 
 def bundle_size(row):
@@ -272,8 +310,7 @@ def fetch_sources(workspace, archive_dir=None, apply=False):
         if target.exists():
             if Path(run_git(['rev-parse', '--show-toplevel'], target)).resolve() != target.resolve():
                 raise ValueError('Existing upstream checkout root differs: ' + name)
-            if (run_git(['rev-parse', 'HEAD'], target) != row['commit']
-                    or run_git(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'], target)):
+            if run_git(['rev-parse', 'HEAD'], target) != row['commit'] or tracked_changes(target):
                 raise ValueError('Existing upstream checkout differs: ' + name)
             results.append({'name': name, 'state': 'already_verified'})
             continue
@@ -361,6 +398,9 @@ def fetch_sources(workspace, archive_dir=None, apply=False):
             run_git(['checkout', '--quiet', '--detach', row['commit']], candidate)
             if run_git(['rev-parse', 'HEAD'], candidate) != row['commit']:
                 raise ValueError('Recovered upstream commit mismatch')
+            verify_parents()
+            if tracked_changes(candidate):
+                raise ValueError('Recovered upstream checkout differs: ' + row['name'])
             verify_parents()
             no_links(target)
             if directory_identity(candidate) != candidate_pin:

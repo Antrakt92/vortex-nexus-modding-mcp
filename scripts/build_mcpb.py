@@ -4,7 +4,17 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import sys
 import zipfile
+
+if __package__:
+    from .recovery import verified_sources
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from recovery import verified_sources
+    finally:
+        sys.path.pop(0)
 
 REPO = "Antrakt92/vortex-nexus-modding-mcp"
 URL = f"https://github.com/{REPO}"
@@ -98,25 +108,12 @@ def release_zip(entries, *, deflate=False):
 
 def source_archive():
     """Reconstruct the exact release from a trusted checkout, independently of downloads."""
-    inventory = (ROOT / "recovery-manifest.json").read_bytes()
-    rows = json.loads(inventory)["files"]
-    names = {row["path"]: row["sha256_lf"] for row in rows}
-    if len(names) != len(rows) or "recovery-manifest.json" in names:
-        raise ValueError("Duplicate source entry")
-    names["recovery-manifest.json"] = sha(inventory)
-
     def verified_entries():
-        for name, expected in sorted(names.items()):
-            file = ROOT / name
-            if (not file.resolve().is_relative_to(ROOT) or file.resolve() != file
-                    or file.relative_to(ROOT).as_posix() != name):
-                raise ValueError("Source path mismatch")
-            data = file.read_bytes()
-            # This historical text inventory can still be checked out with CRLF.
-            if name == "recovery/initial-import-manifest.json":
+        for name, data in verified_sources(ROOT):
+            # Keep a literal CR before CRLF intact. Otherwise verification of
+            # the extracted archive would normalize the same line twice.
+            if name == "recovery/initial-import-manifest.json" and b"\r\r\n" not in data:
                 data = data.replace(b"\r\n", b"\n")
-            if sha(data.replace(b"\r\n", b"\n")) != expected:
-                raise ValueError(f"Unverified release source: {name}")
             yield f"{BASE}/{name}", data
 
     return release_zip(verified_entries())

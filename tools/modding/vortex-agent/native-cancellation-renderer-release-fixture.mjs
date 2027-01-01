@@ -1,59 +1,20 @@
 import {applyRendererCancellationStage} from './native-cancellation-source-fixture.mjs';
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import {readFileSync,readdirSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {createRequire,stripTypeScriptTypes} from 'node:module';
 import {createHash,randomBytes} from 'node:crypto';
 import {types as nativeTypes} from 'node:util';
 import {applyExact,extractClassDeclaration} from './native-patch-test-fixture.mjs';
+import {createRendererInputs} from './native-renderer-inputs-fixture.mjs';
 const base=new URL('./native-patches/vortex-persistence-2.9.1/',import.meta.url);
-const m=JSON.parse(readFileSync(new URL('renderer-target-fence.json',base)));
-const bm=JSON.parse(readFileSync(new URL('renderer-store-binding.json',base)));
-const bp=readFileSync(new URL('renderer-store-binding.patch',base),'utf8');
 const am=JSON.parse(readFileSync(new URL('renderer-owned-mod-adoption.json',base))),mm=JSON.parse(readFileSync(new URL('renderer-persistence-adoption.json',base)));
 const ap=readFileSync(new URL('renderer-owned-mod-adoption.patch',base),'utf8'),mp=readFileSync(new URL('renderer-persistence-adoption.patch',base),'utf8');
-const patch=readFileSync(new URL('renderer-target-fence.patch',base),'utf8');
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const repo=process.env.VORTEX_EXTENSION_ADMISSION_REPO,deps=process.env.VORTEX_EXTENSION_ADMISSION_DEPS;
-let cached;
-function inputs(){
- if(cached)return cached;
- const req=createRequire(import.meta.url);
- function lib(relative,digest,entry='index.js'){
-  const folder=path.join(deps,'.pnpm',relative,'lib'),rows=[];
-  function walk(dir){for(const e of readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:1)){
-   const full=path.join(dir,e.name);if(e.isDirectory())walk(full);else if(e.isFile()&&e.name.endsWith('.js'))rows.push({file:path.relative(folder,full).split(path.sep).join('/'),sha256:sha(readFileSync(full))});else assert.ok(e.isFile());}}
-  walk(folder);assert.equal(sha(JSON.stringify(rows)),digest);return req(path.join(folder,entry));
- }
- const redux=lib('redux@4.2.1/node_modules/redux','6bdb7c6337de0a11e1291b3ac3cf34c63468cd845dd98cccd320b44238969b6e','redux.js');
- const act=lib('redux-act@1.8.0/node_modules/redux-act','39ac092d7638d1ea5a7d3d8f3ad52d1aa96b7e2e042fb7431e919cd8bcd82b6d');
- const batching=lib('redux-batched-actions@0.5.0_redux@4.2.1/node_modules/redux-batched-actions','e12ecbaa555ba0f4cc8590f9adadf5b26858aa8b02b739fcd896c91f83af8fc8');
- const tsFile=path.join(deps,'.pnpm/typescript@6.0.3/node_modules/typescript/lib/typescript.js');
- assert.equal(sha(readFileSync(tsFile)),'569177652966bd528c319171c7dd22860dbf72bde116cbc4f644f1d02bb12e39');const ts=req(tsFile);
- function source(file,pin){const s=execFileSync('git',['-C',repo,'show',m.upstreamCommit+':src/renderer/src/'+file],{maxBuffer:2e6}).toString('utf8');assert.equal(sha(s),pin);return s;}
- const raw=source('reducers/index.ts',m.inputSHA256);
- const helper=source('util/storeHelper.ts','f54ab78f17df20db0e53f071fc727364d5a66c3380af271933d7203be3d31a28');
- const deep=source('util/deepMerge.ts','bb84a5c120c392a9fbd082ac318f59e6a031a88f3351d4eaa0390413ce517cf2');
- function named(text,name){const sf=ts.createSourceFile('input.ts',text,ts.ScriptTarget.Latest,true),found=[];function walk(n){if(ts.isFunctionDeclaration(n)&&n.name?.text===name)found.push(n.getText(sf));ts.forEachChild(n,walk);}walk(sf);assert.equal(found.length,1);return found[0];}
- const run=(text,context={})=>new Function(...Object.keys(context),stripTypeScriptTypes(text.replace(/^export /gm,''),{mode:'transform'}).replace(/\n([A-Za-z]+);\s*$/, '\nreturn $1;'))(...Object.values(context));
- const setSafe=run(named(helper,'setSafe')+'\nsetSafe;');
- const deleteOrNop=run(named(helper,'clone')+'\n'+named(helper,'deleteOrNop')+'\ndeleteOrNop;');
- const getSafe=run(named(helper,'getSafe')+'\ngetSafe;');
- const rehydrate=run(named(helper,'merge')+'\n'+named(helper,'rehydrate')+'\nrehydrate;',{getSafe,setSafe});
- const deepMerge=run(named(deep,'pick')+'\n'+named(deep,'deepMerge')+'\ndeepMerge;');
- const out=applyExact(raw,patch,m.upstreamPath);assert.equal(sha(out),m.outputSHA256);
- const bound=applyExact(out,bp,m.upstreamPath);assert.equal(sha(bound),bm.outputSHA256);
- cached={raw,out:bound,redux,act,batching,ts,setSafe,deleteOrNop,deepMerge,getSafe,rehydrate};return cached;
-}
+const {prepareRenderer,m}=createRendererInputs(repo,deps);
 export function createRendererInertReleaseFixture({observeArms,timerFailure,timerHook,timerSync=false,managerState,archiveRows,absentGame=false,baseline=false,downloadExtra={},profiles={p:{gameId:'game'}},row={},extra={},getApi,outer}={}) {
- const i=inputs(),empty={reducers:{},defaults:{}},timers=new Map(),sent=[],acks=[],notifications=[];let timer=0;
- function executable(text){const sf=i.ts.createSourceFile('source.ts',text,i.ts.ScriptTarget.Latest,true);for(const n of sf.statements.filter(n=>i.ts.isImportDeclaration(n)||i.ts.isExportDeclaration(n)).reverse())text=text.slice(0,n.pos)+text.slice(n.end);return stripTypeScriptTypes(text.replace(/^export default reducers;/m,'').replace(/^export /gm,''),{mode:'transform'});}
- const rawDiff=execFileSync('git',['-C',repo,'show',m.upstreamCommit+':src/renderer/src/store/stateDiff.ts'],{maxBuffer:2e6}).toString('utf8');assert.equal(sha(rawDiff),'3f7a243baa908f0fc1143d50df4ba1352dde33d445f19c24675bbdf4df6dd7e9');
- const computeStateDiff=new Function(executable(rawDiff)+'\nreturn computeStateDiff;')();
- const fm=JSON.parse(readFileSync(new URL('renderer-acknowledged-flush.json',base))),hm=JSON.parse(readFileSync(new URL('renderer-acknowledged-hold.json',base)));
- const rawMid=execFileSync('git',['-C',repo,'show',m.upstreamCommit+':src/renderer/src/store/persistDiffMiddleware.ts'],{maxBuffer:2e6}).toString('utf8');assert.equal(sha(rawMid),fm.inputSHA256);
- const ack=applyExact(rawMid,readFileSync(new URL('renderer-acknowledged-flush.patch',base),'utf8'),fm.upstreamPath),held=applyExact(ack,readFileSync(new URL('renderer-acknowledged-hold.patch',base),'utf8'),fm.upstreamPath);assert.equal(sha(held),mm.inputSHA256);
+ const {i,executable,computeStateDiff,held}=prepareRenderer(mm);
+ const timers=new Map(),sent=[],acks=[],notifications=[];let timer=0;
  const adopted=applyExact(held,mp,mm.upstreamPath);assert.equal(sha(adopted),mm.outputSHA256);const releaseMid=JSON.parse(readFileSync(new URL('renderer-persistence-release.json',base))),mid=applyExact(adopted,readFileSync(new URL('renderer-persistence-release.patch',base),'utf8'),mm.upstreamPath);assert.equal(sha(mid),releaseMid.outputSHA256);
  const names=['createPersistDiffMiddleware','acquireNativePersistenceFlushHold','checkNativePersistenceFlushHold','releaseNativePersistenceFlushHold'];const helperNames=['prepareNativePersistenceInertRelease','checkNativePersistenceInertRelease','armNativePersistenceInertRelease','failNativePersistenceInertRelease','createNativePersistenceAdoption','consumeNativePersistenceAdoption','finishNativePersistenceAdoption','failNativePersistenceAdoption','failNativePersistenceFlushAdoption','checkNativeAdoptionRecord','checkNativeAdoptionDownload','prepareNativePersistenceRegistrationRelease','checkNativePersistenceRegistrationRelease','armNativePersistenceRegistrationRelease','failNativePersistenceRegistrationRelease'];
  const ctx={nativeAdoptionHash:createHash,nativeAdoptionTypes:nativeTypes,Buffer,TextEncoder,computeStateDiff,getErrorMessageOrDefault:()=> 'fixture',log:()=>{},setTimeout:fn=>{if(timerFailure?.())throw Error('fixture timer');timerHook?.();if(timerSync)fn();timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id)};

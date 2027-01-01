@@ -46,7 +46,7 @@ function fixture(t, options = {}) {
   const api={events,getState:()=>state,translate:()=> 'Revision 0'};
   const selectors={activeGameId:()=>gameId,activeProfileId:()=>profileId,
     installPathForGame:()=>dir,downloadPathForGame:()=>dir};
-  const util={renderModName:()=> 'Private'};
+  const util={renderModName:mod=>mod.attributes?.name ?? 'Private'};
   const calls=[];
   const modal={};
   let phase=options.initialDone ? 'incomplete_followup' : 'incomplete_close';
@@ -69,7 +69,7 @@ function fixture(t, options = {}) {
       if (options.expireOnTerminalObservation) clock=800;
       return {status:'idle'};
     }
-    return {status:'observed',phase,name:'Private',revisionLabel:'Revision 0',
+    return {status:'observed',phase,name:options.name ?? 'Private',revisionLabel:'Revision 0',
       candidate:{element:phase==='incomplete_close' ? close : done,
         modal:options.foreignFollowup && phase==='incomplete_followup' ? {} : modal}};
   };
@@ -106,6 +106,22 @@ test('one visible residual Done is accepted only after exact failed history is d
   assert.deepEqual(f.calls,['close','done']);
   assert.equal(result.followupDismissed,true);
   assert.equal(result.installationCompleted,false);
+});
+
+test('incomplete Close and residual Done require a unique normalized card',async t=>{
+  for (const duplicate of [false,true]) {
+    const f=fixture(t,{name:'Private Collection',followup:true});
+    const mods=f.state.persistent.mods[gameId];
+    mods[modId].attributes.name=' Private\t Collection ';
+    if (duplicate) {
+      mods.other={state:'installed',type:'collection',attributes:{name:'Private\u00a0Collection'}};
+      await assert.rejects(f.ops.dismiss_incomplete_private_collection(f.args),/REVIEW_SURFACE_UNVERIFIED/);
+      assert.deepEqual(f.calls,[]);
+    } else {
+      await f.ops.dismiss_incomplete_private_collection(f.args);
+      assert.deepEqual(f.calls,['close','done']);
+    }
+  }
 });
 
 for (const [options,change,code] of [

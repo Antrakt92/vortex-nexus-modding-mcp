@@ -9,6 +9,7 @@ import {readPinnedReleaseFile, collectReleaseState, finalizeReleaseCapture, insp
 import receipts from './receipts.cjs';
 import releaseProjection from './collection-release-state.cjs';
 import {readReleaseWithPrivateRoots} from './private-collection-activation.cjs';
+import {diagnoseCollectionInstall,waitForCollectionActivity} from './inspection.cjs';
 import {createToolCaller} from './session.mjs';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -559,7 +560,8 @@ test('finalization requires the exact sequence and rejects mismatched conflict r
 
 for (const mode of ['stage boundary','changed stage receipt','foreign start parameters','manual checkpoints','automatic checkpoints','empty managed file','pending deployment dialog',
   'unavailable deployment dialog queue','missing receipt','reviewed archive reuse','prior archive refusal',
-  'same renderer start','staged start no-effect fallback','finish blockers','unresolved conflicts']) test(`release recovery with ${mode}`, async t => {
+  'same renderer start','staged start no-effect fallback','finish blockers','missing finish session',
+  'unusable required owner','unresolved conflicts']) test(`release recovery with ${mode}`, async t => {
   const lostBeforeReceipt = mode === 'missing receipt';
   const payload = mode === 'empty managed file' ? '' : 'x';
   const {args,output,game} = await fixture(t,undefined,payload);
@@ -601,7 +603,7 @@ for (const mode of ['stage boundary','changed stage receipt','foreign start para
       return {...parameters,status:stalePatch ? 'held' : 'ready',nativeEffects:false,
         blockingTargets:stalePatch ? 1 : 0,rows:stalePatch ? [{status:'stale'}] : []};
     }
-    if (name === 'diagnose_collection_install' && mode === 'finish blockers' && diagnosisOverride !== undefined) {
+    if (name === 'diagnose_collection_install' && diagnosisOverride !== undefined) {
       assert.deepEqual(parameters,{gameId:context.gameId,profileId:context.profileId,collectionModId:root.modId,limit:20});
       if (diagnosisOverride === null) throw Error('diagnosis unavailable');
       return diagnosisOverride;
@@ -609,6 +611,7 @@ for (const mode of ['stage boundary','changed stage receipt','foreign start para
     if (name === 'diagnose_collection_install') return {status:'observed',sessionId:'session',
       gameId:context.gameId,profileId:context.profileId,collectionModId:root.modId,nativeEffects:false,
       dialogQueue:{count:0},collectionSession:memberSession(),
+      issueCount:0,requiredIssueCount:0,issuesTruncated:false,issues:[],
       privateReview: ['same renderer start','reviewed archive reuse','prior archive refusal','staged start no-effect fallback'].includes(mode)
         ? privateReview : {...privateReview,archiveMismatchCount:0}};
     if (name === 'wait_for_collection_activity') return {collectionSession:memberSession(),
@@ -710,6 +713,83 @@ for (const mode of ['stage boundary','changed stage receipt','foreign start para
     assert.deepEqual(writes,['stage','start']);
     return;
   }
+  if (mode === 'missing finish session' || mode === 'unusable required owner') {
+    const resume = () => runReleaseInstallation({...options,restartConfirmed:true});
+    assert.equal((await resume()).status,'waiting_for_members');
+    const {gameId,profileId} = context;
+    const scope = {gameId,profileId}, selectors = {activeGameId:()=>gameId,activeProfileId:()=>profileId};
+    const modState = {}, mods = {};
+    const state = {persistent:{profiles:{[profileId]:{gameId,modState}},mods:{[gameId]:mods}},
+      session:{notifications:{dialogs:[]},collections:{}}};
+    const api = {getState:()=>state};
+    if (mode === 'missing finish session') {
+      activityOverride = waitForCollectionActivity(api,selectors,scope,undefined,null);
+      assert.equal(activityOverride.collectionSession.available,true);
+      assert.equal(activityOverride.collectionSession.present,false);
+      assert.equal((await resume()).status,'finish_observation_unavailable');
+    } else {
+      membersReady = true;
+      const session = state.session.collections.activeSession = {...scope,sessionId:'session',collectionId:root.modId,
+        ...memberSession().counters,mods:{requires_test:{type:'requires',status:'installed',modId:'owner'}}};
+      const binding = {requestId:requests.start,committed:true,matchesActiveSession:s=>s===session,
+        prepared:{review:{}},plan:{bindings:[{tag:'test',downloadId:'original'}]},doneControlReady:()=>true};
+      const diagnose = () => diagnoseCollectionInstall(api,selectors,{...scope,collectionModId:root.modId},null,binding);
+      for (const issue of ['required_owner_unverified','required_flag_unknown','required_disabled']) {
+        if (issue === 'required_flag_unknown') mods.owner = {state:'installed',archiveId:'original'};
+        if (issue === 'required_disabled') modState.owner = {enabled:false};
+        diagnosisOverride = diagnose();
+        const stopped = await resume();
+        assert.equal(stopped.status,'collection_members_need_review');
+        assert.equal(stopped.diagnosis.issues[0].issue,issue);
+      }
+      const {requiredIssueCount,...withoutCount} = diagnosisOverride;
+      assert.equal(requiredIssueCount,1);
+      diagnosisOverride = withoutCount;
+      assert.equal((await resume()).status,'collection_members_need_review');
+      diagnosisOverride = {...withoutCount,requiredIssueCount,issues:[],issuesTruncated:true};
+      assert.equal((await resume()).status,'collection_members_need_review');
+      for (const issues of [undefined,[],[{}]]) {
+        diagnosisOverride = {...withoutCount,issues,issuesTruncated:true};
+        assert.equal((await resume()).status,'finish_observation_unavailable');
+      }
+      modState.owner = {enabled:true};
+      const {collectionSession:one}=diagnose();
+      session.totalRequired=session.installedCount=2;
+      session.mods.requires_extra={...session.mods.requires_test,modId:'extra'};
+      mods.extra={state:'installed',archiveId:'extra'};
+      modState.extra={enabled:true};
+      const changedCount=diagnose();
+      assert.equal(changedCount.requiredIssueCount,0);
+      assert.equal(changedCount.collectionSession.counters.totalRequired,2);
+      diagnosisOverride=changedCount;
+      assert.equal((await resume()).status,'finish_observation_unavailable');
+      activityOverride={collectionSession:changedCount.collectionSession};
+      diagnosisOverride={...changedCount,collectionSession:one};
+      assert.equal((await resume()).status,'finish_observation_unavailable');
+      activityOverride=undefined;
+      session.totalRequired=session.installedCount=1;
+      delete session.mods.requires_extra;
+      for (const incomplete of [
+        {issues:undefined}, {issues:[{}]}, {requiredIssueCount:undefined},
+        {issueCount:1}, {issueCount:undefined}, {issuesTruncated:true},
+        {next:{reason:'required_members_need_review'}},
+      ]) {
+        diagnosisOverride = {...diagnose(),...incomplete};
+        assert.equal((await resume()).status,'finish_observation_unavailable');
+      }
+      diagnosisOverride = {...diagnose(),requiredIssueCount:-1};
+      assert.equal((await resume()).status,'finish_observation_unavailable');
+      diagnosisOverride = diagnose();
+    }
+    assert.deepEqual(writes,['stage','start']);
+    for (const file of ['INTENT','PIN'])
+      await assert.rejects(fs.stat(path.join(output,`RELEASE-${file}-${requests.finish}.json`)),{code:'ENOENT'});
+    if (mode === 'unusable required owner') {
+      assert.equal((await resume()).status,'deployment_receipt_ready');
+      assert.deepEqual(writes,['stage','start','finish','deploy']);
+    }
+    return;
+  }
   if (mode === 'finish blockers') {
     assert.equal(first.status,'restart_required');
     const resume = () => runReleaseInstallation({...options,restartConfirmed:true});
@@ -745,7 +825,7 @@ for (const mode of ['stage boundary','changed stage receipt','foreign start para
     await assert.rejects(fs.stat(path.join(output,`RELEASE-INTENT-${requests.finish}.json`)),{code:'ENOENT'});
     activityOverride = undefined;
     membersReady = true;
-    const clean = {...exact,collectionSession:memberSession(),issues:[]};
+    const clean = {...exact,collectionSession:memberSession(),issueCount:0,requiredIssueCount:0,issuesTruncated:false,issues:[]};
     diagnosisOverride = {...clean,dialogQueue:{count:1}};
     assert.equal((await resume()).status,'dialog_pending');
     diagnosisOverride = {...clean,dialogQueue:{count:null}};
@@ -754,7 +834,8 @@ for (const mode of ['stage boundary','changed stage receipt','foreign start para
     assert.equal((await resume()).status,'collection_session_stalled');
     diagnosisOverride = {...clean,collectionSession:active};
     assert.equal((await resume()).status,'collection_members_need_review');
-    diagnosisOverride = {...clean,collectionSession:{...clean.collectionSession,
+    diagnosisOverride = {...clean,requiredIssueCount:1,issues:[{type:'requires',issue:'installing'}],
+      collectionSession:{...clean.collectionSession,
       counters:{...clean.collectionSession.counters,installedCount:0}}};
     assert.equal((await resume()).status,'waiting_for_members');
     diagnosisOverride = {...clean,privateReview:{...healthyReview,postprocessRequired:true}};

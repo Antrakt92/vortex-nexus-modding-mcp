@@ -305,6 +305,39 @@ user extensions to the [upstream source](https://github.com/Nexus-Mods/Vortex/tr
 Verify `read_local_install_readiness` again after loading the adapter. A healthy
 bridge alone cannot establish that the current sources are admitted.
 
+For a paired run, wait for the ordinary host to be idle. Point
+`NEXUS_WORKSPACE` at a separate, verified test build. The runner reads the
+ordinary host before and after the test. The second Vortex process uses its
+own home, application data, temporary files, receipts and synthetic game.
+
+```powershell
+node tools/modding/vortex-agent/native-fixture.mjs --run --host-version 2.12.0 `
+  --ordinary-workspace $ordinaryWorkspace --vortex-exe-sha256 $vortexExeSha256 `
+  --support-extension $supportExtension --support-index-sha256 $supportIndexSha256 `
+  --own-local-plan --mcp-local-archive --with-existing-mod
+# Use the root printed by the successful run.
+node tools/modding/vortex-agent/native-fixture-verify.mjs $fixtureRoot
+```
+
+The 1 January 2027 run verified two disabled installs, one deployment,
+restoration of the original file identities and eleven completed operations.
+The paired inventory included 589 ordinary mod records with matching
+generations and projection digests before and after the test.
+
+If `runner-result.json` reports `FIXTURE_PROCESS_LIST_UNVERIFIABLE`, inspect
+`processInventoryStage` on the result or its `restartResult`. A timeout, a
+disagreement between Windows process lists and a change of identity all
+stop the check. A null `remainingFixturePids` means the final inventory is
+unavailable. An empty list requires a completed observation of both process
+trees when a restart was requested. Keep the failed run intact. Later reads
+can confirm current state but cannot validate the missing observation.
+
+New paired private restarts record the second launch in `restart-process.json`
+before the runner waits for exit. The verifier checks the PID, executable,
+profile arguments, ordinary process list and release plan digest against
+the other records. Older runs without this record retain their original
+evidence limits.
+
 Paired runs on 11 December 2026 verified import, disabled install, activation,
 deployment, hardlink identity, restoration, and independent post-exit checks.
 The download retirement probe also checked the watcher and Recycle Bin.

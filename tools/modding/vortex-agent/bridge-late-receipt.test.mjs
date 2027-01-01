@@ -18,7 +18,7 @@ const ack = {protocol, operation, requestId:step.requestId, operationCompleted:t
   verificationRequired:receipts.VERIFICATION, modId:'owned', downloadId:'dl-1', installedRecordVerified:true,
   enabled:false, archiveSha256Verified:true, payloadFilesVerified:3};
 const reply = value => Response.json({jsonrpc:'2.0', id:1, result:{content:[{type:'text', text:JSON.stringify(value)}]}});
-function fixture({edit=()=>{}, initial=unused, lostRead=false, pending=false, changedProfile=false, switchAfterReceipt=false}={}) {
+function fixture({edit=()=>{}, initial=unused, lostRead=false, pending=false, changedProfile=false, switchAfterReceipt=false, afterHealth={}}={}) {
   const calls = [];
   let record,postInstallChecks=0;
   const fetcher = async (_url, {body}) => {
@@ -27,7 +27,7 @@ function fixture({edit=()=>{}, initial=unused, lostRead=false, pending=false, ch
     if (name==='health') {
       if(record)postInstallChecks++;
       const switched=record && (changedProfile || (switchAfterReceipt && postInstallChecks>1));
-      return reply({protocol,...context,...(switched ? {profileId:'changed'} : {})});
+      return reply({protocol,...context,...(record ? afterHealth : {}),...(switched ? {profileId:'changed'} : {})});
     }
     if (name==='read_local_install_readiness') return reply({localArchiveInstallSupported:true,
       sourceAdmissionVerified:true, hostVersion:'2.12.0', nativeEffects:false, reviewedDynamicExtensions:1});
@@ -69,6 +69,24 @@ test('direct lost reply recovers only acknowledgement fields after one targeted 
   const changed=fixture({changedProfile:true});
   await assert.rejects(changed.direct(),/do not retry install_local_archive/);
   assert.deepEqual(changed.calls,[operation,'reconcile_operation','health']);
+});
+
+test('a late receipt accepts Windows spelling changes only for the same three roots and identities',async()=>{
+  const keys=['gamePath','stagingPath','downloadPath'];
+  const spelling=Object.fromEntries(keys.map(key=>[key,context[key].replaceAll('/','\\').toUpperCase()]));
+  const f=fixture({afterHealth:spelling});
+  assert.equal((await f.run()).status,'completed');
+  assert.equal(f.calls.filter(name=>name===operation).length,1);
+  for (const key of keys) {
+    const changedId={...context.filesystemIds,[key]:'99:99'};
+    for (const afterHealth of [{...spelling,[key]:spelling[key]+'2'},{...spelling,filesystemIds:changedId}]) {
+      const stale=fixture({afterHealth});
+      await assert.rejects(stale.direct(),/do not retry install_local_archive/);
+      assert.equal(stale.calls.filter(name=>name===operation).length,1);
+    }
+    const wrongAttempt=fixture({afterHealth:spelling,edit:r=>{r.attempt.parameters[key]=spelling[key];}});
+    await assert.rejects(wrongAttempt.direct(),/do not retry install_local_archive/);
+  }
 });
 
 test('direct uncertain receipts preserve lost-transport guidance without repeating the effect', async()=>{

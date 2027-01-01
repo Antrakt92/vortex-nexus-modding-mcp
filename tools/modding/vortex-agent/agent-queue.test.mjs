@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {fixtureDirectory} from './test-fixture-directory.cjs';
 import {spawn} from 'node:child_process';
 import {tmpdir} from 'node:os';
@@ -13,12 +14,21 @@ function workspace(t) {
   const root=fixtureDirectory(t,tmpdir(),'queue-test-');
   return {root,file:join(root,'local-state','vortex-agent-build','agent-queue-v1.sqlite')};
 }
-function worker(root,id,crash=false,name='deploy_mods') {
+function worker(root,id,crash=false,name='deploy_mods',participants=1) {
   const source=`
-    import {schedule} from '${new URL('./agent-queue.mjs',import.meta.url).href}';
+    import {inspectQueue,schedule} from '${new URL('./agent-queue.mjs',import.meta.url).href}';
     import {setTimeout as delay} from 'node:timers/promises';
     await schedule(${JSON.stringify(name)},{requestId:${JSON.stringify(id)}},async()=>{
       if (${crash}) process.exit(35);
+      // Process startup can take longer than the simulated write. Require
+      // actual contention before measuring how long the queued clients waited.
+      if (${participants}>1 && inspectQueue().active[0].ticket===1) {
+        const deadline=performance.now()+15000;
+        while (inspectQueue().active.length<${participants}) {
+          if (performance.now()>deadline) throw Error('FIFO_PARTICIPANTS_MISSING');
+          await delay(20);
+        }
+      }
       await delay(50);
     });
   `;
@@ -36,7 +46,7 @@ async function runClient(root,source,expected=0) {
 
 for (const n of [2,5,10]) test('FIFO across '+n+' independent Node clients',async t=>{
   const {root,file}=workspace(t);
-  await Promise.all(Array.from({length:n},(_,i)=>worker(root,'load_agent_'+i)));
+  await Promise.all(Array.from({length:n},(_,i)=>worker(root,'load_agent_'+i,false,'deploy_mods',n)));
   const {active,recent}=inspectQueue(file);
   assert.deepEqual(active,[]);
   assert.equal(new Set(recent.map(r=>r.pid)).size,n);
@@ -151,6 +161,48 @@ for (const name of ['apply_cleanup_batch','run_collection_wizard']) test(name+' 
   assert.equal(await schedule(name,input,()=>42,{file}),42);
 });
 
+for (const name of ['apply_cleanup_batch','run_collection_wizard','reviewed_cleanup'])
+  test(name+' recovery ignores JSON object order but preserves values, array order and legacy pins', async t=>{
+    const {root,file}=workspace(t);
+    const context={gameId:'cyberpunk2077',profileId:'fake'};
+    const targets=[{requestId:'old_zip1',downloadId:'alpha'},{requestId:'old_zip2',downloadId:'beta'}];
+    const wizard=name==='run_collection_wizard', nested=name==='reviewed_cleanup';
+    const original=wizard
+      ? {context,modId:'owner',startRequestId:'start_01',doneRequestId:'done_002',apply:true}
+      : {context,targets,reviewSHA256:'a'.repeat(64),externalInputsAndRollbackExcluded:true};
+    const action=wizard ? name : 'apply_cleanup_batch';
+    const dispatch=`schedule('${action}',${JSON.stringify(original)},()=>process.exit(35))`;
+    await runClient(root,`
+      import {schedule} from '${new URL('./agent-queue.mjs',import.meta.url).href}';
+      await ${nested ? `schedule('reviewed_cleanup',${JSON.stringify({targets})},()=>${dispatch})` : dispatch};
+    `,35);
+    const reverseKeys=value=>Array.isArray(value)?value.map(reverseKeys)
+      : value && typeof value==='object'?Object.fromEntries(Object.entries(value).reverse().map(([key,v])=>[key,reverseKeys(v)])):value;
+    const reordered=reverseKeys(original);
+    assert.deepEqual(reordered,original);
+    assert.notEqual(JSON.stringify(reordered),JSON.stringify(original));
+    const admit=args=>schedule(action,args,()=>42,{file});
+    await assert.rejects(admit(reordered),/QUEUE_RECHECK_REQUIRED/);
+    await assert.rejects(admit({...reordered,context:{...context,profileId:'other'}}),/QUEUE_INSPECT_INTERRUPTED/);
+    if (!wizard) await assert.rejects(admit({...reordered,targets:[...targets].reverse()}),/QUEUE_INSPECT_INTERRUPTED/);
+    assert.equal(await admit(reordered),42);
+    // A previous client recorded only the digest of the original JSON bytes.
+    // Reconstruct that historical row without adding any argument material.
+    const {DatabaseSync}=process.getBuiltinModule('node:sqlite');
+    const db=new DatabaseSync(file);
+    try {
+      const {details}=db.prepare("SELECT details FROM jobs WHERE state='interrupted'").get();
+      const {operation,requestIds,resources}=JSON.parse(details);
+      const field=nested?'archiveChildSHA256':'resumeSHA256';
+      const digest=createHash('sha256').update(JSON.stringify(original)).digest('hex');
+      assert.equal(JSON.parse(details)[field],digest);
+      db.prepare("UPDATE jobs SET details=? WHERE state='interrupted'")
+        .run(JSON.stringify({operation,requestIds,resources,[field]:digest}));
+    } finally {db.close();}
+    await assert.rejects(admit(reordered),/QUEUE_INSPECT_INTERRUPTED/);
+    assert.equal(await admit(original),42);
+  });
+
 test('partial cleanup through MCP invalidates previously queued deploy',async t=>{
   const {file}=workspace(t);
   const gate=Promise.withResolvers();
@@ -161,12 +213,28 @@ test('partial cleanup through MCP invalidates previously queued deploy',async t=
   await assert.rejects(next,/QUEUE_RECHECK_REQUIRED/);
 });
 
+const writeFixture=`
+  import path from 'node:path';
+  import receipts from '${new URL('./receipts.cjs',import.meta.url).href}';
+  const context={gameId:'cyberpunk2077',profileId:'main',gamePath:path.resolve('Game'),
+    stagingPath:path.resolve('Mods'),downloadPath:path.resolve('Downloads'),
+    filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'2:4'}};
+  const flags={modIds:['Example'],enabled:false};
+  const argsFor=(requestId,name)=>({...context,requestId,...(name==='set_mods_enabled'?flags:{})});
+  const ack=(operation,requestId,fields={})=>({protocol:'vortex-agent/1',operation,requestId,
+    operationCompleted:true,diskDeploymentVerified:false,verificationRequired:receipts.VERIFICATION,...fields});
+  const reply=value=>({content:[{type:'text',text:JSON.stringify(value)}]});
+  const success=value=>({...reply(value),structuredContent:value});
+  const health=reply({protocol:'vortex-agent/1',...context});
+`;
+
 test('two real bridge callers share the lane, read status during work and cancel waiting writes',async t=>{
   const {root}=workspace(t);
   const source=`
     import assert from 'node:assert/strict';
     import {handler,clientRemote} from '${new URL('./bridge.mjs',import.meta.url).href}';
     import credential from '${new URL('./credential.cjs',import.meta.url).href}';
+    ${writeFixture}
     const entered=Promise.withResolvers(),release=Promise.withResolvers(),sent=[];
     credential.readToken=async()=> 'test';
     globalThis.fetch=async (_url,{body})=>{
@@ -176,12 +244,15 @@ test('two real bridge callers share the lane, read status during work and cancel
         entered.resolve();
         await release.promise;
       }
-      return Response.json({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify({protocol:'vortex-agent/1'})}]}});
+      const result=name==='health'?health:success(ack(name,args.requestId,
+        name==='deploy_mods'?{deploymentPromiseResolved:true}:{...flags,enabledFlagsVerified:true}));
+      return Response.json({jsonrpc:'2.0',id:1,result});
     };
     const a=handler(), b=handler();
     const init={jsonrpc:'2.0',method:'initialize',id:0};
     for (const handle of [a,b]) assert.ok((await handle(init)).result);
-    const call=(handle,id,name)=>handle({jsonrpc:'2.0',method:'tools/call',id,params:{name,arguments:{requestId:id}}});
+    const call=(handle,id,name)=>handle({jsonrpc:'2.0',method:'tools/call',id,params:{name,
+      arguments:name==='health'?{}:argsFor(id,name)}});
     const first=call(a,'request_first','deploy_mods');
     await entered.promise;
     const second=call(b,'request_second','set_mods_enabled');
@@ -191,7 +262,7 @@ test('two real bridge callers share the lane, read status during work and cancel
     await b({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:'request_second'}});
     await second;
     release.resolve();
-    await first;
+    assert.ok((await first).result);
     assert.deepEqual(sent,['request_first']);
     const lookup=Promise.withResolvers(),token=Promise.withResolvers();
     credential.readToken=()=>{lookup.resolve();return token.promise;};
@@ -226,6 +297,101 @@ test('a cancelled v1 deployment waiting for admission has no native effects',asy
     undefined,{signal:AbortSignal.abort()});
   assert.equal(result.structuredContent.code,'PLAN_CANCELLED');
   assert.equal(result.structuredContent.nativeEffects,false);
+});
+
+test('invalid direct write results invalidate waiting approvals before the queue is released',async t=>{
+  const {root}=workspace(t);
+  await runClient(root,`
+    import assert from 'node:assert/strict';
+    import {handler,clientRemote} from '${new URL('./bridge.mjs',import.meta.url).href}';
+    import {createToolCaller} from '${new URL('./session.mjs',import.meta.url).href}';
+    import credential from '${new URL('./credential.cjs',import.meta.url).href}';
+    ${writeFixture}
+    let response,entered,release;
+    const sent=[];
+    credential.readToken=async()=> 'synthetic';
+    globalThis.fetch=async (_url,{body})=>{
+      const {name}=JSON.parse(body).params;
+      if(name!=='health') {
+        sent.push(name);
+        entered.resolve();
+        await release.promise;
+      }
+      return Response.json({jsonrpc:'2.0',id:1,result:name==='health'?health:response});
+    };
+    const a=handler(), b=handler(), direct=createToolCaller();
+    for (const h of [a,b]) assert.ok((await h({jsonrpc:'2.0',method:'initialize',id:0})).result);
+    const call=(h,id,name,args=argsFor(id,name))=>h({jsonrpc:'2.0',method:'tools/call',id,params:{name,arguments:args}});
+    const deploy={deploymentPromiseResolved:true};
+    const download={nexusModId:4,nexusFileId:5,size:123,sha256:'a'.repeat(64),reuseOnly:true};
+    const downloaded={downloadId:'Archive',reused:true,archiveSha256Verified:true,size:123,autoInstall:false,archiveCRCVerified:false};
+    let index=0;
+    async function refuse(name,extra,makeResult) {
+      entered=Promise.withResolvers();
+      release=Promise.withResolvers();
+      const id='first_write_'+index;
+      const args=name==='apply_cleanup_batch'?extra:{...argsFor(id,name),...extra};
+      response=makeResult(id);
+      const first=index%2===0 ? call(a,id,name,args)
+        : direct(name,args).catch(error=>({error}));
+      await entered.promise;
+      const next=call(b,'next_write_'+index,'deploy_mods');
+      release.resolve();
+      const [refused,waiting]=await Promise.all([first,next]);
+      assert.ok(refused.error,'accepted invalid result '+index+' for '+name);
+      assert.equal(waiting.error?.message,'QUEUE_RECHECK_REQUIRED');
+      const queue=await clientRemote('tools/call',{name:'inspect_agent_queue'});
+      assert.deepEqual(queue.structuredContent.recent.slice(0,2).map(row=>row.state),['recheck','inspect']);
+      assert.deepEqual(sent.splice(0),[name]);
+      index++;
+    }
+    for (const result of [{},null,{content:[]},{...health,isError:'false'},
+      {...health,structuredContent:{protocol:'other'}},{content:[{type:'text',text:'not JSON'}]},reply(null),reply({})])
+      await refuse('deploy_mods',{},()=>result);
+    for (const override of [{operationCompleted:false},{requestId:'another_request'},{operation:'download_nexus'},
+      {protocol:'other'},{diskDeploymentVerified:true},{verificationRequired:undefined},
+      {deploymentPromiseResolved:undefined},{deploymentPromiseResolved:false},{receiptVersion:2}])
+      await refuse('deploy_mods',{},id=>success(ack('deploy_mods',id,{...deploy,...override})));
+    await refuse('set_mods_enabled',{},id=>success(ack('set_mods_enabled',id,
+      {...flags,modIds:['Another'],enabledFlagsVerified:true})));
+    await refuse('download_nexus',download,id=>success(ack('download_nexus',id,{...downloaded,reused:false})));
+    const automation={enabled:false,expectedEnabled:true};
+    const changed={enabled:false,previousEnabled:true,globalSetting:true,deploymentManifestPreserved:true};
+    await refuse('set_deployment_automation',automation,id=>success(ack('set_deployment_automation',id,
+      {...changed,deploymentManifestPreserved:false})));
+    const batch={context:{...context,manifestSHA256:'b'.repeat(64)},externalInputsAndRollbackExcluded:true,
+      reviewSHA256:'c'.repeat(64),targets:[1,2].map(n=>({requestId:'recycle_'+n,downloadId:'archive_'+n,
+        archivePath:path.join(context.downloadPath,n+'.zip'),archiveGenerationSHA256:'d'.repeat(64),
+        size:100,sha256:'e'.repeat(64),nexusModId:n,nexusFileId:n}))};
+    const results=batch.targets.map(({requestId,downloadId},i)=>({requestId,downloadId,
+      status:i?'verified':'previously_verified'}));
+    for (const rows of [[],results.slice(0,1),[...results].reverse(),[results[0],{...results[1],status:'uncertain'}],
+      [results[0],{...results[1],requestId:'another_request'}],[results[0],{...results[1],downloadId:'other'}],
+      [{...results[0],status:'verified'},{...results[1],status:'previously_verified'}]])
+      await refuse('apply_cleanup_batch',batch,()=>success({status:'completed',results:rows}));
+    await refuse('apply_cleanup_batch',batch,()=>success({status:'completed',results,code:'FAILED'}));
+    await refuse('apply_cleanup_batch',batch,()=>success({status:'held',results,code:'FAILED',stoppedAt:2}));
+    async function accept(name,extra,makeResult,state='returned') {
+      const id='example_'+index++;
+      response=makeResult(id);
+      const args=name==='apply_cleanup_batch'?extra:{...argsFor(id,name),...extra};
+      const observed=await call(a,id,name,args);
+      assert.deepEqual(observed.result?.content,response.content,name);
+      assert.equal(observed.result.isError,response.isError);
+      const queue=await clientRemote('tools/call',{name:'inspect_agent_queue'});
+      assert.equal(queue.structuredContent.recent[0].state,state);
+      assert.deepEqual(sent.splice(0),[name]);
+    }
+    for(const wrap of [reply,success,value=>({content:[],structuredContent:value})])
+      await accept('deploy_mods',{},id=>wrap(ack('deploy_mods',id,deploy)));
+    await accept('deploy_mods',{},()=>({...reply({error:'TOOL_CONCURRENCY_LIMIT'}),isError:true}),'inspect');
+    await accept('download_nexus',download,id=>success(ack('download_nexus',id,downloaded)));
+    await accept('set_deployment_automation',automation,id=>success(ack('set_deployment_automation',id,changed)));
+    await accept('apply_cleanup_batch',batch,()=>success({status:'completed',results}));
+    for(const wrap of [reply,success])
+      await accept('apply_cleanup_batch',batch,()=>wrap({status:'held',code:'MISSING_RECEIPT',stoppedAt:1,
+        results:[results[0],{...results[1],status:'uncertain'}]}),'inspect');
+  `);
 });
 
 test('polling does not reserve a SQLite write transaction behind a live owner',async t=>{

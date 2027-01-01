@@ -15,7 +15,7 @@ import {readInventorySnapshot} from './session.mjs';
 import { ORDINARY_MOD_LIMIT, ordinaryModProof, assertOrdinaryModSnapshot, assertPauseRound, hasGracefulFixtureClose, observeFixtureTerminal,
   assertIsolatedSupportCopy, residentFixtureSource, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot,
   verifyOwnerSwitch, verifyTrackedBatch, verifyTrackedRemainder, verifyTrackedFixtureDisk,
-  observeOrdinaryHold, ordinaryProcessesPreserved, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
+  inventoryDiagnostic, remainingFixturePids, observeOrdinaryHold, ordinaryProcessesPreserved, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
 
 const isolatedSupport = 'F:/test/local-state/vortex-agent-native-fixture/native_20261201072130156/userdata/plugins/Cyberpunk 2077 Support for Vortex copy';
 const isolatedArgs = ['--run', '--isolated-only', '--tracked-zip-probe', '--mcp-local-archive', '--host-version', '2.12.0',
@@ -145,9 +145,20 @@ test('isolated host pin drift refuses the fixture and child workspace does not i
   const root = path.resolve('owned'), child = isolatedEnvironment(root, {
     SystemRoot:'Windows', Path:'system', APPDATA:'ordinary', USERPROFILE:'ordinary', HOME:'ordinary',
     NEXUS_RUNTIME_WORKSPACE:'ordinary', NEXUS_WORKSPACE:'ordinary', ELECTRON_USERDATA:'ordinary', NODE_OPTIONS:'ordinary',
+    NEXUS_CONTEXT_ROOT:'ordinary', VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256:'ordinary',
+    ELECTRON_RUN_AS_NODE:'1', TEMP:'ordinary', TMP:'ordinary', LOCALAPPDATA:'ordinary',
   });
   assert.equal(child.SystemRoot, 'Windows'); assert.equal(child.Path, 'system');
   assert.equal(child.NEXUS_RUNTIME_WORKSPACE, root);
+  assert.equal(child.NEXUS_WORKSPACE, root);
+  assert.equal(child.VORTEX_AGENT_NATIVE_FIXTURE, root);
+  assert.equal(child.ELECTRON_USERDATA, path.join(root, 'early-userdata'));
+  assert.equal(child.APPDATA, path.join(root, 'appdata'));
+  assert.equal(child.ELECTRON_APPDATA, child.APPDATA);
+  assert.equal(child.TEMP, path.join(root, 'temp'));
+  assert.equal(child.TMP, child.TEMP);
+  for (const key of ['NEXUS_CONTEXT_ROOT','ELECTRON_RUN_AS_NODE','VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256','NODE_OPTIONS'])
+    assert.ok(!Object.hasOwn(child,key),key);
   assert.equal(child.USERPROFILE, path.join(root, 'home'));
   assert.ok(!Object.values(child).includes('ordinary'));
 });
@@ -476,6 +487,7 @@ async function switchScenario(t,drift,combined=false,empty=false) {
   const context={gameId:G,profileId:P,gamePath:input.game,stagingPath:input.stage,downloadPath:input.downloads,
     filesystemIds:{gamePath:'1:2',stagingPath:'1:3',downloadPath:'1:4'}};
   const health={...context,protocol},profiles={[P]:{modState:{}}}, owners={}, files={}, events={},observations={},writes=[];
+  if(combined)Object.assign(health,{inventoryPageVersion:1,inventoryMaxPageSize:2000});
   const state={persistent:{profiles,mods:{[G]:owners},downloads:{files}},settings:{automation:{deploy:false},gameMode:{discovered:{}}}};
   const api={events:new EventEmitter(),getState:()=>state,store:{dispatch:run=>run()}};
   const actions={setModAttribute:(_,id,key,value)=>()=>{owners[id].attributes[key]=value;},
@@ -533,12 +545,23 @@ async function switchScenario(t,drift,combined=false,empty=false) {
     fs.writeFileSync(manifest,JSON.stringify({gameId:G,deploymentMethod:'hardlink_activator',
       targetPath:input.game,stagingPath:input.stage,files:rows}));
   }
+  const rollbackReads=[],ownerReads=[];
   const rpc=async(token,tool,args,_errors,structured)=>{
     assert.equal(token,'synthetic');
     if(tool==='health')return health;
+    if(tool==='read_mod_lifecycle'){
+      assert.equal(args.gameId,G);
+      assert.equal(args.expectedStateSHA256,current());
+      ownerReads.push(writes.length);
+      const mods=args.modIds.map(id=>({id,installationState:owners[id].state,
+        activeEnabled:profiles[P].modState[id]?.enabled===true}));
+      return {protocol,gameId:G,profileId:P,metadataOnly:true,effectsAllowed:false,mods,stateSHA256:current()};
+    }
     if(combined && (tool.includes('tracked_nexus_') || args.requestId?.includes('_batch_')))
       return batchCall(token,tool,args,_errors,structured);
     if(tool==='read_deployment_automation')return {enabled:false,idle:true,pendingDeployment:false};
+    if(tool==='reconcile_operation' && /-(restore|recover)$/.test(args.requestId))
+      rollbackReads.push([args.requestId,writes.length]);
     if(tool==='reconcile_operation')return {protocol,receiptIssues:[],incompleteCompletionObserved:false,
       adapterTerminalReceiptObserved:false,terminalOperationVerified:false,attempt:null,completion:null,
       failure:null,interlock:null,...observations[args.requestId]};
@@ -585,10 +608,33 @@ async function switchScenario(t,drift,combined=false,empty=false) {
   const {ownerSwitchProbe}=trackedWorker({input,root,stock212:true,__filename:worker,fs,path,crypto,G,P,
     process:{env:{NEXUS_RUNTIME_WORKSPACE:root,NEXUS_WORKSPACE:root}},isDeepStrictEqual,native,
     wait:check=>assert.ok(check()),actions,rpc});
+  const client=drift ? planClient : {...planClient,async runPlan(plan,options) {
+    if(!plan.steps[0]?.switchGuard)return planClient.runPlan(plan,options);
+    const requestId=plan.steps[0].switchGuard.requestPrefix+'-restore';
+    const inspect=args=>options.call('reconcile_operation',args);
+    const modIds=plan.steps[0].switchGuard.pairs.flatMap(({priorId,nextId})=>[priorId,nextId]);
+    const owners=(extra={})=>options.call('read_mod_lifecycle',{gameId:G,modIds,expectedStateSHA256:current(),...extra});
+    await assert.rejects(owners(),/FIXTURE_SWITCH_ARGUMENTS/);
+    await assert.rejects(inspect({requestId:'another-plan-restore'}),/FIXTURE_SWITCH_ARGUMENTS/);
+    await assert.rejects(inspect({requestId,extra:true}),/FIXTURE_SWITCH_ARGUMENTS/);
+    const result=await planClient.runPlan(plan,{...options,async call(name,args) {
+      const value=await options.call(name,args);
+      if(name==='set_mods_enabled' && !args.enabled)
+        await assert.rejects(inspect({requestId}),/FIXTURE_SWITCH_ARGUMENTS/);
+      if(name==='set_mods_enabled' && args.enabled){
+        await assert.rejects(owners({modIds:modIds.slice(1)}),/FIXTURE_SWITCH_UNEXPECTED_CALL/);
+        await assert.rejects(owners({expectedStateSHA256:'a'.repeat(64)}),/FIXTURE_SWITCH_UNEXPECTED_CALL/);
+      }
+      return value;
+    }});
+    await assert.rejects(inspect({requestId}),/FIXTURE_SWITCH_UNEXPECTED_CALL/);
+    await assert.rejects(owners(),/FIXTURE_SWITCH_UNEXPECTED_CALL/);
+    return result;
+  }};
   const run=()=>ownerSwitchProbe(api,'synthetic',health,()=>{},(key,row={})=>{
     events[key]={at:new Date().toISOString(),...structuredClone(row)};
     if(drift==='joined' && key==='tracked-switch-installed')files[row.owners[1].downloadId].renamed=true;
-  },planClient,planJournalClient);
+  },client,planJournalClient);
   const base=input.runId+'_switch_';
   if(combined && drift) {
     const join=['game','joined'].includes(drift);
@@ -602,6 +648,8 @@ async function switchScenario(t,drift,combined=false,empty=false) {
     await run();
     assert.deepEqual(writes,['setup','baseline','forward-disable','forward-enable','forward-deploy',
       'forward-undo-disable','forward-undo-enable','forward-undo-deploy'].map(id=>base+id));
+    assert.deepEqual(rollbackReads,[[base+'forward-restore',2],[base+'forward-undo-restore',5],[base+'forward-recover',5]]);
+    assert.deepEqual(ownerReads,[4,7]);
   }
   assert.deepEqual(api.events.eventNames(),[]);
   return {input,health,events};
@@ -990,7 +1038,7 @@ test('independent verifier reads and joins the launch record to the owned fixtur
   const root = path.resolve('synthetic-fixture'), input = {userData: path.join(root, 'userdata')};
   const before = {processes: [{pid: 64, exe: 'fixture.exe', type: ''}]}, after = structuredClone(before);
   const record = {pid: 128, executable: 'fixture.exe', args: ['--user-data', input.userData, '--start-minimized'], ordinaryPids: [64]};
-  const verify = vm.compileFunction(source.slice(start, end), ['assert', 'read', 'result', 'path', 'root', 'input', 'before', 'after']);
+  const verify = vm.compileFunction(source.slice(start, end), ['assert', 'read', 'result', 'path', 'root', 'input', 'before', 'after','hash']);
   const check = (launch = record, result = {fixturePid: 128}) => verify(assert, () => launch, result, path, root, input, before, after);
   assert.doesNotThrow(() => check());
   assert.throws(() => verify(assert, () => {throw Error('missing launch');}, {}, path, root, input, before, after), /missing launch/);
@@ -998,6 +1046,27 @@ test('independent verifier reads and joins the launch record to the owned fixtur
   assert.throws(() => check({...record, pid: 64}, {}), /Fixture PID aliases an ordinary process/);
   assert.throws(() => check({...record, args: ['--user-data', 'another-profile', '--start-minimized']}), /Expected values to be strictly deep-equal/);
   assert.throws(() => check({...record, executable: 'another.exe'}), /Fixture executable differs from the admitted host/);
+  input.wizardProbe={privateStage:{restart:true}};
+  const restarted=pid=>check(record,{fixturePid:128,restartResult:{pid}});
+  assert.doesNotThrow(()=>restarted(129));
+  for (const pid of [undefined,0,-1,'129',1.5,2**32,64,128])
+    assert.throws(()=>restarted(pid),/fixture PID|Fixture PID/);
+  input.wizardProbe.privateStage.restartLaunchRequired=true;
+  const launchSHA256='b'.repeat(64), planSHA256='c'.repeat(64);
+  const second={...record,pid:129,planSHA256};
+  const current=(row=second, changed={})=>verify(assert, name=>{
+    if(name==='process.json')return record;
+    assert.equal(name,'restart-process.json');
+    if(!row)throw Error('missing restart launch');
+    return row;
+  },{fixturePid:128,restartResult:{pid:129,launchSHA256,...changed}},path,root,input,before,after,
+  file=>path.basename(file)==='restart-process.json'?launchSHA256:planSHA256);
+  assert.doesNotThrow(()=>current());
+  assert.throws(()=>current(second,{pid:130}),/Restart PID evidence changed/);
+  assert.throws(()=>current(null),/missing restart launch/);
+  for(const field of [{pid:130},{ordinaryPids:[]},{executable:'other.exe'},{args:[]},{planSHA256:'e'.repeat(64)}])
+    assert.throws(()=>current({...second,...field}));
+  for(const value of [undefined,'f'.repeat(64)])assert.throws(()=>current(second,{launchSHA256:value}));
 });
 
 test('fixture runner records the process exit or error without treating a signal as a clean exit', () => {
@@ -1017,14 +1086,14 @@ test('fixture runner records the process exit or error without treating a signal
 
 test('fixture runner exposes owned PID and keeps observing after process record publication fails', () => {
   const source = fs.readFileSync(new URL('./native-fixture.mjs', import.meta.url), 'utf8');
-  const start = source.indexOf('  const readTerminal = observeFixtureTerminal(child);');
+  const start = source.indexOf('  const launchFixture = ');
   const end = source.indexOf('  const deadline = ', start);
   assert.ok(start >= 0 && end > start);
   const infos = [];
   const child = Object.assign(new EventEmitter(), {pid: 257});
-  const fixture = {observeFixtureTerminal, child, path, root: 'fixture', log: 2, vortexExe: 'fixture.exe', args: [],
-    before: {processes: [{pid: 5, type: ''}, {pid: 6, type: 'renderer'}]},
-    fs: {closeSync() {}}, console: {log(line) {infos.push(JSON.parse(line));}},
+  const fixture = {observeFixtureTerminal, spawn:()=>child, path, root: 'fixture', env:{}, vortexExe: 'fixture.exe', args: [],
+    before: {processes: [{pid: 5, type: ''}, {pid: 6, type: 'renderer'}]},mains:[{pid:5}],
+    fs: {openSync:()=>2,closeSync() {}}, console: {log(line) {infos.push(JSON.parse(line));}},
     write() {throw Object.assign(Error('private fixture path'), {code: 'ENOSPC'});},
   };
   const finalize = vm.compileFunction(source.slice(start, end) + '\nreturn {readTerminal, fixtureProcessRecordError};', Object.keys(fixture));
@@ -1033,6 +1102,90 @@ test('fixture runner exposes owned PID and keeps observing after process record 
   assert.equal(result.fixtureProcessRecordError, 'FIXTURE_PROCESS_RECORD_UNAVAILABLE');
   child.emit('exit', 0, null);
   assert.deepEqual(result.readTerminal(), {event: 'exit', code: 0, signal: null});
+});
+
+test('a launched restart stays observed if closing its log fails and cannot alias another PID', async()=>{
+  const source=fs.readFileSync(new URL('./native-fixture.mjs',import.meta.url),'utf8');
+  const start=source.indexOf('  const launchFixture = ');
+  const end=source.indexOf('\n}\nmain().catch',start);
+  assert.ok(start>=0 && end>start);
+  const before={processes:[{pid:8,parent:1,generation:'639000000000000001',type:''}]};
+  const receipt={status:'passed',events:[
+    {phase:'required-wizard-private-release-status',planSHA256:'a'.repeat(64)},
+    {phase:'graceful-fixture-window-close-request',windowId:1}]};
+  for(const [pid,closeError,expected,recordError] of [
+    [300,true,'PRIVATE_RESTART_LOG_CLOSE_FAILED'],[100,false,'PRIVATE_RESTART_PID_INVALID'],
+    [300,false,'PRIVATE_RESTART_PROCESS_RECORD_UNAVAILABLE',true],
+    [8,false,'PRIVATE_RESTART_PID_INVALID'],[300,false,undefined],
+  ]){
+    const records=new Map(),children=[],exits=[];
+    const fixture={root:'fixture',path,args:[],vortexExe:'fixture.exe',env:{},before,mains:before.processes,
+      stopped:false,stockReview:true,privateRestartProbe:true,console:{log(){}},
+      observeFixtureTerminal,hasGracefulFixtureClose,inventoryDiagnostic,remainingFixturePids,ordinaryProcessesPreserved,
+      must:(ok,reason)=>{if(!ok)throw Error(reason);},
+      fs:{openSync:file=>file,closeSync:file=>{
+        if(closeError && file.endsWith('restart-process-output.log'))throw Error('private');
+      },readFileSync:()=>JSON.stringify(receipt)},
+      write:(file,v)=>{
+        if(path.basename(file)==='restart-process.json'){
+          assert.deepEqual(exits,[100]);
+          if(recordError)throw Error('private');
+        }
+        records.set(path.basename(file),v);
+      },pinOrdinaryFile:()=>({sha256:'a'.repeat(64)}),
+      spawn:()=>{const child=Object.assign(new EventEmitter(),{pid:children.length?pid:100}); children.push(child);return child;},
+      setTimeout:callback=>{exits.push(children.at(-1).pid);children.at(-1).emit('exit',0,null);callback();},
+      readOrdinary:async()=>{assert.equal(exits.length,children.length);return before;},
+    };
+    const simulate=vm.compileFunction('return (async()=>{\n'+source.slice(start,end)+'\n})();',Object.keys(fixture));
+    const result=simulate(...Object.values(fixture));
+    if(expected)await assert.rejects(result,/NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS/);
+    else await result;
+    assert.deepEqual(exits,[100,pid]);
+    const status=records.get('runner-result.json').restartResult;
+    assert.equal(status.pid,pid);
+    assert.deepEqual(status.terminal,{event:'exit',code:0,signal:null});
+    assert.equal(status.error,expected);
+    assert.equal(status.status,expected?'failed':'passed');
+    if(!expected){
+      assert.equal(status.launchSHA256,'a'.repeat(64));
+      const {started,...second}=records.get('restart-process.json');
+      assert.ok(Number.isFinite(Date.parse(started)));
+      assert.deepEqual(second,{pid,executable:'fixture.exe',args:[],ordinaryPids:[8],planSHA256:'a'.repeat(64)});
+    }
+  }
+});
+
+test('fixture PID reporting follows both trees across restarts without assuming a complete read', () => {
+  const rows = [[301,300],[103,102],[300,8],[3010,301],[30,1],[31,30],[102,101],[101,100]]
+    .map(([pid,parent])=>({pid,parent}));
+  assert.equal(remainingFixturePids([],null,100,300),null);
+  assert.deepEqual(remainingFixturePids([],[],100,300),[]);
+  assert.deepEqual(remainingFixturePids([],rows,100,undefined),[103,102,101]);
+  assert.deepEqual(remainingFixturePids([],rows,100,300),[301,103,300,3010,102,101]);
+});
+
+test('a previous external parent PID reused for a fixture does not make the original Vortex a descendant',()=>{
+  const ordinary=[{pid:8,parent:300,exe:'host',type:'',generation:'639000000000000001'},
+    {pid:9,parent:8,exe:'host',type:'helper',generation:'639000000000000002'}];
+  assert.deepEqual(remainingFixturePids(ordinary,structuredClone(ordinary),100,300),[]);
+  const changed=structuredClone(ordinary);
+  changed[0].generation='639000000000000003';
+  assert.deepEqual(remainingFixturePids(ordinary,changed,100,300),[8]);
+  assert.equal(ordinaryProcessesPreserved(ordinary,changed),false);
+  assert.deepEqual(remainingFixturePids(ordinary,ordinary,100,8),[8]);
+});
+
+test('the paired runner drains only after a successful exit and does not retry the census', async () => {
+  const source = fs.readFileSync(new URL('./native-fixture.mjs', import.meta.url), 'utf8');
+  const fragment = source.slice(source.indexOf('async function pairedSnapshot('),source.indexOf('async function snapshot('));
+  const calls = [];
+  const paired = vm.runInNewContext(fragment + ';pairedSnapshot', {
+    setTimeout: (callback,ms)=>{ calls.push(ms);callback(); },
+    snapshot: async()=>{calls.push('read');throw Error('FIXTURE_PROCESS_LIST_UNVERIFIABLE');},
+  });
+  for (const complete of [false,true]) await assert.rejects(paired({},complete),/FIXTURE_PROCESS_LIST_UNVERIFIABLE/);
+  assert.deepEqual(calls,['read',300,'read']);
 });
 
 test('fixture runner retains terminal evidence when the ordinary after snapshot fails', async () => {
@@ -1048,7 +1201,7 @@ test('fixture runner retains terminal evidence when the ordinary after snapshot 
     const fixtures = {fixtureTerminal: terminal, fixtureProcessRecordError: undefined, path, root: 'fixture', stopped, stockReview: true,
       privateRestartProbe: false,
       child: {pid: 100}, fixtureObserved: true, stoppedObservationFailure: undefined,
-      hasGracefulFixtureClose, ordinaryProcessesPreserved, must, before: {processes: []},
+      hasGracefulFixtureClose, ordinaryProcessesPreserved, inventoryDiagnostic, remainingFixturePids, must, before: {processes: []},
       fs: {existsSync: () => true, readFileSync: () => JSON.stringify(receipt)},
       readOrdinary: async () => { throw Error('ORDINARY_PROBE_UNAVAILABLE'); },
       write: (file, value) => records.set(path.basename(file), value), console: {log() {}},
@@ -1063,6 +1216,22 @@ test('fixture runner retains terminal evidence when the ordinary after snapshot 
     assert.equal(result.ordinaryUnchanged, false);
     assert.equal(result.remainingFixturePids, null);
     assert.equal(result.ordinaryAfterSnapshotError, 'ORDINARY_PROBE_UNAVAILABLE');
+    let calls = 0;
+    for (const stage of ['ENUMERATION','UNREVIEWED','private']) {
+      fixtures.readOrdinary = async afterExit=>{
+        calls++;
+        assert.equal(afterExit,true);
+        throw Object.assign(Error('FIXTURE_PROCESS_LIST_UNVERIFIABLE'),{inventoryStage:stage});
+      };
+      records.clear();
+      await assert.rejects(run(...Object.values(fixtures)),/NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS/);
+      const held=records.get('runner-result.json');
+      assert.equal(held.ordinaryAfterSnapshotError,'FIXTURE_PROCESS_LIST_UNVERIFIABLE');
+      assert.equal(held.processInventoryStage,stage==='ENUMERATION' ? stage : undefined);
+      assert.equal(held.remainingFixturePids,null);
+      assert.equal(held.ordinaryUnchanged,false);
+    }
+    assert.equal(calls,3);
   }
 });
 
@@ -1075,7 +1244,7 @@ test('fixture runner records ordinary and terminal evidence even if the worker r
   const before = {manifestSha256: 'fixture', processes: [{pid: 2, generation: '123456789012345'}]};
   const fixtures = {fixtureTerminal: terminal, fixtureProcessRecordError: undefined, path, root: 'fixture', stopped: false, stockReview: true,
     privateRestartProbe: false,
-    child: {pid: 100}, hasGracefulFixtureClose, ordinaryProcessesPreserved, before,
+    child: {pid: 100}, hasGracefulFixtureClose, ordinaryProcessesPreserved, inventoryDiagnostic, remainingFixturePids, before,
     must: (ok, code) => { if (!ok) throw Error(code); },
     fs: {existsSync: () => true, readFileSync: () => '{'},
     readOrdinary: async () => before,
@@ -1098,6 +1267,12 @@ test('fixture runner records ordinary and terminal evidence even if the worker r
   records.clear();
   await assert.rejects(run(...Object.values(fixtures)), /NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS/);
   assert.equal(records.get('runner-result.json').ordinaryUnchanged,false);
+
+  fixtures.readOrdinary=async()=>({...before,processes:[...before.processes,
+    {pid:103,parent:102},{pid:102,parent:101},{pid:101,parent:100}]});
+  records.clear();
+  await assert.rejects(run(...Object.values(fixtures)), /NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS/);
+  assert.deepEqual(Array.from(records.get('runner-result.json').remainingFixturePids),[103,102,101]);
 });
 
 test('stopped ordinary admits only no host or the separately spawned fixture cohort', () => {

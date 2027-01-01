@@ -377,7 +377,8 @@ test('generated failure cleanup joins both owners and keeps sanitized primary fa
 });
 
 test('generated bootstrap refuses incomplete pins and dynamic mutable aliases before any proof import', familyOnly, t=>{
-  const packet=familyContents(t), text=packet.get('index.prepared.js').toString(), cfg=JSON.parse(packet.get('reviewed.prepared.json'));
+  const packet=familyContents(t), cfg=JSON.parse(packet.get('reviewed.prepared.json'));
+  assert.ok(packet.get('index.prepared.js')?.length);
   const root=path.join(os.tmpdir(),'source-proof-control'), log=[];
   const env={need:(v,c)=>{if(!v)throw Error(c);},c:{sourceProofMode:'worker',sourceProof:{},modulePins:cfg.modulePins,helperSHA256:'pin',processGuard:{path:'guard',sha256:'pin'},control:root,packages:[{key:'Own-Package'}],sourcePins:{}},configFile:'cfg',configPin:'pin',__filename:'entry',__dirname:'plugin',hash:()=>{log.push('hash');return 'pin';},path,safe:(root,name)=>path.join(root,name),require:name=>{log.push('require');if(name.includes('scope'))return{validateSourceScope:options=>{assert(options.excludedPaths.includes(path.join(root,'root-ready.json')));return{};}};return{createSourceProof:()=>({})};}};
   // Fake bootstrap hashes are admitted using exact controlled test pins.

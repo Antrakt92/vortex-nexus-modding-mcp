@@ -74,6 +74,66 @@ function at(value) {
   return Number.isFinite(date.valueOf()) && date.toISOString() === value;
 }
 const keys = (value, allowed) => object(value) && Object.keys(value).every(k => allowed.includes(k));
+
+// Serialization validates the adapter's own report. The client also binds
+// every row to its reviewed target. A held report is never an acknowledgement.
+function validCleanupReport(value,operation) {
+  const apply=operation==='apply_cleanup_batch', held=value?.status==='held';
+  if ((!apply && operation!=='read_cleanup_batch') || !Array.isArray(value?.results)
+    || value.results.length<1 || value.results.length>32) return false;
+  const exact=(obj,fields)=>keys(obj,fields) && Object.keys(obj).length===fields.length;
+  if (held) {
+    if (!exact(value,['status','results','stoppedAt','code'])
+      || !Number.isSafeInteger(value.stoppedAt) || value.stoppedAt<0 || value.stoppedAt>=value.results.length
+      || typeof value.code!=='string' || value.code.length===0) return false;
+  } else if (apply ? value.status!=='completed' || !exact(value,['status','results'])
+    : value.status!=='reviewed' || !exact(value,['status','results','reviewSHA256']) || !digest(value.reviewSHA256)) {
+    return false;
+  }
+  const requests=new Set(),downloads=new Set();
+  for (const row of value.results) {
+    if (!exact(row,['requestId','downloadId','status']) || !requestId(row.requestId)
+      || typeof row.downloadId!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.downloadId)
+      || requests.has(row.requestId.toLowerCase()) || downloads.has(row.downloadId)) return false;
+    requests.add(row.requestId.toLowerCase());
+    downloads.add(row.downloadId);
+  }
+  const {results,stoppedAt}=value;
+  let i=0;
+  const consume=status=>{while(results[i]?.status===status)i++;};
+  if (apply) consume('previously_verified');
+  const firstFresh=i;
+  if (apply) consume('verified');
+  if (!held) {
+    if (!apply) consume('reviewed');
+    return i===results.length;
+  }
+  // Preparation can stop at an unstarted row. Once dispatch starts, all
+  // remaining rows have already passed review. Only one can be uncertain.
+  if (apply && results[i]?.status==='uncertain') {
+    if (stoppedAt!==i) return false;
+    i++;
+    consume('reviewed');
+    return i===results.length;
+  }
+  const firstReviewed=i;
+  consume('reviewed');
+  if (i<results.length) {
+    if (firstReviewed!==firstFresh || stoppedAt!==i) return false;
+    consume('unstarted');
+    return i===results.length;
+  }
+  // Final receipt checks can revisit any row after the last dispatch.
+  if (firstReviewed===results.length) return true;
+  return firstReviewed===firstFresh ? stoppedAt>=firstFresh
+    : stoppedAt===firstReviewed-1 || stoppedAt===firstReviewed;
+}
+
+function matchesCleanupReport(value,operation,targets) {
+  return validCleanupReport(value,operation) && Array.isArray(targets) && targets.length===value.results.length
+    && value.results.every((row,i)=>row.requestId===targets[i]?.requestId && row.downloadId===targets[i]?.downloadId);
+}
+
 function validMemberKeys(value) {
   return Array.isArray(value) && value.length > 0 && value.length <= 32
     && new Set(value).size === value.length && value.every(dialogIdentity);
@@ -273,24 +333,27 @@ function trackedInstallFields(value,a,fields) {
     && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified>0
     && value.payloadFilesVerified+value.documentFiles<=trackedRoute(value.operation).maxEntries;
 }
-function trackedAcknowledgement(value,args,operation) {
+// A public acknowledgement and its durable completion attest the same
+// operation fields. Only the latter carries receipt identity and timestamps.
+function validAcknowledgement(value,args,operation) {
   return object(value) && value.protocol===PROTOCOL && value.operation===operation
     && validParameters(args,operation) && value.requestId===args.requestId
-    && value.operationCompleted===true && value.diskDeploymentVerified===false
-    && value.verificationRequired===VERIFICATION && trackedInstallFields(value,args,
-      ['protocol','requestId','operation','operationCompleted','diskDeploymentVerified','verificationRequired']);
+    && validStatus(value,args,['protocol','requestId','operation']);
 }
 function validTrackedZipAcknowledgement(value,args) {
-  return trackedAcknowledgement(value,args,'install_tracked_nexus_zip');
+  return validAcknowledgement(value,args,'install_tracked_nexus_zip');
 }
 function validTrackedRar5Acknowledgement(value,args) {
-  return trackedAcknowledgement(value,args,'install_tracked_nexus_rar5');
+  return validAcknowledgement(value,args,'install_tracked_nexus_rar5');
 }
 function validCompletion(value, attempt) {
-  if (!base(value) || !same(value, attempt) || !validAttempt(attempt) || value.operationCompleted !== true || value.diskDeploymentVerified !== false
-    || value.verificationRequired !== VERIFICATION || Date.parse(value.at) < Date.parse(attempt.at)) return false;
-  const fields = [...common, 'operationCompleted', 'diskDeploymentVerified', 'verificationRequired'];
-  const a = attempt.parameters;
+  return base(value) && same(value,attempt) && validAttempt(attempt) && Date.parse(value.at)>=Date.parse(attempt.at)
+    && validStatus(value,attempt.parameters,common);
+}
+function validStatus(value,a,identity) {
+  if (value.operationCompleted !== true || value.diskDeploymentVerified !== false
+    || value.verificationRequired !== VERIFICATION) return false;
+  const fields = [...identity, 'operationCompleted', 'diskDeploymentVerified', 'verificationRequired'];
   if (value.operation === 'stage_reviewed_collection') return keys(value, [...fields, 'modId', 'downloadId',
     'trackedReviewSHA256', 'enabled', 'installedRecordVerified', 'payloadFilesVerified'])
     && value.modId === a.modId && validDownloadId(value.downloadId) && value.trackedReviewSHA256 === a.trackedReviewSHA256
@@ -409,6 +472,7 @@ function validCompletion(value, attempt) {
     && value.payloadFilesVerified > 0 && value.payloadFilesVerified <= 4096;
   return false; // The legacy general-purpose install_download remains disabled.
 }
-module.exports = { isLocalDevName, VERSION, VERIFICATION, OPERATION_NAMES, TRACKED_ARCHIVES, isOperation, validTrackedZipAcknowledgement,
-  validTrackedRar5Acknowledgement, validAttempt, validParameters, validCompletion, validFailure,
+module.exports = { isLocalDevName, VERSION, VERIFICATION, OPERATION_NAMES, TRACKED_ARCHIVES, isOperation,
+  validCleanupReport, matchesCleanupReport, validTrackedZipAcknowledgement,
+  validTrackedRar5Acknowledgement, validAcknowledgement, validAttempt, validParameters, validCompletion, validFailure,
   validDownloadRetirementParameters, validDownloadRetirementPhase, validRebindParameters, validEarlyPause };

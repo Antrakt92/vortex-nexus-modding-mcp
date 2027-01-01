@@ -1,9 +1,9 @@
 'use strict';
 const path = require('node:path');
-const { validDownloadId } = require('./download-identity.cjs');
+const { validDownloadId, INVENTORY_STATES, TERMINAL } = require('./download-identity.cjs');
 const { PHASES, STATES, REASONS, WAITS } = require('./install-diagnostics.cjs');
 const { SCHEMA: ASSESSMENT_SCHEMA, STATUSES: ASSESSMENT_STATUSES, REASONS: ASSESSMENT_REASONS } = require('./installed-candidate-assessment.cjs');
-const { VERIFICATION, isOperation, TRACKED_ARCHIVES } = require('./receipts.cjs');
+const { VERIFICATION, isOperation, isLocalDevName, validCleanupReport, TRACKED_ARCHIVES } = require('./receipts.cjs');
 const {validSwitchPlan} = require('./owner-switch.cjs');
 const { validateBatchSteps } = require('./tracked-batch.cjs');
 const URI = /\b(?:[a-z][a-z0-9+.-]*:\/\/|[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/]))[^\s"'<>]+/gi;
@@ -388,6 +388,7 @@ function operational(kind, trail) {
     }
   }
   if(kind==='read_installed_switch_plan') {
+    if(trail.length===1 && trail[0]==='status')return 'switchReviewStatus';
     if(trail.length===1 && ['stateSHA256','lifecycleSHA256','deploymentManifestSHA256','switchFilesSHA256'].includes(trail[0]))return 'sha256';
     if(trail[0]==='plan' && trail[1]==='context')return operational('parameters',trail.slice(2));
     if(trail[0]==='plan' && trail[1]==='steps' && /^\d+$/.test(trail[2])) {
@@ -443,7 +444,8 @@ function operational(kind, trail) {
 }
 function validOperational(type, value) {
   if (type === 'inventoryKind') return ['list_mods','list_downloads'].includes(value);
-  if (type === 'inventoryState') return ['finished','started','paused','failed','init','finalizing','redirect'].includes(value);
+  if (type === 'inventoryState') return INVENTORY_STATES.includes(value);
+  if (type === 'switchReviewStatus') return value === 'review_required';
   if (type === 'collectionActivityCursor') return typeof value === 'string' && validOperational('sha256', value);
   if (type === 'collectionActivityStatus') return ['snapshot', 'changed', 'timeout'].includes(value);
   if (type === 'privateStartReadiness') return ['ready', 'pending', 'dialog_pending', 'restart_required',
@@ -586,9 +588,55 @@ function assertTrackedBatchPlan(value) {
     && curatedPlanContext(value.context), 'TRACKED_BATCH_PLAN_NOT_CURATED');
   validateBatchSteps(value.steps);
 }
+const cleanupDownloadId=id=>typeof id==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+function cleanupInventoryField(value,trail,item) {
+  if (typeof item!=='string') return false;
+  const [list,index,key,pin]=trail;
+  // A DEV preflight returns the reviewed group instead of the full inventory.
+  if (value?.nativeEffects===false && value.verified===true) {
+    return exactPlanKeys(value,['nativeEffects','verified','requestId','modIds','payloadFilesVerified'])
+      && Number.isSafeInteger(value.payloadFilesVerified) && value.payloadFilesVerified>0
+      && typeof value.requestId==='string' && validOperational('requestId',value.requestId)
+      && Array.isArray(value.modIds) && value.modIds.length>=1 && value.modIds.length<=8
+      && Array.from(value.modIds).every(isLocalDevName)
+      && (trail.length===1 && list==='requestId' || trail.length===2 && list==='modIds');
+  }
+  if (value?.metadataOnly!==true || value.removalSupported!==false || value.gameId!=='cyberpunk2077'
+    || !Array.isArray(value.rows) || !Array.isArray(value.archives)) return false;
+  if (trail.length===1) return list==='gameId' || list==='profileId' && /^[A-Za-z0-9_-]{1,200}$/.test(item);
+  if (!['rows','archives'].includes(list)) return false;
+  const row=value[list][index], candidate=list==='rows'?'needs_dev_review':'needs_review';
+  if (!Array.isArray(row?.reasons) || !['held',candidate].includes(row.status)) return false;
+  if (trail.length===4 && list==='rows' && key==='initialCacheProof')
+    return ['recordSHA256','initialSHA256','unknownSHA256'].includes(pin) && validOperational('sha256',item);
+  if (trail.length!==3) return false;
+  if (key==='status') return true;
+  if (list==='rows' ? !isLocalDevName(row.modId) : row.status!==candidate) return false;
+  if (key==='modId') return list==='rows';
+  return key==='downloadId' && cleanupDownloadId(item);
+}
+// Native state observations can also contain unfamiliar strings. Only the
+// known labels in their original arrays are compared verbatim by plan checks.
+function observedState(value,kind,trail,item) {
+  if (typeof item!=='string') return false;
+  const [list,,field]=trail;
+  if (kind==='reconcile_operation') return trail.length===3 && list==='download'
+    && Array.isArray(value?.download) && field==='state' && (INVENTORY_STATES.includes(item) || TERMINAL.has(item));
+  if (kind==='read_mod_lifecycle') return trail.length===3 && list==='mods'
+    && Array.isArray(value?.mods) && field==='installationState' && item==='installed';
+  if (kind==='list_downloads') return Array.isArray(value) && trail.length===2
+    && trail[1]==='state' && INVENTORY_STATES.includes(item);
+  return (kind==='list_mods' && Array.isArray(value) && trail.length===2 && trail[1]==='installationState'
+    || kind==='read_inventory_page' && value?.kind==='list_mods' && Array.isArray(value.rows)
+      && trail.length===3 && list==='rows' && field==='installationState')
+    && ['installed','installing','downloaded','unknown'].includes(item);
+}
 function safe(value, api, kind = 'display', additionalCredentials = []) {
   if (kind==='read_tracked_nexus_batch_plan') assertTrackedBatchPlan(value);
   if (kind==='read_installed_switch_plan') assertSwitchReview(value);
+  const cleanup=kind==='apply_cleanup_batch' || kind==='read_cleanup_batch';
+  if (cleanup) insist(validCleanupReport(value,kind)
+    && (value.status!=='held' || /^[A-Z][A-Z_0-9]{1,149}$/.test(value.code)), 'OPERATIONAL_VALUE_NOT_CURATED');
   const credentials = new Set(), accountStrings = new Set(), privateNodes = new WeakSet();
   for (const value of additionalCredentials) if (typeof value === 'string' && value.length) credentials.add(value);
   const collect = (item, strings, credentialsOnly = false) => {
@@ -612,6 +660,15 @@ function safe(value, api, kind = 'display', additionalCredentials = []) {
     if (item && typeof item === 'object') insist(!privateNodes.has(item), 'ACCOUNT_DATA_NOT_CURATED');
     const key = trail.at(-1) || '';
     if (/token|credential|cookie|apikey|password|authorization|url|^(?:userInfo|account|username|email|userId)$/i.test(key)) return '[redacted]';
+    // Account names can overlap fixed states and reviewed identifiers.
+    // Keep error codes and arbitrary text under normal redaction.
+    if (observedState(value,kind,trail,item)
+      || kind==='read_cleanup_inventory' && cleanupInventoryField(value,trail,item)
+      || cleanup && (trail.length===1 && ['status','reviewSHA256'].includes(key)
+        || trail.length===3 && trail[0]==='results' && ['requestId','downloadId','status'].includes(key))) {
+      insist(![...credentials].some(secret=>item.includes(secret)), 'OPERATIONAL_SECRET_OVERLAP');
+      return item;
+    }
     // Only these named receipt producers may inherit the native-dialog field
     // contract. A random object/key or another operation keeps its old policy.
     let policyKind=kind,policyTrail=trail;

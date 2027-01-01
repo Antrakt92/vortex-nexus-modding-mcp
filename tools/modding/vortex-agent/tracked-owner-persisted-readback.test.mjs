@@ -1248,6 +1248,15 @@ test('first negative lookup on thirteen DEV archives retains the original strict
   }
 });
 
+test('cache review rejects two receipts with request IDs that alias the same Windows record',()=>{
+  const input=firstLookupFixture();
+  const [first,second]=input.localInstalls;
+  const alias=first.attempt.requestId.toUpperCase();
+  assert.notEqual(alias,first.attempt.requestId);
+  second.attempt.requestId=second.attempt.parameters.requestId=second.completion.requestId=alias;
+  assert.throws(()=>inspectInitialCacheRegistration(input),/TRACKED_DRIFT_RECEIPT/);
+});
+
 test('first cache review joins all thirteen local receipts and both markers without rewriting snapshots',async()=>{
   const {reviewOwnerInput}=await import('./owner-review.mjs');
   for(const fingerprints of [false,true]){

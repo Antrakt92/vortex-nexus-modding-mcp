@@ -62,6 +62,10 @@ function server({beforeCall = () => {}, downloadId = 'tracked-download'} = {}) {
       requestId: args.requestId, gameId: args.gameId, profileId: args.profileId, at: new Date().toISOString()};
     receipts.set(args.requestId, {...unused(), adapterTerminalReceiptObserved: true, terminalOperationVerified: true,
       attempt: {...identity, parameters: reversed},
+      ...(name === 'set_mods_enabled' ? {enabledFlags: args.modIds.map(modId => ({modId, installed: true,
+        enabled: args.enabled, requested: args.enabled, requestedFlagObserved: true}))}
+        : name === 'download_nexus' ? {download: [{id: downloadId, state: 'finished', terminalObserved: true}]}
+          : {deployment: {needToDeploy: false, diskDeploymentVerified: false}}),
       completion: {...result, ...identity, verificationRequired: receiptSchema.VERIFICATION}});
     --activeWrites;
     return result;
@@ -92,7 +96,7 @@ test('applied writes are serial, use stable IDs/full pins, and deploy once at th
   const s = server(); const result = await runPlan(plan(), {apply: true, call: s.call});
   assert.equal(result.status, 'completed'); assert.equal(result.diskDeploymentVerified, false);
   assert.deepEqual(s.writes.map(item => item.name), ['set_mods_enabled', 'set_mods_enabled', 'deploy_mods']);
-  assert.equal(s.maxWrites, 1); assert.equal(s.calls.filter(item => item.name === 'health').length, 4);
+  assert.equal(s.maxWrites, 1); assert.equal(s.calls.filter(item => item.name === 'health').length, 6);
   assert.deepEqual(s.calls.slice(-2).map(item => item.name), ['reconcile_operation', 'health']);
   assert.deepEqual(s.writes.map(item => item.args.requestId), ['session_enable_0001', 'session_disable_0002', 'session_deploy_0003']);
   for (const {args} of s.writes) for (const [key, value] of Object.entries(context())) assert.deepEqual(args[key], value);
@@ -123,6 +127,233 @@ test('deployment is optional and is not inferred from enabling a mod', async () 
   const s = server(); const p = plan(); p.deploy = null;
   const result = await runPlan(p, {apply: true, call: s.call});
   assert.equal(result.status, 'completed'); assert.equal(s.writes.filter(item => item.name === 'deploy_mods').length, 0);
+});
+
+test('a shared deploy refuses an earlier owner that changed after both flag receipts', async () => {
+  for (const change of [rows => {rows[0].enabled = false;}, rows => {rows[1].installed = false;}, rows => rows.shift()]) {
+    const journal = privateJournal(), first = plan(), second = plan();
+    first.steps.pop(); second.steps.shift();
+    const s = server({beforeCall(name, args, {writes}) {
+      if (name === 'health') return {...health(), inventoryPageVersion: 1, inventoryMaxPageSize: 2000};
+      if (name === 'read_inventory_page') {
+        assert.equal(writes.length, 2);
+        assert.deepEqual(args, {kind: 'list_mods', gameId: context().gameId, offset: 0, pageSize: 2000});
+        const rows = [{id: 'mod-one', installed: true, enabled: true}, {id: 'mod-two', installed: true, enabled: false}];
+        change(rows);
+        return {...args, generationSHA256: 'a'.repeat(64), total: rows.length, rows};
+      }
+    }});
+    const transport = async (_method, params) => reply(await s.call(params.name, params.arguments));
+    const apply = async () => (await rawClientRemote('tools/call', {name: 'run_mod_plan',
+      arguments: {plan: first, additionalPlans: [second], apply: true}}, transport, {journal})).structuredContent;
+    const result = await apply();
+    assert.equal(result.status, 'stopped');
+    assert.equal(result.code, 'PLAN_DEPLOY_OWNER_CHANGED');
+    assert.equal(result.requestId, first.deploy.requestId);
+    assert.equal(result.invocationAttempted, false);
+    assert.deepEqual(result.members.map(row => row.status), ['stopped', 'stopped']);
+    assert.deepEqual(result.members.map(row => row.completedRequestIds), [[first.steps[0].requestId], [second.steps[0].requestId]]);
+    const history = await inspectPlan(result.planId, {journal, call: s.call});
+    assert.deepEqual(history.steps.map(step => step.state), ['adapter_completed', 'adapter_completed', 'intent_not_recorded']);
+    assert.equal(history.journalStopCode, result.code);
+    assert.equal((await apply()).code, 'PLAN_JOURNAL_EXISTS_HOLD');
+    assert.equal(s.writes.length, 2);
+  }
+});
+
+test('a late group change stops the final owner check without losing or replaying confirmed effects', async () => {
+  for (const [mode, code] of [['deploy', 'PLAN_FINAL_OWNER_CHANGED'], ['flags', 'PLAN_FINAL_OWNER_CHANGED'],
+    ['profile', 'PLAN_CONTEXT_DRIFT'], ['cancel', 'PLAN_CANCELLED']]) {
+    const journal = privateJournal(), first = plan(), second = plan(), controller = new AbortController();
+    first.steps.pop(); second.steps.shift();
+    if (mode === 'flags') first.deploy = second.deploy = null;
+    const count = first.deploy ? 3 : 2;
+    let checked = false;
+    const s = server({beforeCall(name, args, {writes}) {
+      if (name === 'health') return {...health(), inventoryPageVersion: 1,
+        ...(checked && mode === 'profile' ? {profileId: 'other'} : {})};
+      if (name !== 'read_inventory_page') return;
+      const rows = [{id: 'mod-one', installed: true, enabled: true}, {id: 'mod-two', installed: true, enabled: false}];
+      if (writes.length === count) {
+        checked = true;
+        if (mode === 'cancel') controller.abort();
+        if (mode === 'deploy') rows[0].enabled = false;
+        if (mode === 'flags') rows[0].installed = false;
+      }
+      return {...args, generationSHA256: 'c'.repeat(64), total: rows.length, rows};
+    }});
+    const transport = async (_method, params) => reply(await s.call(params.name, params.arguments));
+    const apply = async signal => (await rawClientRemote('tools/call', {name: 'run_mod_plan',
+      arguments: {plan: first, additionalPlans: [second], apply: true}}, transport, {journal, signal})).structuredContent;
+    const result = await apply(controller.signal);
+    assert.equal(result.status, 'stopped');
+    assert.equal(result.code, code);
+    assert.equal(checked, true);
+    assert.equal(result.invocationAttempted, undefined);
+    assert.equal(result.reconciliation, undefined);
+    assert.deepEqual(result.completed.map(row => row.requestId), s.writes.map(row => row.args.requestId));
+    assert.ok(result.members.every(row => row.status === 'stopped' && row.completedRequestIds.length === count - 1));
+    const stored = journal.read(result.planId);
+    assert.equal(stored.pending, null);
+    assert.equal(stored.observed, count);
+    const history = await inspectPlan(result.planId, {journal, call: s.call});
+    assert.equal(history.journalState, 'stopped');
+    assert.equal(history.journalStopCode, code);
+    assert.ok(history.steps.every(row => row.state === 'adapter_completed'));
+    assert.equal((await apply()).code, 'PLAN_JOURNAL_EXISTS_HOLD');
+    assert.equal(s.writes.length, count);
+  }
+});
+
+test('no separate owner read is needed when the final flag receipt covers the complete selection', async () => {
+  for (const repeated of [false, true]) {
+    const p = plan();
+    p.deploy = null;
+    p.steps[1].modIds.push('mod-one');
+    if (!repeated) p.steps.shift();
+    const s = server({beforeCall(name) {
+      if (name === 'health') return {...health(), inventoryPageVersion: 1};
+    }});
+    assert.equal((await runPlan(p, {apply: true, call: s.call})).status, 'completed');
+    assert.equal(s.calls.filter(row => row.name === 'read_inventory_page').length, 0);
+    assert.equal(s.calls.filter(row => row.name === 'reconcile_operation').length, p.steps.length * 3);
+  }
+});
+
+test('deploy checks only the last confirmed flag of each owner across partially overlapping batches', async () => {
+  const p = plan();
+  p.steps[0].modIds.push('mod-two');
+  for (const stale of [false, true]) {
+    const s = server({beforeCall(name, args) {
+      if (name === 'health') return {...health(), inventoryPageVersion: 1};
+      if (name === 'read_inventory_page') {
+        const rows = [{id: 'mod-two', installed: true, enabled: stale}, {id: 'mod-one', installed: true, enabled: true}];
+        return {...args, generationSHA256: 'b'.repeat(64), total: rows.length, rows};
+      }
+    }});
+    const result = await runPlan(p, {apply: true, call: s.call});
+    assert.equal(result.status, stale ? 'stopped' : 'completed');
+    assert.equal(s.calls.filter(row => row.name === 'read_inventory_page').length, stale ? 1 : 2);
+    assert.equal(s.writes.length, stale ? 2 : 3);
+  }
+});
+
+test('legacy deploy rechecks each surviving request once per boundary and retains the latest flag', async () => {
+  const p = plan();
+  p.steps[0].modIds.push('mod-two');
+  p.steps.unshift({...p.steps[0], requestId: 'earlier_batch', enabled: false});
+  for (const drift of ['none', 'flags', 'receipt']) {
+    const checked = [];
+    let checking = false;
+    const s = server({beforeCall(name, {requestId}, {receipts}) {
+      if (name === 'health' && receipts.size === 3) checking = true;
+      if (name !== 'reconcile_operation' || !checking || receipts.get(requestId)?.attempt.operation !== 'set_mods_enabled') return;
+      checked.push(requestId);
+      if (requestId !== p.steps[1].requestId) return;
+      const current = structuredClone(receipts.get(requestId));
+      Object.assign(current.enabledFlags[1], {enabled: false, requestedFlagObserved: false});
+      if (drift === 'flags') current.enabledFlags[0].installed = false;
+      if (drift === 'receipt') current.attempt.parameters.profileId = 'other';
+      return current;
+    }});
+    const result = await runPlan(p, {apply: true, call: s.call});
+    const expected = p.steps.slice(1).map(row => row.requestId);
+    assert.deepEqual(checked, drift === 'none' ? [...expected, ...expected] : expected);
+    assert.equal(result.status, drift === 'none' ? 'completed' : 'stopped');
+    assert.equal(s.writes.length, drift === 'none' ? 4 : 3);
+  }
+});
+
+test('before deploy a second inventory page must match the first and cancellation leaves no deploy intent', async () => {
+  const rows = Array.from({length: 500}, (_, i) => ({id: 'extra-' + i, installed: true, enabled: false}));
+  const generationSHA256 = '1'.repeat(64), p = plan();
+  for (const [mode, code] of [['normal'], ['changed', 'INVENTORY_GENERATION_CHANGED'],
+    ['cancel', 'PLAN_CANCELLED'], ['profile', 'PLAN_CONTEXT_DRIFT']]) {
+    const journal = privateJournal(), controller = new AbortController();
+    let complete = false;
+    const s = server({beforeCall(name, args) {
+      if (name === 'health') return {...health(), inventoryPageVersion: 1,
+        ...(complete && mode === 'profile' ? {profileId: 'changed'} : {})};
+      if (name !== 'read_inventory_page') return;
+      if (!args.offset) return {...args, total: 502, rows, generationSHA256};
+      assert.equal(args.offset, 500);
+      assert.equal(args.generationSHA256, generationSHA256);
+      complete = true;
+      if (mode === 'cancel') controller.abort();
+      return {...args, total: 502, generationSHA256: mode === 'changed' ? '2'.repeat(64) : generationSHA256,
+        rows: [{id: 'mod-one', installed: true, enabled: true}, {id: 'mod-two', installed: true, enabled: false}]};
+    }});
+    const result = await rawRunPlan(p, {apply: true, journal, call: s.call, signal: controller.signal});
+    assert.equal(complete, true);
+    assert.equal(result.code, code);
+    assert.equal(result.status, code ? 'stopped' : 'completed');
+    assert.equal(s.writes.length, code ? 2 : 3);
+    const record = journal.read(result.planId);
+    assert.equal(record.observed, code ? 2 : 3);
+    assert.equal(record.pending, null);
+    if (code) assert.equal(result.invocationAttempted, false);
+  }
+});
+
+test('ordinary v1 steps require the current flags, exact finished download and settled deployment', async () => {
+  for (const [operation, code, changes] of [
+    ['set_mods_enabled', 'PLAN_ENABLED_FLAGS_CHANGED', [
+      r => {delete r.enabledFlags;}, r => {r.enabledFlags.pop();}, r => {r.enabledFlags[0].installed = false;},
+      r => {r.enabledFlags[0].enabled = false;}, r => {r.enabledFlags[0].requested = false;},
+      r => {r.enabledFlags[0].requestedFlagObserved = false;}, r => {r.enabledFlags[0].modId = 'different';},
+    ]],
+    ['download_nexus', 'PLAN_DOWNLOAD_CHANGED', [
+      r => {delete r.download;}, r => {r.download = [];}, r => {r.download[0].id = 'different';},
+      r => {r.download[0].state = 'failed';}, r => {r.download[0].terminalObserved = false;},
+      r => {r.download.push({...r.download[0]});},
+    ]],
+    ['deploy_mods', 'PLAN_DEPLOYMENT_UNCERTAIN', [
+      r => {delete r.deployment;}, r => {r.deployment.needToDeploy = true;},
+      r => {r.deployment.needToDeploy = null;}, r => {r.deployment.diskDeploymentVerified = true;},
+    ]],
+  ]) for (const change of changes) {
+    const p = acquisitionPlan(), journal = privateJournal();
+    p.steps[1].modIds.push('mod-three');
+    const s = server({beforeCall(name, {requestId}, {receipts}) {
+      if (name !== 'reconcile_operation' || receipts.get(requestId)?.attempt.operation !== operation) return;
+      const current = structuredClone(receipts.get(requestId));
+      change(current);
+      return current;
+    }});
+    const result = await rawRunPlan(p, {apply: true, call: s.call, journal});
+    assert.equal(result.status, 'stopped', operation);
+    assert.equal(result.code, code);
+    assert.equal(result.reconciliation.terminalOperationVerified, true);
+    assert.equal(s.writes.at(-1).name, operation);
+    assert.equal(result.completed.length, s.writes.length - 1);
+    const history = await inspectPlan(result.planId, {call: s.call, journal});
+    assert.equal(history.journalStopCode, code);
+    assert.equal(history.steps[s.writes.length - 1].state, 'adapter_completed');
+    assert.equal(history.currentStateVerified, false);
+    assert.equal(history.retryAllowed, false);
+  }
+});
+
+test('two clients that finish read-only checks can reserve only one first intent', async () => {
+  const p = plan(), s = server(), entered = deferred(), release = deferred(), journal = privateJournal();
+  const id = (await rawRunPlan(p)).planId;
+  const first = rawRunPlan(p, {apply: true, journal, call: async (name, args) => {
+    if (name === 'health') {entered.resolve(); await release.promise;}
+    return s.call(name, args);
+  }});
+  await entered.promise;
+  const before = journal.read(id);
+  let second;
+  try {second = await rawRunPlan(p, {apply: true, journal, call: s.call});}
+  finally {release.resolve();}
+  const held = await first;
+  assert.equal(before, null);
+  assert.equal(second.status, 'completed');
+  assert.equal(held.code, 'PLAN_JOURNAL_EXISTS_HOLD');
+  assert.equal(held.invocationAttempted, false);
+  assert.equal(s.writes.length, 3);
+  assert.deepEqual(journal.read(id).events.map(event => event.kind),
+    ['intent', 'observed', 'intent', 'observed', 'intent', 'observed', 'terminal']);
 });
 
 test('replay and a used later request ID stop before the first new write', async () => {
@@ -650,13 +881,19 @@ test('batching ten disables and ten enables preserves requested IDs while reduci
   const individual = plan(); individual.steps = [...disables.map((modId, i) => ({operation: 'set_mods_enabled', modIds: [modId], enabled: false, requestId: 'disable_request_' + i})),
     ...enables.map((modId, i) => ({operation: 'set_mods_enabled', modIds: [modId], enabled: true, requestId: 'enable_request_' + i}))];
   const grouped = plan(); grouped.steps = [{...grouped.steps[1], modIds: disables}, {...grouped.steps[0], modIds: enables}];
-  const a = server(), b = server();
+  const beforeCall = (name, args) => {
+    if (name === 'health') return {...health(), inventoryPageVersion: 1};
+    if (name === 'read_inventory_page') return {...args, total: 20, generationSHA256: 'c'.repeat(64),
+      rows: [...disables, ...enables].map(id => ({id, installed: true, enabled: enables.includes(id)}))};
+  };
+  const a = server({beforeCall}), b = server({beforeCall});
   assert.equal((await runPlan(individual, {apply: true, call: a.call})).status, 'completed');
   assert.equal((await runPlan(grouped, {apply: true, call: b.call})).status, 'completed');
   assert.equal(a.writes.length, 21); assert.equal(b.writes.length, 3);
   assert.deepEqual(b.writes[0].args.modIds, disables); assert.deepEqual(b.writes[1].args.modIds, enables);
-  // Both plans add exactly one final read, independent of the number of steps.
-  assert.equal(a.calls.length, 106); assert.equal(b.calls.length, 16);
+  // Both plans read one page and recheck context at each boundary, regardless of batch count.
+  assert.equal(a.calls.length, 110); assert.equal(b.calls.length, 20);
+  for (const client of [a, b]) assert.equal(client.calls.filter(row => row.name === 'read_inventory_page').length, 2);
   assert.equal(a.calls.at(-1).name, 'health'); assert.equal(b.calls.at(-1).name, 'health');
 });
 

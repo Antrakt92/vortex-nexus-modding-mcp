@@ -2,6 +2,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {Worker} from 'node:worker_threads';
+import {schedule,inspectQueue} from './agent-queue.mjs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fixtureDirectory} from './test-fixture-directory.cjs';
@@ -153,6 +155,106 @@ for(const [kind,formats,count,lost] of [
   }
   checkWrites(f);
   assert.deepEqual(f.journal.read(id),old);
+});
+
+// A separate client owns a real SQLite queue in this test's temporary
+// workspace. Only the HTTP boundary and credential reader are simulated.
+async function queued(t,f,plan){
+  const worker=new Worker(new URL('data:text/javascript,'+encodeURIComponent(`
+    import {workerData,parentPort} from 'node:worker_threads';
+    import {clientRemote} from '${new URL('./bridge.mjs',import.meta.url).href}';
+    import {createPlanJournal} from '${new URL('./plan-journal.mjs',import.meta.url).href}';
+    import credential from '${new URL('./credential.cjs',import.meta.url).href}';
+    const replies=new Map();
+    let index=0;
+    credential.readToken=async()=>'synthetic';
+    globalThis.fetch=async(_,options)=>{
+      const {id,method,params}=JSON.parse(options.body),key=++index;
+      if(method==='tools/list')return Response.json({jsonrpc:'2.0',id,result:workerData.inventory});
+      const response=Promise.withResolvers();
+      replies.set(key,response);
+      parentPort.postMessage({key,params});
+      const structuredContent=await response.promise;
+      return Response.json({jsonrpc:'2.0',id,result:{structuredContent,content:[{type:'text',text:JSON.stringify(structuredContent)}]}});
+    };
+    parentPort.on('message',({key,value})=>{replies.get(key).resolve(value);replies.delete(key);});
+    const {root,plan}=workerData;
+    const response=await clientRemote('tools/call',{name:'run_mod_plan',arguments:{plan,apply:true}},
+      undefined,{journal:createPlanJournal({root})});
+    parentPort.postMessage({result:response.structuredContent});
+    parentPort.close();
+  `)),{workerData:{root:f.root,plan,inventory:batchInventory()},env:{...process.env,NEXUS_WORKSPACE:path.dirname(f.root)}});
+  t.after(()=>worker.terminate());
+  return new Promise((resolve,reject)=>{
+    let output;
+    worker.on('message',({params,key,result})=>{
+      if(result){output=result;return;}
+      f.call(params.name,params.arguments).then(value=>worker.postMessage({key,value}),reject);
+    });
+    worker.once('error',reject);
+    worker.once('exit',code=>code===0&&output?resolve(output):reject(Error('QUEUE_CLIENT_EXIT')));
+  });
+}
+
+async function interrupted(f,...plans) {
+  const file=path.join(path.dirname(f.root),'local-state','vortex-agent-build','agent-queue-v1.sqlite');
+  if(!plans.length)plans.push(f.plan);
+  for (const plan of plans) await schedule('run_mod_plan',plan,()=>true,{file,planId:canonicalPlanId(plan)});
+  // Model process loss in the gap between the terminal journal record and finish().
+  const {DatabaseSync}=process.getBuiltinModule('node:sqlite'),db=new DatabaseSync(file);
+  try{assert.equal(db.prepare("UPDATE jobs SET state='interrupted' WHERE state='returned'").run().changes,plans.length);}
+  finally{db.close();}
+  return file;
+}
+
+test('interrupted plan ticket admits only its proven untouched suffix, once',async t=>{
+  const f=fixture(t),parent=await stop(f),child=await review(f,parent),file=await interrupted(f);
+  assert.equal((await preflightPlan(child,f)).status,'ready');
+  assert.equal((await queued(t,f,f.plan)).code,'QUEUE_INSPECT_INTERRUPTED_REQUEST');
+  const changed=structuredClone(child);
+  changed.remainingOf.evidenceSHA256=sha('changed');
+  const rejected=await queued(t,f,changed);
+  assert.equal(rejected.code,'TRACKED_REMAINDER_HISTORY');
+  assert.equal(rejected.planId,canonicalPlanId(changed));
+  assert.equal(rejected.nativeEffects,false);
+  assert.equal(f.writes.length,1);
+  assert.equal(f.journal.remainingId(parent),null);
+  const done=await queued(t,f,child);
+  assert.equal(done.status,'completed',done.code);
+  const replay=await queued(t,f,child);
+  assert.equal(replay.code,'PLAN_JOURNAL_EXISTS_HOLD');
+  assert.equal(replay.planId,done.planId);
+  assert.equal(inspectQueue(file).recent.find(r=>r.planId===parent).state,'interrupted');
+  checkWrites(f);
+});
+
+test('a different interrupted ticket and changed prefix receipts both block the suffix',async t=>{
+  for(const other of [true,false]){
+    const f=fixture(t),parent=await stop(f),child=await review(f,parent);
+    const original=structuredClone(f.plan);
+    if(other)original.steps[0].downloadId='different';
+    else f.ledger.get(f.plan.steps[0].requestId).trackedInstall.disabled=false;
+    await interrupted(f,original);
+    const result=await queued(t,f,child);
+    assert.equal(result.status,'stopped');
+    assert.equal(result.code,other?'QUEUE_INSPECT_INTERRUPTED_REQUEST':'TRACKED_BATCH_OBSERVATION_UNCERTAIN');
+    assert.equal(result.planId,canonicalPlanId(child));
+    assert.equal(result.nativeEffects,false);
+    assert.equal(f.writes.length,1);
+    assert.equal(f.journal.remainingId(parent),null);
+  }
+});
+
+test('a remaining plan checks each interrupted ancestor without replaying either prefix',async t=>{
+  const f=fixture(t,['zip','rar5','zip','rar5']);
+  const first=await stop(f),child=await review(f,first);
+  const second=await stop(f,child),suffix=await review(f,second);
+  const file=await interrupted(f,f.plan,child);
+  const result=await queued(t,f,suffix);
+  assert.equal(result.status,'completed',result.code);
+  const holds=inspectQueue(file).recent.filter(row=>row.state==='interrupted').map(row=>row.planId);
+  assert.deepEqual(holds.sort(),[first,second].sort());
+  checkWrites(f);
 });
 
 test('missing, prepared, empty or fully dispatched journals never offer a remainder',async t=>{
@@ -493,6 +595,7 @@ test('MCP and CLI require an exact request and capable adapter, then propose the
   const blocked=await cli('plan-remaining',planId);
   assert.equal(blocked.exit,1);
   assert.equal(blocked.reply.code,'TRACKED_BATCH_ADAPTER_UPDATE_REQUIRED');
+  assert.equal(blocked.reply.planId,planId);
   assert.deepEqual(methods.splice(0),['tools/list']);
   inventory=batchInventory();
   const proposal=(await invoke(reviewArgs)).structuredContent;

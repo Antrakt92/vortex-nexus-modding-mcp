@@ -58,7 +58,7 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
  integration('unprepared, wrong ID/extra arguments and foreign frame cannot execute or consume another owner',async()=>{
   const empty=completionIPCFixture();await assert.rejects(empty.execute('transport_'+'1'.repeat(32)));assert(!empty.calls.includes('copy'));
   for(const mode of ['foreign','sibling','missing']){const f=completionIPCFixture(),p=await f.prepare(),e=mode==='foreign'?{sender:{...f.owner},senderFrame:f.owner.mainFrame}:mode==='sibling'?{sender:f.owner,senderFrame:{...f.owner.mainFrame}}:{};await assert.rejects(f.execute(p.transportId,e));assert.equal(f.state.held,false);await f.execute(p.transportId);}
-  for(const args of [['transport_'+'f'.repeat(32)],['extra',true]]){const f=completionIPCFixture(),p=await f.prepare();await assert.rejects(f.execute(args[0],f.event,...args.slice(1)));assert(!f.calls.includes('copy'));assert(f.state.held);}
+  for(const args of [['transport_'+'f'.repeat(32)],['extra',true]]){const f=completionIPCFixture();await f.prepare();await assert.rejects(f.execute(args[0],f.event,...args.slice(1)));assert(!f.calls.includes('copy'));assert(f.state.held);}
  });
  integration('foreign duplicates and responses/invalidation cannot poison genuine active execution',async()=>{
   const f=completionIPCFixture({auto:false}),p=await f.prepare(),w=f.execute(p.transportId);await tick();const c=f.executionChallenges()[0],e={sender:f.owner,senderFrame:{...f.owner.mainFrame}};

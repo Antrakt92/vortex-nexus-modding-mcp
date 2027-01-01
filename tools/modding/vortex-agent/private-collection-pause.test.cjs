@@ -69,8 +69,8 @@ function fixture(t, options = {}) {
   const api = { events, getState:()=>state, translate:(_, {replace})=> 'Revision ' + replace.number };
   const selectors={ activeGameId:()=>gameId, activeProfileId:()=>profileId,
     installPathForGame:()=>dir, downloadPathForGame:()=>dir };
-  const util={ renderModName:()=> 'Private' };
-  const inspectDOM=()=>visible ? { status:'observed', phase:'finish', name:'Private', revisionLabel:options.revisionLabel ?? 'Revision 0',
+  const util={ renderModName:owner=>owner.attributes?.name ?? 'Private' };
+  const inspectDOM=()=>visible ? { status:'observed', phase:'finish', name:options.name ?? 'Private', revisionLabel:options.revisionLabel ?? 'Revision 0',
     buttons:[{ action:'done', enabled:options.doneDisabled!==true }] } : { status:'idle' };
   const receipts=path.join(dir,'receipts');
   const pause = (...params) => pauseCollectionInstall(api, selectors, util, ...params,
@@ -252,4 +252,21 @@ test('settled pause distinguishes an empty version from revision zero', async t 
   assert.deepEqual(wrong.calls, []);
   const f = fixture(t,{version:'',revisionLabel:'Revision'});
   assert.equal((await f.ops.pause_collection_install(f.args)).paused,true);
+});
+
+test('settled pause accepts whitespace in a unique rendered name', async t => {
+  const f = fixture(t,{name:'Private Collection'});
+  f.root.attributes.name = ' Private \t\u00a0 Collection ';
+  assert.equal((await f.ops.pause_collection_install(f.args)).paused,true);
+  assert.deepEqual(f.calls,[[gameId,modId,'user']]);
+});
+
+test('settled pause refuses a normalized duplicate or a different collection without dispatch', async t => {
+  for (const duplicate of [true,false]) {
+    const f = fixture(t,{name:'Private Collection'});
+    f.root.attributes.name = duplicate ? 'Private Collection' : 'private Collection';
+    f.state.persistent.mods[gameId].other = {state:'installed',type:'collection',attributes:{name:'Private\u00a0 Collection'}};
+    await assert.rejects(f.ops.pause_collection_install(f.args), /DONE_REVIEW_SURFACE_UNPROVEN/);
+    assert.deepEqual(f.calls,[]);
+  }
 });

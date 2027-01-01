@@ -10,7 +10,6 @@ import http from 'node:http';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import {waitForServerListening, closeOwnedTestServer} from './http-startup-test-support.mjs';
 import fixtureDirectories from './test-fixture-directory.cjs';
 const require = createRequire(import.meta.url);

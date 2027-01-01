@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createHash} from 'node:crypto';
-import {readTrackedOwnerMarkers} from './tracked-owner-markers.mjs';
+import {readTrackedContext,readTrackedOwnerMarkers} from './tracked-owner-markers.mjs';
 
 function setup({legacy=false, drift=false, oldHost=false, missing=false, collision=false, competing, capabilities={}}={}) {
   const gameId='cyberpunk2077', profileId='profile', requestId='request-123', downloadId='asset';
@@ -52,6 +52,14 @@ function setup({legacy=false, drift=false, oldHost=false, missing=false, collisi
   return {calls,run:()=>readTrackedOwnerMarkers(read,{gameId,profileId,rows:[row]},{context,state:{raw}},[requestId])};
 }
 
+test('a missing health observation returns a context diagnostic without further reads',async()=>{
+  for (const response of [null,undefined,{},[]]){
+    const calls=[];
+    await assert.rejects(readTrackedContext(async name=>{calls.push(name);return response;},
+      {gameId:'cyberpunk2077',profileId:'profile'}),/TRACKED_MARKER_CONTEXT_CHANGED/);
+    assert.deepEqual(calls,['health']);
+  }
+});
 test('inspect the selected installed marker beyond row 500 without another health request',async()=>{
   const {run,calls}=setup();
   const result=await run();

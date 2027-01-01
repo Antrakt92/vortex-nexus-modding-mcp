@@ -13,7 +13,8 @@ import { makeOwnedBinaryPatchCollection, makeOwnedBinaryPatchFixture } from './n
 import {readInventorySnapshot} from './session.mjs';
 import { ORDINARY_MOD_LIMIT, ordinaryModProof, assertOrdinaryModSnapshot, hasGracefulFixtureClose, observeFixtureTerminal,
   assertIsolatedSupportCopy, isolatedEnvironment, isolatedFixtureMode, isolatedHostSnapshot,
-  observeOrdinaryHold, ordinaryProcessesPreserved, pinOrdinaryFile, residentFixtureSource, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
+  inventoryDiagnostic, remainingFixturePids, observeOrdinaryHold, ordinaryProcessesPreserved,
+  pinOrdinaryFile, residentFixtureSource, stoppedOrdinaryCohort } from './native-fixture-snapshot.mjs';
 const base = path.join(paths.workspace, 'local-state/vortex-agent-native-fixture');
 const here = path.dirname(fileURLToPath(import.meta.url));
 const must = (ok, code) => { if (!ok) throw Error(code); };
@@ -64,11 +65,13 @@ async function tool(name, args = {}) {
   must(!result.isError, 'ORDINARY_READ_FAILED'); return JSON.parse(result.content[0].text);
 }
 function processes(allowEmpty = false, fixturePid) {
+  let inventoryStage = 'WINDOWS_ROOT';
   try {
     const windows = process.env.SystemRoot;
     must(process.platform === 'win32' && typeof windows === 'string'
       && /^[a-z]:\\[^<>:"|?*\x00-\x1f]+$/i.test(windows)
       && path.win32.normalize(windows) === windows, 'FIXTURE_PROCESS_LIST_UNVERIFIABLE');
+    inventoryStage = 'HELPER';
     const result = spawnSync(path.win32.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.join(here, 'fixture-process-inventory.ps1'), ...(allowEmpty ? ['-AllowEmpty'] : []),
         ...(fixturePid === undefined ? [] : ['-ExpectedMainPid', String(fixturePid)])],
@@ -76,14 +79,23 @@ function processes(allowEmpty = false, fixturePid) {
     if (fixturePid !== undefined && result && !result.error && !result.signal && result.status === 75
       && result.stdout === '' && result.stderr?.trim() === 'FIXTURE_PROCESS_COHORT_CHANGED')
       throw Error('FIXTURE_PROCESS_COHORT_CHANGED');
+    if (result?.error?.code === 'ETIMEDOUT') inventoryStage = 'TIMEOUT';
+    else if (result?.signal) inventoryStage = 'SIGNAL';
+    else if (result && !result.error && result.status === 76 && result.stdout === '' && typeof result.stderr === 'string') {
+      const marker = /^CENSUS_(CHANGED|ENUMERATION|EXITED|GENERATION|EXECUTABLE|ROOT|SYSTEM)\r?\n?$/.exec(result.stderr);
+      if (marker) inventoryStage = marker[1];
+    }
     must(result && !result.error && result.status === 0 && !result.signal && typeof result.stdout === 'string'
       && typeof result.stderr === 'string' && result.stderr.trim() === '', 'FIXTURE_PROCESS_LIST_UNVERIFIABLE');
+    inventoryStage = 'JSON';
     const value = JSON.parse(result.stdout);
+    inventoryStage = 'ENVELOPE';
     const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v)
       && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
     must(exact(value, ['Schema', 'Complete', 'Count', 'Processes']) && value.Schema === 'fixture-process-inventory/1'
       && value.Complete === true && Number.isSafeInteger(value.Count) && value.Count >= (allowEmpty ? 0 : 1) && value.Count <= 65536
       && Array.isArray(value.Processes) && value.Processes.length === value.Count, 'FIXTURE_PROCESS_LIST_UNVERIFIABLE');
+    inventoryStage = 'IDENTITY';
     const ids = new Set();
     for (const row of value.Processes) {
       must(exact(row, ['ProcessId', 'ParentProcessId', 'ExecutablePath', 'StartTicks', 'IsMain'])
@@ -95,6 +107,7 @@ function processes(allowEmpty = false, fixturePid) {
         && BigInt(row.StartTicks) <= 9223372036854775807n && typeof row.IsMain === 'boolean', 'FIXTURE_PROCESS_LIST_UNVERIFIABLE');
       ids.add(row.ProcessId);
     }
+    inventoryStage = 'LINEAGE';
     const rows = new Map(value.Processes.map(row => [row.ProcessId, row]));
     must((allowEmpty && rows.size === 0) || value.Processes.some(row => row.IsMain), 'FIXTURE_PROCESS_LIST_UNVERIFIABLE');
     for (const row of value.Processes) {
@@ -110,7 +123,7 @@ function processes(allowEmpty = false, fixturePid) {
       type: row.IsMain ? '' : 'helper', generation: row.StartTicks }));
   } catch (error) {
     if (error.message === 'FIXTURE_PROCESS_COHORT_CHANGED') throw error;
-    throw Error('FIXTURE_PROCESS_LIST_UNVERIFIABLE');
+    throw Object.assign(Error('FIXTURE_PROCESS_LIST_UNVERIFIABLE'), { inventoryStage });
   }
 }
 function crc32(data) {
@@ -202,7 +215,10 @@ async function stoppedSnapshot(config) {
   const manifest = pinOrdinaryFile(config.manifest, 64 * 1024 * 1024);
   return { mode: 'stopped', processes: cohort, ...hostPins(config), manifest, manifestSha256: manifest.sha256 };
 }
-async function pairedSnapshot(config) {
+async function pairedSnapshot(config, afterExit) {
+  // Electron can still be closing helpers when its main process exits.
+  // Allow a short drain before the first read. Never retry a failed census.
+  if (afterExit) await new Promise(resolve => setTimeout(resolve, 300));
   const baseline = await snapshot();
   const mains = baseline.processes.filter(p => p.type === '');
   must(mains.length === 1 && path.normalize(mains[0].exe).toLowerCase() === config.exe.toLowerCase(),
@@ -358,12 +374,12 @@ async function main() {
     ? reviewedFixtureExtensions(stockReview, support, process.argv[hashIndex + 1], hostConfig.exe) : null;
   const readOrdinary = isolated ? () => isolatedHostSnapshot(hostConfig, processes)
     : stopped ? () => stoppedSnapshot(hostConfig)
-    : stockReview ? () => pairedSnapshot(hostConfig) : snapshot;
+    : stockReview ? afterExit => pairedSnapshot(hostConfig, afterExit) : snapshot;
   const before = await readOrdinary();
   const runId = 'native_' + new Date().toISOString().replace(/[^0-9]/g, '');
   const root = path.join(base, runId);
   fs.mkdirSync(base, { recursive: true });
-  if (isolated) must(!fs.lstatSync(base).isSymbolicLink() && fs.realpathSync.native(base).toLowerCase() === base.toLowerCase(),
+  must(!fs.lstatSync(base).isSymbolicLink() && fs.realpathSync.native(base).toLowerCase() === base.toLowerCase(),
     'ISOLATED_FIXTURE_BASE_ALIAS');
   fs.mkdirSync(root);
   write(path.join(root, 'ordinary-before.json'), before);
@@ -378,10 +394,11 @@ async function main() {
     } else if (process.argv.includes('--tracked-rar5-probe')) input.trackedRar5Probe = true;
     else if (cleanupBatchProbe) input.cleanupBatchProbe = true;
     else input.trackedZipProbe = true;
-    // Electron resolves Windows known folders from the synthetic profile.
-    for (const dir of ['Documents','Downloads','Desktop'])
-      fs.mkdirSync(path.join(root, 'home', dir), {recursive:true});
   }
+  // Paired mode authorizes reads in the parent only. Every child gets
+  // the same fresh home and Windows known folders.
+  for (const dir of ['Documents','Downloads','Desktop'])
+    fs.mkdirSync(path.join(root, 'home', dir), {recursive:true});
   for (const p of [input.userData, input.earlyData, input.game, input.stage, input.downloads, path.dirname(input.archive), path.join(root, 'appdata/Vortex'), path.join(root, 'localappdata'), path.join(root, 'temp'), path.join(root, 'programdata')]) fs.mkdirSync(p, { recursive: true });
   const payload = Buffer.from('OWN SYNTHETIC VORTEX AGENT PAYLOAD\n'), sentinel = Buffer.from('ORIGINAL SYNTHETIC SENTINEL\n');
   const archive = zip(input.payloadPath, payload);
@@ -608,7 +625,7 @@ async function main() {
       const trackedReviewSHA256 = sha(reviewBytes);
       fs.writeFileSync(path.join(reviews, trackedReviewSHA256 + '.json'), reviewBytes, {flag:'wx'});
       input.wizardProbe.privateStage = {modId,candidate,trackedReviewSHA256,recipeSHA256:review.recipeSHA256,
-        releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true} : {}), ...(privatePauseProbe ? {pause:true} : {}),
+        releaseStatusRequired:true, ...(privateRestartProbe ? {restart:true,restartLaunchRequired:true} : {}), ...(privatePauseProbe ? {pause:true} : {}),
         ...(reuse ? {reuse} : {}),
         ...(sameRenderer ? {sameRenderer} : {}),
         ...(privateRetirementProbe || privateLifecycleProbe ? {[privateRetirementProbe ? 'retirement' : 'lifecycle']:
@@ -694,9 +711,7 @@ async function main() {
   write(path.join(root, 'prepared.json'), { ...input, runtimeSourceSha256: sha(Buffer.from(original)), fixtureRuntimeSha256: sha(Buffer.from(runtime)),
     runtimeModification: residentAdapter ? 'Stock loaded index.js with automatic listener disabled; worker calls the same exported start on 3702.'
       : 'None; fixture-only NEXUS_WORKSPACE isolates receipts; public start(api,3702).', supportHashes, sourcePin });
-  const env = { ...(isolated ? isolatedEnvironment(root, process.env) : process.env), NEXUS_WORKSPACE: root, VORTEX_E2E: '1', VORTEX_E2E_HEADLESS: '1', VORTEX_ENABLE_LOGGING: '1', ELECTRON_USERDATA: input.earlyData, ELECTRON_APPDATA: path.join(root, 'appdata'), APPDATA: path.join(root, 'appdata'), LOCALAPPDATA: path.join(root, 'localappdata'), TEMP: path.join(root, 'temp'), TMP: path.join(root, 'temp'), ProgramData: path.join(root, 'programdata'), VORTEX_AGENT_NATIVE_FIXTURE: root };
-  delete env.ELECTRON_RUN_AS_NODE;
-  delete env.VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256;
+  const env = isolatedEnvironment(root, process.env);
   const args = ['--user-data', input.userData, '--start-minimized'];
   const mains = before.processes.filter(p => !p.type);
   if (stockReview) {
@@ -704,16 +719,36 @@ async function main() {
   }
   if (!stopped && !isolated) must(mains.length === 1 && mains[0].exe && path.isAbsolute(mains[0].exe), 'ORDINARY_VORTEX_EXECUTABLE_UNVERIFIABLE');
   const vortexExe = stopped || isolated ? before.executable.file : mains[0].exe;
-  const log = fs.openSync(path.join(root, 'process-output.log'), 'wx');
-  const child = spawn(vortexExe, args, { env, windowsHide: true, stdio: ['ignore', log, log] });
-  const readTerminal = observeFixtureTerminal(child);
-  console.log(JSON.stringify({ root, fixturePid: child.pid, ordinaryMainPids: before.processes.filter(p => !p.type).map(p => p.pid) }));
-  let fixtureProcessRecordError;
-  try { fs.closeSync(log); }
-  catch { fixtureProcessRecordError = 'FIXTURE_LOG_CLOSE_FAILED'; }
-  try {
-    write(path.join(root, 'process.json'), { pid: child.pid, executable: vortexExe, args, ordinaryPids: before.processes.map(p => p.pid), started: new Date().toISOString() });
-  } catch { fixtureProcessRecordError ??= 'FIXTURE_PROCESS_RECORD_UNAVAILABLE'; }
+  const launchFixture = planSHA256 => {
+    const restart = planSHA256 !== undefined;
+    const log = fs.openSync(path.join(root, restart ? 'restart-process-output.log' : 'process-output.log'), 'wx');
+    let child, readTerminal, logError;
+    try {
+      child = spawn(vortexExe, args, {
+        env: restart ? {...env, VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256:planSHA256} : env,
+        windowsHide:true, stdio:['ignore',log,log],
+      });
+      // Observe the child before touching the parent log or writing a record.
+      readTerminal = observeFixtureTerminal(child);
+    } finally {
+      try { fs.closeSync(log); }
+      catch { logError = 'FIXTURE_LOG_CLOSE_FAILED'; }
+    }
+    console.log(JSON.stringify(restart ? {root,restartFixturePid:child.pid}
+      : {root,fixturePid:child.pid,ordinaryMainPids:mains.map(p=>p.pid)}));
+    let recordError, launchSHA256;
+    try {
+      const file = path.join(root, restart ? 'restart-process.json' : 'process.json');
+      write(file, {pid:child.pid, executable:vortexExe, args, ordinaryPids:before.processes.map(p=>p.pid),
+        started:new Date().toISOString(), ...(restart ? {planSHA256} : {})});
+      if (restart) launchSHA256 = pinOrdinaryFile(file, 64 * 1024).sha256;
+    } catch { recordError = 'FIXTURE_PROCESS_RECORD_UNAVAILABLE'; }
+    return {child,readTerminal,logError,recordError,launchSHA256};
+  };
+  const distinctPid = pid => Number.isSafeInteger(pid) && pid > 0 && pid <= 0xffffffff
+    && !before.processes.some(row => row.pid === pid);
+  const {child,readTerminal,logError,recordError} = launchFixture();
+  const fixtureProcessRecordError = logError ?? (distinctPid(child.pid) ? recordError : 'FIXTURE_PID_INVALID');
   const deadline = Date.now() + 240000;
   let stoppedObservationFailure, fixtureObserved = false, fixtureGeneration;
   while (readTerminal() === null && Date.now() < deadline) {
@@ -746,44 +781,46 @@ async function main() {
     if (!missing) nativeReceiptError = 'NATIVE_FIXTURE_WORKER_RECEIPT_UNREADABLE';
   }
   let restartResult;
-  if (privateRestartProbe && !fixtureProcessRecordError && cleanExit && receipt.status === 'passed'
-    && hasGracefulFixtureClose(receipt)) {
+  const cleanShutdown = !fixtureProcessRecordError && cleanExit && receipt.status === 'passed'
+    && hasGracefulFixtureClose(receipt);
+  if (privateRestartProbe && cleanShutdown) {
     restartResult = {status:'failed'};
     try {
-      must(JSON.stringify(await readOrdinary()) === JSON.stringify(before), 'PRIVATE_RESTART_HOST_DRIFT');
+      must(JSON.stringify(await readOrdinary(true)) === JSON.stringify(before), 'PRIVATE_RESTART_HOST_DRIFT');
       const {planSHA256} = receipt.events.find(row => row.phase === 'required-wizard-private-release-status') ?? {};
       const planFile = path.join(root, 'release-chain-plan.json');
       must(planSHA256 && pinOrdinaryFile(planFile, 1024 * 1024).sha256 === planSHA256, 'PRIVATE_RESTART_PLAN_CHANGED');
-      const restartLog = fs.openSync(path.join(root, 'restart-process-output.log'), 'wx');
-      let next;
-      try {
-        next = spawn(vortexExe, args, {env:{...env,VORTEX_AGENT_FIXTURE_RESTART_PLAN_SHA256:planSHA256},
-          windowsHide:true,stdio:['ignore',restartLog,restartLog]});
-      } finally { fs.closeSync(restartLog); }
-      const terminal = observeFixtureTerminal(next);
+      const {child:next,readTerminal:terminal,logError:restartLogError,
+        recordError:restartRecordError,launchSHA256} = launchFixture(planSHA256);
       restartResult.pid = next.pid;
-      console.log(JSON.stringify({root, restartFixturePid:next.pid}));
+      if (launchSHA256) restartResult.launchSHA256 = launchSHA256;
+      if (restartLogError) restartResult.logError = restartLogError;
       const deadline = Date.now() + 120000;
       while (terminal() === null && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 500));
       restartResult.terminal = terminal();
       if (restartResult.terminal === null) next.unref();
       must(restartResult.terminal?.event === 'exit' && restartResult.terminal.code === 0
         && restartResult.terminal.signal === null, 'PRIVATE_RESTART_DID_NOT_EXIT');
+      must(!restartLogError, 'PRIVATE_RESTART_LOG_CLOSE_FAILED');
+      must(distinctPid(next.pid) && next.pid !== child.pid, 'PRIVATE_RESTART_PID_INVALID');
+      must(!restartRecordError && launchSHA256, 'PRIVATE_RESTART_PROCESS_RECORD_UNAVAILABLE');
       const restartFile = path.join(root, 'restart-native-receipt.json');
       const restarted = JSON.parse(fs.readFileSync(restartFile));
       must(restarted.status === 'passed' && hasGracefulFixtureClose(restarted), 'PRIVATE_RESTART_NATIVE_UNVERIFIED');
       restartResult = {...restartResult,status:'passed',receiptSHA256:pinOrdinaryFile(restartFile, 1024 * 1024).sha256};
     } catch (error) {
       restartResult.error = /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '') ? error.message : 'PRIVATE_RESTART_UNVERIFIED';
+      Object.assign(restartResult, inventoryDiagnostic(error));
     }
   }
-  let after, ordinaryAfterSnapshotError;
+  let after, ordinaryAfterSnapshotError, diagnostic;
   try {
-    after = await readOrdinary();
+    after = await readOrdinary(cleanShutdown && (!privateRestartProbe || restartResult?.status === 'passed'));
     write(path.join(root, 'ordinary-after.json'), after);
   } catch (error) {
     ordinaryAfterSnapshotError = /^[A-Z][A-Z0-9_]{1,99}$/.test(error?.message ?? '')
       ? error.message : 'ORDINARY_AFTER_SNAPSHOT_UNAVAILABLE';
+    diagnostic = inventoryDiagnostic(error);
     if (stopped) stoppedObservationFailure ||= ordinaryAfterSnapshotError;
     after = null;
   }
@@ -799,14 +836,18 @@ async function main() {
       : { ordinaryUnchanged: baselineMatched, ordinaryManifestSha256: after?.manifestSha256 }), error: receipt.error,
     ...(fixtureProcessRecordError ? { fixtureProcessRecordError } : {}),
     ...(nativeReceiptError ? { nativeReceiptError } : {}),
-    ...(ordinaryAfterSnapshotError ? { ordinaryAfterSnapshotError } : {}),
+    ...(ordinaryAfterSnapshotError ? { ordinaryAfterSnapshotError, ...diagnostic } : {}),
     ...(restartResult ? {restartResult} : {}),
     ...(stopped ? { ordinaryMode: 'stopped', fixtureObserved, stoppedObservationFailure } : {}),
-    remainingFixturePids: after?.processes.filter(p => p.pid === child.pid || p.parent === child.pid).map(p => p.pid) ?? null };
+    remainingFixturePids: remainingFixturePids(before.processes, after?.processes, child.pid, restartResult?.pid) };
   write(path.join(root, 'runner-result.json'), result); console.log(JSON.stringify(result));
   // No forced termination: preserve failed evidence and identify the exact fixture PID.
-  must(!fixtureProcessRecordError && cleanExit && receipt.status === 'passed' && hasGracefulFixtureClose(receipt) && baselineMatched
+  must(cleanShutdown && baselineMatched
     && (!privateRestartProbe || restartResult?.status === 'passed')
     && result.remainingFixturePids?.length === 0, 'NATIVE_FIXTURE_INCOMPLETE_INSPECT_RECEIPTS');
 }
-main().catch(err => { console.error(err.message); process.exitCode = 1; });
+main().catch(err => {
+  const {processInventoryStage} = inventoryDiagnostic(err);
+  console.error(err.message, ...(processInventoryStage ? [processInventoryStage] : []));
+  process.exitCode = 1;
+});

@@ -85,7 +85,7 @@ class RecoveryTests(unittest.TestCase):
                 (source / 'source-lock.json').write_text(json.dumps({'upstreams': [row]}))
                 with mock.patch.object(r, 'ROOT', source), \
                      mock.patch.object(r.urllib.request, 'urlopen', return_value=io.BytesIO(data)) as fetch, \
-                     mock.patch.object(r, 'run_git', return_value=commit):
+                     mock.patch.object(r, 'run_git', side_effect=lambda args, cwd: '' if 'status' in args else commit):
                     result = r.fetch_sources(root / 'workspace', apply=True)
                 self.assertEqual(result['sources'][0]['state'], 'restored')
                 fetch.assert_called_once_with(url, timeout=90)
@@ -370,6 +370,17 @@ class RecoveryTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'manifest'):
                         r.verify(root)
 
+    def test_source_inventory_reserves_the_manifest_name_and_its_windows_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ['recovery-manifest.json', 'RECOVERY-MANIFEST.JSON', 'Recovery-Manifest.json/code.py']:
+                with self.subTest(name=name):
+                    manifest = {'schema': 1, 'digest': 'SHA-256 after CRLF-to-LF normalization',
+                                'files': [{'path': name, 'sha256_lf': '0' * 64}]}
+                    (root / 'recovery-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+                    with self.assertRaisesRegex(ValueError, 'Conflicting recovery input paths'):
+                        r.verify(root)
+
     def test_path_escape_rejected(self):
         for value in ['../outside', '/absolute', 'C:/absolute', 'a\\b', 'a/../b', 'a//b', 'a:stream',
                       'a/CON.txt', 'a/COM1.log', 'a/trailing.', 'a/trailing ', 'a/?', 'a/.. ']:
@@ -392,15 +403,17 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(workspace.exists())
 
     def test_git_fetch_consumes_the_verified_bytes_after_archive_path_changes(self):
-        for matching_head in (True, False):
-            with self.subTest(matching_head=matching_head), tempfile.TemporaryDirectory() as tmp:
+        commit = 'a' * 40
+        cases = [(commit, '', None), ('b' * 40, '', 'Recovered upstream commit mismatch'),
+                 (commit, ' M code.py', 'Recovered upstream checkout differs')]
+        for head, changes, error in cases:
+            with self.subTest(head=head, changes=changes), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 archive = root / 'archives'
                 archive.mkdir()
                 bundle = archive / 'source.bundle'
                 original, newer = b'original own bundle', b'newer own bundle'
                 bundle.write_bytes(original)
-                commit = 'a' * 40
                 (root / 'source-lock.json').write_text(json.dumps({'upstreams': [{
                     'name': 'fixture', 'bundle': bundle.name, 'commit': commit,
                     'bytes': len(original), 'sha256': r.digest(original)}]}))
@@ -408,19 +421,21 @@ class RecoveryTests(unittest.TestCase):
                 fetched = []
 
                 def git(args, cwd=None):
+                    if 'status' in args:
+                        return changes
                     if args[0] == 'init':
                         bundle.write_bytes(newer)
                     if args[0] == 'fetch':
                         path = Path(args[-2])
                         fetched.append((path, path.read_bytes()))
-                    return commit if matching_head else 'b' * 40
+                    return head
 
                 with mock.patch.object(r, 'ROOT', root), mock.patch.object(r, 'run_git', side_effect=git), \
                         mock.patch.object(r.urllib.request, 'urlopen', side_effect=AssertionError('No download allowed')):
-                    if matching_head:
+                    if error is None:
                         self.assertEqual(r.fetch_sources(workspace, archive, True)['sources'][0]['state'], 'restored')
                     else:
-                        with self.assertRaisesRegex(ValueError, 'Recovered upstream commit mismatch'):
+                        with self.assertRaisesRegex(ValueError, error):
                             r.fetch_sources(workspace, archive, True)
                 self.assertEqual(len(fetched), 1)
                 copied, consumed = fetched[0]
@@ -428,7 +443,7 @@ class RecoveryTests(unittest.TestCase):
                 self.assertTrue(copied.is_relative_to(workspace))
                 self.assertFalse(copied.exists(), 'private bundle snapshot must be retired with its temporary root')
                 self.assertEqual(bundle.read_bytes(), newer)
-                self.assertEqual((workspace / 'local-state/upstream-sources/fixture').exists(), matching_head)
+                self.assertEqual((workspace / 'local-state/upstream-sources/fixture').exists(), error is None)
 
     def test_source_bundle_roundtrip_is_idempotent_and_preserves_modified_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -655,6 +670,16 @@ class RecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Conflicting skill snapshot paths'):
                 r.restore_skills(snapshot, destination, apply=True)
             self.assertFalse(destination.exists())
+
+    def test_source_verify_accepts_normal_parent_traversal_in_caller_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'scripts').mkdir()
+            (root / 'example.md').write_bytes(b'checked')
+            (root / r.SOURCE_MANIFEST).write_text(json.dumps({
+                'schema': 1, 'digest': 'SHA-256 after CRLF-to-LF normalization',
+                'files': [{'path': 'example.md', 'sha256_lf': r.digest(b'checked')}]}))
+            self.assertEqual(r.verify(root / 'scripts' / '..'), r.verify(root))
 
     def test_source_verify_refuses_case_aliases_in_shared_parent(self):
         with tempfile.TemporaryDirectory() as tmp:

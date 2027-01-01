@@ -47,6 +47,20 @@ function fixture(t, hooks = {}) {
     if (name === 'install_local_archive') result.installDiagnostics = {optional: 'not receipt authority'};
     writes.push({name, args: structuredClone(args)});
     const record = {...unused(), attempt, completion, adapterTerminalReceiptObserved: true, terminalOperationVerified: true};
+    if (name === 'install_local_archive') {
+      record.localInstall = {modId: result.modId, installed: true, enabled: false, downloadId: result.downloadId, replayAllowed: false};
+      record.download = [{id: result.downloadId, state: 'finished', terminalObserved: true}];
+    } else if (name === 'set_mods_enabled') {
+      for (const prior of stored.values()) {
+        if (prior.localInstall && args.modIds.includes(prior.localInstall.modId)) prior.localInstall.enabled = args.enabled;
+        for (const flag of prior.enabledFlags ?? []) if (args.modIds.includes(flag.modId)) {
+          flag.enabled = args.enabled;
+          flag.requestedFlagObserved = flag.requested === args.enabled;
+        }
+      }
+      record.enabledFlags = args.modIds.map(modId => ({modId, installed: true, enabled: args.enabled,
+        requested: args.enabled, requestedFlagObserved: true}));
+    } else record.deployment = {needToDeploy: false, diskDeploymentVerified: false};
     stored.set(args.requestId, record);
     return await hooks.after?.(name, args, {result, record, calls, writes, stored}) ?? result;
   };
@@ -59,6 +73,8 @@ test('a supported opaque download ID survives local install acknowledgement and 
     if (name === 'install_local_archive') {
       result.downloadId = downloadId;
       record.completion.downloadId = downloadId;
+      record.localInstall.downloadId = downloadId;
+      record.download[0].id = downloadId;
     }
   }});
   const result = await mock.run();
@@ -259,6 +275,69 @@ test('two installs precede explicit flags and one deploy; diagnostics are not re
   const before = f.writes.length; assert.equal((await f.run(value)).status, 'stopped'); assert.equal(f.writes.length, before);
 });
 
+test('deploy verifies an explicitly activated install and a second install left disabled', async t => {
+  for (const drift of [false, true]) {
+    const f = fixture(t, {before(name, args) {
+      if (name === 'health') return {protocol: 'vortex-agent/1', ...context(), inventoryPageVersion: 1};
+      if (name === 'read_inventory_page') return {...args, total: 2, generationSHA256: 'a'.repeat(64),
+        rows: [{id: 'Own-One', installed: true, enabled: true}, {id: 'Own-Two', installed: true, enabled: drift}]};
+    }});
+    const p = plan();
+    p.steps.splice(1, 0, install('Own-Two', 2));
+    const result = await f.run(p);
+    assert.equal(result.status, drift ? 'stopped' : 'completed');
+    if (drift) assert.equal(result.code, 'PLAN_DEPLOY_OWNER_CHANGED');
+    assert.equal(f.writes.filter(row => row.name === 'deploy_mods').length, drift ? 0 : 1);
+  }
+});
+
+for (const paged of [true, false]) for (const stage of ['activation', 'before deploy', 'after deploy', 'no flags', 'no deploy']) {
+  test('the original local download survives flag changes and deployment at ' + stage + ' paged=' + paged, async t => {
+    for (const change of ['archive', 'download', 'none']) {
+      const p = plan();
+      if (stage === 'no flags') p.steps.pop();
+      if (stage === 'no deploy') p.deploy = null;
+      const stopAt = {'activation':1, 'before deploy':2, 'after deploy':3, 'no flags':1, 'no deploy':2}[stage];
+      const f = fixture(t, {before(name, args, {writes, stored}) {
+        if (name === 'health' && writes.length === stopAt) {
+          const rec = stored.get('own_install_0001');
+          if (change === 'archive') rec.localInstall.downloadId = 'replacement';
+          if (change === 'download') rec.download = [];
+        }
+        if (name === 'health' && paged) return {protocol:'vortex-agent/1', ...context(), inventoryPageVersion:1};
+        if (name === 'read_inventory_page') return {...args, total:1, generationSHA256:'a'.repeat(64),
+          rows:[{id:'Own-One', installed:true, enabled:stage !== 'no flags' && writes.length>=2}]};
+      }});
+      const result = await f.run(p);
+      const expected = change === 'none' ? planQueue(p).length : stopAt;
+      assert.equal(result.status, change === 'none' ? 'completed' : 'stopped', change + ' ' + JSON.stringify(result));
+      if (change !== 'none') assert.equal(result.code, 'PLAN_LOCAL_INSTALL_CHANGED');
+      assert.equal(result.completed.length, expected);
+      assert.equal(f.writes.length, expected);
+      assert.equal(f.journal.read(result.planId).observed, expected);
+      assert.equal((await f.run(p)).code, 'PLAN_JOURNAL_EXISTS_HOLD');
+      assert.equal(f.writes.length, expected);
+    }
+  });
+}
+
+test('the first local installation must remain disabled after the last installation without Deploy', async t => {
+  const f = fixture(t, {before(name, args, {stored}) {
+    if (name === 'reconcile_operation' && stored.size === 2 && args.requestId === 'own_install_0001') {
+      const current = structuredClone(stored.get(args.requestId));
+      current.localInstall.enabled = true;
+      return current;
+    }
+  }});
+  const p = {...plan(), steps: [install(), install('Own-Two', 2)], deploy: null};
+  const result = await f.run(p);
+  assert.equal(result.code, 'PLAN_LOCAL_INSTALL_CHANGED');
+  assert.equal(result.completed.length, 2);
+  assert.equal(result.invocationAttempted, undefined);
+  assert.equal(f.journal.read(result.planId).observed, 2);
+  assert.equal(f.writes.length, 2);
+});
+
 test('readiness refusal stops before any installation plan effect, including an earlier download', async t => {
   const f = fixture(t, {before(name) {if (name === 'read_local_install_readiness') return {...readiness(), sourceAdmissionVerified: false};}});
   const value = plan(); value.steps.unshift({operation: 'download_nexus', requestId: 'download_first_01', nexusModId: 1, nexusFileId: 2,
@@ -293,6 +372,26 @@ test('receipt contradictions, wrong original parameters or extra authority stop 
     const f = fixture(t, {after(name, args, {record}) {if (name === 'install_local_archive') change(record);}});
     const result = await f.run(); assert.equal(result.status, 'stopped'); assert.equal(f.writes.length, 1);
     assert(['ACK_RECEIPT_MISMATCH', 'WRITE_ACKNOWLEDGEMENT_UNCERTAIN', 'TERMINAL_RECEIPT_UNCERTAIN'].includes(result.code));
+  }
+});
+
+test('a completed installation with a missing or changed owner or archive stops before enable', async t => {
+  for (const change of [r => {delete r.localInstall;}, r => {r.localInstall.enabled = true;},
+    r => {r.localInstall.installed = false;}, r => {r.localInstall.modId = 'other';},
+    r => {r.localInstall.downloadId = 'other';}, r => {r.localInstall.replayAllowed = true;},
+    r => {delete r.download;}, r => {r.download[0].id = 'other';}, r => {r.download[0].state = 'failed';}]) {
+    const f = fixture(t, {after(name, args, {record}) {if (name === 'install_local_archive') change(record);}});
+    const result = await f.run();
+    assert.equal(result.status, 'stopped');
+    assert.equal(result.code, 'PLAN_LOCAL_INSTALL_CHANGED');
+    assert.equal(result.reconciliation.terminalOperationVerified, true);
+    assert.equal(f.writes.length, 1);
+    const history = await inspectPlan(result.planId, {call: f.call, journal: f.journal});
+    assert.equal(history.steps[0].state, 'adapter_completed');
+    assert.equal(history.currentStateVerified, false);
+    assert.equal(history.retryAllowed, false);
+    assert.equal((await f.run()).code, 'PLAN_JOURNAL_EXISTS_HOLD');
+    assert.equal(f.writes.length, 1);
   }
 });
 
@@ -348,7 +447,7 @@ for (const [tool, lateReply] of [
   assert.equal(promptResult?.code, 'PLAN_CANCELLED');
   assert.equal(result.diskDeploymentVerified, false);
   assert.equal(f.writes.length, 0);
-  assert.deepEqual(f.journal.read(result.planId).events.map(event => event.kind), ['terminal']);
+  assert.equal(f.journal.read(result.planId), null);
 });
 
 test('cancellation during install waits for original receipt and stops later steps', async t => {

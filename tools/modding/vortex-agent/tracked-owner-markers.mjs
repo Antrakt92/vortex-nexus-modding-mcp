@@ -69,7 +69,8 @@ export async function prepareTrackedOriginal(read,context,row,requestId){
 
 export async function readTrackedContext(read,context){
   const h=await read('health',{});
-  assert(same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
+  assert(h && typeof h==='object' && !Array.isArray(h)
+    && same(Object.fromEntries(Object.keys(context).map(k=>[k,h[k]])),context),
     'TRACKED_MARKER_CONTEXT_CHANGED');
   return h;
 }

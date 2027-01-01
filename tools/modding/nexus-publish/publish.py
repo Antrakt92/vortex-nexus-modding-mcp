@@ -738,6 +738,9 @@ def reconcile_locked(manifest, key, state, version_id, read, credential):
             recorded_id = recorded_id or locked_id
         elif data["outcome"] != "done":
             raise Blocked("Unresolved receipt has no matching durable lock; investigate ledger integrity.")
+        # A supplied ID can confirm metadata, but cannot prove the action returned an ID.
+        if data["action_complete"] and recorded_id is None:
+            raise Blocked("Completed action has no recorded version ID. Inspect the receipt and lock.")
         if version_id is not None and recorded_id is not None and version_id != recorded_id:
             raise Blocked("The supplied version ID conflicts with the durable attempt.")
         identifier = version_id if version_id is not None else recorded_id

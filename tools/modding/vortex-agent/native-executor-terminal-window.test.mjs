@@ -10,7 +10,6 @@ import { trackedRequest } from './native-tracked-mod-registration.test.mjs';
 
 const mainStages=['batch-acknowledgement','target-reservation','acknowledged-packet','backend-reservation-admission','legacy-rollback-primary','native-main-sql-admission','native-main-mod-registration','native-main-tracked-mod-registration','native-main-registration-release','native-main-executor-anchor','native-main-executor-hold','native-main-executor-target','native-main-executor-terminal-window'];
 const levelStages=['new-mod-conflict-query','backend-write-admission','native-backend-sql-admission','native-owned-mod-registration','native-tracked-mod-registration','native-backend-registration-release','native-executor-anchor-storage','native-backend-executor-terminal-window'];
-const names=['native-query-registration-release','native-sql-registration-release','native-backend-registration-release','native-main-registration-release'];
 const seedDownload=(archive)=>['state','game','localPath','size','fileMD5'].map(key=>[`persistent###downloads###files###${archive.id}###${key}`,JSON.stringify(archive[key])]);
 export const releaseRequest=(index=1,overrides={})=>trackedRequest({
   operationId:'op_'+String(index).repeat(32),nativeJobId:'exec_'+String(index).repeat(32),requestSHA256:String(index+2).repeat(64),

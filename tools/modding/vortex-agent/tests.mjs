@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { handler, remote as httpRemote } from './bridge.mjs';
 const remote = (method, params, fetcher) => httpRemote(method, params, fetcher, async () => '7'.repeat(64));
 const require = createRequire(import.meta.url);
-const { createOperations, safe, exclusive, stopped, identity } = require('./guard.cjs');
+const { createOperations, safe, stopped, identity } = require('./guard.cjs');
 const { fixtureDirectory } = require('./test-fixture-directory.cjs');
 const ROOT = paths.build + '/tests';
 function fixture(t) {

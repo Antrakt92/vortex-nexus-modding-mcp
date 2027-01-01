@@ -113,6 +113,7 @@ async function benchmarkFixture(t, {dropReplies = [], delayStartReceipt = false,
         renderer:{available:true,prompts:{installNow:false,done:bound && membersReady,downloadUpdate:false}},
       };
       if (name === 'diagnose_collection_install') return {status:'observed',sessionId:'fixture-session',
+        issueCount:0,requiredIssueCount:0,issuesTruncated:false,issues:[],
         gameId:context.gameId,profileId:context.profileId,collectionModId:args.collectionModId,nativeEffects:false,
         dialogQueue:{count:0},collectionSession:{available:true,present:bound,stalled:false,counters:{totalRequired:memberCount,
           installedCount:membersReady ? memberCount : 0,failedCount:0,ignoredCount:0,totalOptional:0}},

@@ -266,7 +266,8 @@ async function finishFixture({ scheduleFinish = run => run() } = {}) {
     plan: { bindings, rules, augmentedRules: rules, patches: [], revalidate() {} } };
   return { ...f, active, binding, view, get clicks() { return clicks; }, validate: () => completion(),
     releaseFinish: () => releaseFinish?.(),
-    finish: (override = {}, options) => finishPrivateCollection(f.api, f.selectors, { renderModName: () => 'Private Collection' },
+    finish: (override = {}, options) => finishPrivateCollection(f.api, f.selectors,
+      { renderModName: owner => owner.attributes?.name ?? 'Private Collection' },
       { ...f.args, sessionId: start.sessionId, ...override }, binding,
       async (run, check) => { check(); run(); }, check => { completion = check; },
       cleanup => { releaseFinish = cleanup; }, { inspectDOM: () => shown ? view : { status: 'idle' }, ...options }) };
@@ -761,6 +762,8 @@ test('disabled Install Now never retains an ambiguous card or an unbound button'
     f => {delete f.nativeView.disabledStart;},
     f => {f.state.persistent.mods[f.args.gameId].collision =
       {state:'installed',type:'collection',attributes:{name:'Private Collection'}};},
+    f => {f.state.persistent.mods[f.args.gameId].collision =
+      {state:'installed',type:'collection',attributes:{name:' Private \u00a0 Collection\t'}};},
   ]) {
     const {f, enable} = disabledStage(t);
     change(f);
@@ -917,4 +920,29 @@ test('private Done compares normalized rendered labels without converting empty 
   assert.equal(observe().button, f.view.candidate.element);
   assert.equal((await f.finish()).transition, 'finished');
   assert.equal(f.clicks, 1);
+});
+
+test('private Done accepts whitespace in a unique rendered name and keeps exact revision and type checks', async t => {
+  const f = await finishFixture();
+  t.after(f.releaseFinish);
+  const mods = f.state.persistent.mods[f.args.gameId];
+  mods[f.args.modId].attributes = {name:' Private \t\u00a0 Collection '};
+  mods.older = {state:'installed',type:'collection',attributes:{name:'Private Collection',version:'2'}};
+  mods.unrelated = {state:'installed',type:'mod',attributes:{name:'Private Collection'}};
+  f.api.translate = (_, {replace}) => 'Revision ' + replace.number;
+  assert.equal((await f.finish()).transition, 'finished');
+  assert.equal(f.clicks, 1);
+  f.validate();
+});
+
+test('private Done rechecks normalized duplicates immediately before clicking', async t => {
+  const f = await finishFixture();
+  t.after(f.releaseFinish);
+  f.prepared.verifyFiles = () => {
+    f.state.persistent.mods[f.args.gameId].duplicate = {
+      state:'installed',type:'collection',attributes:{name:'Private\u00a0 Collection '},
+    };
+  };
+  await assert.rejects(f.finish(), /FINISH_CONTROL_CHANGED/);
+  assert.equal(f.clicks, 0);
 });

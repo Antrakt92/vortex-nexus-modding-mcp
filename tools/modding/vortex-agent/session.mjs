@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { MAX_RESPONSE_BYTES, readStableInputFile, remote, clientRemote, cancellableRead, withTransportDeadline } from './bridge.mjs';
 import {CONTEXT_KEYS, ROOTS, validateContext, validatePlan, hasSwitchGuard, planQueue, resolvePlanItem, validReviewedCounts} from './plan-contract.mjs';
 import {canonicalPlanId, createPlanJournal, stoppedBatch, remainingPlan} from './plan-journal.mjs';
-import {switchPhase,switchPlan} from './owner-switch.cjs';
+import {switchPhase,switchPlan,switchStep} from './owner-switch.cjs';
 import strictJSON from './strict-json.cjs';
 import downloadIdentity from './download-identity.cjs';
 import receipts from './receipts.cjs';
@@ -42,43 +42,47 @@ export function withAgentQueue(call,name,args,execute,options) {
   return liveCallers.has(call) ? schedule(name,args,execute,options) : execute();
 }
 
+export function parseToolResult(response, name) {
+  insist(object(response)
+    && (!Object.hasOwn(response, 'isError') || typeof response.isError === 'boolean')
+    && (!Object.hasOwn(response, 'content') || Array.isArray(response.content)), 'INVALID_TOOL_RESPONSE');
+  const texts = response.content?.filter(item => item?.type === 'text');
+  if (response.isError === true) {
+    let code = 'REMOTE_TOOL_FAILED';
+    try {
+      const value = texts?.length === 1 ? parseToolText(texts[0].text) : null;
+      if (typeof value?.error === 'string' && /^[A-Z][A-Z0-9_]{1,99}$/.test(value.error)) code = value.error;
+    } catch { /* Never echo unstructured upstream errors or private transport text. */ }
+    throw new Error(code);
+  }
+  if (Object.hasOwn(response, 'structuredContent')) {
+    insist(object(response.structuredContent), 'INVALID_TOOL_RESPONSE');
+    if (texts?.length) {
+      insist(texts.length === 1, 'INVALID_TOOL_RESPONSE');
+      const parsed = parseToolText(texts[0].text, name);
+      // Keep canonical JSON fallback for equivalent encodings (e.g. -0 and 0).
+      insist(isDeepStrictEqual(response.structuredContent, parsed) || same(response.structuredContent, parsed),
+        'CONTRADICTORY_TOOL_RESPONSE');
+    }
+    return response.structuredContent;
+  }
+  insist(texts?.length === 1, 'INVALID_TOOL_RESPONSE');
+  return parseToolText(texts[0].text, name);
+}
+
 export function createToolCaller(transport = remote) {
   const caller = async (name, args = {}, beforeSend) => {
     const params={name,arguments:args};
     const response=transport===remote && typeof beforeSend==='function'
       ? await remote('tools/call',params,undefined,undefined,undefined,beforeSend)
       : await transport('tools/call',params);
-    insist(object(response)
-      && (!Object.hasOwn(response, 'isError') || typeof response.isError === 'boolean')
-      && (!Object.hasOwn(response, 'content') || Array.isArray(response.content)), 'INVALID_TOOL_RESPONSE');
-    const texts = response.content?.filter(item => item?.type === 'text');
-    if (response.isError === true) {
-      let code = 'REMOTE_TOOL_FAILED';
-      try {
-        const value = texts?.length === 1 ? parseToolText(texts[0].text) : null;
-        if (typeof value?.error === 'string' && /^[A-Z][A-Z0-9_]{1,99}$/.test(value.error)) code = value.error;
-      } catch { /* Never echo unstructured upstream errors or private transport text. */ }
-      throw new Error(code);
-    }
-    if (Object.hasOwn(response, 'structuredContent')) {
-      insist(object(response.structuredContent), 'INVALID_TOOL_RESPONSE');
-      if (texts?.length) {
-        insist(texts.length === 1, 'INVALID_TOOL_RESPONSE');
-        const parsed = parseToolText(texts[0].text, name);
-        // Keep canonical JSON fallback for equivalent encodings (e.g. -0 and 0).
-        insist(isDeepStrictEqual(response.structuredContent, parsed) || same(response.structuredContent, parsed),
-          'CONTRADICTORY_TOOL_RESPONSE');
-      }
-      return response.structuredContent;
-    }
-    insist(texts?.length === 1, 'INVALID_TOOL_RESPONSE');
-    return parseToolText(texts[0].text, name);
+    return parseToolResult(response, name);
   };
   if (transport===remote) liveCallers.add(caller);
   return caller;
 }
 
-function freshContext(health, expected) {
+export function freshContext(health, expected) {
   insist(object(health) && health.protocol === PROTOCOL, 'WRONG_ADAPTER_PROTOCOL');
   const actual = Object.fromEntries(CONTEXT_KEYS.map(key => [key, health[key]]));
   validateContext(actual);
@@ -346,6 +350,79 @@ function receiptSummary(value, item) {
 
 const digest=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 
+// Current state gates execution only. A durable receipt can remain valid
+// after another operation changed the observed owner, archive or flags.
+function requireCurrentObservation({operation, args}, value, latest) {
+  if (operation === 'set_mods_enabled') {
+    const expected = args.modIds.map(modId => {
+      const enabled = latest?.get(modId)?.completion.enabled ?? args.enabled;
+      return {modId, enabled, installed: true, requested: args.enabled, requestedFlagObserved: enabled === args.enabled};
+    });
+    insist(isDeepStrictEqual(value.enabledFlags, expected),
+      args.switchGuard ? 'OWNER_SWITCH_FLAGS_CHANGED' : 'PLAN_ENABLED_FLAGS_CHANGED');
+  } else if (operation === 'deploy_mods') {
+    insist(isDeepStrictEqual(value.deployment, {needToDeploy: false, diskDeploymentVerified: false}),
+      'PLAN_DEPLOYMENT_UNCERTAIN');
+  } else {
+    const {modId, downloadId} = value.completion;
+    const finished = isDeepStrictEqual(value.download, [{id: downloadId, state: 'finished', terminalObserved: true}]);
+    if (operation === 'install_local_archive') {
+      const enabled = latest?.get(modId)?.completion.enabled ?? false;
+      insist(finished && isDeepStrictEqual(value.localInstall, {modId, downloadId, installed: true,
+        enabled, replayAllowed: false}), 'PLAN_LOCAL_INSTALL_CHANGED');
+    } else insist(operation === 'download_nexus' && finished, 'PLAN_DOWNLOAD_CHANGED');
+  }
+}
+
+// A later flag receipt replaces the expected enabled flag, never the ID of
+// the ZIP installed by this plan. Inventory pages do not expose that ID.
+async function recheckReceipts(proofs, latest, read) {
+  const checks = await readPool([...new Set(proofs)].map(({item, completion}) => async () => {
+    const current = await read('reconcile_operation', {requestId: item.args.requestId});
+    verifiedReceipt(current, item, completion);
+    requireCurrentObservation(item, current, latest);
+  }), 4, {stopOnError: true});
+  const issue = checks.find(result => result?.error);
+  if (issue) throw Error(issue.error);
+}
+
+async function checkPlanOwners(latest, installs, health, context, read, changed) {
+  if (!latest.size) return;
+  insist(downloadIdentity.validInventoryCapabilities(health), 'INVALID_INVENTORY_CAPABILITIES');
+  const proofs = [...installs.values()];
+  if (health.inventoryPageVersion === 1) {
+    const rows = await readInventoryPages(read, context.gameId, 'list_mods', health.inventoryMaxPageSize);
+    const mods = new Map(rows.map(row => [row.id, row]));
+    for (const [id, {completion}] of latest) {
+      const mod = mods.get(id);
+      insist(mod?.installed === true && mod.enabled === completion.enabled
+        && (mod.installationState === undefined || mod.installationState === 'installed'), changed);
+    }
+  } else {
+    // Legacy list_mods truncates at 500. Check each surviving request once,
+    // including batches where only some flags were subsequently superseded.
+    proofs.push(...latest.values());
+  }
+  await recheckReceipts(proofs, latest, read);
+  freshContext(await read('health', {}), context);
+}
+
+// A one-step recovery enables just one side of each pair. The other side
+// has no receipt in that plan. Read all 2–20 owners from the exact Redux
+// generation verified by the final switch acknowledgement.
+async function checkSwitchOwners(plan, expectedStateSHA256, read) {
+  const {gameId, profileId} = plan.context;
+  const {switchGuard, modIds: enabled} = plan.steps.at(-1);
+  const modIds = switchGuard.pairs.flatMap(({priorId, nextId}) => [priorId, nextId]);
+  const life = await read('read_mod_lifecycle', {gameId, modIds: [...modIds], expectedStateSHA256});
+  insist(life?.protocol === PROTOCOL && life.metadataOnly === true && life.effectsAllowed === false
+    && life.gameId === gameId && life.profileId === profileId && life.stateSHA256 === expectedStateSHA256
+    && Array.isArray(life.mods) && life.mods.length === modIds.length
+    && modIds.every((id, i) => life.mods[i]?.id === id && life.mods[i].installationState === 'installed'
+      && life.mods[i].activeEnabled === enabled.includes(id)), 'PLAN_FINAL_OWNER_CHANGED');
+  freshContext(await read('health', {}), plan.context);
+}
+
 function requireTrackedChain({attempt,completion},previous) {
   insist(!previous.some(entry=>entry.priorState===completion.stateSHA256),
     'TRACKED_BATCH_RECEIPT_STATE_CHANGED');
@@ -438,7 +515,7 @@ async function trackedHistory(store,parentId,read,{historical=false}={}) {
       insist(same(synchronousJournal(store.read(id)),record),'TRACKED_REMAINDER_HISTORY_CHANGED');
   }
   verifyRecovery();
-  return {plan,tracked,verifyRecovery};
+  return {plan,tracked,verifyRecovery,ancestors};
 }
 
 function requireAvailable(store,plan,planId) {
@@ -458,14 +535,23 @@ async function checkTrackedPlan(plan,read,store,history) {
 }
 
 async function checkUnused(queue,read) {
-  const results=await readPool(queue.map(({args})=>async()=>{
-    cleanUnusedReceipt(await read('reconcile_operation',{requestId:args.requestId}));
+  const requests=queue.map(({operation,args})=>({operation,requestId:args.requestId}));
+  // Match installed-switch's alternative branches. For a recovery the
+  // disable is the required predecessor, never an unused request.
+  const guard=queue[0]?.args.switchGuard;
+  if(guard) {
+    const phases=['enable','restore'];
+    if(guard.requestPrefix.endsWith('-undo'))phases.push('recover');
+    for(const phase of phases) {
+      const {operation,requestId}=switchStep(guard,phase);
+      if(!requests.some(row=>row.requestId===requestId))requests.push({operation,requestId});
+    }
+  }
+  const results=await readPool(requests.map(({requestId})=>async()=>{
+    cleanUnusedReceipt(await read('reconcile_operation',{requestId}));
   }),4,{stopOnError:true});
   const index=results.findIndex(result=>result?.error);
-  if(index!==-1) {
-    const {operation,args:{requestId}}=queue[index];
-    return {code:results[index].error,operation,requestId};
-  }
+  if(index!==-1)return {code:results[index].error,...requests[index]};
 }
 
 // Checking a large archive can take long enough for another client to
@@ -598,22 +684,37 @@ export async function runPlan(input, {apply = false, call = createToolCaller(), 
   if (!apply) return {status: 'validated', planId, applied: false, operationCount: queue.length, requestIds: queue.map(item => item.args.requestId),
     diskDeploymentVerified: false, message: 'Offline validation only. Apply the exact reviewed plan explicitly; no Vortex calls were made.'};
   let admitted=false;
+  // A process may have recorded a valid terminal stop just before losing
+  // its queue ticket. Only prove the untouched suffix of that exact batch.
+  // executePlan validates the history, current state and unused IDs again
+  // after admission, including any time spent waiting for another client.
+  async function reviewInterrupted(){
+    const store=journal??createPlanJournal();
+    const observe=signal?(name,args)=>cancellableRead(read,name,args,signal):read;
+    requireAvailable(store,plan,planId);
+    const history=await trackedHistory(store,plan.remainingOf.planId,observe);
+    insist(same(history.plan,plan),'TRACKED_REMAINDER_HISTORY');
+    requireAvailable(store,plan,planId);
+    return new Map([...history.ancestors].map(([id,{record}])=>[id,record.plan]));
+  }
   try {
     return await withAgentQueue(call,'run_mod_plan',plan,()=>{
       admitted=true;
       return executePlan(plan,queue,planId,call,read,signal,journal);
-    },{signal,planId});
+    },{signal,planId,reviewInterrupted:plan.remainingOf?reviewInterrupted:undefined});
   } catch (error) {
-    // Cancellation while waiting has no journal yet. Never classify a
-    // settlement/storage failure after admission as a pre-dispatch abort.
-    if (admitted || !signal?.aborted || (error!==signal.reason && error?.name!=='AbortError')) throw error;
-    return {status:'stopped',planId,completed:[],code:'PLAN_CANCELLED',
+    // Neither cancellation in the queue nor a refused history check has
+    // dispatched the child. Never claim this after admission or settlement.
+    const cancelled=signal?.aborted && (error===signal.reason || error?.name==='AbortError');
+    if (admitted || (!cancelled && !plan.remainingOf)) throw error;
+    return {status:'stopped',planId,completed:[],code:cancelled?'PLAN_CANCELLED':errorCode(error),
       applied:false,nativeEffects:false,diskDeploymentVerified:false};
   }
 }
 
 async function executePlan(plan,queue,planId,call,read,signal,journal) {
   const completed = []; let current, execution;
+  const latestOwners = new Map(), localInstalls = new Map();
   const checkCancellation = () => insist(!signal?.aborted, 'PLAN_CANCELLED');
   function readBeforeEffect(name, args) {
     checkCancellation();
@@ -632,10 +733,9 @@ async function executePlan(plan,queue,planId,call,read,signal,journal) {
       insist(object(execution) && execution.planId===planId
         && ['intent','observed','finish'].every(key=>typeof execution[key]==='function'),'PLAN_JOURNAL_INVALID_WRITER');
     }
-    // A legacy adapter or missing predecessor must not consume the only
-    // child identity. begin() still claims it exclusively before intent.
-    if(plan.remainingOf) requireAvailable(store,plan,planId);
-    else begin();
+    // A failed read must not consume the only recovery ID. Check existing
+    // history early, then claim the plan exclusively just before intent.
+    if(plan.remainingOf || typeof store.read==='function') requireAvailable(store,plan,planId);
     checkCancellation();
     const refusal=await checkUnused(queue,readBeforeEffect);
     checkCancellation();
@@ -667,7 +767,17 @@ async function executePlan(plan,queue,planId,call,read,signal,journal) {
         ...(plan.version===2?{predecessors:tracked.slice(),reviewedCounts:review?.reviewedCounts}: {})};
       if(!plan.remainingOf)cleanUnusedReceipt(await readBeforeEffect('reconcile_operation', {requestId: item.args.requestId}));
       checkCancellation();
-      freshContext(await readBeforeEffect('health', {}), plan.context);
+      const health = await readBeforeEffect('health', {});
+      freshContext(health, plan.context);
+      if (item.operation === 'set_mods_enabled' && localInstalls.size) {
+        const selected = item.args.modIds.map(id => localInstalls.get(id)).filter(Boolean);
+        if (selected.length) {
+          await recheckReceipts(selected, latestOwners, readBeforeEffect);
+          freshContext(await readBeforeEffect('health', {}), plan.context);
+        }
+      }
+      if (item.operation === 'deploy_mods')
+        await checkPlanOwners(latestOwners, localInstalls, health, plan.context, readBeforeEffect, 'PLAN_DEPLOY_OWNER_CHANGED');
       if(plan.remainingOf) {
         const late=await recheckRemainder(review,queue.slice(index),readBeforeEffect);
         if(late) {
@@ -708,12 +818,15 @@ async function executePlan(plan,queue,planId,call,read,signal,journal) {
         const {attempt,completion}=structuredClone(reconciled);
         tracked.push({item,acknowledgement:completion,attempt,priorState});
         priorState=reconciled.completion.stateSHA256;
-      }
-      if(item.args.switchGuard) {
-        const {enabled,modIds}=item.args;
-        insist(same(reconciled.enabledFlags,modIds.map(modId=>({modId,enabled,installed:true,requested:enabled,
-          requestedFlagObserved:true}))),'OWNER_SWITCH_FLAGS_CHANGED');
-        priorState=reconciled.completion.stateSHA256;
+      } else {
+        requireCurrentObservation(item,reconciled);
+        if (!item.args.switchGuard && queue.length > 1
+            && (item.operation === 'set_mods_enabled' || item.operation === 'install_local_archive')) {
+          const proof = {item, completion: structuredClone(reconciled.completion)};
+          for (const id of item.args.modIds ?? [proof.completion.modId]) latestOwners.set(id, proof);
+          if (item.operation === 'install_local_archive') localInstalls.set(proof.completion.modId, proof);
+        }
+        if(item.args.switchGuard)priorState=reconciled.completion.stateSHA256;
       }
       completed.push({operation: item.operation, requestId: item.args.requestId, adapterReceiptVerified: true,
         ...(item.operation === 'install_local_archive' || plan.version===2 ? {modId: acknowledgement.modId, downloadId: acknowledgement.downloadId,
@@ -732,7 +845,13 @@ async function executePlan(plan,queue,planId,call,read,signal,journal) {
     }
     // Reconciliation reads the recorded profile. A verified receipt can
     // survive a switch to another active profile during the final call.
-    freshContext(await readBeforeEffect('health', {}),plan.context);
+    const finalHealth = await readBeforeEffect('health', {});
+    freshContext(finalHealth, plan.context);
+    // If the final receipt covered every owner, we just verified the complete selection.
+    const lastId = completed.at(-1).requestId;
+    if (hasSwitchGuard(plan)) await checkSwitchOwners(plan, priorState, readBeforeEffect);
+    else if (localInstalls.size || [...latestOwners.values()].some(({completion}) => completion.requestId !== lastId))
+      await checkPlanOwners(latestOwners, localInstalls, finalHealth, plan.context, readBeforeEffect, 'PLAN_FINAL_OWNER_CHANGED');
     checkCancellation();
     // A confirmed effect must remain recorded even if the original
     // recovery evidence was lost while the adapter settled.

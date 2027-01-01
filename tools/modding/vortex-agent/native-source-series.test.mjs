@@ -11,7 +11,6 @@ import {applyExact} from './native-patch-test-fixture.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PACKETS = {lifecycle: path.join(HERE, 'native-patches/vortex-2.9.1'),
   persistence: path.join(HERE, 'native-patches/vortex-persistence-2.9.1')};
-const PACKET = PACKETS.lifecycle;
 const rowFile = (row, suffix, packets = PACKETS) => path.join(packets[row.packet], row.name+suffix);
 const series = JSON.parse(fs.readFileSync(path.join(HERE, 'native-source-series.json'), 'utf8'));
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');

@@ -1,4 +1,5 @@
 """Offline distribution checks using a synthetic release of the reviewed client files."""
+from contextlib import chdir
 import hashlib
 from html import unescape
 import io
@@ -6,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,11 +20,21 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_mcpb as package
 import build_site
+import recovery
 import registry_check
 import verify_mcpb
 
 
 class DistributionTests(unittest.TestCase):
+    def test_inventory_tools_support_direct_isolated_and_module_invocation(self):
+        for script in ("build_mcpb", "update_manifest", "recovery"):
+            path = f"scripts/{script}.py"
+            in_process = "import runpy,sys; old=sys.path[:]; runpy.run_path(sys.argv[1]); assert sys.path==old"
+            for args in ([path], ["-I", path], ["-m", f"scripts.{script}"], ["-c", in_process, path]):
+                with self.subTest(args=args):
+                    result = subprocess.run([sys.executable, "-B", *args, "--help"], cwd=ROOT, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_release_zip_preserves_order_metadata_and_payloads(self):
         entries = [("z.txt", b"sample" * 100), ("a/empty", b"")]
         for deflate, method in ((False, zipfile.ZIP_STORED), (True, zipfile.ZIP_DEFLATED)):
@@ -55,6 +67,78 @@ class DistributionTests(unittest.TestCase):
         altered = source + b"!"
         with self.assertRaises(ValueError):
             package.build(altered, f"{package.sha(altered)}  {package.SOURCE}\n".encode())
+
+    def test_source_archive_and_recovery_reject_the_same_bad_inventories(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(package, "ROOT", Path(tmp)):
+            root = Path(tmp)
+            data = b"fixture"
+            (root / "VERSION").write_bytes(data)
+            row = {"path": "VERSION", "sha256_lf": hashlib.sha256(data).hexdigest()}
+            valid = {"schema": 1, "digest": "SHA-256 after CRLF-to-LF normalization", "files": [row]}
+            cases = {
+                "schema": json.dumps({**valid, "schema": 2}),
+                "empty": json.dumps({**valid, "files": []}),
+                "extra field": json.dumps({**valid, "files": [{**row, "extra": 0}]}),
+                "duplicate key": json.dumps(valid).replace('"path":', '"path": null, "path":'),
+                "duplicate file": json.dumps({**valid, "files": [row, row]}),
+                "drift": json.dumps({**valid, "files": [{**row, "sha256_lf": "0" * 64}]}),
+            }
+            for label, document in cases.items():
+                with self.subTest(case=label):
+                    (root / "recovery-manifest.json").write_bytes(document.encode())
+                    with self.assertRaises(ValueError):
+                        recovery.verify(root)
+                    with self.assertRaises(ValueError):
+                        package.source_archive()
+
+    def test_recovery_and_packaging_require_exact_regular_source_names(self):
+        root = Path("tree")
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(package, "ROOT", root):
+            folder = root / "scripts"
+            folder.mkdir(parents=True)
+            (folder / "script.py").write_bytes(b"fixture\r\n")
+            row = {"path": "scripts/script.py", "sha256_lf": hashlib.sha256(b"fixture\n").hexdigest()}
+            manifest = {"schema": 1, "digest": "SHA-256 after CRLF-to-LF normalization", "files": [row]}
+            target = root / "recovery-manifest.json"
+            target.write_bytes(json.dumps(manifest).encode())
+            self.assertEqual(recovery.verify(root)["verified_files"], 1)
+            with zipfile.ZipFile(io.BytesIO(package.source_archive())) as archive:
+                self.assertEqual(archive.read(f"{package.BASE}/scripts/script.py"), b"fixture\r\n")
+            for name in ("scripts/script.PY", "Scripts/script.py", "scripts/missing.py", "scripts"):
+                row["path"] = name
+                target.write_bytes(json.dumps(manifest).encode())
+                for check in (lambda: recovery.verify(root), package.source_archive):
+                    with self.subTest(path=name, check=check.__name__), self.assertRaises(ValueError):
+                        check()
+
+    def test_source_archive_preserves_raw_bytes_except_historical_text(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(package, "ROOT", Path(tmp)):
+            root = Path(tmp)
+            historical = "recovery/initial-import-manifest.json"
+            originals = {historical: b"{}\r\n", "VERSION": b"sample\r\n"}
+            rows = []
+            for name, data in originals.items():
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(data)
+                rows.append({"path": name, "sha256_lf": hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()})
+            manifest = {"schema": 1, "digest": "SHA-256 after CRLF-to-LF normalization", "files": rows}
+            raw = (json.dumps(manifest, indent=2) + "\n").replace("\n", "\r\n").encode()
+            (root / "recovery-manifest.json").write_bytes(raw)
+            self.assertEqual(recovery.verify(root)["verified_files"], 2)
+            expected = {**originals, historical: b"{}\n", "recovery-manifest.json": raw}
+            with zipfile.ZipFile(io.BytesIO(package.source_archive())) as archive:
+                self.assertEqual([(i.filename, archive.read(i)) for i in archive.infolist()],
+                                 [(f"{package.BASE}/{name}", data) for name, data in sorted(expected.items())])
+
+            # A literal CR before CRLF is valid JSON whitespace. A second
+            # normalization during recovery must not change its reviewed pin.
+            (root / historical).write_bytes(b"{}\r\r\n")
+            rows[0]["sha256_lf"] = hashlib.sha256(b"{}\r\n").hexdigest()
+            (root / "recovery-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with zipfile.ZipFile(io.BytesIO(package.source_archive())) as archive:
+                archive.extractall(root / "extracted")
+            self.assertEqual(recovery.verify(root / "extracted" / package.BASE)["verified_files"], 2)
 
     def test_requires_both_pins(self):
         with patch.object(package, "source_archive", return_value=self.data):

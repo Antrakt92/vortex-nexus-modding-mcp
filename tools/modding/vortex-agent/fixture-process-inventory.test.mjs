@@ -97,6 +97,27 @@ test('only exact owned-cohort churn status is eligible for a bounded resample', 
   }
 });
 
+test('a failed census reports a fixed reason without exposing helper output or retrying', () => {
+  const normal=good([row()]);
+  for (const [result,reason] of [
+    [{...normal,error:Object.assign(Error('private'),{code:'ETIMEDOUT'})},'TIMEOUT'],
+    [{...normal,signal:'SIGTERM'},'SIGNAL'],
+    [{...normal,status:76,stdout:'',stderr:'CENSUS_ENUMERATION\r\n'},'ENUMERATION'],
+    [{...normal,status:76,stdout:'',stderr:'CENSUS_PRIVATE\r\n'},'HELPER'],
+    [{...normal,status:76,stderr:'CENSUS_ENUMERATION\r\n'},'HELPER'],
+    [{...normal,stderr:'private'},'HELPER'],
+    [{...normal,stdout:'private'},'JSON'],
+    [{...normal,stdout:'{}'},'ENVELOPE'],
+    [good([{...row(),ExecutablePath:'private'}]),'IDENTITY'],
+    [good([row(),row(200,100,false,'600000000000000000')]),'LINEAGE'],
+  ]){
+    const f=fixture(()=>result);
+    assert.throws(f.processes,error=>error.message==='FIXTURE_PROCESS_LIST_UNVERIFIABLE'
+      && error.inventoryStage===reason && !JSON.stringify(error).includes('private'));
+    assert.equal(f.calls.length,1);
+  }
+});
+
 test('resampling is capped at three and never retries a foreign or unverified cohort', async () => {
   const observeSource = source.slice(source.indexOf('async function observeFixtureCohort('),
     source.indexOf('async function stoppedSnapshot('));
